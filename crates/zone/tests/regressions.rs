@@ -1,4 +1,5 @@
-//! Every input that ever failed the `zone_read` or the `zone_update` fuzz target, replayed under
+//! Every input that ever failed the `zone_read`, the `zone_update` or the `replay_fold` fuzz target,
+//! replayed under
 //! `cargo test`.
 //!
 //! Two layers, for the reason given in `crates/dns-proto/tests/regressions.rs`: a named test per
@@ -21,7 +22,7 @@ mod stub_rules;
 
 /// The targets that have a replay below. A regression directory of another target would sit there
 /// untested, so `every_regression_directory_is_replayed` fails on one.
-const REPLAYED: &[&str] = &["zone_read", "zone_update"];
+const REPLAYED: &[&str] = &["zone_read", "zone_update", "replay_fold"];
 
 fn regressions_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -467,4 +468,143 @@ fn every_input_reads_without_a_panic() {
             );
         }
     }
+}
+
+/// The zone and the transactions of one input of `replay_fold`, as the target reads them: the
+/// text up to the first NUL byte, then frames of two octets of length and the fields of a
+/// transaction, each sealed with the sequence one past the one before.
+fn as_the_fold_reads(input: &[u8]) -> Option<(Zone, Vec<zone::journal::Transaction>)> {
+    let end = input
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(input.len());
+    let (text, rest) = input.split_at(end);
+    let id = ZoneId::new("fuzz").expect("an id this test writes");
+    let apex = Name::from_text("home.arpa").expect("an apex this test writes");
+    let zone = Zone::read(id, apex, core::str::from_utf8(text).ok()?).ok()?;
+    let header = zone::journal::Header {
+        zone: ZoneId::new("fuzz").expect("an id this test writes"),
+        id: zone::journal::JournalId::new([1; 16]),
+        base: 0,
+        base_checksum: [0; 32],
+        replacement: None,
+    };
+    let mut bytes = Vec::new();
+    header.write(&mut bytes);
+    let mut rest = rest.get(1..).unwrap_or_default();
+    let mut sequence = 0u64;
+    while let [high, low, after @ ..] = rest {
+        let length = usize::from(u16::from_be_bytes([*high, *low])).min(after.len());
+        let (body, next) = after.split_at(length);
+        rest = next;
+        sequence += 1;
+        let mut body = body.to_vec();
+        if let Some(field) = body.get_mut(1..9) {
+            field.copy_from_slice(&sequence.to_be_bytes());
+        }
+        let length = u32::try_from(body.len() + 32).expect("a frame of an input");
+        let start = bytes.len();
+        bytes.extend_from_slice(&length.to_be_bytes());
+        bytes.extend_from_slice(&blake3::hash(&length.to_be_bytes()).as_bytes()[..4]);
+        bytes.extend_from_slice(&body);
+        let checksum = *blake3::hash(&bytes[start..]).as_bytes();
+        bytes.extend_from_slice(&checksum);
+    }
+    let reading = zone::journal::read(&bytes).ok()?;
+    let transactions = reading
+        .transactions
+        .into_iter()
+        .map(|(transaction, _)| transaction);
+    Some((zone, transactions.collect()))
+}
+
+/// The fold and the replay one by one of an input of `replay_fold`.
+fn folded(
+    input: &[u8],
+) -> Option<(
+    Result<Zone, zone::ReplayError>,
+    Result<Zone, zone::ReplayError>,
+)> {
+    let (zone, transactions) = as_the_fold_reads(input)?;
+    let each = transactions
+        .iter()
+        .try_fold(zone.clone(), |zone, transaction| zone.replay(transaction));
+    Some((zone.replay_all(&transactions), each))
+}
+
+/// Every input of `replay_fold` folds to what the replay one by one gives, as the target holds it:
+/// the same zone, the same error, or a zone where the replay one by one finds a zone that breaks a
+/// rule. Then the break is not the last transaction, and the run up to it folds to the same
+/// refusal.
+#[test]
+fn every_journal_folds_as_it_replays() {
+    for (name, bytes) in inputs("replay_fold") {
+        let Some((zone, transactions)) = as_the_fold_reads(&bytes) else {
+            continue;
+        };
+        let Some((fold, each)) = folded(&bytes) else {
+            continue;
+        };
+        match (&fold, &each) {
+            (Ok(fold), Ok(each)) => assert_eq!(fold, each, "{name}"),
+            (Err(fold), Err(each)) => assert_eq!(fold, each, "{name}"),
+            (Ok(_), Err(zone::ReplayError::Broken { sequence, .. })) => {
+                let at = transactions
+                    .iter()
+                    .position(|transaction| transaction.sequence == *sequence)
+                    .unwrap_or_else(|| panic!("{name}: the broken transaction is in the run"));
+                assert!(at + 1 < transactions.len(), "{name}: the break is the last");
+                assert_eq!(zone.replay_all(&transactions[..=at]), each, "{name}");
+            }
+            _ => panic!("{name}: the fold gave {fold:?}, and the replay one by one {each:?}"),
+        }
+    }
+}
+
+/// A journal that breaks a rule and mends it folds to the mended zone, where the replay one by one
+/// refuses its first transaction (`05-dynamic-updates.md`).
+#[test]
+fn a_mended_break_folds_to_its_head() {
+    let bytes = inputs("replay_fold")
+        .into_iter()
+        .find(|(name, _)| name == "mended-break")
+        .map(|(_, bytes)| bytes)
+        .expect("the input mended-break");
+    let (fold, each) = folded(&bytes).expect("an input that reads");
+    assert!(
+        matches!(each, Err(zone::ReplayError::Broken { sequence: 1, .. })),
+        "{each:?}"
+    );
+    let head = fold.expect("the fold gives the zone at the head");
+    assert_eq!(head.soa().serial, 3);
+    // The alias, and no address: a fold that applied the serials alone serves the address.
+    let www = Name::from_text("www.home.arpa").expect("a name");
+    let Found::Alias(alias) = head.look_up(&www, RecordType::A) else {
+        panic!("www is an alias at the head");
+    };
+    let mail = Name::from_text("mail.home.arpa").expect("a name");
+    assert_eq!(alias.rdata, dns_proto::RData::Cname(mail));
+    assert_eq!(alias.ttl.seconds(), 60);
+    assert!(
+        head.holds()
+            .all(|record| record.name != www || record.record_type() == RecordType::CNAME),
+        "www holds nothing but its alias"
+    );
+}
+
+/// A run that ends at its break is refused by the fold as by the replay one by one: the mend of
+/// the fold needs a transaction after the break.
+#[test]
+fn a_break_at_the_end_is_refused() {
+    let bytes = inputs("replay_fold")
+        .into_iter()
+        .find(|(name, _)| name == "broken-last")
+        .map(|(_, bytes)| bytes)
+        .expect("the input broken-last");
+    let (fold, each) = folded(&bytes).expect("an input that reads");
+    assert!(
+        matches!(each, Err(zone::ReplayError::Broken { sequence: 1, .. })),
+        "{each:?}"
+    );
+    assert_eq!(fold, each);
 }
