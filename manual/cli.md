@@ -1,7 +1,9 @@
 # The command line
 
 `tadoru` with no subcommand runs the server. Every subcommand reads or changes something
-and then exits. Almost all of them work whether or not a server is running. A `config`
+and then exits. Most of them work whether or not a server is running. Some need it running:
+`health`, `cache show`, and the `zone` commands `list`, `create`, `delete`, `enable` and `disable`,
+which work on the zones of the running server. A `config`
 command that changes something goes through the server's socket where a server answers, and
 takes the state root's lock where none does. The `accounts` commands let the database order
 the writers, and a backup copies a live state root. `config validate` and `config show` ask
@@ -47,8 +49,13 @@ one command's own.
 | `blocklist accept`  | Works. The same way                                             |
 | `regex-test`        | Works. Both forms read only, and neither takes a lock           |
 | `zone tlsa`         | Works. It reads one certificate and no root                     |
+| `zone list`         | Needs it. It lists the zones that the server runs               |
+| `zone create`       | Needs it. The server makes the zone                             |
+| `zone delete`       | Needs it. The server deletes the zone                           |
+| `zone enable`       | Needs it. The server turns the zone on                          |
+| `zone disable`      | Needs it. The server turns the zone off                         |
 | `zone export`       | Works. It asks the server for the zone at its head              |
-| `zone import`       | Refused. Nothing serves a zone over the socket yet              |
+| `zone import`       | Refused. Nothing takes a master file over the socket yet        |
 | `zone freeze`       | Works. The server waits for the updates of the zone, then freezes it |
 | `zone thaw`         | Works. The server reads the edit and thaws the zone             |
 | `zone journal remake` | Refused. It writes the journal that the server holds         |
@@ -61,8 +68,8 @@ one command's own.
 | `restore`           | Refused. It replaces what the server is reading                 |
 
 Six commands need the server stopped. `restore` replaces the files the server is reading, so it
-takes the state root's lock. `blocklist import` and `zone import` write configuration files, and the
-socket serves `server.toml` and `node.toml` and no others yet, so they take the lock as well. `acme
+takes the state root's lock. `blocklist import` and `zone import` write configuration files that no
+route of the socket takes yet, `blocking.toml` and a master file, so they take the lock as well. `acme
 rotate-account-key` writes the account key, which the running server writes too. `zone journal
 remake` and `zone journal cut` write the journal of a zone and `control.sqlite`, which the server
 holds. `zone freeze` and `zone thaw` write them too, and while the server runs they go to it over
@@ -368,8 +375,9 @@ the one to look at first.
 
 ## `tadoru zone`
 
-Print a record that a tool computes, take a zone out of the configuration as one master file, put
-one in, freeze a zone for a hand edit and thaw it, or make the journal of a zone again.
+Print a record that a tool computes, list the zones of the running server, make a zone in it,
+delete one or turn one on or off, take a zone out of the configuration as one master file, put one
+in, freeze a zone for a hand edit and thaw it, or make the journal of a zone again.
 
 `zone tlsa` prints the TLSA record that matches a certificate. A DANE client compares the
 certificate that a TLS server shows with this record, and a wrong hash makes it refuse the
@@ -385,6 +393,11 @@ tadoru zone tlsa certificate.pem --port 853
 | Command       | Argument                                         | Options                                                                  |
 | ------------- | ------------------------------------------------ | ------------------------------------------------------------------------ |
 | `zone tlsa`   | A PEM certificate file                           | `--usage`, `--selector`, `--matching`, `--port`, `--protocol`, `--name` |
+| `zone list`   | none                                             | `--json`                                                                 |
+| `zone create` | The id of the new zone, its directory under `zones/` | `--name`, `--name-server`, `--address`                               |
+| `zone delete` | A zone, by its directory under `zones/`          | none                                                                     |
+| `zone enable` | A zone, by its directory under `zones/`          | none                                                                     |
+| `zone disable` | A zone, by its directory under `zones/`         | none                                                                     |
 | `zone export` | A zone, by its directory under `zones/`          | none                                                                     |
 | `zone import` | A zone, and a master file or `-` for standard input | `--name`, `--replace`                                                 |
 | `zone freeze` | A zone, by its directory under `zones/`          | none                                                                     |
@@ -452,7 +465,7 @@ a state root that a restore did not finish.
 `--replace` replaces the records of a zone that exists, and takes out the other master files of
 that zone. The file must hold all the records of the zone, so an `$INCLUDE` in it is refused. The
 command keeps the text of the file as it is, with its comments. It needs the server stopped,
-because the server takes no zone over its socket yet. While the server runs, write the files of
+because no route of the server takes a master file yet. While the server runs, write the files of
 the zone into the config root instead, and the server applies them. Where the files of the zone in
 the config root differ from the running configuration, the import refuses: the root holds an edit
 that the server has not applied, or misses a revision that the server has not written into it.
@@ -466,6 +479,60 @@ tadoru zone import lab --name lab.example.org lab.zone
 
 The export can be larger than the files of the zone, because it writes every name in full. An
 export of more than 16 MiB, which is what one master file holds, does not import.
+
+`zone list` prints one line for each zone of the running server: its id, its name, its kind, its
+state, its serial and its count of records, with how many of them `;off` lines turn off. The kind is
+`primary`, or `stub` for a stub zone where the server lists those, with no serial and no count. The
+state is `dynamic` for a zone with an update policy, `frozen` with the time of the freeze in UTC, or
+`static`. Where a zone does not answer as usual, the line ends with what it answers and why: `off`
+for a zone turned off, `stopped` for one that the server stops for its journal, `at_files` and
+`unsettled`.
+[A zone that answers SERVFAIL, or takes no update](troubleshooting.md#a-zone-that-answers-servfail-or-takes-no-update)
+says what each means. `--json` prints the answer of the server, one object for each zone.
+
+```
+$ tadoru zone list
+home-arpa  home.arpa.     primary  dynamic                               serial 2026101901  12 records
+lab        lab.test.      primary  frozen since 2026-10-19 08:12:40 UTC  serial 7           4 records, 1 off
+old        old.test.      primary  static                                serial 3           2 records         off: zone.toml turns the zone off, so it answers no name and takes no update
+corp       corp.example.  stub     static
+```
+
+`zone create` makes a primary zone in the running server, in one revision: its `zone.toml`, and a
+`records.zone` of the defaults with the SOA record and the NS record of one name server.
+`--name-server` names that server, and without it the command takes `zones.name_server` of
+`server.toml`. Give `--address` once for each address of the name server, where the name server is
+inside the zone. `zone delete` deletes the directory of a zone, in one revision. It refuses a frozen
+zone, so thaw it first. `zone enable` and `zone disable` set `enabled` in the `zone.toml` of a zone.
+A zone turned off answers no name, and its names go to the next route. The two commands read the
+zone, and send the change with the revision that they read. A zone that is on or off already
+changes nothing, and the command says so. The five commands do not make, delete or change a stub
+zone. Change a stub through the files of its directory under `zones/` in the configuration root.
+
+```bash
+tadoru zone create lab --name lab.test --name-server ns.lab.test --address 192.0.2.53
+tadoru zone disable lab
+tadoru zone enable lab
+tadoru zone delete lab
+```
+
+The five commands need the server running, and go to it over the socket, as the user of the
+server or as root. With no server, each says so and changes nothing. Start the server, then run
+the command again. Each change is one revision, and the server refuses what it refuses for the
+same edit of the files, such as a change of a frozen zone. Where the answer of a change is lost,
+such as when the command is stopped, run it again:
+
+- A create of a zone that exists is refused. The refusal says that the create sent before can have
+  landed, and `zone list` shows the zone. The id can also name a stub zone, and the refusal says
+  that too.
+- A delete of a zone that is not there is refused the same way.
+- `zone enable` and `zone disable` read the zone again. Where the change sent before landed, the
+  server finds that the change changes nothing, and the command says that the zone is on or off
+  already. Where the configuration moved between the read and the change, the server refuses the
+  change, and the command says so. Run it again, which reads the zone again.
+- A change that the server has not settled when it answers can have landed. The refusal says so,
+  and `zone list` shows whether it did. These commands send no `Idempotency-Key`, so the advice of
+  the server to send the same key again does not apply to them.
 
 `zone freeze` makes a hand edit of a dynamic zone safe. Where updates sit in the journal past the
 files of the zone, it first writes them into `records.zone`, as a new revision. It then appends a
@@ -726,8 +793,8 @@ finish. A frozen zone answers as before until its thaw. The line says how many f
 been frozen for more than a day, because a freeze that was forgotten refuses every update of a DHCP
 server with no other sign. None of them takes a dynamic update. The `zones` list of `--json` names
 each zone and the reason. A zone frozen for more than a day also carries a `note`, in its own entry
-or in the entry of another state that it is in too. The time of the freeze is on `GET /api/zones`,
-as `frozen_since`. The exit code stays zero, because the rest of the server answers.
+or in the entry of another state that it is in too. `tadoru zone list` gives the time of the
+freeze. The exit code stays zero, because the rest of the server answers.
 [A zone that answers SERVFAIL, or takes no update](troubleshooting.md#a-zone-that-answers-servfail-or-takes-no-update)
 says what each state means.
 

@@ -232,7 +232,7 @@ pub enum ZoneCommand {
     /// Make a zone from a master file, or replace the records of a zone.
     ///
     /// The file must hold all the records of the zone, so an `$INCLUDE` in it is refused. It needs
-    /// the server stopped, because the server takes no zone over its socket yet.
+    /// the server stopped, because no route of the server takes a master file yet.
     Import {
         /// The zone, by the name of its directory under `zones/`.
         #[arg(value_name = "ZONE")]
@@ -270,6 +270,66 @@ pub enum ZoneCommand {
         /// zone, in the SOA line of `records.zone`, and keep the rest of the file as it is.
         #[arg(long)]
         serial_bump: bool,
+    },
+    /// List the zones of the running server: the id, the name, the state, the serial and the count
+    /// of records of each.
+    ///
+    /// The state is `dynamic`, `frozen` with the time of the freeze, or `static`. Where a zone does
+    /// not answer as usual, such as one turned off, the line says what it answers and why. It
+    /// needs the server running, and goes over the socket to the management API.
+    List {
+        /// Print the answer of the server as JSON, one object for each zone.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Make a primary zone in the running server, with a `records.zone` of the defaults: the SOA
+    /// record, and the NS record of one name server with its addresses where it is inside the zone.
+    ///
+    /// It needs the server running. A zone of that id that exists is refused, so where the answer
+    /// of a create was lost, the refusal says that the create can have landed.
+    Create {
+        /// The id of the new zone, the name of its directory under `zones/`.
+        #[arg(value_name = "ZONE")]
+        zone: String,
+        /// The name the zone answers for, such as `home.arpa`.
+        #[arg(long, value_name = "NAME")]
+        name: String,
+        /// The name server of the NS record. Left out, `zones.name_server` of `server.toml`.
+        #[arg(long, value_name = "HOST")]
+        name_server: Option<String>,
+        /// An address of the name server, where it is inside the zone. Give it once for each
+        /// address.
+        #[arg(long = "address", value_name = "ADDRESS")]
+        addresses: Vec<std::net::IpAddr>,
+    },
+    /// Delete a zone from the running server: its directory in the configuration, in one revision.
+    ///
+    /// It needs the server running. A frozen zone is refused, so thaw it first. A zone that is not
+    /// there is refused, so where the answer of a delete was lost, the refusal says that the delete
+    /// can have landed.
+    Delete {
+        /// The zone, by the name of its directory under `zones/`.
+        #[arg(value_name = "ZONE")]
+        zone: String,
+    },
+    /// Turn a zone on in the running server: `enabled = true` in its `zone.toml`.
+    ///
+    /// It needs the server running. It sends the revision that it read, so a change that landed
+    /// in between is refused rather than overwritten.
+    Enable {
+        /// The zone, by the name of its directory under `zones/`.
+        #[arg(value_name = "ZONE")]
+        zone: String,
+    },
+    /// Turn a zone off in the running server: `enabled = false` in its `zone.toml`. A zone turned
+    /// off answers no name, and its names go to the next route.
+    ///
+    /// It needs the server running. It sends the revision that it read, so a change that landed
+    /// in between is refused rather than overwritten.
+    Disable {
+        /// The zone, by the name of its directory under `zones/`.
+        #[arg(value_name = "ZONE")]
+        zone: String,
     },
     /// Make the journal of dynamic updates of a zone again, or cut it, where the server cannot use it.
     ///
@@ -371,6 +431,30 @@ pub fn zone(
                 }),
             )
         }
+        ZoneCommand::List { json } => ("list", roots().and_then(|roots| list_zones(&roots, json))),
+        ZoneCommand::Create {
+            zone,
+            name,
+            name_server,
+            addresses,
+        } => (
+            "create",
+            roots().and_then(|roots| {
+                create_zone(&roots, &zone, &name, name_server.as_deref(), &addresses)
+            }),
+        ),
+        ZoneCommand::Delete { zone } => (
+            "delete",
+            roots().and_then(|roots| delete_zone(&roots, &zone)),
+        ),
+        ZoneCommand::Enable { zone } => (
+            "enable",
+            roots().and_then(|roots| turn_zone(&roots, &zone, true)),
+        ),
+        ZoneCommand::Disable { zone } => (
+            "disable",
+            roots().and_then(|roots| turn_zone(&roots, &zone, false)),
+        ),
         ZoneCommand::Journal {
             what: ZoneJournalCommand::Remake { zone },
         } => (
@@ -946,6 +1030,285 @@ fn thaw_online(
         "thawed zone {id} as revision {revision}. Its files serve, and it takes updates again"
     );
     Ok(())
+}
+
+/// The server that `tadoru zone <word>` works on, or what to say where none answers on the socket.
+/// The command works on the zones of the running server, so with no server it does nothing.
+fn zone_server(roots: &Roots, word: &str) -> Result<crate::socket::Running, String> {
+    answering(roots)?.ok_or_else(|| {
+        format!(
+            "no server is answering on {}, and `tadoru zone {word}` works on the zones of the \
+             running server. Start the server, then run this again",
+            roots.runtime.path.join(crate::socket::SOCKET).display()
+        )
+    })
+}
+
+/// The type of the problem document that `answer` carries, such as `/problems/zone-exists`.
+fn problem_type(answer: &crate::socket::Answer) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(&answer.body)
+        .ok()?
+        .get("type")?
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// The revision that a change that the server took landed as. An answer that names none says that
+/// this cannot tell whether `what`.
+fn landed(answer: &crate::socket::Answer, what: &str) -> Result<u64, String> {
+    revision_of(&answer.body).ok_or_else(|| {
+        format!(
+            "the server answered {} and said nothing about a revision, so this cannot say whether \
+             {what}. `tadoru zone list` shows the zones as they stand: {}",
+            answer.status,
+            answer.body.trim()
+        )
+    })
+}
+
+/// What `tadoru zone <word>` says where the server refused a change of zone `id`: the words of the
+/// server, and a note for the refusals that a change sent before, whose answer was lost, can
+/// cause, or that the server gives while it writes (ADR-087 point 3). These commands send no
+/// `Idempotency-Key`, so the advice of the server to send the same key again does not apply.
+fn zone_refused(answer: &crate::socket::Answer, word: &str, id: &zone::ZoneId) -> String {
+    let said = answer.problem();
+    let stub = format!(
+        "Or {id} names a stub zone, which `tadoru zone {word}` does not change: change a stub \
+         through the files of its directory under `zones/` in the configuration root"
+    );
+    let note = match (problem_type(answer).as_deref(), answer.status) {
+        (Some("/problems/zone-exists"), _) => format!(
+            "A create of zone {id} sent before can have landed: `tadoru zone list` shows the \
+             zone. {stub}"
+        ),
+        (_, 404) => format!(
+            "A delete of zone {id} sent before can have landed: `tadoru zone list` shows the \
+             zones that are left. {stub}"
+        ),
+        (Some("/problems/stale-revision"), _) => format!(
+            "The configuration moved after this read zone {id}, and a `tadoru zone {word}` sent \
+             before can have landed. Run this again, which reads the zone again"
+        ),
+        (Some("/problems/still-writing"), _) => String::from(
+            "This command sends no Idempotency-Key, so a key does not give its outcome. The \
+             change can have landed: `tadoru zone list` shows whether it did, and where it did \
+             not, run this again",
+        ),
+        (Some("/problems/configuration-moving"), _) => String::from(
+            "Nothing was applied. `tadoru zone list` shows the zones as they stand, and running \
+             this again sends the change again",
+        ),
+        _ => return said,
+    };
+    format!("{said}. {note}")
+}
+
+/// `zone list`: the zones of the running server (`GET /api/zones`), one line each, or the answer
+/// as JSON.
+fn list_zones(roots: &Roots, json: bool) -> Result<(), String> {
+    let server = zone_server(roots, "list")?;
+    let answer = asking(server.read("/api/zones"))?;
+    if !answer.ok() {
+        return Err(format!(
+            "the running server answers {}: {}",
+            answer.status,
+            answer.problem()
+        ));
+    }
+    if json {
+        println!("{}", answer.body.trim());
+        return Ok(());
+    }
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&answer.body)
+        .map_err(|error| format!("the list of zones is not JSON this build reads: {error}"))?;
+    print!("{}", zone_lines(&rows));
+    Ok(())
+}
+
+/// The lines of `zone list`, from the rows of `GET /api/zones`: the id, the name, the kind, the
+/// state, the serial and the count of records, in columns, and what a zone answers where it is not
+/// served as usual. A frozen zone gives the time of its freeze in UTC. A row with no serial and no
+/// count, such as a stub zone, leaves those columns empty.
+fn zone_lines(rows: &[serde_json::Value]) -> String {
+    if rows.is_empty() {
+        return String::from("no zone\n");
+    }
+    let text = |row: &serde_json::Value, key: &str| {
+        row.get(key)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let count =
+        |row: &serde_json::Value, key: &str| row.get(key).and_then(serde_json::Value::as_u64);
+    let cells: Vec<[String; 6]> = rows
+        .iter()
+        .map(|row| {
+            let state = match (text(row, "state").as_str(), row.get("frozen_since")) {
+                ("frozen", Some(since)) => match since.as_i64() {
+                    Some(since) => format!("frozen since {}", when(since)),
+                    None => String::from("frozen"),
+                },
+                (state, _) => state.to_owned(),
+            };
+            let serial =
+                count(row, "serial").map_or_else(String::new, |serial| format!("serial {serial}"));
+            let records = match (count(row, "records"), count(row, "records_off")) {
+                (Some(1), off) => records_off("1 record", off),
+                (Some(records), off) => records_off(&format!("{records} records"), off),
+                (None, _) => String::new(),
+            };
+            [
+                text(row, "id"),
+                text(row, "name"),
+                text(row, "kind"),
+                state,
+                serial,
+                records,
+            ]
+        })
+        .collect();
+    let mut widths = [0; 6];
+    for row in &cells {
+        for (width, cell) in widths.iter_mut().zip(row) {
+            *width = (*width).max(cell.chars().count());
+        }
+    }
+    let mut lines = String::new();
+    for (row, cell) in rows.iter().zip(&cells) {
+        let mut line = String::new();
+        for (width, text) in widths.iter().zip(cell) {
+            line.push_str(&format!("{text:<width$}  "));
+        }
+        if let Some(serving) = row.get("serving").and_then(serde_json::Value::as_str) {
+            line.push_str(&format!("{serving}: {}", text(row, "reason")));
+        }
+        lines.push_str(line.trim_end());
+        lines.push('\n');
+    }
+    lines
+}
+
+/// `records`, with how many of them `;off` lines turn off, where any do.
+fn records_off(records: &str, off: Option<u64>) -> String {
+    match off {
+        Some(off) if off > 0 => format!("{records}, {off} off"),
+        _ => records.to_owned(),
+    }
+}
+
+/// `zone create`: `POST /api/zones` with the zone of the defaults, over the socket (ADR-087). It
+/// sends no `If-Match` and no key: a zone of that id that exists is refused, so a create whose
+/// answer was lost and that is sent again meets that refusal, and this says that the first can
+/// have landed.
+fn create_zone(
+    roots: &Roots,
+    zone: &str,
+    name: &str,
+    name_server: Option<&str>,
+    addresses: &[std::net::IpAddr],
+) -> Result<(), String> {
+    let id = zone_id(zone)?;
+    let server = zone_server(roots, "create")?;
+    let body = serde_json::json!({
+        "id": id.as_str(),
+        "name": name,
+        "name_server": name_server,
+        "addresses": addresses,
+    })
+    .to_string();
+    let answer = asking(server.change("POST", "/api/zones", &body, None))?;
+    if !answer.ok() {
+        return Err(zone_refused(&answer, "create", &id));
+    }
+    let revision = landed(&answer, "the zone was made")?;
+    println!("made zone {id} for {name} as revision {revision}. `tadoru zone list` shows it");
+    Ok(())
+}
+
+/// `zone delete`: `DELETE /api/zones/{id}` over the socket (ADR-087). It sends no `If-Match` and no
+/// key: a zone that is not there is refused, so a delete whose answer was lost and that is sent
+/// again meets that refusal, and this says that the first can have landed.
+fn delete_zone(roots: &Roots, zone: &str) -> Result<(), String> {
+    let id = zone_id(zone)?;
+    let server = zone_server(roots, "delete")?;
+    let answer = asking(server.change("DELETE", &format!("/api/zones/{id}"), "", None))?;
+    if !answer.ok() {
+        return Err(zone_refused(&answer, "delete", &id));
+    }
+    let revision = landed(&answer, "the zone was deleted")?;
+    println!("deleted zone {id} as revision {revision}");
+    Ok(())
+}
+
+/// `zone enable` and `zone disable`: read the zone (`GET /api/zones/{id}`), and send
+/// `PATCH /api/zones/{id}` with `enabled` against the revision of that read, as `If-Match`
+/// (ADR-087). The server decides under its lock whether the change changes anything, because the
+/// view that the read gives can lag a revision that already serves: a zone that the read shows
+/// off can be on. A change that landed after the read, such as this one sent before whose answer
+/// was lost, moves the revision, so the server refuses it, and this says so. A stub zone, which
+/// the read names with the kind `stub`, is refused before anything is sent.
+fn turn_zone(roots: &Roots, zone: &str, on: bool) -> Result<(), String> {
+    let id = zone_id(zone)?;
+    let word = if on { "enable" } else { "disable" };
+    let server = zone_server(roots, word)?;
+    let read = asking(server.read(&format!("/api/zones/{id}")))?;
+    if !read.ok() {
+        return Err(zone_refused(&read, word, &id));
+    }
+    let kind = serde_json::from_str::<serde_json::Value>(&read.body)
+        .ok()
+        .and_then(|row| row.get("kind")?.as_str().map(str::to_owned));
+    if kind.as_deref() == Some("stub") {
+        return Err(format!(
+            "zone {id} is a stub zone, which `tadoru zone {word}` does not change: set `enabled` \
+             in its `zone.toml` under `zones/` in the configuration root"
+        ));
+    }
+    let Some(before) = read.revision.as_deref() else {
+        return Err(format!(
+            "the server did not say which revision it read zone {id} at, so this cannot send the \
+             change against it"
+        ));
+    };
+    let body = serde_json::json!({ "enabled": on }).to_string();
+    let answer = asking(server.change("PATCH", &format!("/api/zones/{id}"), &body, Some(before)))?;
+    println!("{}", turned(&id, on, before, &answer)?);
+    Ok(())
+}
+
+/// What `zone enable` or `zone disable` of zone `id` says, from the answer to its change, sent
+/// against the revision `before` that its read gave. An answer at a revision no newer than
+/// `before` is a change that changed nothing, as `config apply` reads it: the zone was on or off
+/// already.
+fn turned(
+    id: &zone::ZoneId,
+    on: bool,
+    before: &str,
+    answer: &crate::socket::Answer,
+) -> Result<String, String> {
+    let (word, state) = if on {
+        ("enable", "on")
+    } else {
+        ("disable", "off")
+    };
+    if !answer.ok() {
+        return Err(zone_refused(answer, word, id));
+    }
+    let revision = landed(answer, &format!("zone {id} is {state}"))?;
+    if before.parse::<u64>().is_ok_and(|before| revision <= before) {
+        return Ok(format!(
+            "zone {id} is {state} already, and this run changed nothing"
+        ));
+    }
+    let after = if on {
+        "It answers its names again"
+    } else {
+        "It answers no name, and its names go to the next route"
+    };
+    Ok(format!(
+        "turned zone {id} {state} as revision {revision}. {after}"
+    ))
 }
 
 /// What a journal command that failed in its steps says. A step that failed leaves what the steps
@@ -5475,6 +5838,341 @@ mod tests {
             super::health_line(12, &zones(&["at_files", "at_files"])),
             "ok, revision 12, 2 zones serving files and taking no update"
         );
+    }
+
+    /// `zone list` prints a line for each zone in columns: the kind, a frozen zone with the time of
+    /// its freeze in UTC, a zone turned off with what it answers and why, a zone stopped for its
+    /// journal with no count of records, records that `;off` lines turn off, and a stub zone with
+    /// no serial and no count. No zone is a line that says so.
+    #[test]
+    fn the_zone_list_prints_a_line_for_each_zone() {
+        let rows = serde_json::json!([
+            {"id": "home-arpa", "name": "home.arpa.", "kind": "primary", "enabled": true,
+             "state": "dynamic", "serial": 2026101901_u32, "records": 12, "records_off": 0},
+            {"id": "lab", "name": "lab.test.", "kind": "primary", "enabled": true,
+             "state": "frozen", "frozen_since": 1_792_397_560_u64, "serial": 7, "records": 4,
+             "records_off": 1},
+            {"id": "old", "name": "old.test.", "kind": "primary", "enabled": false,
+             "state": "static", "serving": "off",
+             "reason": "zone.toml turns the zone off, so it answers no name and takes no update",
+             "serial": 3, "records": 1, "records_off": 0},
+            {"id": "broken", "name": "broken.test.", "kind": "primary", "enabled": true,
+             "state": "dynamic", "serving": "stopped", "reason": "the journal is damaged",
+             "serial": 5},
+            {"id": "corp", "name": "corp.example.", "kind": "stub", "enabled": true,
+             "state": "static"}
+        ]);
+        let printed = super::zone_lines(rows.as_array().unwrap());
+        let expected = [
+            "home-arpa  home.arpa.     primary  dynamic                               serial 2026101901  12 records",
+            "lab        lab.test.      primary  frozen since 2026-10-19 08:12:40 UTC  serial 7           4 records, 1 off",
+            "old        old.test.      primary  static                                serial 3           1 record          off: zone.toml turns the zone off, so it answers no name and takes no update",
+            "broken     broken.test.   primary  dynamic                               serial 5                             stopped: the journal is damaged",
+            "corp       corp.example.  stub     static",
+        ];
+        assert_eq!(printed, format!("{}\n", expected.join("\n")), "{printed}");
+        assert_eq!(super::zone_lines(&[]), "no zone\n");
+    }
+
+    /// A server on a socket in `runtime` that answers each request with what `answer` gives for its
+    /// method, and keeps the text of each request. A connection that sends nothing, as the probe
+    /// of `answering` does, is passed over.
+    fn fake_server(
+        runtime: &Path,
+        answer: fn(&str) -> String,
+    ) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
+        use std::io::{Read as _, Write as _};
+        let listener =
+            std::os::unix::net::UnixListener::bind(runtime.join(crate::socket::SOCKET)).unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = std::sync::Arc::clone(&seen);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut bytes = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let request = loop {
+                    let Ok(read) = stream.read(&mut chunk) else {
+                        break None;
+                    };
+                    if read == 0 {
+                        break None;
+                    }
+                    bytes.extend_from_slice(&chunk[..read]);
+                    let text = String::from_utf8_lossy(&bytes).into_owned();
+                    let Some(end) = text.find("\r\n\r\n") else {
+                        continue;
+                    };
+                    let length = text[..end]
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().ok())?
+                        })
+                        .unwrap_or(0);
+                    if bytes.len() >= end + 4 + length {
+                        break Some(text);
+                    }
+                };
+                let Some(request) = request else { continue };
+                let method = request
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned();
+                kept.lock().unwrap().push(request);
+                let _ = stream.write_all(answer(&method).as_bytes());
+            }
+        });
+        seen
+    }
+
+    /// An answer of the fake server, with this status line, these headers and this body.
+    fn http(status: &str, headers: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    /// A problem document of the fake server.
+    fn problem(status: &str, kind: &str, detail: &str) -> String {
+        http(
+            status,
+            "Content-Type: application/problem+json\r\n",
+            &serde_json::json!({"type": format!("/problems/{kind}"), "title": "t", "detail": detail})
+                .to_string(),
+        )
+    }
+
+    /// The roots of a test whose runtime directory is `dir`, where the fake server listens.
+    fn fake_roots(dir: &Path) -> Roots {
+        let decided = |path: &Path| config::Decided {
+            path: path.to_path_buf(),
+            source: Source::Flag,
+        };
+        Roots {
+            config: decided(&dir.join("config")),
+            state: decided(&dir.join("state")),
+            runtime: decided(dir),
+        }
+    }
+
+    /// `zone disable` sends the revision that its read gave as `If-Match`, with `enabled` false and
+    /// no key, and where the server answers that the revision moved, it says that a disable sent
+    /// before can have landed (ADR-087 point 3).
+    #[test]
+    fn a_disable_sends_the_revision_it_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let seen = fake_server(dir.path(), |method| match method {
+            "GET" => http(
+                "200 OK",
+                "ETag: \"5\"\r\nContent-Type: application/json\r\n",
+                r#"{"id": "lab", "name": "lab.test.", "kind": "primary", "enabled": true, "state": "static", "serial": 1}"#,
+            ),
+            _ => problem(
+                "409 Conflict",
+                "stale-revision",
+                "this change was written against revision 5, and revision 6 is running",
+            ),
+        });
+        let said = super::turn_zone(&fake_roots(dir.path()), "lab", false)
+            .expect_err("a revision that moved");
+        assert!(
+            said.contains("revision 6 is running") && said.contains("can have landed"),
+            "{said}"
+        );
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 2, "{requests:?}");
+        assert!(
+            requests[0].starts_with("GET http://localhost/api/zones/lab "),
+            "{requests:?}"
+        );
+        let patch = requests[1].to_ascii_lowercase();
+        assert!(
+            patch.starts_with("patch http://localhost/api/zones/lab "),
+            "{patch}"
+        );
+        assert!(patch.contains("if-match: \"5\""), "{patch}");
+        assert!(patch.ends_with(r#"{"enabled":false}"#), "{patch}");
+        assert!(!patch.contains("idempotency-key"), "{patch}");
+    }
+
+    /// A view that shows the zone off already, while a revision that turned it on serves, does not
+    /// stop the disable: it still sends the change against the revision that it read, and the
+    /// server refuses it as stale, rather than the command saying "off already". Review found the
+    /// command deciding that from the view.
+    #[test]
+    fn a_disable_of_a_zone_that_the_view_shows_off_still_asks_the_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let seen = fake_server(dir.path(), |method| match method {
+            "GET" => http(
+                "200 OK",
+                "ETag: \"5\"\r\nContent-Type: application/json\r\n",
+                r#"{"id": "lab", "name": "lab.test.", "kind": "primary", "enabled": false, "state": "static", "serial": 1}"#,
+            ),
+            _ => problem(
+                "409 Conflict",
+                "stale-revision",
+                "this change was written against revision 5, and revision 6 is running",
+            ),
+        });
+        let said =
+            super::turn_zone(&fake_roots(dir.path()), "lab", false).expect_err("a view that lags");
+        assert!(said.contains("can have landed"), "{said}");
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 2, "the PATCH went: {requests:?}");
+        assert!(
+            requests[1].to_ascii_lowercase().contains("if-match: \"5\""),
+            "{requests:?}"
+        );
+    }
+
+    /// An answer at the revision that the read gave, or an older one, is a change that changed
+    /// nothing: the zone was on or off already. A newer one is the change.
+    #[test]
+    fn a_turn_that_changes_nothing_says_so() {
+        let id = zone::ZoneId::new("lab").unwrap();
+        let answer = |revision: u64| crate::socket::Answer {
+            status: 200,
+            revision: None,
+            body: format!(r#"{{"revision": {revision}, "command": "api:x"}}"#),
+        };
+        assert_eq!(
+            super::turned(&id, false, "5", &answer(5)).unwrap(),
+            "zone lab is off already, and this run changed nothing"
+        );
+        assert_eq!(
+            super::turned(&id, true, "5", &answer(6)).unwrap(),
+            "turned zone lab on as revision 6. It answers its names again"
+        );
+        let unclear = crate::socket::Answer {
+            status: 200,
+            revision: None,
+            body: String::from("{}"),
+        };
+        let said = super::turned(&id, true, "5", &unclear).expect_err("no revision");
+        assert!(said.contains("tadoru zone list"), "{said}");
+    }
+
+    /// A stub zone, which the read names with the kind `stub`, is refused before any change is
+    /// sent, with where a stub is changed.
+    #[test]
+    fn a_stub_zone_is_not_turned_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let seen = fake_server(dir.path(), |_| {
+            http(
+                "200 OK",
+                "ETag: \"5\"\r\nContent-Type: application/json\r\n",
+                r#"{"id": "corp", "name": "corp.example.", "kind": "stub", "enabled": true, "state": "static"}"#,
+            )
+        });
+        let said =
+            super::turn_zone(&fake_roots(dir.path()), "corp", false).expect_err("a stub zone");
+        assert!(
+            said.contains("stub zone") && said.contains("configuration root"),
+            "{said}"
+        );
+        assert_eq!(seen.lock().unwrap().len(), 1, "only the read went");
+    }
+
+    /// `zone create` sends the zone as the body of `POST /api/zones`, with no `If-Match` and no
+    /// key, and a zone that exists is refused with the note that a create sent before can have
+    /// landed, or that the id names a stub zone. Review found no test of the headers.
+    #[test]
+    fn a_create_sends_the_zone_and_no_condition() {
+        let dir = tempfile::tempdir().unwrap();
+        let seen = fake_server(dir.path(), |_| {
+            problem("409 Conflict", "zone-exists", "zone lab exists")
+        });
+        let addresses = ["192.0.2.53".parse().unwrap()];
+        let said = super::create_zone(
+            &fake_roots(dir.path()),
+            "lab",
+            "lab.test",
+            Some("ns.lab.test"),
+            &addresses,
+        )
+        .expect_err("a zone that exists");
+        assert!(
+            said.contains("can have landed") && said.contains("stub zone"),
+            "{said}"
+        );
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 1, "{requests:?}");
+        let post = requests[0].to_ascii_lowercase();
+        assert!(
+            post.starts_with("post http://localhost/api/zones "),
+            "{post}"
+        );
+        assert!(!post.contains("if-match"), "{post}");
+        assert!(!post.contains("idempotency-key"), "{post}");
+        let body: serde_json::Value =
+            serde_json::from_str(&requests[0][requests[0].find("\r\n\r\n").unwrap() + 4..])
+                .unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({"id": "lab", "name": "lab.test", "name_server": "ns.lab.test",
+                               "addresses": ["192.0.2.53"]})
+        );
+    }
+
+    /// `zone delete` sends `DELETE` with no `If-Match` and no key, and a zone that is not there is
+    /// refused with the note that a delete sent before can have landed, or that the id names a
+    /// stub zone.
+    #[test]
+    fn a_delete_sends_no_condition() {
+        let dir = tempfile::tempdir().unwrap();
+        let seen = fake_server(dir.path(), |_| {
+            problem("404 Not Found", "not-found", "no zone lab")
+        });
+        let said = super::delete_zone(&fake_roots(dir.path()), "lab").expect_err("a zone gone");
+        assert!(
+            said.contains("can have landed") && said.contains("stub zone"),
+            "{said}"
+        );
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 1, "{requests:?}");
+        let delete = requests[0].to_ascii_lowercase();
+        assert!(
+            delete.starts_with("delete http://localhost/api/zones/lab "),
+            "{delete}"
+        );
+        assert!(!delete.contains("if-match"), "{delete}");
+        assert!(!delete.contains("idempotency-key"), "{delete}");
+    }
+
+    /// A change that the server has not settled says that it can have landed and that
+    /// `tadoru zone list` shows whether it did, rather than leaving the advice of a key that this
+    /// command does not send. A change refused because the configuration kept moving says that
+    /// nothing was applied.
+    #[test]
+    fn a_change_that_has_not_settled_says_how_to_tell() {
+        let dir = tempfile::tempdir().unwrap();
+        fake_server(dir.path(), |_| {
+            problem(
+                "503 Service Unavailable",
+                "still-writing",
+                "the write path has held this for 10 seconds. Send it again with the same \
+                 Idempotency-Key to get its outcome",
+            )
+        });
+        let said = super::delete_zone(&fake_roots(dir.path()), "lab").expect_err("not settled");
+        assert!(
+            said.contains("can have landed")
+                && said.contains("`tadoru zone list` shows whether it did")
+                && said.contains("sends no Idempotency-Key"),
+            "{said}"
+        );
+        let moving = crate::socket::Answer {
+            status: 503,
+            revision: None,
+            body: serde_json::json!({"type": "/problems/configuration-moving", "detail": "d"})
+                .to_string(),
+        };
+        let said = super::zone_refused(&moving, "create", &zone::ZoneId::new("lab").unwrap());
+        assert!(said.contains("Nothing was applied"), "{said}");
     }
 
     /// The line counts the frozen zones, and how many of them have been frozen for more than a

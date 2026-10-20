@@ -584,6 +584,19 @@ current is a `409`, because the records it started from moved.
 The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records`, `change`,
 `enable` and `disable`.
 
+As built, `tadoru zone list`, `create`, `delete`, `enable` and `disable` go to the running server
+over its socket, and refuse with no server. 07 asks for no offline form. They send no
+`Idempotency-Key`. `enable` and `disable` read the zone, send the change against the revision of
+that read as `If-Match`, and the server decides whether it changes anything. `create` and `delete`
+send none, and after the refusal of a zone that exists or one that is gone, they say that the change
+sent before can have landed, or that the id names a stub zone, which these commands do not change
+(ADR-087 point 3). `zone list` prints the kind of each zone and a frozen zone with the time of its
+freeze in UTC. ADR-087 point 3 says that a retry of `tadoru zone enable` or `disable` after a change
+that landed gets `409`. As built, the retry reads the zone again first, so it sends the revision
+that holds the change, and the server finds that the change changes nothing: the command says that
+the zone is on or off already. A `409` comes only where the configuration moves between the read and
+the change.
+
 ## Tasks
 
 - [x] `kind`, `enabled` and the stub keys in `zone.toml`, read and checked by `config`. `secondary`
@@ -679,7 +692,9 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
       through the route comes with it.
 - [ ] The stub state and the ANAME states in `GET /api/zones/{id}`, through a handle in the state
       of the API. The zone editor of the console waits for these routes (#349).
-- [ ] The commands, with `manual/cli.md`.
+- [x] `tadoru zone list`, `create`, `delete`, `enable` and `disable` against the running server, with
+      `manual/cli.md`.
+- [ ] `tadoru zone records`, and `tadoru zone change` with the record route.
 - [x] `docs/00-project/05-storage-layout.md`: the row of `stub.zone`.
 - [ ] `manual/zones.md`: the kinds, turning a zone or a record off, and stub zones.
       `manual/configuration.md`: the encrypted destinations of `[[forward]]`. `manual/api.md` is

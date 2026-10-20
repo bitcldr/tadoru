@@ -535,7 +535,8 @@ thaw, a rollback and an adoption are no hand edit.
 ### What the operator sees
 
 - `tadoru zone list` and `GET /api/zones` show the state of each zone: `dynamic`, `frozen` or
-  `static`, and for a frozen zone the time of the freeze.
+  `static`. `GET /api/zones` gives the time of a freeze as `frozen_since`, and `tadoru zone list`
+  prints it in UTC.
 - The health report lists each frozen zone of an operator in its `zones` list, with the state
   `frozen`. A zone frozen for more than a day carries a `note`, because a forgotten freeze refuses
   the updates of a DHCP server without any other sign. A zone that the list names in another state,
@@ -644,7 +645,7 @@ update between the two.
       command make the zone again, which then publishes frozen with no files in the configuration
       root, so its thaw finds none. The refusal of the hand edit left both out.
 - [x] The warning for a static zone whose records changed without its serial.
-- [ ] The two routes, the state in `tadoru zone list` and `GET /api/zones`, and the health list.
+- [x] The two routes, the state in `tadoru zone list` and `GET /api/zones`, and the health list.
       The route of the freeze first waits until the queue of updates is empty, at most for the
       deadline of an update, and the command line uses the routes while the server runs. The zone
       editor of the console waits for these routes (#349).
