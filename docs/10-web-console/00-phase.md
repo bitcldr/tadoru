@@ -6,9 +6,9 @@ Milestone: [10 Web console](https://github.com/Tadoru-DNS/tadoru/milestone/17). 
 
 Tadoru serves its web console from its own binary, on a listener with TLS. The API gives the
 console every answer that its pages wait for. The console is the repository
-[`tadoru-console`](https://github.com/bitcldr/tadoru-console). This phase is the server side of it.
+[`tadoru-console`](https://github.com/Tadoru-DNS/tadoru-console). This phase is the server side of it.
 ADR-086 puts it here. "Console ADR-NNN" names an entry of the
-[decision log of the console](https://github.com/bitcldr/tadoru-console/blob/main/docs/00-project/02-decisions.md).
+[decision log of the console](https://github.com/Tadoru-DNS/tadoru-console/blob/main/docs/00-project/02-decisions.md).
 
 ## Exit criteria
 
@@ -17,8 +17,9 @@ ADR-086 puts it here. "Console ADR-NNN" names an entry of the
       API on the origin of the page.
 - [ ] A build without the feature holds no console file. An empty `console_listen` binds no port.
 - [ ] `api_listen` serves the API over TLS to a script on another host, with an API token.
-- [ ] A reload of a page keeps the session. An open route says whether setup is still needed, so
-      the console calls no protected route before a login.
+- [ ] A reload of a page keeps the session. An open route says whether setup is still needed.
+      Before a login, the console calls no route that needs a session, except the read of the
+      session itself (`GET /api/session` answers 401 with no session, ADR-091).
 - [ ] The schema gives each setting its default, its limits, its closed choices and whether it
       waits for a restart. A test holds them to the values that `config` checks.
 - [ ] Routes read and write `blocking.toml` and `clients.toml`, and they create a file that the
@@ -50,6 +51,12 @@ ADR-086 puts it here. "Console ADR-NNN" names an entry of the
 7. `07-hourly-stats.md` - the top blocked names, the active devices, and the queries by record type,
    by response code, by transport and by source, each per hour, with the current hour included.
    Issues #344, #345, #346, #347, #348 and #350.
+
+The phase ends with the second pin of the console, the last task of `01-console-listener.md`: it
+pins a console release that uses the routes and fields of features 02 to 07, after the last task of
+the phase that changes a type, and it moves `info.version` of the OpenAPI document once for the
+phase. Seven feature files and ADR-088 to ADR-093 were written on 2026-10-19, and each went through
+a review by Codex and by Nemesis and a short check.
 
 Three requests of the console wait for the engine of another phase, so they stay with it (ADR-086):
 
