@@ -161,6 +161,12 @@ impl Blocking {
 pub fn router(state: ApiState, door: Door) -> Router {
     Router::new()
         .nest("/api", routes::router())
+        // The guard of the role, on every route and on no fallback, so it runs after a route
+        // matched and before the extractors of its handler read the path or the body.
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            guard::role,
+        ))
         // A path nobody serves and a method a path does not take both answer with a
         // problem document, like every other failure here. Without this they answered
         // with an empty body and a bare status, so a client with one way of reading a

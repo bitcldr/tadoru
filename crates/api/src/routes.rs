@@ -24,6 +24,7 @@ use config::{Command, CommandError, Payload};
 use serde::Serialize;
 use tadoru_core::Role;
 
+use crate::guard::TheGuardAnswers;
 use crate::problem::Problem;
 use crate::{ApiState, Blocking, WRITE_TIMEOUT, auth, setup as setup_token};
 
@@ -4324,7 +4325,7 @@ async fn list_tokens(
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A label longer than 200 characters"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Writing the token failed"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change anything, or a session cookie without its forgery token"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A session cookie without its forgery token"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
@@ -5384,7 +5385,7 @@ pub(crate) fn now_seconds() -> i64 {
         version = CONTRACT_VERSION,
         description = "The management API. Every change is a command and every read is what the server is running.",
     ),
-    modifiers(&HowToAuthenticate),
+    modifiers(&HowToAuthenticate, &TheGuardAnswers),
     security(("bearer" = []), ("session" = [])),
 )]
 pub struct ApiDoc;
@@ -8111,6 +8112,123 @@ mod tests {
         login.extensions_mut().insert(crate::Peer { uid: 1000 });
         let (status, body) = call(&router, login).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    }
+
+    /// Every protected row of `ROUTES` answers 401 through the real router with no credential,
+    /// and no open row does. A change answers it with its body unread, which only the guard does.
+    #[tokio::test]
+    async fn every_protected_row_answers_401_with_no_credential() {
+        let (_dir, state, _manager, _) = crate::testing::served();
+        let router = crate::router(state, crate::Door::Api);
+        for route in crate::guard::ROUTES {
+            let path: String = route
+                .path
+                .split('/')
+                .map(|part| if part.starts_with('{') { "x" } else { part })
+                .collect::<Vec<_>>()
+                .join("/");
+            // A change carries a body that says whether anybody read it. Its handler would read it
+            // before its own check, so only the guard can answer it unread. A read has no body, so
+            // for a read this holds the weaker rule: no route serves without a credential.
+            let read = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let request = Request::builder()
+                .method(route.method.clone())
+                .uri(path.as_str())
+                .header("content-type", "application/json")
+                .header("content-length", 16)
+                .body(Body::new(Watched {
+                    read: std::sync::Arc::clone(&read),
+                    left: if route.body > 0 { 16 } else { 0 },
+                }))
+                .unwrap();
+            let (status, body) = call(&router, request).await;
+            if route.needs == crate::guard::Needs::Open {
+                assert_ne!(status, StatusCode::UNAUTHORIZED, "{} {path}", route.method);
+            } else {
+                assert_eq!(
+                    status,
+                    StatusCode::UNAUTHORIZED,
+                    "{} {path}: {body}",
+                    route.method
+                );
+                assert!(
+                    !read.load(std::sync::atomic::Ordering::SeqCst),
+                    "{} {path} read its body before the guard",
+                    route.method
+                );
+            }
+        }
+    }
+
+    /// A body that says whether anybody read it.
+    struct Watched {
+        read: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        left: usize,
+    }
+
+    impl hyper::body::Body for Watched {
+        type Data = hyper::body::Bytes;
+        type Error = std::convert::Infallible;
+
+        fn poll_frame(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
+            let this = self.get_mut();
+            this.read.store(true, std::sync::atomic::Ordering::SeqCst);
+            let left = std::mem::take(&mut this.left);
+            std::task::Poll::Ready(
+                (left > 0).then(|| Ok(hyper::body::Frame::data(vec![b' '; left].into()))),
+            )
+        }
+    }
+
+    /// 8 MiB to a write route with no credential is 401, and with the token of a viewer 403. The
+    /// server reads the head alone for both. An operator's request is read, which proves the probe.
+    #[tokio::test]
+    async fn the_role_comes_before_the_body() {
+        let (_dir, state, _manager, viewer) = crate::testing::served_as(Role::Viewer);
+        let router = crate::router(state, crate::Door::Socket);
+        let size = crate::MAX_BODY;
+        let send = |token: Option<String>| {
+            let router = router.clone();
+            async move {
+                let read = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let mut request = Request::builder()
+                    .method("PATCH")
+                    .uri("/api/server")
+                    .header("content-type", "application/json")
+                    .header("content-length", size);
+                if let Some(token) = token {
+                    request = request.header("authorization", format!("Bearer {token}"));
+                }
+                let body = Body::new(Watched {
+                    read: std::sync::Arc::clone(&read),
+                    left: size,
+                });
+                let (status, _) = call(&router, request.body(body).unwrap()).await;
+                (status, read.load(std::sync::atomic::Ordering::SeqCst))
+            }
+        };
+        assert_eq!(send(None).await, (StatusCode::UNAUTHORIZED, false));
+        assert_eq!(send(Some(viewer)).await, (StatusCode::FORBIDDEN, false));
+
+        let (_dir, state, _manager, operator) = crate::testing::served_as(Role::Operator);
+        let router = crate::router(state, crate::Door::Socket);
+        let read = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let request = Request::builder()
+            .method("PATCH")
+            .uri("/api/server")
+            .header("content-type", "application/json")
+            .header("content-length", size)
+            .header("authorization", format!("Bearer {operator}"))
+            .body(Body::new(Watched {
+                read: std::sync::Arc::clone(&read),
+                left: size,
+            }))
+            .unwrap();
+        let (status, _) = call(&router, request).await;
+        assert!(read.load(std::sync::atomic::Ordering::SeqCst), "{status}");
     }
 
     /// A setup request for one name, with the token as it is.

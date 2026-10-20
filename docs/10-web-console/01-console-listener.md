@@ -386,15 +386,15 @@ shows them. The guards add answers that a route did not give before. Each one is
 (`application/problem+json`). Each task that adds one declares it on every route that can give it,
 and it regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_REFERENCE=1`.
 
-| Status | Problem type        | When                                          | Routes         |
-| ------ | ------------------- | --------------------------------------------- | -------------- |
-| 400    | `proxy-header`      | A trusted proxy named no single address       | Every one, TCP |
-| 401    | `unauthenticated`   | No credential, or one that proves no caller   | Protected, (a) |
-| 403    | `forbidden`         | The role is too low, before any body is read  | Protected      |
-| 413    | `body-too-large`    | The body passes the limit of the route        | With a body    |
-| 429    | `too-many-attempts` | A key of failed attempts is at its limit      | Protected, (b) |
-| 408    | `body-too-slow`     | The body did not arrive within 10 s           | With a body    |
-| 503    | `busy`              | The budget of bodies stayed full for 5 s      | With a body    |
+| Status | Problem type                              | When                                                                                   | Routes         |
+| ------ | ----------------------------------------- | -------------------------------------------------------------------------------------- | -------------- |
+| 400    | `proxy-header`                            | A trusted proxy named no single address                                                | Every one, TCP |
+| 401    | `unauthenticated`                         | No credential, or one that proves no caller                                            | Protected, (a) |
+| 403    | `forbidden`, `forgery-token`              | The role is too low, or a session change has no forgery token, before any body is read | Protected      |
+| 413    | `body-too-large`                          | The body passes the limit of the route                                                 | With a body    |
+| 429    | `too-many-attempts`, `too-many-in-flight` | A key of failed attempts is at its limit, or the tries in flight have no room          | Protected, (b) |
+| 408    | `body-too-slow`                           | The body did not arrive within 10 s                                                    | With a body    |
+| 503    | `busy`                                    | The budget of bodies stayed full for 5 s                                               | With a body    |
 
 (a) and `/api/health`, for a credential that proves no caller. (b) and `/api/health`,
 `/api/setup` and `POST /api/session`.
@@ -407,7 +407,14 @@ cookie on every request, so a dead session cookie must not stand between the use
 body carries.
 
 401 and 403 now come before 400 and 415, because the body is never read before the check. The
-OpenAPI document says that order in the description of each answer.
+OpenAPI document says that order in the description of each answer. `guard::TheGuardAnswers`
+writes it: every protected operation declares the 401 and the 429, and the 403 where its row can
+refuse a caller who proved who they are. That is a role above viewer, or a change, which a session
+makes only with its forgery token. A read that a viewer may make declares no 403, because no
+caller who proved who they are gets one there. Where a handler gives the same answer for a reason
+of its own, such as a wrong current password, the document keeps that reason first and says that
+it comes from the handler, after the guard let the request in. A declared `Content-Length` past `MAX_BODY` still answers 413 before the
+guard, because the body limit of the router runs first and reads only the head.
 
 Every 405 of every door carries `Allow` with the methods that the path takes. The fallback of the
 API, `wrong_method`, writes it from `ROUTES` where axum does not.
@@ -1033,11 +1040,14 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       tests run it through a small router of its own. They hold the 401, the 429 and the 403. They
       hold the socket's word for a row that takes it, and a credential that wins over that word.
       Exit criterion 3 needs it.
-- [ ] The guard of the role on every door. The routers of the API take the layer. A test sends
+- [x] The guard of the role on every door. The routers of the API take the layer. A test sends
       8 MiB with no credential to `PATCH /api/server` and gets 401, and with a viewer token gets
       403. Both hold that the server read the head alone. A test on the socket holds that the uid of
-      the server still writes. The OpenAPI document declares the 401, the 403 and the 429 on every
-      protected route, and the order before 400 and 415. This ticks the body task of
+      the server still writes. The OpenAPI document declares the 401 and the 429 on every
+      protected route, and the 403 on each one that can refuse a caller who proved who they are,
+      with the order before 400 and 415. Where a handler gives the same answer for a reason of its
+      own, the document says that reason comes from the handler, after the guard. A test walks every row through the
+      real router with no credential. This ticks the body task of
       `09-http-api.md`. The probe route `/door` of the tests gets an open row under `cfg(test)`,
       and the module comment of `auth` stops saying that axum reads the body first. Exit
       criterion 3 needs it.
