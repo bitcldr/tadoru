@@ -1,5 +1,6 @@
 # Revision History
 
+Tracked in [#359](https://github.com/Tadoru-DNS/tadoru/issues/359).
 
 ## What
 
@@ -298,7 +299,7 @@ the build. It also updates the manual page that names the route.
 - [ ] Paging of `GET /api/revisions`: `before` and `limit`, the query of `ControlStore`, the 400 as
       a problem, and `running` in `Revision`. `manual/api.md` written again.
 - [ ] `restorable` in `Revision`, with `Generations::try_revisions`, `ConfigManager::kept` and the
-      500 on a listing that fails. `manual/api.md` written again.
+      500 on a listing that fails. `manual/api.md` written again. (#334)
 - [ ] The refusal of a rollback to a `failed` revision, and the description of the rollback route
       in the schema. `manual/troubleshooting.md` names the refusal "revision N never ran".
 - [ ] `changes_between` in `crates/config/src/changes.rs`, with `Side`, `Changes`, the bounds and
@@ -309,10 +310,10 @@ the build. It also updates the manual page that names the route.
       the row of a command holds what it changed, by file and setting. `manual/api.md` written
       again.
 - [ ] `GET /api/revisions/{revision}/difference` with `Difference`, its pages, the reads by digest,
-      `ApiState::comparing`, `PATHS`, and `manual/api.md` written again.
+      `ApiState::comparing`, `PATHS`, and `manual/api.md` written again. (#335)
 - [ ] Paging of `GET /api/accounts/history`: `seq` from the `rowid`, the order of the `rowid`,
       `before` and `limit`, and the doc comment of `AuthStore` on `VACUUM`. No migration.
-      `manual/accounts.md` says how to read an older page.
+      `manual/accounts.md` says how to read an older page. (#336)
 - [ ] The pinned console uses `running`, `restorable`, `changed`, the difference and the pages
       (needs a console release that does). The browser check of `01-console-listener.md` covers it.
 

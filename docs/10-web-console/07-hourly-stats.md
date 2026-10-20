@@ -1,5 +1,6 @@
 # Hourly Stats
 
+Tracked in [#362](https://github.com/Tadoru-DNS/tadoru/issues/362).
 
 ## What
 
@@ -318,16 +319,16 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
 - [ ] Migration 14: `devices`, `authoritative`, the five sources, `failures` and the five transports
       in `stats_hourly`, folded.
 - [ ] The fields of `Hour` for migration 14: `devices`, `authoritative`, the five sources,
-      `failures` and `transports`.
+      `failures` and `transports`. (#345, #347, #348)
 - [ ] Migration 15: `stats_qtypes`, `stats_rcodes` and `stats_blocked`, folded with their remainder
       rows, cleared for an hour of updates alone, pruned, and dropped by a purge of `name` for
       `stats_blocked`.
-- [ ] `qtypes` and `rcodes` of `Hour`.
-- [ ] `GET /api/stats/top-blocked`, `TopBlocked` and `exact`.
+- [ ] `qtypes` and `rcodes` of `Hour`. (#346)
+- [ ] `GET /api/stats/top-blocked`, `TopBlocked` and `exact`. (#344)
 - [ ] The live read in one read transaction: `LIVE_HOURS`, the hours past the watermark from the
       rows, and `counting`, in `hourly`.
 - [ ] The live read in `top` and `top-blocked`, `Live`, `LIVE_ROWS`, `LIVE_EVERY` and `epoch`, with
-      the test of a purge and the live `exact`.
+      the test of a purge and the live `exact`. (#350)
 - [ ] The measure of the live read at 512 MiB, recorded in `docs/99-reference/benchmarks.md`.
       `03-config-store-and-api/13-stats.md` names the new tables and the live hours.
 - [ ] The console fills its five waiting panels from the fields, and the pin of

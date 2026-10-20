@@ -1,5 +1,6 @@
 # Session and Node
 
+Tracked in [#357](https://github.com/Tadoru-DNS/tadoru/issues/357).
 
 ## What
 
@@ -301,7 +302,7 @@ changes a type.
 - [ ] `GET /api/setup` with `SetupState`, `setup::usable` shared with `setup::ensure`, and
       `setup::status`: `needed` and `token_usable`, `Cache-Control: no-store`, the OpenAPI entry,
       and `manual/api.md` written again. `manual/accounts.md` says how a page learns that setup is
-      needed, and that a restart writes a new token for one that expired.
+      needed, and that a restart writes a new token for one that expired. (#326)
 - [ ] `GET /api/session`: `auth::current_session`, and `expires_at` in `Identity` and in the
       answer of `POST /api/session`. Both answers send `Cache-Control: no-store` and `Vary: Cookie`.
       A token gets the 400, and the socket the 401. The OpenAPI entry, and `manual/api.md` written
@@ -309,7 +310,7 @@ changes a type.
       `manual/accounts.md` says that a page reads its session back, and that a session still ends
       eight hours after the login. ADR-091 is in
       `docs/00-project/02-decisions.md` with this task, and the exit criterion of `00-phase.md`
-      takes the text above.
+      takes the text above. (#325)
 - [ ] `GET /api/info` with `Info`. `TADORU_COMMIT` goes through `tadoru/build.rs` with its check,
       and the build shows in `tadoru --version`. `Started` in `main`, `ApiState::info` and the 503
       with no `Info`. The OpenAPI entry, `PATHS`, and `manual/api.md` written again.
@@ -319,7 +320,7 @@ changes a type.
       `nightly-images.yml` and `packaging.yml`, whose check of `--version` then finds the hash.
       `manual/building.md` names the variable.
 - [ ] `name` in `node.toml`: the raw field, the check, the default file, `Node::name`, the host
-      name that the start reads, `node` in `GET /api/info`, and `manual/configuration.md`.
+      name that the start reads, `node` in `GET /api/info`, and `manual/configuration.md`. (#327)
 - [ ] The pinned console uses these routes (needs a console release that does). The console
       reads its session back after a reload, picks setup or login from `GET /api/setup`, and shows
       `GET /api/info` in the top bar. The browser check of `01-console-listener.md` covers it.

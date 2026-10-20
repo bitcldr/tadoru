@@ -1,5 +1,6 @@
 # Blocking and Clients
 
+Tracked in [#360](https://github.com/Tadoru-DNS/tadoru/issues/360).
 
 ## What
 
@@ -418,21 +419,21 @@ the route too. Each task compiles and passes the full checks on its own.
 - [ ] `tadoru_core::Clients::selectors`, with the property test of the selectors below.
 - [ ] `GET /api/clients` gains `addresses`, `subnets`, `arrived_on` and `file`, the text answer, the
       500 for a damaged file, and the socket. The comment above `clients` in
-      `crates/api/src/routes.rs` changes with it. `manual/clients.md`.
+      `crates/api/src/routes.rs` changes with it. `manual/clients.md`. (#339)
 - [ ] `PATCH /api/clients`. `manual/clients.md` and `manual/troubleshooting.md`.
 - [ ] `PUT /api/clients`. `manual/clients.md`.
-- [ ] `POST /api/clients/check`. `manual/clients.md`.
+- [ ] `POST /api/clients/check`. `manual/clients.md`. (#337)
 - [ ] `tadoru config apply`, `config edit` and `config show` for the two files on a running
       server, after the six routes of the two files, with `manual/cli.md`.
 - [ ] `Refresher::all`, with the timer held off for the whole run and each of the three outcomes.
-- [ ] `POST /api/blocking/refresh`, `RefreshAll` and `SourceRun`. `manual/blocking.md`.
+- [ ] `POST /api/blocking/refresh`, `RefreshAll` and `SourceRun`. `manual/blocking.md`. (#338)
 - [ ] `judged` in place of `hit_of`, with no change of behavior: every test of the blocking test
       passes unchanged.
 - [ ] `blocklist::matches` with its effects, and its property test against `decide`: each entry has
       one effect, and the hand-written table of the scoped example holds.
 - [ ] `DnsService::search`, with a test that `by` agrees with the query path for every origin.
 - [ ] `SearchControl`, the task of the binary, and `GET /api/blocking/search`.
-      `manual/blocking.md`.
+      `manual/blocking.md`. (#343)
 - [ ] The console uses the routes: the edit controls of the blocklists page and of the devices page,
       "Refresh all" on the new route with a console ADR that supersedes console ADR-021, and the
       search page. The pin of `01-console-listener.md` moves to a console release that has them

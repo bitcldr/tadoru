@@ -1,5 +1,6 @@
 # Settings Forms
 
+Tracked in [#358](https://github.com/Tadoru-DNS/tadoru/issues/358).
 
 ## What
 
@@ -530,13 +531,13 @@ the build. It also updates the manual page that names the route or the setting.
       `Blocking::DOCUMENTED_RANGES` go.
 - [ ] The modifier `SettingRules` and the component `NodePatch` in `crates/api`: the limits on the
       reads and the bodies, `default` on the reads alone, and `x-restart`. The test of the document,
-      and `manual/api.md` written again.
+      and `manual/api.md` written again. (#329)
 - [ ] `tadoru_core::Serving` and `Node::waits_for_restart`, with the test that holds it to the
       rules. `clock_grace_minutes` has its rule of a restart from task 3.
 - [ ] The binary writes `Serving` at the start and after each commit, the commit warns for each
       setting that waits, and `waits_for_restart` goes in `Applied` and in `GET /api/info` (needs
       task 3 of `02-session-and-node.md`). `manual/configuration.md` says where a restart is named,
-      which closes item 13 of section H of the gaps file.
+      which closes item 13 of section H of the gaps file. (#333)
 - [ ] `Payload::Unset` in `config`: the variant, its hash and its summary, every arm of every
       `match`, and the seven `match`es of the table above, with no wildcard arm in `edited_paths`
       and `is_hand_edit`. `unset_in_text` takes the key out and keeps the comment lines above it.
@@ -544,7 +545,7 @@ the build. It also updates the manual page that names the route or the setting.
 - [ ] `null` in the API: `settings_payload` turns it into an `Unset`, `keep_name_and_kind` becomes
       exhaustive and refuses an `Unset` of `name` or `kind`, and `unset_in_text` puts the
       documented commented line back and handles a key of a table. `manual/api.md` written again,
-      and `manual/configuration.md` and `manual/zones.md` say what `null` does.
+      and `manual/configuration.md` and `manual/zones.md` say what `null` does. (#331)
 - [ ] Arrays of tables in `PATCH`. Objects in an array go to a `Limit::Tables` setting alone,
       and an equal array changes nothing. The blocks are `[[name]]`, in the order of the rules, with
       the keys at their default left out. The comments above each block stay by place. An empty
@@ -553,7 +554,7 @@ the build. It also updates the manual page that names the route or the setting.
       blocks. ADR-092 is in
       `docs/00-project/02-decisions.md`, and `05-storage-layout.md` gains its sentence.
       `manual/configuration.md` and `manual/api.md` say what a `PATCH` does to the comments of an
-      entry.
+      entry. (#330)
 - [ ] A fuzz target, `setting_write`, in a new `crates/config/fuzz/` workspace, with its seeds and
       its `regressions/` folder. Its input is a file text, a setting and a TOML value or none. It
       calls `config::edit_text(path, text, &payload)`, a public function over `set_in_text` and
@@ -574,7 +575,7 @@ the build. It also updates the manual page that names the route or the setting.
 - [ ] The dry run: `ConfigManager::check`, `CheckedChange`, `POST /api/server/check` and
       `POST /api/node/check` with the socket, the 503 `still-checking`, `PATHS`, and `manual/api.md`
       written again. `manual/troubleshooting.md` names `still-checking`, and `manual/cli.md` says
-      that `config validate` asks a running server.
+      that `config validate` asks a running server. (#332)
 - [ ] The pinned console uses the schema, `null`, the arrays of tables and the dry run (needs a
       console release that does). The browser check of `01-console-listener.md` covers it.
 
