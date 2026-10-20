@@ -127,7 +127,13 @@ they are then, and can refuse it, because the archive carries no journal.
 
 Then it says what it will replace and what it will delete, and replaces nothing. `--yes`
 is what makes it write. Read the deletion list: a file in your state root that the archive
-does not have is a file the restore removes.
+does not have is a file the restore removes. So is a directory that the archive does not have,
+such as that of a revision after the archive's, and the preview names those directories after
+the files. A restore of an older archive over a state root with later revisions then finishes,
+and the revision that records it is the one after the last revision of the archive. An entry
+that is neither a file nor a directory, such as a link, in a directory that would go stops the
+restore before it writes anything, and the preview names it under `this cannot remove`. The
+restore removes each entry relative to a directory it opened, and follows no link.
 
 A preview is not a read-only command. It makes the three roots if they are absent, and it
 takes the state root's lock, so a preview against an empty path leaves the directories

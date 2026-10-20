@@ -795,9 +795,18 @@ pub fn stage(
 /// third that nobody chose.
 pub fn put_in_place(staged: &Staged, root: &PinnedRoot) -> Result<Vec<PathBuf>, StoreError> {
     let state_root = root.path();
-    // The sweep, through directories opened from the state root down with no link followed
-    // ([`Sweep`]): each file that the archive does not carry, and a flush of each directory once
-    // its entries are settled. A removal
+    // Nothing goes where an entry that is neither a file nor a directory stands in a directory
+    // that the archive does not carry, because that directory could not be removed: the restore
+    // refuses before its first removal. The caller asks first, before its mark
+    // ([`sweep_blockers`]), and this asks again for a link made since. Review found the restore
+    // stopped after the sweep, and a run of the same archive stopped there again.
+    let blockers = sweep_blockers(staged, root)?;
+    if let Some(first) = blockers.first() {
+        return Err(blocked(first, blockers.len()));
+    }
+    // Then the sweep, through directories opened from the state root down with no link followed
+    // ([`Sweep`]): each file and each directory that the archive does not carry, the deepest
+    // first, and a flush of each directory that stays once its entries are settled. A removal
     // that is not durable can come back after a power loss, and the mark that this restore
     // clears at the end **is** durable. Each directory is flushed at each run, so a removal that a
     // run before made and did not flush is made durable by the next run, which no longer finds
@@ -1015,11 +1024,78 @@ pub fn would_remove(staged: &Staged, state_root: &Path) -> Result<Vec<PathBuf>, 
     Ok(going)
 }
 
+/// The directories a restore would remove, for saying so before it does, the deepest first: each
+/// directory inside a directory that the restore owns that holds no file the archive carries,
+/// such as the directory of a generation past the archive's revision. A directory on the way to
+/// a carried file stays, whatever it holds after the sweep. A link is no directory here, as in
+/// the sweep of the files.
+pub fn would_remove_directories(
+    staged: &Staged,
+    state_root: &Path,
+) -> Result<Vec<PathBuf>, StoreError> {
+    let carried = carried_paths(staged, state_root);
+    let mut going = Vec::new();
+    for owned in owned_directories(staged, state_root) {
+        if !owned.exists() {
+            continue;
+        }
+        for directory in directories_in(&owned)? {
+            if !carried.iter().any(|path| path.starts_with(&directory)) {
+                going.push(directory);
+            }
+        }
+    }
+    going.sort_by(|a, b| {
+        b.components()
+            .count()
+            .cmp(&a.components().count())
+            .then_with(|| a.cmp(b))
+    });
+    Ok(going)
+}
+
+/// The entries that would stop the sweep of a restore, for refusing before anything goes: each
+/// entry that is neither a file nor a directory, such as a link, a FIFO or a device, inside a
+/// directory that the restore would remove. Such a directory cannot be removed while it holds
+/// one, and the sweep follows no link. One in a directory that stays is left alone, as the sweep
+/// always left it. Read through the pinned root, as the sweep reads it.
+pub fn sweep_blockers(staged: &Staged, root: &PinnedRoot) -> Result<Vec<PathBuf>, StoreError> {
+    let sweep = Sweep::of(staged, root.path());
+    let mut found = Vec::new();
+    for owned in owned_names(staged) {
+        let relative = Path::new(owned);
+        match open_directory(root.handle(), relative, &root.path().join(relative)) {
+            Ok(opened) => sweep.blockers(&opened, relative, &mut found)?,
+            Err(error) if error.missing => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// The refusal of a restore where `first` stands in a directory that the archive does not carry,
+/// with `count` such entries in all.
+fn blocked(first: &Path, count: usize) -> StoreError {
+    let more = match count {
+        0 | 1 => String::new(),
+        more => format!(", and {} more", more - 1),
+    };
+    StoreError::failed(
+        "removing a directory the archive does not carry",
+        &Message(format!(
+            "{} is neither a file nor a directory, in a directory that the archive does not \
+             carry{more}, so that directory cannot be removed. Remove it by hand, then run the \
+             same archive again",
+            first.display()
+        )),
+    )
+}
+
 /// The sweep of a restore, through directory handles: each entry is opened or removed relative
 /// to the directory that holds it, which was opened from the state root down with no link
 /// followed. A link swapped in for a directory after the listing fails its open, and nothing
-/// behind it is touched. A link, a FIFO or a device is left where it is, as the sweep by path
-/// left it.
+/// behind it is touched.
 struct Sweep {
     /// The paths that the archive carries, relative to the state root.
     carried: std::collections::BTreeSet<PathBuf>,
@@ -1180,9 +1256,72 @@ impl Sweep {
         }
     }
 
+    /// Whether the archive carries `relative` or anything below it.
+    fn keeps(&self, relative: &Path) -> bool {
+        self.carried.iter().any(|path| path.starts_with(relative))
+    }
+
+    /// The entries below the open directory `directory`, which `relative` names, that stop its
+    /// sweep ([`sweep_blockers`]), into `found`.
+    fn blockers(
+        &self,
+        directory: &std::os::fd::OwnedFd,
+        relative: &Path,
+        found: &mut Vec<PathBuf>,
+    ) -> Result<(), StoreError> {
+        use rustix::fs::{AtFlags, FileType};
+        use std::os::unix::ffi::OsStrExt as _;
+        let listing = rustix::fs::Dir::read_from(directory).map_err(|error| {
+            failed_at(
+                "reading a directory a restore owns",
+                &self.root.join(relative),
+                error,
+            )
+        })?;
+        let kept = self.keeps(relative);
+        for entry in listing {
+            let entry = entry.map_err(|error| {
+                failed_at(
+                    "reading a directory a restore owns",
+                    &self.root.join(relative),
+                    error,
+                )
+            })?;
+            let name = std::ffi::OsStr::from_bytes(entry.file_name().to_bytes()).to_os_string();
+            if name == "." || name == ".." {
+                continue;
+            }
+            let path = relative.join(&name);
+            let mut kind = entry.file_type();
+            if kind == FileType::Unknown {
+                let stat =
+                    rustix::fs::statat(directory, name.as_os_str(), AtFlags::SYMLINK_NOFOLLOW)
+                        .map_err(|error| {
+                            failed_at(
+                                "reading what a directory entry is",
+                                &self.root.join(&path),
+                                error,
+                            )
+                        })?;
+                kind = FileType::from_raw_mode(stat.st_mode);
+            }
+            match kind {
+                FileType::RegularFile => {}
+                FileType::Directory => {
+                    let child =
+                        open_directory(directory, Path::new(&name), &self.root.join(&path))?;
+                    self.blockers(&child, &path, found)?;
+                }
+                _ if !kept => found.push(self.root.join(&path)),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     /// Sweep the open directory `directory`, which `relative` names under the state root: remove
-    /// each file below it that the archive does not carry, and flush it once its entries are
-    /// settled.
+    /// each file and each directory below it that the archive does not carry, the deepest first,
+    /// and flush it once its entries are settled.
     fn directory(
         &self,
         directory: &std::os::fd::OwnedFd,
@@ -1205,6 +1344,7 @@ impl Sweep {
         }
         entries.sort_by(|a, b| a.0.cmp(&b.0));
         hooks::listed(relative);
+        let kept = self.keeps(relative);
         for (name, mut kind) in entries {
             let path = relative.join(&name);
             if kind == FileType::Unknown {
@@ -1233,7 +1373,22 @@ impl Sweep {
                     let child =
                         open_directory(directory, Path::new(&name), &self.root.join(&path))?;
                     self.directory(&child, &path)?;
+                    drop(child);
+                    if !self.keeps(&path) {
+                        rustix::fs::unlinkat(directory, name.as_os_str(), AtFlags::REMOVEDIR)
+                            .map_err(|error| {
+                                failed_at(
+                                    "removing a directory the archive does not carry",
+                                    &self.root.join(&path),
+                                    error,
+                                )
+                            })?;
+                        hooks::removed(&path)?;
+                    }
                 }
+                // A link, a FIFO or a device in a directory that goes: that directory cannot go.
+                // `sweep_blockers` refused it before the sweep, so this is one made since.
+                _ if !kept => return Err(blocked(&self.root.join(&path), 1)),
                 _ => tracing::warn!(
                     path = %path.display(),
                     "an entry inside a storage root that is neither a file nor a directory is \
@@ -1302,6 +1457,39 @@ pub(crate) mod hooks {
     pub(super) fn flushed(relative: &Path) {
         FLUSHED.with(|flushed| flushed.borrow_mut().push(relative.to_path_buf()));
     }
+}
+
+/// Every directory below `directory`, not following a link, and not `directory` itself.
+fn directories_in(directory: &Path) -> Result<Vec<PathBuf>, StoreError> {
+    let start = std::fs::symlink_metadata(directory)
+        .map_err(|error| StoreError::failed("reading a directory a restore owns", &error))?;
+    if start.file_type().is_symlink() {
+        return Err(StoreError::failed(
+            "reading a directory a restore owns",
+            &Message(format!(
+                "{} is a link, and a restore does not follow one",
+                directory.display()
+            )),
+        ));
+    }
+    let mut found = Vec::new();
+    let mut waiting = vec![directory.to_path_buf()];
+    while let Some(next) = waiting.pop() {
+        let entries = std::fs::read_dir(&next)
+            .map_err(|error| StoreError::failed("reading a directory a restore owns", &error))?;
+        for entry in entries {
+            let entry =
+                entry.map_err(|error| StoreError::failed("reading a directory entry", &error))?;
+            let kind = entry
+                .file_type()
+                .map_err(|error| StoreError::failed("reading what a directory entry is", &error))?;
+            if kind.is_dir() {
+                found.push(entry.path());
+                waiting.push(entry.path());
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// Join a relative path onto a root, one component at a time, refusing links.
@@ -2409,6 +2597,90 @@ mod tests {
         assert!(what.state_root.join("generations/1/server.toml").exists());
     }
 
+    /// A restore removes the directories that the archive does not carry, the deepest first, as
+    /// it removes their files: the directory of a generation past the archive goes, and the
+    /// preview names it. A directory on the way to a carried file stays, and so does the
+    /// generation of the archive. Review found the directory of a later generation left empty,
+    /// which kept its number from the revision that records the restore.
+    #[test]
+    fn a_restore_removes_the_directories_that_the_archive_does_not_carry() {
+        let (dir, what) = a_server();
+        let archive = dir.path().join("backup.tar.gz");
+        write(&what, &archive).unwrap();
+
+        // A later generation, with a zone in it, and an empty one, as an older sweep left it.
+        let later = what.state_root.join("generations/2");
+        std::fs::create_dir_all(later.join("zones/example-test")).unwrap();
+        std::fs::write(later.join("server.toml"), "max_retries = 6\n").unwrap();
+        std::fs::write(later.join("zones/example-test/records.zone"), "; later\n").unwrap();
+        std::fs::create_dir_all(what.state_root.join("generations/7")).unwrap();
+        std::fs::create_dir_all(what.state_root.join("generations/1/zones")).unwrap();
+
+        let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
+        let named = would_remove_directories(&staged, &what.state_root).unwrap();
+        let generations = what.state_root.join("generations");
+        assert_eq!(
+            named,
+            [
+                generations.join("2/zones/example-test"),
+                generations.join("1/zones"),
+                generations.join("2/zones"),
+                generations.join("2"),
+                generations.join("7"),
+            ],
+            "the deepest first"
+        );
+        placed(&staged, &what.state_root).unwrap();
+        for directory in &named {
+            assert!(!directory.exists(), "{} stayed", directory.display());
+        }
+        assert!(generations.join("1/server.toml").exists());
+        assert!(generations.join("current").exists());
+        assert!(what.state_root.join("secrets/dnssec").is_dir());
+    }
+
+    /// An entry that is neither a file nor a directory, in a directory that the archive does not
+    /// carry, stops the restore before anything is removed: the preflight names it, and every file
+    /// that the sweep would remove is still there. One in a directory that stays is left alone,
+    /// as before. Review found the restore stopped after the sweep (RR1-003, RRN1-01).
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_a_directory_that_goes_stops_the_restore_before_any_removal() {
+        let (dir, what) = a_server();
+        let archive = dir.path().join("backup.tar.gz");
+        write(&what, &archive).unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("keep"), "keep").unwrap();
+        let old = what.state_root.join("generations/1/zones/old");
+        std::fs::create_dir_all(&old).unwrap();
+        std::os::unix::fs::symlink(&outside, old.join("linked")).unwrap();
+        let extra = what.state_root.join("generations/1/blocking.toml");
+        std::fs::write(&extra, "# later\n").unwrap();
+
+        let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
+        assert_eq!(
+            sweep_blockers(&staged, &PinnedRoot::open(&what.state_root).unwrap()).unwrap(),
+            [old.join("linked")]
+        );
+        let error = placed(&staged, &what.state_root).expect_err("a link in the way");
+        assert!(error.to_string().contains("zones/old/linked"), "{error}");
+        assert!(extra.exists(), "a file went before the refusal");
+        assert!(outside.join("keep").exists());
+
+        // A link in a directory that stays is left alone, and the restore goes on.
+        std::fs::remove_file(old.join("linked")).unwrap();
+        std::os::unix::fs::symlink(&outside, what.state_root.join("generations/1/linked")).unwrap();
+        assert!(
+            sweep_blockers(&staged, &PinnedRoot::open(&what.state_root).unwrap())
+                .unwrap()
+                .is_empty()
+        );
+        placed(&staged, &what.state_root).unwrap();
+        assert!(!extra.exists() && !old.exists());
+        assert!(outside.join("keep").exists());
+    }
+
     /// The sweep removes relative to the directories it opened: a directory swapped for a link
     /// after its own handle is open and listed loses its files from the directory that was opened,
     /// and nothing of the link's target goes. Review found the removal by path, which went through
@@ -2527,6 +2799,40 @@ mod tests {
                 "{directory:?} was not flushed: {flushed:?}"
             );
         }
+    }
+
+    /// A secret directory that the archive carries, and that the passphrase opens, is swept as the
+    /// generation store is: a directory of it that the archive does not carry goes, and the
+    /// directory itself stays. Without the passphrase, the secret directory is the machine's, and
+    /// nothing of it goes (RRN1-06).
+    #[test]
+    fn a_secret_directory_is_swept_only_where_the_archive_opens_it() {
+        let (dir, what) = a_server();
+        let archive = dir.path().join("backup.tar.gz");
+        write(&what, &archive).unwrap();
+        let other = what.state_root.join("secrets/dnssec/other");
+
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("key"), "another key").unwrap();
+        let sealed = stage(&archive, "0.1.0", None).unwrap();
+        placed(&sealed, &what.state_root).unwrap();
+        assert!(
+            other.join("key").exists(),
+            "a secret went without the passphrase"
+        );
+
+        let opened = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
+        assert!(
+            would_remove_directories(&opened, &what.state_root)
+                .unwrap()
+                .contains(&other)
+        );
+        placed(&opened, &what.state_root).unwrap();
+        assert!(
+            !other.exists(),
+            "a secret directory the archive lacks stayed"
+        );
+        assert!(what.state_root.join("secrets/dnssec/key").exists());
     }
 
     /// The root's trust anchor file belongs to the machine, so the archive does not carry it and a
