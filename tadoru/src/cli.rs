@@ -420,8 +420,17 @@ fn export_zone(roots: &Roots, zone: &str) -> Result<(), String> {
 }
 
 /// The text of `zone export`, and the owners of the ANAME records in it.
+///
+/// A running server answers first, because it serves the zone at its head: the command reads
+/// `GET /api/zones/{id}/export` over the socket, which admits the user of the server and root
+/// (ADR-087). A server that answers and refuses, as for a zone it does not hold or one it stops,
+/// gives that answer, and the command reads nothing else. With no server, the command reads the
+/// active generation, as before.
 fn zone_text(roots: &Roots, zone: &str) -> Result<(String, Vec<String>), String> {
     let id = zone_id(zone)?;
+    if let Some(server) = answering(roots)? {
+        return zone_online(&server, &id);
+    }
     let generations = config::Generations::new(&roots.state.path);
     let revision = generations
         .current()
@@ -439,6 +448,72 @@ fn zone_text(roots: &Roots, zone: &str) -> Result<(String, Vec<String>), String>
         .map(|owner| owner.name().to_string())
         .collect();
     Ok((held.export(), anames))
+}
+
+/// The text of `zone export` from the running server, and the owners of the ANAME records in it:
+/// the zone at its head, as it serves it (`GET /api/zones/{id}/export`). An answer that is not a
+/// success is the refusal, with what the server said. The owners of the ANAME records are read
+/// from the text, for the warning.
+fn zone_online(
+    server: &crate::socket::Running,
+    id: &zone::ZoneId,
+) -> Result<(String, Vec<String>), String> {
+    let answer = asking(server.read(&format!("/api/zones/{id}/export")))?;
+    if !answer.ok() {
+        return Err(format!(
+            "the running server answers {}: {}",
+            answer.status,
+            answer.problem()
+        ));
+    }
+    let text = answer.body;
+    let anames = aname_owners_in(&text);
+    Ok((text, anames))
+}
+
+/// The owners of the ANAME records in `text`, an export of a zone, for the warning of `zone
+/// export`. It reads the lines as the export writes them: `$ORIGIN` first, then each record with
+/// its owner relative to the apex, a lifetime where it differs from `$TTL`, the class and the
+/// type. A line of a SOA after its first starts with blanks, and a directive or an `;off` line
+/// holds no ANAME. A read of the whole zone would refuse an export past
+/// [`zone::MAX_TEXT_BYTES`], which a zone that reads can give, and lose the warning with it.
+/// Review found it.
+fn aname_owners_in(text: &str) -> Vec<String> {
+    let mut lines = text.lines();
+    let Some(apex) = lines
+        .next()
+        .and_then(|line| line.strip_prefix("$ORIGIN "))
+        .and_then(|origin| dns_proto::Name::from_text(origin.trim()))
+    else {
+        return Vec::new();
+    };
+    let mut owners: Vec<String> = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for line in lines {
+        if line.starts_with(char::is_whitespace) || line.starts_with(['$', ';']) {
+            continue;
+        }
+        let mut words = line.split_ascii_whitespace();
+        let Some(owner) = words.next() else {
+            continue;
+        };
+        let mut rest = words.skip_while(|word| word.bytes().all(|byte| byte.is_ascii_digit()));
+        if rest.next() != Some("IN") || rest.next() != Some("ANAME") {
+            continue;
+        }
+        let absolute = match owner {
+            "@" => apex.to_string(),
+            absolute if absolute.ends_with('.') => absolute.to_owned(),
+            relative if apex.is_root() => format!("{relative}."),
+            relative => format!("{relative}.{apex}"),
+        };
+        if let Some(name) = dns_proto::Name::from_text(&absolute).map(|name| name.to_string())
+            && seen.insert(name.clone())
+        {
+            owners.push(name);
+        }
+    }
+    owners
 }
 
 /// What `zone import` says when it holds neither the socket nor the lock.
@@ -8153,6 +8228,43 @@ mod tests {
 
         let refused = import_zone(&roots, "home-arpa", None, &file).expect_err("another spelling");
         assert!(refused.contains("spelled another way"), "{refused}");
+    }
+
+    /// The owners that the warning names come from the lines of the export alone: the owners that
+    /// the zone holds, a wildcard owner and the apex included, also past the bound of a file that
+    /// the reader of a zone sets. Review found a read of the whole zone, which refused such an
+    /// export and lost the warning.
+    #[test]
+    fn the_aname_owners_of_an_export_are_read_from_its_lines() {
+        let apex = dns_proto::Name::from_text("home.arpa.").unwrap();
+        let text = format!(
+            "{ZONE}@ IN ANAME nas\nwww 60 IN ANAME nas\nwww 60 IN ANAME ns\n*.dyn IN ANAME nas\n"
+        );
+        let zone = zone::Zone::read(zone_id("home-arpa").unwrap(), apex, &text).unwrap();
+        let held: Vec<String> = zone
+            .anames()
+            .iter()
+            .map(|owner| owner.name().to_string())
+            .collect();
+        let mut found = aname_owners_in(&zone.export());
+        found.sort();
+        let mut wanted = held.clone();
+        wanted.sort();
+        assert_eq!(found, wanted);
+        assert_eq!(wanted.len(), 3, "{wanted:?}");
+
+        let mut large = zone.export();
+        while large.len() <= zone::MAX_TEXT_BYTES {
+            large.push_str("host-with-a-long-name-for-the-bound IN A 192.168.1.20\n");
+        }
+        large.push_str("last IN ANAME nas\n;off old IN ANAME nas\n");
+        let found = aname_owners_in(&large);
+        assert!(
+            found.contains(&String::from("last.home.arpa.")),
+            "{found:?}"
+        );
+        assert_eq!(found.len(), 4, "{found:?}");
+        assert!(aname_owners_in("no origin\nwww IN ANAME nas\n").is_empty());
     }
 
     /// The export names the ANAME owners, which the command prints on standard error, and a zone

@@ -47,7 +47,7 @@ one command's own.
 | `blocklist accept`  | Works. The same way                                             |
 | `regex-test`        | Works. Both forms read only, and neither takes a lock           |
 | `zone tlsa`         | Works. It reads one certificate and no root                     |
-| `zone export`       | Works. It reads the running configuration                       |
+| `zone export`       | Works. It asks the server for the zone at its head              |
 | `zone import`       | Refused. Nothing serves a zone over the socket yet              |
 | `zone freeze`       | Refused. Nothing freezes a zone over the socket yet             |
 | `zone thaw`         | Refused. Nothing thaws a zone over the socket yet               |
@@ -411,10 +411,16 @@ before you switch, then delete the old record (RFC 7671 section 8.1). The comman
 certificate of the file. For `dane-ta` or `pkix-ta`, give the file of the issuing certificate. The
 command takes no lock and reads no root, so it works with or without a server.
 
-`zone export` prints a zone as one master file, as the running configuration holds it. BIND reads
-the text, and so does `zone import`. The command reads the active revision and takes no lock, so it
-works with the server running. A zone with ANAME records prints them too, and the command names
-them on standard error, because this server alone reads those lines.
+`zone export` prints a zone as one master file. BIND reads the text, and so does `zone import`. A
+zone with ANAME records prints them too, and the command names them on standard error, because
+this server alone reads those lines.
+
+While the server runs, the command asks it over its socket for the zone at its head, as it
+serves it, with every update that it accepted. Run it as the user of the server or as root, which
+the socket admits. A refusal of the server is the refusal of the command, with what the server
+said: a zone that it does not hold answers 404, and a zone that it stops for its journal answers
+503. The command then reads nothing else. With the server stopped, the command reads the active
+revision and takes no lock.
 
 `zone import` makes a zone from a master file, or replaces the records of a zone, in one revision.
 `--name` makes a new zone that answers for that name, with its `zone.toml` and its `records.zone`.
