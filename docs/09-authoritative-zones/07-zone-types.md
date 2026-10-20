@@ -276,6 +276,16 @@ restore checks the generations of its history without that rule, and a rollback 
 zones as served at its time. `cross_file::check_stubs` refuses a `[[forward]]` at the apex of a stub
 that is on.
 
+A `[[forward]]` can sit at such a cut too. So the check of a generation of the history
+(`cross_file::check_history`) passes a forward below the name of a zone where the files of the zone
+lack a cut at or above it, and still refuses one at the name of a zone, because no update moves the
+name of a zone. The other checks of the zones run on every zone at its files, as for the newest
+generation: the ANAMEs of the zone that the forward is in, and the chains of other zones that enter
+it. The stub zones and the rule of an ANAME that reads `node.toml` are left out, as before. Review
+found the first design, which held the zone of the forward by its name and so dropped its checks. A
+rollback to such a generation checks the whole generation against the zones as they are then, and
+can refuse it, because the archive carries no journal.
+
 `check_zones` also refuses a static stub that is on with no server that this server can ask. A
 server inside it needs an address in a family in use, IPv4 alone where `ipv6` is off. A server
 outside it needs recursion or an upstream, and a route of its name that gives an address: a
@@ -655,9 +665,11 @@ the change.
 - [x] The learned stub: the timers and their bounds, its states, and the text of `stub.zone`
       (`zone::StubTimers`, `zone::LearnedStub`).
 - [x] The exchange of a learned stub with one primary (`zone::Learning`).
-- [ ] A restore checks a `[[forward]]` of a generation of its history without the check against the
-      zones at its files, as `check_set_of_history` checks a stub: a forward at a cut that only the
-      journal holds still fails the restore of such an archive.
+- [x] A restore checks a `[[forward]]` of a generation of its history without the check against the
+      zones at its files where the forward is below the name of a zone, as `check_set_of_history`
+      checks a stub: `cross_file::check_history` relaxes only the check of a forward inside a zone
+      whose files lack a cut there, and runs the other checks of the zones on every zone at its
+      files. A forward at the name of a zone is still refused.
 - [x] The refresh task of a learned stub: its timers, the durable write of `stub.zone` through
       `config`, the load at a start, and SERVFAIL to the walk past the expire.
 - [x] The stub zones of a revision and their rules beside the zones of the operator
