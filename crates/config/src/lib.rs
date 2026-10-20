@@ -312,6 +312,12 @@ pub fn check_set(root: &Path, files: &[(&str, &str)]) -> Result<(), ConfigError>
 /// files of that generation do not. A rollback runs the whole check against the zones as they are
 /// served at its time (`09-authoritative-zones/07-zone-types.md`). Review found a restore refused
 /// for such a generation of its history.
+///
+/// A `[[forward]]` can sit at such a cut too. So a forward below the name of a zone passes where
+/// the files of the zone lack a cut at or above it, and one at the name of a zone is still
+/// refused. Every other check of the zones runs on every zone at its files
+/// ([`cross_file::check_history`]). A rollback to the generation can still refuse it, because the
+/// archive of a restore carries no journal.
 pub fn check_set_of_history(root: &Path, files: &[(&str, &str)]) -> Result<(), ConfigError> {
     check_set_as(root, files, Held::History)
 }
@@ -369,18 +375,23 @@ fn check_set_as(root: &Path, files: &[(&str, &str)], held: Held) -> Result<(), C
     let stubs =
         zone::Stubs::without_zones(stubs).map_err(|error| zones::stub_set_refused(root, &error))?;
     cross_file::check_stubs(root, &server, &stubs)?;
-    let none = zone::Stubs::default();
-    let against = match held {
-        Held::Active => &stubs,
-        Held::History => &none,
-    };
     // A generation of the history is judged at its time, so the rule that reads `node.toml` is
-    // left out for it, as its stubs are.
-    let node = match held {
-        Held::Active => Some(&node),
-        Held::History => None,
-    };
-    cross_file::check(root, &blocking, &clients, node, &server, &zones, against)?;
+    // left out for it, as its stubs are, and a forward below the name of a zone passes without a
+    // cut at its files (`cross_file::check_history`).
+    match held {
+        Held::Active => {
+            cross_file::check(
+                root,
+                &blocking,
+                &clients,
+                Some(&node),
+                &server,
+                &zones,
+                &stubs,
+            )?;
+        }
+        Held::History => cross_file::check_history(root, &blocking, &clients, &server, &zones)?,
+    }
     // The value is dropped, because a restore checks a staged copy rather than publishing it.
     // What the compile is here for is the refusal: a set the engine calls too large must stop
     // the restore rather than the start that follows it.
@@ -685,6 +696,147 @@ mod tests {
         ];
         files.push((node::FILE, ""));
         assert!(check_set_of_history(root, &files).is_ok());
+    }
+
+    /// The path in a staged set of the file `name` of zone `id`.
+    fn zone_file(id: &str, name: &str) -> String {
+        Path::new(zones::DIR)
+            .join(id)
+            .join(name)
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    /// The records of a zone at its files, with `lines` after its SOA and NS: no cut at `lab`
+    /// unless `lines` holds one.
+    fn records_with(lines: &str) -> String {
+        format!(
+            "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
+             ns IN A 192.168.1.5\n{lines}"
+        )
+    }
+
+    /// A forward at `suffix`.
+    fn forward_at(suffix: &str) -> String {
+        format!("[[forward]]\nsuffix = \"{suffix}\"\nto = [\"192.168.1.1\"]\n")
+    }
+
+    /// A set of `server.toml` and the zones `(id, zone.toml, records.zone)`, checked as the active
+    /// generation and as one of the history.
+    fn checked_both(
+        server: &str,
+        zones: &[(&str, &str, &str)],
+    ) -> (Result<(), ConfigError>, Result<(), ConfigError>) {
+        let root = Path::new("generations").join("7");
+        let paths: Vec<(String, String)> = zones
+            .iter()
+            .map(|(id, _, _)| (zone_file(id, zones::META), zone_file(id, zones::RECORDS)))
+            .collect();
+        let mut set = vec![(server::FILE, server)];
+        for ((meta, records), (_, meta_text, records_text)) in paths.iter().zip(zones) {
+            set.push((meta.as_str(), *meta_text));
+            set.push((records.as_str(), *records_text));
+        }
+        (check_set(&root, &set), check_set_of_history(&root, &set))
+    }
+
+    /// A generation of the history passes with a forward below the name of a zone whose files hold
+    /// no cut there, because its journal can hold one. The generation that a restore makes active
+    /// is refused for it, as the start after the restore would refuse it, because the archive
+    /// carries no journal (`09-authoritative-zones/07-zone-types.md`).
+    #[test]
+    fn a_forward_at_a_cut_that_only_the_journal_holds_passes_the_history() {
+        let records = records_with("");
+        let (active, history) = checked_both(
+            &forward_at("lab.home.arpa"),
+            &[("home", "name = \"home.arpa\"\n", &records)],
+        );
+        let error = active.expect_err("the active generation");
+        assert_eq!(error.setting.as_deref(), Some("forward[0].suffix"));
+        assert!(
+            error.to_string().contains("inside the zone home"),
+            "{error}"
+        );
+        history.expect("a generation of the history");
+    }
+
+    /// A generation of the history still refuses a forward at the name of a zone, because no
+    /// update moves the name of a zone.
+    #[test]
+    fn the_history_still_refuses_a_forward_at_the_name_of_a_zone() {
+        let records = records_with("");
+        let (_, history) = checked_both(
+            &forward_at("home.arpa"),
+            &[("home", "name = \"home.arpa\"\n", &records)],
+        );
+        let error = history.expect_err("a forward at the name");
+        assert_eq!(error.setting.as_deref(), Some("forward[0].suffix"));
+        assert!(
+            error.to_string().contains("is the name of the zone home"),
+            "{error}"
+        );
+    }
+
+    /// The zone that a forward is in keeps the checks of its ANAMEs in the history: an ANAME with no
+    /// route is refused, where the files hold no cut at the forward and where they hold one.
+    /// Review found the zone held by its name alone, which passed both.
+    #[test]
+    fn the_history_checks_the_anames_of_the_zone_that_a_forward_is_in() {
+        for lines in [
+            "@ IN ANAME lb.example.net.\n",
+            "lab IN NS ns.lab\nns.lab IN A 192.168.1.7\nwww IN ANAME lb.example.net.\n",
+        ] {
+            let records = records_with(lines);
+            let (_, history) = checked_both(
+                &forward_at("lab.home.arpa"),
+                &[("home", "name = \"home.arpa\"\n", &records)],
+            );
+            let error = history.expect_err("an ANAME with no route");
+            assert!(
+                error
+                    .to_string()
+                    .contains("No route reaches lb.example.net."),
+                "{lines}: {error}"
+            );
+        }
+    }
+
+    /// An ANAME of a wide zone whose target is in a narrower zone, which holds a forward, is still
+    /// refused in the history: the chain of the parent enters the child and is checked there.
+    /// Review found the child held by its name alone, which ended the chain at it.
+    #[test]
+    fn the_history_follows_a_chain_into_the_zone_that_a_forward_is_in() {
+        let parent = records_with("www IN ANAME host.lab.home.arpa.\n");
+        let child = "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
+                     ns IN A 192.168.1.5\nhost IN A 192.168.1.9\n";
+        let zones = [
+            (
+                "home",
+                "name = \"home.arpa\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n",
+                parent.as_str(),
+            ),
+            (
+                "lab",
+                "name = \"lab.home.arpa\"\nquery_from = [\"192.168.1.0/24\"]\n",
+                child,
+            ),
+        ];
+        let (_, history) = checked_both(&forward_at("x.lab.home.arpa"), &zones);
+        let error = history.expect_err("a target in a narrower zone");
+        assert!(
+            error
+                .to_string()
+                .contains("the query_from of zone lab does not cover the query_from of zone home"),
+            "{error}"
+        );
+        // The same set with the child as wide as the parent passes, so the refusal is the rule of
+        // the narrower zone and not the forward.
+        let wide = "name = \"lab.home.arpa\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n";
+        let (_, history) = checked_both(
+            &forward_at("x.lab.home.arpa"),
+            &[zones[0], ("lab", wide, child)],
+        );
+        history.expect("the child as wide as the parent");
     }
 
     /// `root_hints` has no spelling for its default, so `show` says what an unset one means rather
