@@ -4973,6 +4973,10 @@ fn settled(found: Option<CommandError>) -> Option<CommandError> {
 /// key gets the same refusal rather than applying: a deletion of a zone that is not there stays
 /// refused after the zone is made. A repeat of a command that the ledger holds gets its first
 /// answer instead, and where `base` no longer runs, the route checks again.
+///
+/// The record of a refusal waits for the lock of the applier, so it takes a place among the changes
+/// that wait, and it waits until `deadline` at most, as a change does. Without both, a refusal that
+/// a client gave up on kept its text in a blocking task that nothing counted. Found by review.
 pub(crate) async fn refuse_keyed(
     state: &ApiState,
     headers: &HeaderMap,
@@ -4980,8 +4984,32 @@ pub(crate) async fn refuse_keyed(
     caller: &auth::Caller,
     problem: Problem,
     base: u64,
+    deadline: tokio::time::Instant,
 ) -> Step {
-    refuse_keyed_as(state, headers, identity, None, caller, problem, base).await
+    let refusal = Refused {
+        identity,
+        summary: None,
+        caller,
+        problem,
+        base,
+        deadline,
+    };
+    refuse_keyed_as(state, headers, refusal).await
+}
+
+/// A refusal of a route, to answer and, with a key, to record (`refuse_keyed`).
+pub(crate) struct Refused<'a> {
+    /// The change that was refused, whose command a key names.
+    pub(crate) identity: &'a Payload,
+    /// The words of the audit row, for a change whose identity says nothing by itself.
+    pub(crate) summary: Option<String>,
+    pub(crate) caller: &'a auth::Caller,
+    /// The answer.
+    pub(crate) problem: Problem,
+    /// The revision that the route checked against.
+    pub(crate) base: u64,
+    /// When the record has to have settled.
+    pub(crate) deadline: tokio::time::Instant,
 }
 
 /// [`refuse_keyed`], with `summary` as the words of the audit row of a recorded refusal, for a
@@ -4989,12 +5017,16 @@ pub(crate) async fn refuse_keyed(
 pub(crate) async fn refuse_keyed_as(
     state: &ApiState,
     headers: &HeaderMap,
-    identity: &Payload,
-    summary: Option<String>,
-    caller: &auth::Caller,
-    problem: Problem,
-    base: u64,
+    refusal: Refused<'_>,
 ) -> Step {
+    let Refused {
+        identity,
+        summary,
+        caller,
+        problem,
+        base,
+        deadline,
+    } = refusal;
     let against = match revision_from(headers) {
         Ok(revision) => revision,
         Err(refused) => return Step::Answer(refused.into_response()),
@@ -5010,10 +5042,18 @@ pub(crate) async fn refuse_keyed_as(
         }),
         Err(refused) => return Step::Answer(refused.into_response()),
     };
+    if tokio::time::Instant::now() >= deadline {
+        return Step::Answer(out_of_time().into_response());
+    }
+    let Ok(place) = state.writing.clone().try_acquire_owned() else {
+        return Step::Answer(too_many_changes().into_response());
+    };
     let config = std::sync::Arc::clone(&state.config);
     let detail = problem.detail.clone();
     let now = now_seconds();
-    let recorded = tokio::task::spawn_blocking(move || {
+    let named = keyed.as_ref().map(|command| command.id.to_string());
+    let recording = tokio::task::spawn_blocking(move || {
+        let _place = place;
         config.refuse_on(
             keyed.as_ref(),
             summary.as_deref(),
@@ -5022,8 +5062,16 @@ pub(crate) async fn refuse_keyed_as(
             base,
             now,
         )
-    })
-    .await;
+    });
+    // A refusal is answered once the applier decided it, never before: a stale `If-Match` is a
+    // conflict, not the refusal. Without a key nothing is recorded, so a refusal that the applier
+    // has not decided by the deadline is safe to send again. Review found it answered undecided.
+    let Ok(recorded) = tokio::time::timeout_at(deadline, recording).await else {
+        return Step::Answer(match named {
+            Some(name) => still_writing(&name).into_response(),
+            None => out_of_time().into_response(),
+        });
+    };
     match recorded {
         Ok(Ok(())) => Step::Answer(problem.into_response()),
         Ok(Err(CommandError::Moved { .. })) => Step::Again,
@@ -5078,6 +5126,7 @@ async fn apply_and_say(
         turned_off,
         refine,
         base: None,
+        deadline: None,
     };
     match change_on(state, headers, change).await {
         Step::Answer(answer) => answer,
@@ -5097,6 +5146,11 @@ pub(crate) struct Change<'a> {
     /// The revision that the route checked the change against, where the request names none in
     /// `If-Match`: the change is applied only where it still runs ([`config::ConfigManager::submit_on`]).
     pub(crate) base: Option<u64>,
+    /// When the change has to have settled, for a route that tries more than once. Every try waits
+    /// until this one instant, so three tries wait `WRITE_TIMEOUT` together and not each, and the
+    /// change still answers inside `REQUEST_TIMEOUT`. `None` is `WRITE_TIMEOUT` from now. Found
+    /// by review.
+    pub(crate) deadline: Option<tokio::time::Instant>,
 }
 
 /// What a route does next with a change.
@@ -5106,6 +5160,73 @@ pub(crate) enum Step {
     /// The revision that the route checked against moved, and nothing was recorded: the route reads
     /// the configuration again and checks again.
     Again,
+}
+
+/// The answer of a change that found every place among the changes that wait taken.
+pub(crate) fn too_many_changes() -> Problem {
+    Problem::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "too-many-changes",
+        "Too many changes are waiting",
+        format!(
+            "{} changes are already waiting for the write path. Try again in a moment",
+            crate::WRITING_AT_ONCE
+        ),
+    )
+}
+
+/// The answer of command `name`, which has not settled by its deadline.
+///
+/// The answer carries the command's identifier, which is what makes the uncertainty resolvable. A
+/// client that sent a key retries with it and gets the first attempt's outcome. A client that sent
+/// none cannot: a retry derives a new identifier once the revision moves. So it is given the
+/// identifier to look for in the history instead. Found by review, twice: the layer's bare 503 said
+/// nothing, and the first fix told a keyless client to do something it had no way to do.
+pub(crate) fn still_writing(name: &str) -> Problem {
+    Problem::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "still-writing",
+        "The change has not settled",
+        format!(
+            "the write path has held this for {} seconds, so this change is neither applied nor \
+             refused yet. It is command {name}. Send it again with the same Idempotency-Key to get \
+             its outcome, or read /api/revisions and look for that identifier",
+            WRITE_TIMEOUT.as_secs(),
+        ),
+    )
+}
+
+/// The answer of a request whose deadline passed before anything of it was recorded: a try that
+/// would start with no time left, a read of the ledger that did not finish, or a refusal with no
+/// key that the applier had not decided. It is safe to send again.
+pub(crate) fn out_of_time() -> Problem {
+    Problem::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "out-of-time",
+        "The request ran out of time",
+        format!(
+            "the write path held this request for {} seconds, and nothing of this request is \
+             recorded. Send it again in a moment, with the same Idempotency-Key where it had one",
+            WRITE_TIMEOUT.as_secs()
+        ),
+    )
+}
+
+/// The answer of a read of the ledger, for a key, that did not finish by the deadline. An earlier
+/// try of the key may have landed, so the answer claims nothing about it and asks for the same key
+/// again. Found by review: the answer of no record told such a client that nothing landed.
+pub(crate) fn ledger_unread() -> Problem {
+    Problem::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "ledger-unread",
+        "The outcome of this key could not be read in time",
+        format!(
+            "the ledger did not answer for this Idempotency-Key within {} seconds, so an earlier \
+             try of it may have landed. Send it again with the same Idempotency-Key to get its \
+             outcome",
+            WRITE_TIMEOUT.as_secs()
+        ),
+    )
 }
 
 /// The answer of a route whose checks met another revision each time it tried.
@@ -5128,7 +5249,14 @@ pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Cha
         turned_off,
         refine,
         base,
+        deadline,
     } = change;
+    let until = deadline.unwrap_or_else(|| tokio::time::Instant::now() + WRITE_TIMEOUT);
+    // A try that starts with no time left would only report that it has not settled, so it is
+    // not started, and nothing is recorded.
+    if tokio::time::Instant::now() >= until {
+        return Step::Answer(out_of_time().into_response());
+    }
     let identity = identity.unwrap_or(&payload);
     let against = match revision_from(headers) {
         Ok(revision) => revision,
@@ -5176,19 +5304,7 @@ pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Cha
     // leaves its task waiting for the write lock, and without this a caller can fill
     // the blocking pool with work nobody is waiting for. Found by review.
     let Ok(place) = state.writing.clone().try_acquire_owned() else {
-        return Step::Answer(
-            Problem::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "too-many-changes",
-                "Too many changes are waiting",
-                format!(
-                    "{} changes are already waiting for the write path. Try again in a \
-                 moment",
-                    crate::WRITING_AT_ONCE
-                ),
-            )
-            .into_response(),
-        );
+        return Step::Answer(too_many_changes().into_response());
     };
 
     let config = std::sync::Arc::clone(&state.config);
@@ -5218,27 +5334,9 @@ pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Cha
     // identifier to look for in the history instead. Found by review, twice: the
     // layer's bare 503 said nothing, and the first fix told a keyless client to
     // do something it had no way to do.
-    let submitted = match tokio::time::timeout(WRITE_TIMEOUT, writing).await {
+    let submitted = match tokio::time::timeout_at(until, writing).await {
         Ok(submitted) => submitted,
-        Err(_) => {
-            return Step::Answer(
-                Problem::new(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "still-writing",
-                    "The change has not settled",
-                    format!(
-                        "the write path has held this for {} seconds, so this change \
-                     is neither applied nor refused yet. It is command {name}. \
-                     Send it again with the same Idempotency-Key to get its \
-                     outcome, or read /api/revisions and look for that \
-                     identifier",
-                        WRITE_TIMEOUT.as_secs(),
-                        name = id_for_answer,
-                    ),
-                )
-                .into_response(),
-            );
-        }
+        Err(_) => return Step::Answer(still_writing(&id_for_answer).into_response()),
     };
 
     Step::Answer(match submitted {

@@ -88,7 +88,7 @@ pub struct ThawAsked {
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The zone takes no freeze now, and the problem says why: it is stopped, its last update did not settle, a command waits for the next start"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the freeze failed, or reading the credential failed"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet or do not read, other changes landed each time this one was checked, too many changes wait, the freeze did not settle inside the write timeout, or the server is stopping"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet or do not read, other changes landed each time this one was checked, too many changes wait, the freeze did not settle inside the write timeout, or the server is stopping. Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key"),
     ),
 )]
 pub async fn freeze(
@@ -123,7 +123,8 @@ async fn froze(
 ) -> axum::response::Response {
     let zone = id.clone();
     let command = asked.command.clone();
-    let done = run(state, move |config| {
+    let deadline = asked.deadline;
+    let done = run(state, deadline, move |config| {
         if asked.keyed {
             config.freeze_keyed(&zone, command, origin, now_seconds())
         } else {
@@ -181,7 +182,7 @@ async fn froze(
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A body with a key this route does not take (`unreadable-body`), files of the zone that do not make a zone that can serve, or a serial that did not pass the serial of the freeze. The zone stays frozen, and the problem names the file and the line"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the thaw failed, reading the credential failed, or the revision of the thaw runs and its journal did not take the thaw (`thaw-unfinished`): the zone does not serve until the next start writes it"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet or do not read, other changes landed each time this one was checked, too many changes wait, the thaw did not settle inside the write timeout, or the server is stopping"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet or do not read, other changes landed each time this one was checked, too many changes wait, the thaw did not settle inside the write timeout, or the server is stopping. Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key"),
     ),
 )]
 pub async fn thaw(
@@ -231,7 +232,8 @@ async fn thawed(
 ) -> axum::response::Response {
     let zone = id.clone();
     let command = asked.command.clone();
-    let done = run(state, move |config| {
+    let deadline = asked.deadline;
+    let done = run(state, deadline, move |config| {
         if asked.keyed {
             config.thaw_keyed(&zone, command, origin, now_seconds(), serial)
         } else {
@@ -280,6 +282,9 @@ fn thaw_unfinished(id: &zone::ZoneId, revision: u64, why: &str) -> Problem {
 struct Asked {
     command: config::CommandId,
     keyed: bool,
+    /// When the request has to have settled: one instant for its first checks, its tries and its
+    /// write, so they wait `WRITE_TIMEOUT` together. Found by review.
+    deadline: tokio::time::Instant,
 }
 
 /// The answer of another try of the key of `asked` that landed before this one, where the manager
@@ -296,7 +301,14 @@ async fn landed_first(
     if !asked.keyed {
         return None;
     }
-    let (row_state, answer) = replayed(state, &asked.command, verb, id).await?;
+    // A read that did not finish says nothing about the key, so it is not the fallback refusal of
+    // the caller: another try of the key may have landed. Found by review.
+    let Ok(replay) =
+        tokio::time::timeout_at(asked.deadline, replayed(state, &asked.command, verb, id)).await
+    else {
+        return Some(crate::routes::ledger_unread().into_response());
+    };
+    let (row_state, answer) = replay?;
     (row_state == Some(tadoru_core::CommandState::Activated)).then_some(answer)
 }
 
@@ -362,12 +374,15 @@ async fn first_check(
     verb: Verb,
     id: &zone::ZoneId,
 ) -> Result<Asked, axum::response::Response> {
+    let deadline = tokio::time::Instant::now() + crate::WRITE_TIMEOUT;
     let keyed = crate::routes::keyed_id(headers, identity, caller)
         .map_err(axum::response::IntoResponse::into_response)?;
-    if let Some(command) = &keyed
-        && let Some((_, answer)) = replayed(state, command, verb, id).await
-    {
-        return Err(answer);
+    if let Some(command) = &keyed {
+        match tokio::time::timeout_at(deadline, replayed(state, command, verb, id)).await {
+            Err(_) => return Err(crate::routes::ledger_unread().into_response()),
+            Ok(Some((_, answer))) => return Err(answer),
+            Ok(None) => {}
+        }
     }
     for _ in 0..ATTEMPTS {
         let Some(view) = state.config.zone_view() else {
@@ -384,11 +399,13 @@ async fn first_check(
                 Some(command) => Ok(Asked {
                     command,
                     keyed: true,
+                    deadline,
                 }),
                 None => command_id(verb, id)
                     .map(|command| Asked {
                         command,
                         keyed: false,
+                        deadline,
                     })
                     .map_err(axum::response::IntoResponse::into_response),
             };
@@ -397,11 +414,14 @@ async fn first_check(
         let step = crate::routes::refuse_keyed_as(
             state,
             headers,
-            identity,
-            Some(summary),
-            caller,
-            refusal,
-            view.snapshot.revision,
+            crate::routes::Refused {
+                identity,
+                summary: Some(summary),
+                caller,
+                problem: refusal,
+                base: view.snapshot.revision,
+                deadline,
+            },
         )
         .await;
         if let Step::Answer(answer) = step {
@@ -600,29 +620,25 @@ fn command_id_at(
 }
 
 /// Run `work` on the config manager on a blocking thread, with a place among the changes that wait
-/// and the write timeout, as every other change of the API runs.
+/// and the deadline of the request, as every other change of the API runs. A request with no time
+/// left starts nothing.
 async fn run<T: Send + 'static>(
     state: &ApiState,
+    deadline: tokio::time::Instant,
     work: impl FnOnce(&config::ConfigManager) -> T + Send + 'static,
 ) -> Result<T, axum::response::Response> {
+    if tokio::time::Instant::now() >= deadline {
+        return Err(crate::routes::out_of_time().into_response());
+    }
     let Ok(place) = state.writing.clone().try_acquire_owned() else {
-        return Err(Problem::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "too-many-changes",
-            "Too many changes are waiting",
-            format!(
-                "{} changes are already waiting for the write path. Try again in a moment",
-                crate::WRITING_AT_ONCE
-            ),
-        )
-        .into_response());
+        return Err(crate::routes::too_many_changes().into_response());
     };
     let config = std::sync::Arc::clone(&state.config);
     let working = tokio::task::spawn_blocking(move || {
         let _place = place;
         work(&config)
     });
-    match tokio::time::timeout(WRITE_TIMEOUT, working).await {
+    match tokio::time::timeout_at(deadline, working).await {
         Ok(Ok(done)) => Ok(done),
         Ok(Err(error)) => Err(Problem::new(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -958,6 +974,7 @@ mod tests {
         let asked = |id: &str| super::Asked {
             command: config::CommandId::new(id).unwrap(),
             keyed: true,
+            deadline: tokio::time::Instant::now() + crate::WRITE_TIMEOUT,
         };
         let config::Freeze::Made(frozen) = manager
             .freeze_keyed(&zone, asked("k-freeze").command, origin(), 400)
@@ -1044,6 +1061,7 @@ mod tests {
         let asked = super::Asked {
             command,
             keyed: true,
+            deadline: tokio::time::Instant::now() + crate::WRITE_TIMEOUT,
         };
         unfinished(
             super::thawed(
