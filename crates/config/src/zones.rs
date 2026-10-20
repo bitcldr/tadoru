@@ -1492,14 +1492,17 @@ pub enum Rewritten {
 /// zone, for its checkpoint (`09-authoritative-zones/05-dynamic-updates.md`).
 ///
 /// The change from the zone that `parts` hold to `at_head` goes into the text through
-/// [`zone::Document::apply`]. Where that gives [`zone::Rewrite::Canonical`], or a text that does
-/// not read as `at_head` with the other files of the zone, the text is the export of `at_head`.
-/// `None` where the export does not read as `at_head` either. `root` is only what a refusal names.
+/// [`zone::Document::apply`]. Where that gives [`zone::Rewrite::Canonical`], a text longer than
+/// `room` octets, or a text that does not read as `at_head` with the other files of the zone, the
+/// text is the export of `at_head`. `None` where the export does not read as `at_head` either.
+/// `root` is only what a refusal names. The room is what the writers of the zone counted for its
+/// checkpoint (ADR-094).
 pub fn checkpoint_text(
     root: &Path,
     id: &ZoneId,
     parts: &Parts<'_>,
     at_head: &Zone,
+    room: u64,
 ) -> Result<Option<Rewritten>, ConfigError> {
     let (at_files, document) = document_of(root, id, parts)?;
     let reads_as_head = |text: &str| {
@@ -1508,7 +1511,12 @@ pub fn checkpoint_text(
         one(root, id, &changed).is_ok_and(|read| same_records(&read, at_head))
     };
     Ok(match document.apply(&change_between(&at_files, at_head)) {
-        Ok(text) if reads_as_head(&text) => Some(Rewritten::Kept(text)),
+        Ok(text)
+            if u64::try_from(text.len()).is_ok_and(|length| length <= room)
+                && reads_as_head(&text) =>
+        {
+            Some(Rewritten::Kept(text))
+        }
         _ => {
             let export = at_head.export();
             reads_as_head(&export).then_some(Rewritten::Whole(export))
@@ -3327,7 +3335,7 @@ mod tests {
         at_head.records = Some(Cow::Owned(head.to_string()));
         at_head.included.clear();
         let at_head = one(root, &checkpoint_id(), &at_head).unwrap();
-        let text = checkpoint_text(root, &checkpoint_id(), files, &at_head).unwrap();
+        let text = checkpoint_text(root, &checkpoint_id(), files, &at_head, u64::MAX).unwrap();
         (text, at_head)
     }
 
@@ -3369,6 +3377,24 @@ mod tests {
             "{text}"
         );
         assert!(reads_as(&files, &text, &at_head), "{text}");
+    }
+
+    /// A kept text longer than the room that the writers counted gives way to the export, which
+    /// the room holds, and a room as long as the kept text keeps it (ADR-094).
+    #[test]
+    fn a_kept_text_past_its_room_gives_way_to_the_export() {
+        let files = checkpoint_parts(FILES, &[]);
+        let (Some(Rewritten::Kept(kept)), at_head) = rewrite(&files, HEAD) else {
+            panic!("the layout is kept");
+        };
+        let room = u64::try_from(kept.len()).unwrap();
+        let text = checkpoint_text(Path::new(""), &checkpoint_id(), &files, &at_head, room - 1);
+        let Some(Rewritten::Whole(text)) = text.unwrap() else {
+            panic!("a kept text past its room is written whole");
+        };
+        assert_eq!(text, at_head.export());
+        let text = checkpoint_text(Path::new(""), &checkpoint_id(), &files, &at_head, room);
+        assert_eq!(text.unwrap(), Some(Rewritten::Kept(kept)));
     }
 
     /// A checkpoint keeps the `;off` lines of the text, and the records turned off count toward
