@@ -45,6 +45,24 @@ Then `dig @127.0.0.1 -p 5300 nas.home.arpa A +short` answers `192.168.1.10`, wit
 [Configuration](configuration.md) has the keys of `zone.toml` with their ranges, and the
 port this server listens on.
 
+## The kinds of a zone
+
+`kind` in `zone.toml` says where the records of a zone are. A zone without it is a `primary`.
+
+- `primary`: the records are yours, in `records.zone` and the other `*.zone` files of the
+  directory. This server answers them itself, and every part of this page but the stub parts is
+  about this kind.
+- `stub`: the zone is on other servers, such as an Active Directory domain, and this server knows
+  their names and addresses. It asks those servers for a client that it resolves for. A static stub
+  writes its servers in `records.zone` ([A static stub zone](#a-static-stub-zone)), and a stub with
+  `primaries` learns them ([A stub zone that learns its servers](#a-stub-zone-that-learns-its-servers)).
+
+`secondary` is refused, because this build copies no zone from another server. Any other word is
+refused as no kind of zone. A key of the other kind is refused too: `[[update.allow]]` and the
+defaults `default_ttl`, `serial` and `query_from` are keys of a primary, and `primaries`, `dnssec`
+and `rebind_protection` are keys of a stub. `tadoru zone list` shows the kind of each zone that the
+server runs.
+
 ## A record line
 
 An owner, a lifetime, a class, a type, and the data. The lifetime and the class are optional.
@@ -716,7 +734,11 @@ name: a zone of yours above it, a `[[forward]]`, the upstream, or a zone that th
 itself. So turning off your zone at `home.arpa` brings back the empty `home.arpa` that this server
 answers when you hold none. Records of a zone above it that the zone hid are served again, and
 they must pass the rules of the zones, such as no MX target at an alias. `tadoru health` names a
-zone turned off.
+zone turned off, and `tadoru zone list` shows it with `off` and the reason.
+
+With the server running, `tadoru zone disable home-arpa` sets `enabled = false` for you, as one
+revision, and `tadoru zone enable home-arpa` turns the zone on again. Neither changes a stub zone:
+edit its `zone.toml` instead. [The command line](cli.md) has both commands.
 
 ## Turning a record off
 
@@ -750,8 +772,9 @@ another case, or with another lifetime, counts as the same record, and so does a
 data that differs in case alone, where the type folds it.
 
 An update that adds a record turned off changes nothing, and the record stays off. A checkpoint
-keeps each `;off` line where it is. [When something is refused](troubleshooting.md) has the
-messages.
+keeps each `;off` line where it is. `tadoru zone records` prints the records of a zone as the
+server serves them, with each record turned off as its `;off` line, and `tadoru zone list` counts
+them. [When something is refused](troubleshooting.md) has the messages.
 
 ## A static stub zone
 
@@ -799,9 +822,12 @@ A stub and a `[[forward]]` for one name are refused, and so is a stub at the nam
 yours, or inside one at a name that is no cut. A stub at a cut of your zone, or below it, is served.
 A dynamic update that deletes such a cut is refused, and a cut that an update added holds a stub
 as a cut in the file does.
-The commands of `tadoru zone` act on primary zones alone: at the id of a stub, `export` answers that
-a stub holds no records of this server, and the other commands refuse it as a zone that the
-revision does not hold. [When something is refused](troubleshooting.md) has the messages.
+`tadoru zone list` shows a stub with the kind `stub`, and no serial or count of records. The other
+commands of `tadoru zone` act on primary zones alone. `records`, and `export` with the server
+running, answer that the id is a stub zone, which holds no records. With the server stopped,
+`export` answers that the revision holds no zone of that id. `enable` and `disable` refuse a stub
+with where it is changed: the files of its directory under `zones/`. A refusal of `create` or
+`delete` says that the id can name a stub zone. [When something is refused](troubleshooting.md) has the messages.
 
 ## A stub zone that learns its servers
 
