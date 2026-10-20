@@ -266,6 +266,7 @@ impl From<Closed> for CommandError {
 pub mod acme;
 mod checkpoint;
 mod cut;
+pub mod export;
 mod freeze;
 pub(crate) mod hand_edit;
 mod remake;
@@ -446,8 +447,16 @@ impl ConfigManager {
         let generations = Generations::new(&roots.state.path);
         generations.prepare(ownership)?;
         let control = ControlStore::open(&roots.state.path)?;
+        let manager = Self::of_store(roots, generations, control);
+        if ownership == Ownership::Owner {
+            manager.record_a_first_boot()?;
+        }
+        Ok(manager)
+    }
 
-        let manager = Self {
+    /// A manager over `generations` and `control` as they are, which does nothing at its opening.
+    fn of_store(roots: &Roots, generations: Generations, control: ControlStore) -> Self {
+        Self {
             roots: roots.clone(),
             generations,
             control,
@@ -468,11 +477,7 @@ impl ConfigManager {
             thaw_problem: Mutex::default(),
             checkpoints: Mutex::default(),
             clock: None,
-        };
-        if ownership == Ownership::Owner {
-            manager.record_a_first_boot()?;
         }
-        Ok(manager)
     }
 
     /// Publish every activated generation here.
