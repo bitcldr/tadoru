@@ -176,6 +176,13 @@ pub struct Node {
     /// a listener with TLS arrives in phase 10 (ADR-018, ADR-086).
     #[schema(value_type = Option<Vec<String>>)]
     pub api_listen: Option<AddressList>,
+    /// The reverse proxies whose client header `console_listen` and `api_listen` believe. An
+    /// address or a subnet per entry, up to 16, and empty by default. Entries that together hold
+    /// every address of a family, such as `0.0.0.0/0`, are refused.
+    pub api_trust: Option<Vec<String>>,
+    /// The header a proxy of `api_trust` names the client in. The default is
+    /// `"X-Forwarded-For"`.
+    pub api_client_header: Option<String>,
     /// How many UDP workers to run, each with its own socket. 0 to 256, and zero means
     /// one per core, which is the default.
     pub udp_workers: Option<u32>,

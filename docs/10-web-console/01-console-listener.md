@@ -970,7 +970,7 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       non-empty `console_listen` until the task that serves that. `manual/configuration.md` gains
       the two settings, and `manual/api.md` is generated again, because `raw::Node` feeds the
       schema. Exit criteria 1, 2 and 3 need it.
-- [ ] `api_trust` and `api_client_header` in `node.toml`, with the refusals of "The settings" and
+- [x] `api_trust` and `api_client_header` in `node.toml`, with the refusals of "The settings" and
       a test for each one. `manual/configuration.md` gains the two settings, and `manual/api.md` is
       generated again. The first task held about 600 changed lines with the four settings, so the
       two of the proxy are a task of their own. Exit criterion 3 needs it.
