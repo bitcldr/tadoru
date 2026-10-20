@@ -680,13 +680,7 @@ fn zone_verdict(
         return Err(Verdict::Refused);
     };
     let sender = sender.to_canonical();
-    // The list of the zone's own `zone.toml`, and else the one of `[zones]`.
-    let named = zone
-        .overrides()
-        .query_from()
-        .unwrap_or(query_from)
-        .iter()
-        .any(|range| range.contains(sender))
+    let named = in_query_from(zone, query_from, sender)
         && zone
             .policy()
             .is_some_and(|policy| policy.rules().iter().any(|rule| rule.covers_sender(sender)));
@@ -695,6 +689,21 @@ fn zone_verdict(
         (false, true) => Err(Verdict::NotAuth),
         (false, false) => Err(Verdict::Refused),
     }
+}
+
+/// Whether `client` may ask `zone`, by `query_from` (`09-authoritative-zones/08-zone-defaults.md`):
+/// inside the list of the zone's own `zone.toml`, and else inside `query_from`, the list of
+/// `[zones]`. The address is read canonical, as the access list and the table of clients read it,
+/// so an IPv4 client that a dual-stack socket gives as `::ffff:192.0.2.1` is `192.0.2.1`. The
+/// query path and the update path both ask this, so a sender that a zone refuses questions is no
+/// named sender of an update either. Review found the query path reading the address as it came.
+pub(crate) fn in_query_from(zone: &zone::Zone, query_from: &[IpNet], client: IpAddr) -> bool {
+    let client = client.to_canonical();
+    zone.overrides()
+        .query_from()
+        .unwrap_or(query_from)
+        .iter()
+        .any(|range| range.contains(client))
 }
 
 /// The verdict on an update that did not read. The count and the type of the zone section come
@@ -1322,6 +1331,154 @@ mod tests {
                 ],
             };
             assert_eq!(answers, expected, "{list}");
+        }
+    }
+
+    /// A frozen zone answers a stranger as every other zone does: a sender outside `query_from`,
+    /// and a sender inside it that no rule names, get REFUSED with no code for an update that the
+    /// policy lets in, one that it refuses, a name below the apex and an update that does not
+    /// read, so neither learns that the zone is frozen, or that it is there. The bytes are those
+    /// that the same zone answers unfrozen, and at the apex those of a name of no zone. The named
+    /// sender gets code 18 with the text `zone frozen` for the freeze, code 18 with no text for the
+    /// policy, NOTAUTH and FORMERR. None of them reaches the applier: this service has no channel,
+    /// which answers NOTIMP.
+    #[tokio::test]
+    async fn a_stranger_to_a_frozen_zone_gets_the_refused_of_a_stranger() {
+        let inside = update(
+            "example.test",
+            RecordType::SOA,
+            &[add("laptop.example.test", address())],
+            true,
+        );
+        let text = add(
+            "laptop.example.test",
+            RData::Txt(dns_proto::TxtData::new(b"\x01x").unwrap()),
+        );
+        let outside_policy = update("example.test", RecordType::SOA, &[text], true);
+        let below = update("sub.example.test", RecordType::SOA, &[], true);
+        let unread = broken("example.test");
+        // A name of no zone, of the same length as the apex, so the answers are byte for byte.
+        let nowhere = update(
+            "exampl.tests",
+            RecordType::SOA,
+            &[add("laptop.exampl.tests", address())],
+            true,
+        );
+        let answer = |zones: Arc<Zones>,
+                      list: &'static str,
+                      sender: &'static str,
+                      query: Vec<u8>| async move {
+            let service = DnsService::new().with_zones(zones);
+            let settings = crate::Settings {
+                zone_query_from: vec![dns_proto::IpNet::parse(list).unwrap()],
+                ..service.policy.load().settings.clone()
+            };
+            let service = service.built_with(settings);
+            let mut out = Vec::new();
+            service
+                .handle(&query, context(sender, Transport::Tcp), &mut out)
+                .await;
+            out
+        };
+        let read = |out: &[u8]| {
+            let message = Message::parse(out).unwrap();
+            let errors: Vec<(u16, String)> = message.edns.as_ref().map_or_else(Vec::new, |edns| {
+                edns.extended_errors()
+                    .map(|error| {
+                        let error = error.unwrap();
+                        (error.code().value(), error.text().to_owned())
+                    })
+                    .collect()
+            });
+            (message.rcode(), errors)
+        };
+        let queries = [&inside, &outside_policy, &below, &unread];
+        let mut named = Vec::new();
+        for query in queries {
+            named.push(read(
+                &answer(frozen(), "192.0.2.0/24", "192.0.2.1", query.clone()).await,
+            ));
+        }
+        assert_eq!(
+            named,
+            [
+                (Rcode::REFUSED, vec![(18, String::from("zone frozen"))]),
+                (Rcode::REFUSED, vec![(18, String::new())]),
+                (Rcode::NOTAUTH, vec![]),
+                (Rcode::FORMERR, vec![]),
+            ]
+        );
+        for (list, sender) in [
+            ("192.0.2.0/24", "192.0.2.2"),
+            ("198.51.100.0/24", "192.0.2.1"),
+        ] {
+            for query in queries {
+                let held = answer(frozen(), list, sender, query.clone()).await;
+                assert_eq!(read(&held), (Rcode::REFUSED, vec![]), "{list} {sender}");
+                let thawed = answer(zones(), list, sender, query.clone()).await;
+                assert_eq!(held, thawed, "{list} {sender}: the freeze shows");
+            }
+            let at_apex = answer(frozen(), list, sender, inside.clone()).await;
+            let mut no_zone = answer(frozen(), list, sender, nowhere.clone()).await;
+            // The same message for a name outside every zone, with the zone section of its own.
+            let section = Header::LEN..Header::LEN + "example.test".len() + 2;
+            no_zone[section.clone()].copy_from_slice(&at_apex[section]);
+            assert_eq!(at_apex, no_zone, "{list} {sender}: the zone shows");
+        }
+    }
+
+    /// A client that a dual-stack socket gives as an IPv4-mapped IPv6 address is that IPv4 address
+    /// to `query_from`, for a question and for an update alike: inside the list, it gets the answer
+    /// and the answers of a named sender, and outside it the REFUSED of a stranger for both. Review
+    /// found the question read with the address as it came, and the update with it canonical.
+    #[tokio::test]
+    async fn a_mapped_address_is_read_as_its_ipv4_address_by_query_from() {
+        let question = {
+            let mut asked = Message::query(
+                7,
+                Opcode::QUERY,
+                Question {
+                    name: Name::from_text("ns.example.test").unwrap(),
+                    qtype: RecordType::A,
+                    qclass: Class::IN,
+                },
+            );
+            asked.flags = asked.flags.with_recursion_desired(false);
+            let mut out = Vec::new();
+            asked.write(&mut out).unwrap();
+            out
+        };
+        let below = update("sub.example.test", RecordType::SOA, &[], true);
+        let service = DnsService::new().with_zones(zones());
+        let settings = crate::Settings {
+            zone_query_from: vec![dns_proto::IpNet::parse("192.0.2.0/24").unwrap()],
+            ..service.policy.load().settings.clone()
+        };
+        let service = service.built_with(settings);
+        for (client, asked, updated) in [
+            ("[::ffff:192.0.2.1]", Rcode::NOERROR, Rcode::NOTAUTH),
+            ("[::ffff:198.51.100.7]", Rcode::REFUSED, Rcode::REFUSED),
+        ] {
+            let mut out = Vec::new();
+            service
+                .handle(&question, context(client, Transport::Tcp), &mut out)
+                .await;
+            let answered = Message::parse(&out).unwrap();
+            assert_eq!(answered.rcode(), asked, "{client}: the question");
+            assert_eq!(
+                answered.answers.is_empty(),
+                asked == Rcode::REFUSED,
+                "{client}"
+            );
+            let mut out = Vec::new();
+            service
+                .handle(&below, context(client, Transport::Tcp), &mut out)
+                .await;
+            assert_eq!(
+                Message::parse(&out).unwrap().rcode(),
+                updated,
+                "{client}: the update"
+            );
         }
     }
 

@@ -1464,13 +1464,8 @@ impl Policy {
         qtype: RecordType,
         client: std::net::IpAddr,
     ) -> bool {
-        let inside = |zone: &zone::Zone| {
-            zone.overrides()
-                .query_from()
-                .unwrap_or(&self.settings.zone_query_from)
-                .iter()
-                .any(|range| range.contains(client))
-        };
+        let inside =
+            |zone: &zone::Zone| update::in_query_from(zone, &self.settings.zone_query_from, client);
         if !inside(holder) {
             return false;
         }

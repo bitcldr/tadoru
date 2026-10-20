@@ -363,6 +363,11 @@ content is keyed by the source and its settings rather than by a revision number
       key table cannot. How the name is read back out of the query log. That an `arrived_on` value
       nothing listens on is accepted and matches nothing. That a listening address belongs to one
       node of a cluster, while the file is the same on all of them.
+- [ ] The observed peer is read canonical once, where a transport builds the context of a query,
+      so an IPv4 peer that a dual-stack socket gives as `::ffff:192.0.2.1` is `192.0.2.1` for the
+      connection cap, the client table, recursion, the rate limits, ECS and the query log, as it
+      already is for `query_from` and a claimed address. This build refuses a wildcard or mapped
+      listener, so no transport gives such a peer yet (review of the `query_from` fix, QFC1-001).
 
 ## Testing
 
