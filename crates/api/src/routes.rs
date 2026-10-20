@@ -29,7 +29,7 @@ use crate::{ApiState, Blocking, WRITE_TIMEOUT, auth, setup as setup_token};
 
 /// Every route under `/api`.
 pub fn router() -> Router<ApiState> {
-    Router::new()
+    let router = Router::new()
         .route("/health", get(health))
         .route("/openapi.json", get(openapi))
         .route(
@@ -86,7 +86,11 @@ pub fn router() -> Router<ApiState> {
         .route("/zones/{id}/records", get(crate::zones::records))
         .route("/zones/{id}/export", get(crate::zones::export))
         .route("/zones/{id}/freeze", post(crate::zone_freeze::freeze))
-        .route("/zones/{id}/thaw", post(crate::zone_freeze::thaw))
+        .route("/zones/{id}/thaw", post(crate::zone_freeze::thaw));
+    // A probe that answers the door of its request, so a test of the real router can see it.
+    #[cfg(test)]
+    let router = router.route("/door", get(tests::the_door));
+    router
 }
 
 /// What the paths are, for the test that asserts the schema covers them.
@@ -5416,7 +5420,7 @@ mod tests {
         std::sync::Arc<config::ConfigManager>,
     ) {
         let (dir, state, manager, _) = crate::testing::served();
-        (dir, crate::router(state), manager)
+        (dir, crate::router(state, crate::Door::Socket), manager)
     }
 
     /// Wait until the query log holds this many rows.
@@ -5824,7 +5828,7 @@ mod tests {
             std::time::SystemTime::now() + Duration::from_secs(86_400),
         )));
         state.anchors = Some(Arc::clone(&published));
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
 
         let (_, body) = call(&router, get("/api/health")).await;
         let health: serde_json::Value = serde_json::from_str(&body).expect("json");
@@ -5951,7 +5955,7 @@ mod tests {
             std::time::Instant::now(),
             std::time::Duration::ZERO,
         )));
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
         let (status, body) = call(&router, get("/api/health")).await;
         assert_eq!(status, StatusCode::OK);
         let health: serde_json::Value = serde_json::from_str(&body).expect("json");
@@ -6154,7 +6158,7 @@ mod tests {
             refreshing: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
             refresher: None,
         });
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
 
         let response = router
             .clone()
@@ -6249,7 +6253,7 @@ mod tests {
             refreshing: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
             refresher: None,
         });
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
         let (status, body) = call(
             &router,
             signed()
@@ -6284,7 +6288,7 @@ mod tests {
             // could run a pass.
             refresher: None,
         });
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
 
         let (status, body) = call(
             &router,
@@ -6320,7 +6324,7 @@ mod tests {
     #[tokio::test]
     async fn an_accept_names_the_body_it_accepts() {
         let (_dir, state, _manager, _token) = crate::testing::served();
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
 
         // No body at all.
         let (status, body) = call(
@@ -6354,7 +6358,7 @@ mod tests {
     #[tokio::test]
     async fn refreshing_a_source_needs_more_than_a_reader() {
         let (_dir, state, _manager, _token) = crate::testing::served_as(Role::Viewer);
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
         for route in [
             "/api/blocking/sources/ours/refresh",
             "/api/blocking/sources/ours/accept",
@@ -6528,7 +6532,7 @@ mod tests {
     async fn the_route_writes_the_switch_the_server_reads() {
         let (_dir, state, _manager, _token) = crate::testing::served();
         let shared = std::sync::Arc::clone(&state.switch);
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
         assert_eq!(**shared.load(), tadoru_core::Switch::On);
 
         let (status, body) = call(&router, put_switch(r#"{"disabled": true}"#)).await;
@@ -6559,7 +6563,7 @@ mod tests {
         state
             .switch
             .store(std::sync::Arc::new(tadoru_core::Switch::OffUntil(past)));
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
 
         let (status, body) = call(&router, get("/api/blocking/state")).await;
         assert_eq!(status, StatusCode::OK);
@@ -6579,7 +6583,7 @@ mod tests {
     #[tokio::test]
     async fn changing_the_switch_needs_more_than_a_reader() {
         let (_dir, state, _manager, _token) = crate::testing::served_as(Role::Viewer);
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
         let (status, body) = call(&router, put_switch(r#"{"disabled": true}"#)).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
         let (status, body) = call(&router, get("/api/blocking/state")).await;
@@ -6587,14 +6591,14 @@ mod tests {
         assert_eq!(body, r#"{"state":"on"}"#, "and the refusal changed nothing");
 
         let (_dir, state, _manager, _token) = crate::testing::served_as(Role::Operator);
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
         let (status, body) = call(&router, put_switch(r#"{"disabled": true}"#)).await;
         assert_eq!(status, StatusCode::OK, "an operator turns it off: {body}");
 
         // The account behind the token is a viewer on purpose. What the server accepts here is
         // the connection, so a pass that needed the token would be the wrong pass.
         let (_dir, state, _manager, _token) = crate::testing::served_as(Role::Viewer);
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
         let mut request = Request::builder()
             .method("PUT")
             .uri("/api/blocking/state")
@@ -6632,7 +6636,7 @@ mod tests {
     #[tokio::test]
     async fn a_session_in_a_later_cookie_header_wins_over_the_socket() {
         let (_dir, state, _manager, _token) = crate::testing::served_as(Role::Viewer);
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
         let login = Request::builder()
             .method("POST")
             .uri("/api/session")
@@ -6679,7 +6683,7 @@ mod tests {
     #[tokio::test]
     async fn a_bare_session_cookie_wins_over_the_socket() {
         let (_dir, state, _manager, _token) = crate::testing::served_as(Role::Viewer);
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
         let mut request = Request::builder()
             .method("PATCH")
             .uri("/api/node")
@@ -7368,7 +7372,7 @@ mod tests {
             })
             .unwrap();
 
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
         let (_, body) = call(&router, get("/api/health")).await;
         let health: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(health["zones"][0]["zone"], "lab-test", "{body}");
@@ -7433,7 +7437,9 @@ mod tests {
                 .map(|method| method.to_uppercase())
                 .collect::<Vec<String>>();
 
-            for method in ["GET", "HEAD", "PATCH", "PUT", "POST", "DELETE"] {
+            for method in [
+                "GET", "HEAD", "PATCH", "PUT", "POST", "DELETE", "TRACE", "CONNECT", "OPTIONS",
+            ] {
                 // axum answers HEAD wherever it answers GET, without an entry of
                 // its own. A test that did not know that would call the router
                 // wrong rather than the schema.
@@ -7456,6 +7462,147 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// `ROUTES` and the operations of the OpenAPI document match, method and path, in both
+    /// directions. A second method on a path that is already there changes nothing in `PATHS`,
+    /// so this is the test that holds such a method to a row of what it needs.
+    #[tokio::test]
+    async fn every_operation_of_the_schema_has_a_row_of_what_it_needs() {
+        let (_dir, router, _) = served();
+        let (_, body) = call(&router, get("/api/openapi.json")).await;
+        let document: serde_json::Value = serde_json::from_str(&body).unwrap();
+
+        let mut documented: Vec<(String, String)> = Vec::new();
+        for (path, operations) in document["paths"].as_object().expect("paths") {
+            for method in operations.as_object().expect("operations").keys() {
+                documented.push((method.to_uppercase(), path.clone()));
+            }
+        }
+        let rows: Vec<(String, String)> = crate::guard::ROUTES
+            .iter()
+            .map(|route| (route.method.to_string(), String::from(route.path)))
+            .collect();
+        for operation in &documented {
+            assert!(
+                rows.contains(operation),
+                "{operation:?} is documented and has no row"
+            );
+        }
+        for row in &rows {
+            assert!(
+                documented.contains(row),
+                "{row:?} has a row and is not documented"
+            );
+        }
+    }
+
+    /// Every 405 carries `Allow` with the methods that the path takes, `OPTIONS` included,
+    /// on an open path and on a protected one (RFC 9110 section 15.5.6). The methods that the
+    /// path takes come from the router itself: each method that does not answer 405.
+    #[tokio::test]
+    async fn every_405_names_the_methods_of_its_path() {
+        let (_dir, router, _) = served();
+        let all = [
+            "GET", "HEAD", "PATCH", "PUT", "POST", "DELETE", "TRACE", "CONNECT", "OPTIONS",
+        ];
+        // `PATHS` holds `/api/accounts/history`, a fixed path that also matches the template
+        // `/api/accounts/{account}`, and an empty `{id}` reaches its route too.
+        let mut paths: Vec<String> = PATHS
+            .iter()
+            .map(|path| path.replace('{', "x").replace('}', ""))
+            .collect();
+        paths.push(String::from("/api/zones//records"));
+        for path in &paths {
+            let mut answers = Vec::new();
+            for method in all {
+                let request = signed()
+                    .method(method)
+                    .uri(path.as_str())
+                    .body(Body::empty())
+                    .unwrap();
+                answers.push((method, router.clone().oneshot(request).await.unwrap()));
+            }
+            let taken: Vec<&str> = answers
+                .iter()
+                .filter(|(_, answer)| answer.status() != StatusCode::METHOD_NOT_ALLOWED)
+                .map(|(method, _)| *method)
+                .collect();
+            for (method, answer) in &answers {
+                if answer.status() != StatusCode::METHOD_NOT_ALLOWED {
+                    continue;
+                }
+                // RFC 9110 gives `Allow` no order, so the two are compared as sets.
+                let mut allow: Vec<&str> = answer
+                    .headers()
+                    .get("allow")
+                    .map(|value| value.to_str().unwrap().split(", ").collect())
+                    .unwrap_or_default();
+                allow.sort_unstable();
+                let mut expected = taken.clone();
+                expected.sort_unstable();
+                assert_eq!(allow, expected, "{method} {path}");
+            }
+        }
+    }
+
+    /// The answer of the probe of the door: which door the request came through.
+    pub(super) async fn the_door(crate::FromDoor(door): crate::FromDoor) -> String {
+        format!("{door:?}")
+    }
+
+    /// The real router of each door inserts that door into every request, over any door that the
+    /// request already carries. A 405 through it reads the door too, and answers.
+    #[tokio::test]
+    async fn the_router_of_each_door_names_its_door() {
+        let (_dir, state, _, _) = crate::testing::served();
+        for door in [crate::Door::Socket, crate::Door::Api, crate::Door::Console] {
+            let router = crate::router(state.clone(), door);
+            let mut request = Request::builder()
+                .uri("/api/door")
+                .body(Body::empty())
+                .unwrap();
+            // A door that something before the router put in, which the router replaces.
+            request.extensions_mut().insert(crate::Door::Socket);
+            let answer = router.clone().oneshot(request).await.unwrap();
+            let body = axum::body::to_bytes(answer.into_body(), 64).await.unwrap();
+            assert_eq!(String::from_utf8_lossy(&body), format!("{door:?}"));
+
+            let request = Request::builder()
+                .method("OPTIONS")
+                .uri("/api/server")
+                .body(Body::empty())
+                .unwrap();
+            let answer = router.oneshot(request).await.unwrap();
+            assert_eq!(answer.status(), StatusCode::METHOD_NOT_ALLOWED, "{door:?}");
+        }
+    }
+
+    /// A router built without the layer of its door answers 500 to a handler that reads the
+    /// door, and never reads as the socket.
+    #[tokio::test]
+    async fn a_request_with_no_door_fails_closed() {
+        async fn door(crate::FromDoor(door): crate::FromDoor) -> String {
+            format!("{door:?}")
+        }
+        let doorless: Router = Router::new().route("/door", axum::routing::get(door));
+        let answer = doorless
+            .oneshot(Request::builder().uri("/door").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+        let with = Router::new()
+            .route("/door", axum::routing::get(door))
+            .layer(axum::Extension(crate::Door::Api));
+        let answer = with
+            .oneshot(Request::builder().uri("/door").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(answer.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(&body[..], b"Api");
     }
 
     /// A replay of a change that was refused says it was refused, and carries the
@@ -7589,7 +7736,7 @@ mod tests {
     #[tokio::test]
     async fn a_viewer_cannot_change_a_setting() {
         let (_dir, state, manager, _) = crate::testing::served_as(Role::Viewer);
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
 
         let (read, _) = call(&router, get("/api/server")).await;
         assert_eq!(read, StatusCode::OK, "a viewer reads");
@@ -7609,7 +7756,7 @@ mod tests {
     #[tokio::test]
     async fn an_operator_cannot_change_who_exists() {
         let (_dir, state, manager, _) = crate::testing::served_as(Role::Operator);
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
 
         let (setting, body) = call(&router, patch(r#"{"max_retries":4}"#)).await;
         assert_eq!(setting, StatusCode::OK, "{body}");
@@ -7751,7 +7898,7 @@ mod tests {
     async fn the_setup_token_works_once() {
         let (dir, state, manager, token) = crate::testing::fresh();
         let auth = std::sync::Arc::clone(&state.auth);
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
 
         let redeem = |token: String| {
             Request::builder()
@@ -7815,7 +7962,7 @@ mod tests {
     async fn two_requests_with_one_token_make_one_administrator() {
         let (_dir, state, _manager, token) = crate::testing::fresh();
         let auth = std::sync::Arc::clone(&state.auth);
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
 
         // Both at once, which is the case the lock is for. Sequential requests are
         // refused by the spent token alone and prove nothing about the race.
@@ -7851,7 +7998,7 @@ mod tests {
     async fn setup_is_refused_once_somebody_can_administer() {
         let (_dir, state, _manager, token) = crate::testing::fresh();
         let store = std::sync::Arc::clone(&state.auth);
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
 
         // An administrator who can log in: the role, and a verifier a password can
         // really be checked against. Text that is not one was enough while the store
@@ -7887,7 +8034,7 @@ mod tests {
     async fn setup_still_works_when_the_administrator_cannot_log_in() {
         let (_dir, state, _manager, token) = crate::testing::fresh();
         let store = std::sync::Arc::clone(&state.auth);
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
 
         // The role, and nothing that proves it. This is the demoted-administrator
         // state that `setup::ensure` writes a token for.
@@ -7932,7 +8079,7 @@ mod tests {
     #[tokio::test]
     async fn a_name_that_is_refused_does_not_spend_the_token() {
         let (_dir, state, _manager, token) = crate::testing::fresh();
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
         let redeem = |user: &str, password: &str| {
             Request::builder()
                 .method("POST")
@@ -7967,7 +8114,7 @@ mod tests {
     #[tokio::test]
     async fn a_cookie_needs_the_forgery_token_to_change_anything() {
         let (_dir, state, manager, token) = crate::testing::fresh();
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
 
         let setup = Request::builder()
             .method("POST")
@@ -8078,7 +8225,7 @@ mod tests {
     #[tokio::test]
     async fn a_wrong_password_costs_what_a_right_one_costs() {
         let (_dir, state, _manager, token) = crate::testing::fresh();
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
         let setup = Request::builder()
             .method("POST")
             .uri("/api/setup")
@@ -8135,7 +8282,7 @@ mod tests {
     async fn a_token_nobody_issued_writes_nothing() {
         let (_dir, state, manager, _token) = crate::testing::fresh();
         let auth = std::sync::Arc::clone(&state.auth);
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
 
         let invented = Request::builder()
             .method("POST")
@@ -8169,7 +8316,7 @@ mod tests {
     async fn a_spent_token_cannot_make_a_second_administrator() {
         let (_dir, state, manager, token) = crate::testing::fresh();
         let auth = std::sync::Arc::clone(&state.auth);
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
         let redeem = |user: &str| {
             Request::builder()
                 .method("POST")
@@ -8211,7 +8358,7 @@ mod tests {
     #[tokio::test]
     async fn an_operator_can_roll_back_and_a_viewer_cannot() {
         let (_dir, state, manager, _) = crate::testing::served_as(Role::Operator);
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
 
         let (status, body) = call(&router, patch(r#"{"max_retries":4}"#)).await;
         assert_eq!(
@@ -8232,7 +8379,7 @@ mod tests {
         assert_eq!(manager.generations().current().unwrap(), Some(3));
 
         let (_dir, state, manager, _) = crate::testing::served_as(Role::Viewer);
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
         let (refused, body) = call(&router, back()).await;
         assert_eq!(refused, StatusCode::FORBIDDEN, "{body}");
         assert_eq!(manager.generations().current().unwrap(), Some(1));
@@ -8244,7 +8391,7 @@ mod tests {
     async fn the_last_administrator_cannot_be_demoted() {
         let (_dir, state, _manager, _) = crate::testing::served();
         let auth = std::sync::Arc::clone(&state.auth);
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
         // By identifier: a request names an account by the thing a rename does not move
         // (ADR-021).
         let demote = |name: &str| {
@@ -8304,7 +8451,7 @@ mod tests {
     async fn the_api_cannot_leave_nobody_who_can_administer() {
         let (dir, state, _manager, _) = crate::testing::served();
         let auth = std::sync::Arc::clone(&state.auth);
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
         let token = crate::setup::path(&dir.path().join("state"));
         assert!(!token.exists(), "a served harness needs no token");
 
@@ -8376,7 +8523,7 @@ mod tests {
             )
             .unwrap()
         );
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
 
         let with = |cookie: String, csrf: Option<&str>| {
             let mut builder = Request::builder()
@@ -8436,7 +8583,7 @@ mod tests {
     async fn removing_an_account_takes_away_what_proved_it() {
         let (_dir, state, _manager, _) = crate::testing::served();
         let auth = std::sync::Arc::clone(&state.auth);
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
 
         // A second account with a password and a token of their own.
         let (status, body) = call(
@@ -8539,7 +8686,7 @@ mod tests {
             now_seconds(),
         )
         .unwrap();
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
 
         let login = Request::builder()
             .method("POST")
@@ -8580,7 +8727,7 @@ mod tests {
     #[tokio::test]
     async fn a_name_another_account_has_is_a_conflict_and_not_a_failure() {
         let (_dir, state, _manager, _) = crate::testing::served();
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
 
         let add = || {
             signed()
@@ -8605,7 +8752,7 @@ mod tests {
     async fn a_password_makes_an_account_usable() {
         let (_dir, state, _manager, _) = crate::testing::served();
         let accounts = std::sync::Arc::clone(&state.auth);
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
 
         let add = signed()
             .method("POST")
@@ -8689,7 +8836,7 @@ mod tests {
             100,
         )
         .unwrap();
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
 
         let tester = auth.account_named("tester").unwrap().expect("the tester");
         let change = |body: serde_json::Value| {
@@ -8756,7 +8903,7 @@ mod tests {
             )
             .unwrap()
         );
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
 
         let out = Request::builder()
             .method("DELETE")
@@ -8833,7 +8980,7 @@ mod tests {
     async fn the_clients_answer_names_every_group_and_what_it_uses() {
         let (_dir, state, _manager, _token) = crate::testing::served();
         let live = std::sync::Arc::clone(&state.live);
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
         live.publish(house());
 
         let (status, body) = call(&router, get("/api/clients")).await;
@@ -8911,7 +9058,7 @@ mod tests {
     async fn a_group_answering_an_address_names_it() {
         let (_dir, state, _manager, _token) = crate::testing::served();
         let live = std::sync::Arc::clone(&state.live);
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
         let clients = config::clients::from_text(
             "[[group]]\nname = \"kids\"\nsources = []\nmode = \"address\"\n\
              block_v4 = \"192.0.2.1\"\nblock_v6 = \"2001:db8::1\"\ncname_blocking = false\n\
@@ -8977,7 +9124,7 @@ mod tests {
     async fn a_viewer_reads_the_client_policy() {
         let (_dir, state, _manager, _token) = crate::testing::served_as(Role::Viewer);
         let live = std::sync::Arc::clone(&state.live);
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
         live.publish(house());
 
         let (status, body) = call(&router, get("/api/clients")).await;
@@ -9065,7 +9212,7 @@ mod tests {
     #[tokio::test]
     async fn the_query_log_needs_credentials_and_any_role() {
         let (_dir, state, _manager, _) = crate::testing::served_as(Role::Viewer);
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
 
         assert_eq!(call(&router, get("/api/queries")).await.0, StatusCode::OK);
 
@@ -9082,7 +9229,7 @@ mod tests {
     async fn no_query_log_is_not_an_empty_log() {
         let (_dir, mut state, _manager, _) = crate::testing::served();
         state.queries = None;
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
 
         let (status, body) = call(&router, get("/api/queries")).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
@@ -9093,7 +9240,7 @@ mod tests {
     #[tokio::test]
     async fn turning_a_setting_off_says_what_is_still_there() {
         let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
         wait_for_rows(&router, 2).await;
 
         let (status, body) = call(&router, patch(r#"{"store_names":false}"#)).await;
@@ -9123,7 +9270,7 @@ mod tests {
     #[tokio::test]
     async fn a_redaction_clears_the_old_rows() {
         let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
         wait_for_rows(&router, 2).await;
 
         let ask = |body: &str| {
@@ -9166,7 +9313,7 @@ mod tests {
     #[tokio::test]
     async fn an_operator_can_clear_the_client_column() {
         let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Operator);
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
         wait_for_rows(&router, 2).await;
 
         let request = signed()
@@ -9203,7 +9350,7 @@ mod tests {
     #[tokio::test]
     async fn keeping_is_what_happens_without_a_redaction() {
         let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
         wait_for_rows(&router, 2).await;
 
         call(&router, patch(r#"{"store_names":false}"#)).await;
@@ -9224,7 +9371,7 @@ mod tests {
     #[tokio::test]
     async fn a_redaction_is_checked_and_needs_a_role_that_writes() {
         let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
 
         let request = signed()
             .method("POST")
@@ -9237,7 +9384,7 @@ mod tests {
         drop(writer);
 
         let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Viewer);
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
         let request = signed()
             .method("POST")
             .uri("/api/queries/redact")
@@ -9256,7 +9403,7 @@ mod tests {
         let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
         let store = state.queries.clone().expect("a query log");
         let log = state.query_log.clone().expect("a writer");
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
         wait_for_rows(&router, 2).await;
 
         // The folding is on a five-minute timer, and a test asks for it now. A pass
@@ -9301,7 +9448,7 @@ mod tests {
     #[tokio::test]
     async fn the_stats_need_credentials_and_a_log() {
         let (_dir, state, _manager, _) = crate::testing::served_as(Role::Viewer);
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
         for path in ["/api/stats/hourly", "/api/stats/top"] {
             assert_eq!(call(&router, get(path)).await.0, StatusCode::OK, "{path}");
             let bare = Request::builder().uri(path).body(Body::empty()).unwrap();
@@ -9314,7 +9461,7 @@ mod tests {
 
         let (_dir, mut state, _manager, _) = crate::testing::served();
         state.queries = None;
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
         assert_eq!(
             call(&router, get("/api/stats/hourly")).await.0,
             StatusCode::SERVICE_UNAVAILABLE
@@ -9352,7 +9499,7 @@ mod tests {
         let (_dir, state, manager) =
             crate::zones::tests::four_zones_state(tadoru_core::Role::Operator);
         let live = std::sync::Arc::clone(&state.live);
-        let router = crate::router(state);
+        let router = crate::router(state, crate::Door::Socket);
         let freeze = Request::builder()
             .method("POST")
             .uri("/api/zones/static-zone/freeze")

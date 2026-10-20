@@ -296,7 +296,7 @@ puts the query path under the API.
 
 ### Routes, open and protected
 
-One table in `api::routes`, `ROUTES`, holds each operation: its method, its path template, what it
+One table in `api::guard`, `ROUTES`, holds each operation: its method, its path template, what it
 needs, and the most body that it reads. The guards read it. `routes::PATHS` holds paths alone, so a
 second method on a path that is already there changes nothing in it. So the test of `ROUTES`
 compares it with the operations of the OpenAPI document, method and path, in both directions. The
@@ -369,7 +369,11 @@ The freeze, the thaw and the change of records come with phase 09 (`07-zone-type
 and the thaw. The change of records waits for its own ADR, so its row says No until that ADR says
 otherwise. A route that a later feature of this phase adds gets a row in the same commit, with
 what it needs and its limit. `02-session-and-node.md` adds `GET /api/session` and the open answer
-that says whether setup is still needed. Their rows and their limits are that file's.
+that says whether setup is still needed. Their rows and their limits are that file's. ADR-093
+gives `GET /api/clients` the socket, with `05-blocking-and-clients.md`, and its row changes with its
+handler. Two templates can match one path, such as `/api/accounts/history` and
+`/api/accounts/{account}`. So a guard finds its row by the template that the router matched
+(`MatchedPath`), never by the path of the request.
 
 The body of a change of the configuration is a file of text or an object of settings. 1 MiB is
 far past any real one. A zone and a change of records can hold many records, so they keep
@@ -974,7 +978,7 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       a test for each one. `manual/configuration.md` gains the two settings, and `manual/api.md` is
       generated again. The first task held about 600 changed lines with the four settings, so the
       two of the proxy are a task of their own. Exit criterion 3 needs it.
-- [ ] `Door` as a fact of the router, the extractor that fails closed, and `ROUTES` with a row for
+- [x] `Door` as a fact of the router, the extractor that fails closed, and `ROUTES` with a row for
       every operation. A test compares `ROUTES` with the operations of the OpenAPI document in both
       directions. It fails for a second method added to a path that is already there. Every 405
       carries `Allow`, and a test holds it on every path, `OPTIONS` included. Every test that
