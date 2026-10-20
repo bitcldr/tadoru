@@ -2621,6 +2621,28 @@ fn health_line(revision: u64, health: &serde_json::Value) -> String {
                 zones_of(unsettled)
             )),
         }
+        // A frozen zone answers as before, and one frozen for more than a day carries a note,
+        // because a freeze that was forgotten refuses every update of a DHCP server. A zone in
+        // another state that is frozen too carries the note in that entry, so it counts here too.
+        let long = zones
+            .iter()
+            .filter(|zone| zone.get("note").is_some())
+            .count();
+        let frozen = zones
+            .iter()
+            .filter(|zone| {
+                zone.get("state").and_then(serde_json::Value::as_str) == Some("frozen")
+                    || zone.get("note").is_some()
+            })
+            .count();
+        match (frozen, long) {
+            (0, _) => {}
+            (frozen, 0) => said.push_str(&format!(", {} frozen", zones_of(frozen))),
+            (frozen, long) => said.push_str(&format!(
+                ", {} frozen, {long} for more than a day",
+                zones_of(frozen)
+            )),
+        }
     }
     if health.get("last_failure").is_some() {
         said.push_str(", and a past change was refused");
@@ -5394,13 +5416,14 @@ mod tests {
     }
 
     /// The line reads the zones as the health route writes them: a `Health` of the route,
-    /// serialized, with each state of `api::routes::ZoneState`, is counted in its parts.
+    /// serialized, with each state of `api::routes::ZoneHealthState`, is counted in its parts.
     #[test]
     fn the_health_line_reads_the_states_the_route_writes() {
-        let zone = |state: api::routes::ZoneState| api::routes::ZoneHealth {
+        let zone = |state: api::routes::ZoneHealthState| api::routes::ZoneHealth {
             zone: String::from("z"),
             state,
             reason: String::from("r"),
+            note: (state == api::routes::ZoneHealthState::Frozen).then(|| String::from("n")),
         };
         let health = serde_json::to_value(api::routes::Health {
             live: true,
@@ -5415,17 +5438,18 @@ mod tests {
             certificates: Vec::new(),
             discovery: None,
             zones: vec![
-                zone(api::routes::ZoneState::Off),
-                zone(api::routes::ZoneState::Stopped),
-                zone(api::routes::ZoneState::AtFiles),
-                zone(api::routes::ZoneState::Unsettled),
+                zone(api::routes::ZoneHealthState::Off),
+                zone(api::routes::ZoneHealthState::Stopped),
+                zone(api::routes::ZoneHealthState::AtFiles),
+                zone(api::routes::ZoneHealthState::Unsettled),
+                zone(api::routes::ZoneHealthState::Frozen),
             ],
         })
         .unwrap();
         assert_eq!(
             super::health_line(12, &health),
             "ok, revision 12, 1 zone turned off, 1 zone stopped, 1 zone serving files and taking \
-             no update, 1 zone unsettled and taking no update"
+             no update, 1 zone unsettled and taking no update, 1 zone frozen, 1 for more than a day"
         );
     }
 
@@ -5450,6 +5474,36 @@ mod tests {
         assert_eq!(
             super::health_line(12, &zones(&["at_files", "at_files"])),
             "ok, revision 12, 2 zones serving files and taking no update"
+        );
+    }
+
+    /// The line counts the frozen zones, and how many of them have been frozen for more than a
+    /// day, which the health route notes.
+    #[test]
+    fn the_health_line_counts_the_frozen_zones() {
+        let frozen = |note: bool| {
+            let mut zone = serde_json::json!({"zone": "z", "state": "frozen", "reason": "r"});
+            if note {
+                zone["note"] = serde_json::json!("frozen for more than a day");
+            }
+            zone
+        };
+        assert_eq!(
+            super::health_line(12, &serde_json::json!({ "zones": [frozen(false)] })),
+            "ok, revision 12, 1 zone frozen"
+        );
+        assert_eq!(
+            super::health_line(
+                12,
+                &serde_json::json!({ "zones": [frozen(true), frozen(false), frozen(true)] })
+            ),
+            "ok, revision 12, 3 zones frozen, 2 for more than a day"
+        );
+        // A zone turned off that is frozen too, with the note in its entry.
+        let off = serde_json::json!({"zone": "z", "state": "off", "reason": "r", "note": "n"});
+        assert_eq!(
+            super::health_line(12, &serde_json::json!({ "zones": [off] })),
+            "ok, revision 12, 1 zone turned off, 1 zone frozen, 1 for more than a day"
         );
     }
 
