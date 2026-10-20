@@ -150,11 +150,20 @@ pub(super) type Running<'a> = (
     &'a dyn Fn(&zone::ZoneId) -> bool,
 );
 
+/// Who asks for the count of the room of a generation: the write path with the payload of the
+/// command, or the recovery of a staged revision, whose payload no row keeps.
+pub(super) enum Check<'a> {
+    Write(&'a super::Payload),
+    Recovery,
+}
+
 /// The room of the set of a generation, as [`ConfigManager::generation_set`] counts it.
 struct GenerationCount {
     total: u64,
     /// The zones with updates past their base, which a checkpoint of the tick frees.
     due: Vec<(zone::ZoneId, state::JournalPlace)>,
+    /// The zones with updates past their base that are frozen, whose room waits for their thaw.
+    frozen: Vec<zone::ZoneId>,
     /// The zones that count one whole master file, for which no checkpoint comes on its own.
     held: Vec<zone::ZoneId>,
     /// A lower bound of the count of the running revision, where the generation names it.
@@ -179,6 +188,13 @@ fn room_problem(count: &GenerationCount, caps: Caps, then: &str) -> String {
         problem.push_str(&format!(
             " These zones are noted due, and each checkpoint gives back the room past its file: {}.",
             names(&mut count.due.iter().map(|(zone, _)| zone))
+        ));
+    }
+    if !count.frozen.is_empty() {
+        problem.push_str(&format!(
+            " These zones are frozen, and their room comes back with the checkpoint after their \
+             thaw: {}.",
+            names(&mut count.frozen.iter())
         ));
     }
     if !count.held.is_empty() {
@@ -645,6 +661,14 @@ impl ConfigManager {
                 .cloned()
                 .collect()
         };
+        let frozen: std::collections::BTreeSet<zone::ZoneId> = self
+            .frozen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect();
+        let mut frozen_zones = Vec::new();
         let mut due = Vec::new();
         for marked in &marks.zones {
             let Ok(zone) = zone::ZoneId::new(&marked.zone) else {
@@ -660,7 +684,12 @@ impl ConfigManager {
                 journal: marked.head.journal,
                 sequence: marked.head.sequence,
             };
-            due.push((zone.clone(), place));
+            // The tick never checkpoints a frozen zone, so its room waits for its thaw.
+            if frozen.contains(&zone) {
+                frozen_zones.push(zone.clone());
+            } else {
+                due.push((zone.clone(), place));
+            }
             let room = match served.get(&zone) {
                 Some(zone_served) => {
                     // The digest of the journal up to the head, where the replay of this
@@ -710,6 +739,7 @@ impl ConfigManager {
         GenerationCount {
             total,
             due,
+            frozen: frozen_zones,
             held: held_back.into_iter().collect(),
             parent_floor,
         }
@@ -729,25 +759,32 @@ impl ConfigManager {
     }
 
     /// Refuse a generation of an operator, or a thaw, that raises the room of the set past the
-    /// whole configuration (ADR-096, which extends ADR-094). A generation that does not raise it passes, even past the
-    /// cap, so an operator can always make the configuration smaller. A refusal notes the zones
-    /// with updates due, because each checkpoint gives back the room past its file. A rollback,
-    /// a restore, an adoption and a checkpoint are not refused here.
+    /// whole configuration (ADR-096, which extends ADR-094). A generation that does not raise it
+    /// passes, even past the cap, so an operator can always make the configuration smaller. A
+    /// refusal notes the zones with updates due for room, and names the zones that count a whole
+    /// file, for which no checkpoint comes on its own.
+    ///
+    /// A rollback and an adoption, which a restore and a start submit, are the ways out of a bad
+    /// revision, so they warn instead and activate, as they pass the refusals that read the
+    /// clock. So does the recovery of a staged revision, which a build before this check can have
+    /// staged. The zones with updates are noted due for room all the same, and `room_after`
+    /// refuses each update that grows a zone until there is room again. A checkpoint is not
+    /// counted at all. It never leaves the count past the whole configuration: it keeps a text
+    /// only where it fits what the others leave, and otherwise writes the export, which its bound
+    /// holds (ADR-096).
     pub(super) fn check_generation_room(
         &self,
-        payload: &super::Payload,
+        check: Check<'_>,
         set: (&FileSet, &crate::generation::Marks),
         served: (&crate::live::Snapshot, &super::updates::GenerationReplay),
         running: Running<'_>,
     ) -> Result<(), super::CommandError> {
-        if matches!(
-            payload,
-            super::Payload::Checkpoint { .. }
-                | super::Payload::Rollback { .. }
-                | super::Payload::Adopt
-        ) {
-            return Ok(());
-        }
+        let warn_only = match check {
+            Check::Write(super::Payload::Checkpoint { .. }) => return Ok(()),
+            Check::Write(super::Payload::Rollback { .. } | super::Payload::Adopt)
+            | Check::Recovery => true,
+            Check::Write(_) => false,
+        };
         let caps = self.room_caps();
         let count = self.generation_set(set, served, running);
         let total = count.total;
@@ -761,12 +798,26 @@ impl ConfigManager {
             .0
             .and_then(|parent| self.running_set(parent))
             .max(count.parent_floor);
-        if before.is_some_and(|before| total <= before) {
+        // The escape keeps an operator able to make the configuration smaller. A way out of a bad
+        // revision is never refused, so it warns whenever the count passes the whole.
+        if !warn_only && before.is_some_and(|before| total <= before) {
             return Ok(());
         }
         let now = std::time::Instant::now();
         for (zone, place) in &count.due {
             self.note_room(zone, *place, now);
+        }
+        if warn_only {
+            let problem = room_problem(
+                &count,
+                caps,
+                "A rollback, a restore or the recovery of a staged revision activates all the \
+                 same, and each update that grows a zone is refused until there is room again.",
+            );
+            tracing::warn!(needs = total, holds = caps.set, "{problem}");
+            #[cfg(test)]
+            ROOM_WARNINGS.with(|warnings| warnings.set(warnings.get() + 1));
+            return Ok(());
         }
         Err(super::CommandError::Invalid(crate::ConfigError::invalid(
             &self.roots.config.path,
@@ -780,4 +831,6 @@ impl ConfigManager {
 thread_local! {
     /// How many times this thread counted the bound of a zone record by record.
     pub(super) static TEXT_COUNTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many times this thread warned that a rollback or a restore passes the room of the set.
+    pub(super) static ROOM_WARNINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }

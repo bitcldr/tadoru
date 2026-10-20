@@ -1731,7 +1731,7 @@ impl ConfigManager {
         // The room of the set once each zone with updates is checkpointed, on the files and the
         // zones that this generation serves (ADR-096).
         self.check_generation_room(
-            &command.payload,
+            room::Check::Write(&command.payload),
             (&files, &marks),
             (&snapshot, &replay),
             (parent.as_ref(), &unchanged),
@@ -4277,7 +4277,16 @@ impl ConfigManager {
             unmarked: generation.unmarked.clone(),
             thaws: generation.thaws.clone(),
         };
-        let (snapshot, _) = self.replay_for_generation(checked, &marks, &changed)?;
+        let (snapshot, replay) = self.replay_for_generation(checked, &marks, &changed)?;
+        // The room of the set, which a build before this check never counted for a staged
+        // revision. The recovery only warns, so a start never fails on it (ADR-096).
+        let unchanged = |zone: &zone::ZoneId| !changed(zone);
+        self.check_generation_room(
+            room::Check::Recovery,
+            (&files, &marks),
+            (&snapshot, &replay),
+            (parent.as_ref(), &unchanged),
+        )?;
         if let Some(preflight) = &self.preflight
             && let Err(problem) = preflight(&snapshot)
         {

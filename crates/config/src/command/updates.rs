@@ -6549,6 +6549,186 @@ pub(super) mod tests {
         }
     }
 
+    /// How many times this thread warned that a rollback or a restore passes the room of the set.
+    fn room_warnings() -> usize {
+        super::super::room::ROOM_WARNINGS.with(std::cell::Cell::get)
+    }
+
+    /// A rollback past the room of the set activates with a warning: a rollback is the way out of
+    /// a bad revision. The rollback lists the zone with updates, which then counts a whole file.
+    /// After it, an update that grows another zone is refused by the room of the writers
+    /// (ADR-096).
+    #[test]
+    fn a_rollback_past_the_room_of_the_set_warns_and_activates() {
+        let (_dir, manager, live) = serving();
+        add_room_zone(&manager);
+        generation(&manager, "big", sized_note("big", 4000), 160);
+        let with_big = manager.generations.current().unwrap().unwrap();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        manager
+            .submit(
+                super::super::tests::command(
+                    "gone",
+                    Payload::DeleteFile {
+                        path: std::path::PathBuf::from("notes/big.md"),
+                    },
+                ),
+                210,
+            )
+            .unwrap();
+        manager.set_room_for_tests(4000, running_room(&manager, &live) + 100);
+        let warned = room_warnings();
+        generation(&manager, "back", Payload::Rollback { to: with_big }, 300);
+        assert_eq!(room_warnings(), warned + 1, "one warning");
+        assert_eq!(
+            manager.generations.current().unwrap(),
+            Some(with_big + 2),
+            "activated"
+        );
+        let refused = manager.submit_update(other_command("o1", 7), 310);
+        let Err(UpdateFailed::Refused { reason, .. }) = refused else {
+            panic!("a growing update after the warning is refused: {refused:?}");
+        };
+        assert!(reason.contains("a whole configuration holds"), "{reason}");
+    }
+
+    /// Past the whole, an edit that lowers the count passes, and the next edit is held to the
+    /// count after it, so a sequence of edits cannot climb back up (ADR-096).
+    #[test]
+    fn a_sequence_of_edits_past_the_whole_cannot_climb_back() {
+        let (_dir, manager, live) = serving();
+        generation(&manager, "old", sized_note("old", 3000), 150);
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        let first = running_room(&manager, &live);
+        manager.set_room_for_tests(u64::MAX, first - 4000);
+        manager
+            .submit(
+                super::super::tests::command(
+                    "less",
+                    Payload::DeleteFile {
+                        path: std::path::PathBuf::from("notes/old.md"),
+                    },
+                ),
+                210,
+            )
+            .unwrap();
+        // Below the count before the first edit, and above the count after it.
+        let refused = manager.submit(
+            super::super::tests::command("back", sized_note("back", 2000)),
+            220,
+        );
+        assert!(
+            matches!(refused, Err(CommandError::Invalid(_))),
+            "{refused:?}"
+        );
+    }
+
+    /// A rollback that lowers the count but leaves it past the whole still warns: the escape
+    /// keeps an operator able to make the configuration smaller, and a way out of a bad revision
+    /// says where it stands (ADR-096).
+    #[test]
+    fn a_rollback_that_lowers_the_room_past_the_whole_still_warns() {
+        let (_dir, manager, live) = serving();
+        let first = manager.generations.current().unwrap().unwrap();
+        generation(&manager, "big", sized_note("big", 4000), 150);
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        manager.set_room_for_tests(4000, running_room(&manager, &live) - 6000);
+        let warned = room_warnings();
+        generation(&manager, "back", Payload::Rollback { to: first }, 300);
+        assert_eq!(room_warnings(), warned + 1, "one warning");
+    }
+
+    /// A frozen zone with updates is not noted due, and the refusal says that its room waits for
+    /// its thaw (ADR-096).
+    #[test]
+    fn a_refusal_says_that_the_room_of_a_frozen_zone_waits_for_its_thaw() {
+        let (_dir, manager, live, _frozen) = frozen_serving();
+        manager.set_room_for_tests(u64::MAX, running_room(&manager, &live) + 100);
+        let refused = manager.submit(
+            super::super::tests::command("big", sized_note("big", 1000)),
+            400,
+        );
+        let Err(CommandError::Invalid(error)) = refused else {
+            panic!("the edit is refused: {refused:?}");
+        };
+        let error = error.to_string();
+        assert!(
+            error.contains("frozen") && error.contains("example-test"),
+            "{error}"
+        );
+        assert!(!error.contains("noted due"), "{error}");
+        assert!(!due(&manager), "the frozen zone is not due");
+    }
+
+    /// The recovery of a staged revision that a build before this check staged past the room
+    /// warns and activates, so a start never fails on it (ADR-096).
+    #[test]
+    fn the_recovery_of_a_staged_revision_past_the_room_warns_and_activates() {
+        let (dir, manager, _live) = serving();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        super::super::CRASH_BEFORE.with(|crash| crash.set(Some(super::super::CrashBefore::Flip)));
+        let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            manager.submit(
+                super::super::tests::command("big", sized_note("big", 4000)),
+                210,
+            )
+        }));
+        assert!(crashed.is_err(), "the crash came");
+        super::super::CRASH_BEFORE.with(|crash| crash.set(None));
+        let staged = manager.generations.current().unwrap();
+        drop(manager);
+        let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
+        manager.set_room_for_tests(u64::MAX, 1);
+        let warned = room_warnings();
+        manager.recover(300).unwrap();
+        assert_ne!(manager.generations.current().unwrap(), staged, "activated");
+        assert_eq!(room_warnings(), warned + 1, "one warning");
+    }
+
+    /// An adoption past the room of the set, as a restore submits it with the server stopped,
+    /// activates with a warning: a refusal there would leave no way to the restored revision
+    /// (ADR-096).
+    #[test]
+    fn an_adoption_past_the_room_of_the_set_warns_and_activates() {
+        let (_dir, mut manager, _live) = serving();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        // The restore runs with no live pointer, so the room of the running revision is unknown.
+        manager.live = None;
+        manager.set_room_for_tests(u64::MAX, 1);
+        let warned = room_warnings();
+        let before = manager.generations.current().unwrap();
+        manager
+            .submit(super::super::tests::command("adopt", Payload::Adopt), 300)
+            .unwrap();
+        assert_ne!(manager.generations.current().unwrap(), before, "activated");
+        assert_eq!(room_warnings(), warned + 1, "one warning");
+    }
+
+    /// A checkpoint is never refused by the room of the set, even past the whole and where the
+    /// room of the running revision is unknown: it never leaves the count past the whole (ADR-096).
+    #[test]
+    fn a_checkpoint_is_never_refused_by_the_room_of_the_set() {
+        let (_dir, mut manager, _live) = serving();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        manager.live = None;
+        manager.set_room_for_tests(u64::MAX, 1);
+        let warned = room_warnings();
+        made(manager.checkpoint(&example_test(), 300));
+        assert_eq!(room_warnings(), warned, "not counted");
+    }
+
     /// A generation that leaves a zone with updates as it was counts no bound again: the bound
     /// that the update carried serves (ADR-096).
     #[test]
