@@ -1727,6 +1727,34 @@ mod tests {
         }
     }
 
+    /// The size that the work of a replay counts from holds the records turned off, which a
+    /// replay copies as it copies the rest (OF2-002).
+    #[test]
+    fn the_size_of_a_zone_counts_its_records_turned_off() {
+        // A hand edit of a zone that takes updates, which the check refuses outside a test.
+        crate::command::hand_edit::uncheck_hand_edits();
+        let (_dir, manager, _live) = crate::command::updates::tests::serving();
+        let id = zone::ZoneId::new("example-test").unwrap();
+        let served = manager.served_size(&id);
+        crate::command::updates::tests::generation(
+            &manager,
+            "off",
+            crate::command::tests::replace(
+                "zones/example-test/records.zone",
+                &format!(
+                    "{}www IN A 192.0.2.80\n;off old IN A 192.0.2.9\n;off mail IN A 192.0.2.25\n",
+                    crate::command::tests::ZONE_RECORDS
+                ),
+            ),
+            200,
+        );
+        assert_eq!(
+            manager.served_size(&id),
+            served + 3,
+            "one served and two off"
+        );
+    }
+
     /// A large zone is tried again after fewer transactions: the limit of the replay over its
     /// records, at least one and at most 100.
     #[test]

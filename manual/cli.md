@@ -50,6 +50,7 @@ one command's own.
 | `regex-test`        | Works. Both forms read only, and neither takes a lock           |
 | `zone tlsa`         | Works. It reads one certificate and no root                     |
 | `zone list`         | Needs it. It lists the zones that the server runs               |
+| `zone records`      | Needs it. It reads the records that the server serves           |
 | `zone create`       | Needs it. The server makes the zone                             |
 | `zone delete`       | Needs it. The server deletes the zone                           |
 | `zone enable`       | Needs it. The server turns the zone on                          |
@@ -375,9 +376,10 @@ the one to look at first.
 
 ## `tadoru zone`
 
-Print a record that a tool computes, list the zones of the running server, make a zone in it,
-delete one or turn one on or off, take a zone out of the configuration as one master file, put one
-in, freeze a zone for a hand edit and thaw it, or make the journal of a zone again.
+Print a record that a tool computes, list the zones of the running server, print the records of
+one, make a zone in it, delete one or turn one on or off, take a zone out of the configuration as
+one master file, put one in, freeze a zone for a hand edit and thaw it, or make the journal of a
+zone again.
 
 `zone tlsa` prints the TLSA record that matches a certificate. A DANE client compares the
 certificate that a TLS server shows with this record, and a wrong hash makes it refuse the
@@ -394,6 +396,7 @@ tadoru zone tlsa certificate.pem --port 853
 | ------------- | ------------------------------------------------ | ------------------------------------------------------------------------ |
 | `zone tlsa`   | A PEM certificate file                           | `--usage`, `--selector`, `--matching`, `--port`, `--protocol`, `--name` |
 | `zone list`   | none                                             | `--json`                                                                 |
+| `zone records` | A zone, by its directory under `zones/`         | `--json`                                                                 |
 | `zone create` | The id of the new zone, its directory under `zones/` | `--name`, `--name-server`, `--address`                               |
 | `zone delete` | A zone, by its directory under `zones/`          | none                                                                     |
 | `zone enable` | A zone, by its directory under `zones/`          | none                                                                     |
@@ -496,6 +499,25 @@ home-arpa  home.arpa.     primary  dynamic                               serial 
 lab        lab.test.      primary  frozen since 2026-10-19 08:12:40 UTC  serial 7           4 records, 1 off
 old        old.test.      primary  static                                serial 3           2 records         off: zone.toml turns the zone off, so it answers no name and takes no update
 corp       corp.example.  stub     static
+```
+
+`zone records` prints the records of a zone of the running server, one line of a master file each,
+as the server serves them, with every update applied. A record that an `;off` line turns off prints
+as that line. `--json` prints the answer of the server, with the records of every page in one list.
+The server gives the records in pages of up to a thousand, in the order of their owners and types.
+Where a new revision or an update lands between two pages, the command reads the records again from
+the first page. A revision moves the pages even where it changes another zone. Where that happens at
+each of three reads, the command says so. Run it again. A page that does not read is refused, and
+the command prints nothing of the zone. It needs the server running, as the user of the server or
+as root. A stub zone holds no records of its own, and the command says that its servers are in the
+files of its directory under `zones/` in the configuration root.
+
+```
+$ tadoru zone records lab
+lab.test. 300 IN NS ns.lab.test.
+lab.test. 300 IN SOA ns.lab.test. admin.lab.test. 7 3600 600 604800 300
+ns.lab.test. 300 IN A 192.0.2.53
+;off www.lab.test. 300 IN A 192.0.2.9
 ```
 
 `zone create` makes a primary zone in the running server, in one revision: its `zone.toml`, and a
