@@ -945,6 +945,80 @@ fn a_restore_beside_a_running_server_says_to_stop_it() {
     );
 }
 
+/// `zone export` beside a running server reads the zone from the server, as it serves it, over
+/// the socket. A zone that the server does not hold is refused with the server's own answer, and
+/// the command reads nothing else. With the server stopped, the export reads the state root under
+/// its lock and gives the same text.
+#[test]
+fn zone_export_reads_the_running_server() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let (_config, runtime) = roots(dir.path());
+    let server = start(dir.path(), &runtime);
+
+    let (ok, online) = run(dir.path(), &runtime, &["zone", "export", "example-test"]);
+    assert!(ok, "the export was refused: {online}");
+    assert!(online.contains("$ORIGIN example.test."), "{online}");
+
+    let (ok, said) = run(dir.path(), &runtime, &["zone", "export", "other-test"]);
+    assert!(
+        !ok,
+        "a zone that the server does not hold was exported: {said}"
+    );
+    assert!(
+        said.contains("the running server answers 404"),
+        "the refusal is not the server's answer: {said}"
+    );
+
+    // A stop as a supervisor stops it, so the server folds its log in before it ends.
+    let mut server = server;
+    let stopped = Command::new("kill")
+        .args(["-TERM", &server.process.id().to_string()])
+        .status()
+        .expect("kill runs");
+    assert!(stopped.success());
+    server.process.wait().expect("the server ends");
+    let (ok, offline) = run(dir.path(), &runtime, &["zone", "export", "example-test"]);
+    assert!(ok, "the export with no server was refused: {offline}");
+    let text = |said: &str| {
+        said.lines()
+            .filter(|line| !line.starts_with("tadoru zone export:"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert_eq!(
+        text(&online),
+        text(&offline),
+        "the server and the files differ"
+    );
+}
+
+/// `zone export` beside a server that stops the zone for its journal gives the server's answer,
+/// 503, and reads nothing else. The journal is damaged while the server is stopped, so the next
+/// start stops the zone.
+#[test]
+fn zone_export_beside_a_stopped_zone_gives_the_answer_of_the_server() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let (_config, runtime) = roots(dir.path());
+    let mut server = start(dir.path(), &runtime);
+    let stopped = Command::new("kill")
+        .args(["-TERM", &server.process.id().to_string()])
+        .status()
+        .expect("kill runs");
+    assert!(stopped.success());
+    server.process.wait().expect("the server ends");
+    let zone = dir.path().join("state").join("zones").join("example-test");
+    std::fs::create_dir_all(&zone).expect("the directory of the zone");
+    std::fs::write(zone.join("updates.jnl"), [0x55; 200]).expect("a damaged journal");
+    let _server = start(dir.path(), &runtime);
+
+    let (ok, said) = run(dir.path(), &runtime, &["zone", "export", "example-test"]);
+    assert!(!ok, "a zone that the server stops was exported: {said}");
+    assert!(
+        said.contains("the running server answers 503"),
+        "the refusal is not the server's answer: {said}"
+    );
+}
+
 /// `tadoru health` exits zero against a running server, and non-zero with none.
 ///
 /// The exit code is the interface, because a container health check and a systemd
