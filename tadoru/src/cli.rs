@@ -2081,6 +2081,11 @@ fn restore_reporting(
     // whole point is that the state root may not be there, and the lock lives in it.
     config::make_roots(roots).map_err(|error| error.to_string())?;
     let _claim = claim(roots, RESTORE_WAY_OUT)?;
+    // The state root, opened once with no link followed, right after the claim. The preflight,
+    // the sweep and its flushes go through it, so a state root swapped for a link since the claim
+    // sends nothing of the restore into the link's target (RRC1-001).
+    let pinned =
+        state::backup::PinnedRoot::open(&roots.state.path).map_err(|error| error.to_string())?;
 
     let passphrase = read_passphrase(passphrase_file)?;
     let staged = state::backup::stage(archive, version, passphrase.as_ref())
@@ -2153,8 +2158,8 @@ fn restore_reporting(
     state::backup::mark_unfinished(&roots.state.path, archive, &staged.manifest)
         .map_err(|error| error.to_string())?;
 
-    let written = state::backup::put_in_place(&staged, &roots.state.path)
-        .map_err(|error| error.to_string())?;
+    let written =
+        state::backup::put_in_place(&staged, &pinned).map_err(|error| error.to_string())?;
     println!("restored {} files", written.len());
 
     // The sessions the archive carried belong to the machine that made them. A session
