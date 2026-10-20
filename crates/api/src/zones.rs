@@ -578,7 +578,7 @@ pub(crate) mod tests {
         role: Role,
     ) -> (tempfile::TempDir, Router, Arc<config::ConfigManager>) {
         let (dir, state, manager) = four_zones_state(role);
-        (dir, crate::router(state), manager)
+        (dir, crate::router(state, crate::Door::Socket), manager)
     }
 
     /// [`four_zones_as`], with the state of the API in place of its router, for a test that calls

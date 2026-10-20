@@ -157,6 +157,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [RFC 7301](https://datatracker.ietf.org/doc/html/rfc7301)                     | TLS Application-Layer Protocol Negotiation (ALPN)   | 08     | partial |
 | [RFC 9325](https://datatracker.ietf.org/doc/html/rfc9325)                     | Recommendations for Secure Use of TLS and DTLS      | 08     | partial |
 | [RFC 9113](https://datatracker.ietf.org/doc/html/rfc9113)                     | HTTP/2                                              | 08     | partial |
+| [RFC 9110](https://datatracker.ietf.org/doc/html/rfc9110)                     | HTTP Semantics                                      | 08, 10 | partial |
 | [RFC 9111](https://datatracker.ietf.org/doc/html/rfc9111)                     | HTTP Caching                                        | 08     | partial |
 | [RFC 9000](https://datatracker.ietf.org/doc/html/rfc9000)                     | QUIC: A UDP-Based Multiplexed and Secure Transport  | 08     | partial |
 | [RFC 9001](https://datatracker.ietf.org/doc/html/rfc9001)                     | Using TLS to Secure QUIC                            | 08     | partial |
