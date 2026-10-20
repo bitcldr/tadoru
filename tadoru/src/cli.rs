@@ -2119,14 +2119,33 @@ fn restore_reporting(
     }
 
     let replacing = state::backup::would_replace(&staged, &roots.state.path);
-    listing("this replaces", &replacing, "nothing here will be replaced");
+    print_lines(&listing("this replaces", &replacing, ("file", "files")));
+    if replacing.is_empty() {
+        println!("nothing here will be replaced");
+    }
     // What goes, as well as what is replaced. The sweep removes whatever the archive
     // does not carry from the directories it owns, and the preview used to say nothing
     // about those: an operator saw the replacements and not the deletions. Found by
     // review.
     let removing = state::backup::would_remove(&staged, &roots.state.path)
         .map_err(|error| format!("what a restore would delete cannot be read: {error}"))?;
-    listing("this deletes", &removing, "nothing here will be deleted");
+    // And the directories that the sweep removes once their files are gone, such as those of the
+    // generations past the archive's revision, so the preview and the sweep stay one plan.
+    let emptied = state::backup::would_remove_directories(&staged, &roots.state.path)
+        .map_err(|error| format!("what a restore would delete cannot be read: {error}"))?;
+    print_lines(&deletions(&removing, &emptied));
+    // An entry that is neither a file nor a directory, in a directory that goes, stops the
+    // restore before its mark and before anything is removed, and the preview names it. Review
+    // found the restore stopped after the sweep, at each run of the same archive.
+    let blockers = state::backup::sweep_blockers(&staged, &pinned)
+        .map_err(|error| format!("what a restore would delete cannot be read: {error}"))?;
+    if let Some(refusal) = blocked_restore(&blockers) {
+        if yes {
+            return Err(refusal);
+        }
+        print_lines(&blocker_lines(&blockers));
+        println!("with --yes, {refusal}");
+    }
     println!(
         "and it writes {} from the restored configuration",
         roots.config.path.display()
@@ -2250,18 +2269,74 @@ fn restore_reporting(
     Ok(())
 }
 
-/// List what a restore is about to do to a set of files, or say that it does nothing.
-fn listing(what: &str, paths: &[PathBuf], nothing: &str) {
+/// The lines that say what a restore is about to do to `paths`, each named by `kind`, singular
+/// and plural: none where `paths` is empty.
+fn listing(what: &str, paths: &[PathBuf], (one, many): (&str, &str)) -> Vec<String> {
     if paths.is_empty() {
-        println!("{nothing}");
-        return;
+        return Vec::new();
     }
-    println!("{what} {} files, including:", paths.len());
-    for path in paths.iter().take(REPLACING_SHOWN) {
-        println!("  {}", path.display());
-    }
+    let kind = match paths.len() {
+        1 => one,
+        _ => many,
+    };
+    let mut lines = vec![format!("{what} {} {kind}, including:", paths.len())];
+    lines.extend(
+        paths
+            .iter()
+            .take(REPLACING_SHOWN)
+            .map(|path| format!("  {}", path.display())),
+    );
     if paths.len() > REPLACING_SHOWN {
-        println!("  and {} more", paths.len() - REPLACING_SHOWN);
+        lines.push(format!("  and {} more", paths.len() - REPLACING_SHOWN));
+    }
+    lines
+}
+
+/// The lines of the files and the directories that a restore deletes, read from both lists
+/// together, so the preview never says that nothing is deleted where a directory goes. Review
+/// found "nothing here will be deleted" above the directories that it removed.
+fn deletions(files: &[PathBuf], directories: &[PathBuf]) -> Vec<String> {
+    if files.is_empty() && directories.is_empty() {
+        return vec![String::from("nothing here will be deleted")];
+    }
+    let mut lines = listing("this deletes", files, ("file", "files"));
+    let what = match files.is_empty() {
+        true => "this removes",
+        false => "and it removes",
+    };
+    lines.extend(listing(what, directories, ("directory", "directories")));
+    lines
+}
+
+/// The lines of the preview that name the entries that stop a restore: a heading, in the singular
+/// or the plural, and the paths. None where nothing stops it. Through here, so a test reads what
+/// the preview says (RRC1-003).
+fn blocker_lines(blockers: &[PathBuf]) -> Vec<String> {
+    listing(
+        "this cannot remove",
+        blockers,
+        (
+            "entry that is neither a file nor a directory",
+            "entries that are neither a file nor a directory",
+        ),
+    )
+}
+
+/// The refusal of a restore that `blockers` stop, naming the first, or `None` where nothing does.
+fn blocked_restore(blockers: &[PathBuf]) -> Option<String> {
+    let first = blockers.first()?;
+    Some(format!(
+        "the restore cannot remove the directories that hold {}, because a restore follows no \
+         link and removes only files and directories. Remove it by hand, then run the same archive \
+         again",
+        first.display()
+    ))
+}
+
+/// Print each of `lines`.
+fn print_lines(lines: &[String]) {
+    for line in lines {
+        println!("{line}");
     }
 }
 
@@ -8559,6 +8634,190 @@ mod tests {
             audit.iter().map(|row| row.id.as_str()).collect::<Vec<_>>()
         );
         assert!(manager.generations().current().unwrap().is_some());
+    }
+
+    /// A restore of an older archive over a state root with later generations finishes: the
+    /// directories of the generations past the archive go with their files, so the revision that
+    /// records the restore, the one after the archive's last, can be written. The mark goes, the
+    /// generation of the restore holds the archive's files, and the same archive runs again. Review
+    /// found the restore stopped halfway: "revision 2 already exists, and a revision is written
+    /// once".
+    #[test]
+    fn a_restore_of_an_older_archive_over_later_generations_finishes() {
+        let (dir, roots) = adopted();
+        let archive = dir.path().join("backup.tar.gz");
+        backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+        let before = open(&roots)
+            .unwrap()
+            .generations()
+            .current()
+            .unwrap()
+            .unwrap();
+        {
+            let manager = open(&roots).unwrap();
+            manager
+                .submit(
+                    config::Command {
+                        id: config::CommandId::new("after-the-backup").unwrap(),
+                        origin: config::ChangeOrigin::Filesystem,
+                        revision: None,
+                        payload: Payload::Set {
+                            path: PathBuf::from("server.toml"),
+                            setting: String::from("max_retries"),
+                            value: String::from("7"),
+                        },
+                    },
+                    100,
+                )
+                .unwrap();
+        }
+        let later = roots.state.path.join(format!("generations/{}", before + 1));
+        assert!(later.is_dir());
+
+        restore(&roots, &archive, None, true, "0.1.0").unwrap();
+        assert!(
+            !state::backup::unfinished(&roots.state.path),
+            "the mark stayed"
+        );
+        let manager = open(&roots).unwrap();
+        assert_eq!(manager.generations().current().unwrap(), Some(before + 1));
+        let text = std::fs::read_to_string(later.join("server.toml")).unwrap();
+        assert!(
+            !text.contains("max_retries = 7"),
+            "the later generation stayed: {text}"
+        );
+        drop(manager);
+        // The same archive again is a plain restore.
+        restore(&roots, &archive, None, true, "0.1.0").unwrap();
+        assert!(!state::backup::unfinished(&roots.state.path));
+    }
+
+    /// A link in a directory that the restore would remove refuses the restore with `--yes`
+    /// before its mark and before anything is removed, and the dry run says so. Review found the
+    /// restore stopped after the sweep, at each run of the same archive (RR1-003).
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_a_directory_that_goes_refuses_the_restore_before_its_mark() {
+        let (dir, roots) = adopted();
+        let archive = dir.path().join("backup.tar.gz");
+        backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+        let current = open(&roots)
+            .unwrap()
+            .generations()
+            .current()
+            .unwrap()
+            .unwrap();
+        let old = roots
+            .state
+            .path
+            .join(format!("generations/{current}/zones/old"));
+        std::fs::create_dir_all(&old).unwrap();
+        std::os::unix::fs::symlink(dir.path(), old.join("linked")).unwrap();
+        let extra = roots
+            .state
+            .path
+            .join(format!("generations/{current}/later.toml"));
+        std::fs::write(&extra, "# later\n").unwrap();
+
+        restore(&roots, &archive, None, false, "0.1.0").unwrap();
+        let refused =
+            restore(&roots, &archive, None, true, "0.1.0").expect_err("a link in the way");
+        assert!(refused.contains("zones/old/linked"), "{refused}");
+        assert!(refused.contains("Remove it by hand"), "{refused}");
+        assert!(
+            !state::backup::unfinished(&roots.state.path),
+            "the mark was written"
+        );
+        assert!(extra.exists(), "a file went before the refusal");
+
+        std::fs::remove_file(old.join("linked")).unwrap();
+        restore(&roots, &archive, None, true, "0.1.0").unwrap();
+        assert!(!extra.exists() && !old.exists());
+    }
+
+    /// The preview reads the files and the directories that go together: it never says that
+    /// nothing is deleted where a directory goes, and one file or one directory is named in the
+    /// singular (RRN1-05).
+    #[test]
+    fn the_preview_reads_the_files_and_the_directories_together() {
+        let one = [PathBuf::from("/s/generations/2")];
+        assert_eq!(
+            deletions(&[], &one),
+            ["this removes 1 directory, including:", "  /s/generations/2"]
+        );
+        assert_eq!(deletions(&[], &[]), ["nothing here will be deleted"]);
+        let files = [PathBuf::from("/s/a"), PathBuf::from("/s/b")];
+        assert_eq!(
+            deletions(&files, &one),
+            [
+                "this deletes 2 files, including:",
+                "  /s/a",
+                "  /s/b",
+                "and it removes 1 directory, including:",
+                "  /s/generations/2",
+            ]
+        );
+        assert_eq!(
+            listing("this replaces", &files[..1], ("file", "files")),
+            ["this replaces 1 file, including:", "  /s/a"]
+        );
+    }
+
+    /// The preview names the entries that stop a restore with a heading in the singular or the
+    /// plural and their paths, and nothing where none stops it (RRC1-003).
+    #[test]
+    fn the_preview_names_the_entries_that_stop_a_restore() {
+        let one = [PathBuf::from("/s/generations/1/zones/old/linked")];
+        assert_eq!(
+            blocker_lines(&one),
+            [
+                "this cannot remove 1 entry that is neither a file nor a directory, including:",
+                "  /s/generations/1/zones/old/linked",
+            ]
+        );
+        let two = [one[0].clone(), PathBuf::from("/s/generations/7/fifo")];
+        assert_eq!(
+            blocker_lines(&two)[0],
+            "this cannot remove 2 entries that are neither a file nor a directory, including:"
+        );
+        assert!(blocker_lines(&[]).is_empty());
+        assert_eq!(blocked_restore(&[]), None);
+        assert!(blocked_restore(&two).is_some_and(|refusal| {
+            refusal.contains("/s/generations/1/zones/old/linked")
+                && refusal.contains("Remove it by hand")
+        }),);
+    }
+
+    /// A restore that stopped halfway, which left the directory of a later generation empty under
+    /// its mark, finishes when the same archive runs again: the directory goes, and the revision
+    /// of the restore is written.
+    #[test]
+    fn the_same_archive_finishes_a_restore_that_left_an_empty_generation() {
+        let (dir, roots) = adopted();
+        let archive = dir.path().join("backup.tar.gz");
+        backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+        let next = open(&roots)
+            .unwrap()
+            .generations()
+            .current()
+            .unwrap()
+            .unwrap()
+            + 1;
+        // What a restore of the old sweep left: an empty directory with the number the restored
+        // ledger gives next, and its mark.
+        let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
+        state::backup::mark_unfinished(&roots.state.path, &archive, &staged.manifest).unwrap();
+        let empty = roots.state.path.join(format!("generations/{next}/zones"));
+        std::fs::create_dir_all(&empty).unwrap();
+
+        restore(&roots, &archive, None, true, "0.1.0").unwrap();
+        assert!(
+            !state::backup::unfinished(&roots.state.path),
+            "the mark stayed"
+        );
+        let manager = open(&roots).unwrap();
+        assert_eq!(manager.generations().current().unwrap(), Some(next));
+        assert!(!empty.exists());
     }
 
     /// A restore takes an archive whose history holds a stub at a cut that an update added: the

@@ -1275,6 +1275,27 @@ that does not start. The message names the mark it found.
 Run the same archive again to finish the job. A backup is refused for the same reason until
 it is finished.
 
+A restore refuses before it writes its mark, and before it removes anything, where a directory
+that it would remove holds an entry that is neither a file nor a directory, such as a link:
+
+```
+tadoru: the restore cannot remove the directories that hold ./data/state/generations/1/zones/old/linked, because a restore follows no link and removes only files and directories. Remove it by hand, then run the same archive again
+```
+
+The dry run names each such entry under `this cannot remove`. Tadoru writes no link and no
+special file in the generation store or in a secret directory, so the entry is somebody else's.
+Remove it, and run the same archive again. A link made while the restore runs stops it with
+`is neither a file nor a directory, in a directory that the archive does not carry`, under its
+mark. The way out is the same: remove the entry, and run the same archive again, which finishes
+the job.
+
+A restore opens the state root once, right after it takes the lock, and follows no link there.
+A state root that is a link is refused with `is a link or no directory, and a restore follows no
+link`: name the directory itself with `--data-dir`. A state root that is moved or replaced while
+the restore runs stops it with `is no longer the state root that the restore opened`, before it
+writes a file, under its mark. Put the state root back where it was, and run the same archive
+again.
+
 ## A state root an older build wrote
 
 A state root from an earlier build does not open. This project has no release, so such a
