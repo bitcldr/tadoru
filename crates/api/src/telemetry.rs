@@ -1,0 +1,162 @@
+//! Metric names for the TCP doors of the API (`10-web-console/01-console-listener.md`, "Metrics
+//! and logs").
+//!
+//! Same rules as the other telemetry modules: a name reads `dns_<subsystem>_<name>_<unit>`, a
+//! counter ends in `_total`, and the `dns_` prefix names the domain rather than this program. The
+//! label `door` is `api` or `console`. The socket counts in none of them, because it serves one
+//! machine, and the kernel says who connected.
+
+use crate::Door;
+use crate::auth::Class;
+
+/// Connections of a door, from the moment they take a place to the moment they end. A connection
+/// in its handshake counts.
+pub const CONNECTIONS_OPEN: &str = "dns_api_connections_open";
+
+/// Handshakes that did not finish, labelled `door` and `reason`, one of `api::tls::Failure`:
+/// `timeout`, `protocol`, `eof`, `no_certificate` and `challenge`.
+pub const TLS_HANDSHAKE_FAILURES: &str = "dns_api_tls_handshake_failures_total";
+
+/// Answers of 429 for failed attempts, labelled `door` and `class`: `login` or `credential`.
+pub const ATTEMPTS_REFUSED: &str = "dns_api_attempts_refused_total";
+
+/// Answers of 503 `busy`, where the bodies in flight filled their budget, labelled `door`.
+pub const BODIES_WAITING: &str = "dns_api_bodies_waiting_total";
+
+/// The label of `door`, or none for the socket.
+fn label(door: Door) -> Option<&'static str> {
+    match door {
+        Door::Socket => None,
+        Door::Api => Some("api"),
+        Door::Console => Some("console"),
+    }
+}
+
+/// The label of `class`, in the count and in the log.
+pub(crate) fn class(class: Class) -> &'static str {
+    match class {
+        Class::Login => "login",
+        Class::Credential => "credential",
+    }
+}
+
+/// What a door counts of an answer that a problem made. The problem carries it to the answer, and
+/// the outermost layer of the router counts it with the door, which the place that refused does
+/// not know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Counted {
+    /// A 429 of the failed attempts, of this class.
+    Refused(Class),
+    /// A 503 `busy` of the budgets of bodies.
+    Busy,
+}
+
+/// Count what `answer` carries, for a request of `door`.
+pub(crate) fn answered(door: Door, answer: &axum::response::Response) {
+    let (Some(door), Some(counted)) = (label(door), answer.extensions().get::<Counted>()) else {
+        return;
+    };
+    match counted {
+        Counted::Refused(refused) => {
+            metrics::counter!(ATTEMPTS_REFUSED, "door" => door, "class" => class(*refused))
+                .increment(1);
+        }
+        Counted::Busy => metrics::counter!(BODIES_WAITING, "door" => door).increment(1),
+    }
+}
+
+/// The connections of each door open now, over every address of the door.
+///
+/// The gauge is set to this level rather than moved by steps. The recorder can arrive after the
+/// first connections, with the first revision that names `metrics_listen`, and a step down that it
+/// never saw go up read -1 for good. Each change sets the gauge under the lock, so two changes at
+/// once cannot leave the older level on it.
+static OPEN_API: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+static OPEN_CONSOLE: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+
+/// Move the level of `door` by `change`, and set its gauge to it. The socket has none.
+fn move_open(door: Door, change: impl FnOnce(usize) -> usize) {
+    let (label, level) = match door {
+        Door::Socket => return,
+        Door::Api => ("api", &OPEN_API),
+        Door::Console => ("console", &OPEN_CONSOLE),
+    };
+    let mut level = level
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *level = change(*level);
+    let shown = f64::from(u32::try_from(*level).unwrap_or(u32::MAX));
+    metrics::gauge!(CONNECTIONS_OPEN, "door" => label).set(shown);
+}
+
+/// The level of `door`, for a test that has no recorder yet.
+#[cfg(test)]
+pub(crate) fn open_level(door: Door) -> usize {
+    let level = match door {
+        Door::Socket => return 0,
+        Door::Api => &OPEN_API,
+        Door::Console => &OPEN_CONSOLE,
+    };
+    *level
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// One connection of a door, in [`CONNECTIONS_OPEN`] until it is dropped.
+#[derive(Debug)]
+pub(crate) struct Open(Door);
+
+impl Open {
+    /// Count a connection of `door` that took its place.
+    pub(crate) fn start(door: Door) -> Self {
+        move_open(door, |level| level.saturating_add(1));
+        Self(door)
+    }
+
+    /// Count a handshake of this connection that failed for `failure`.
+    pub(crate) fn failed(&self, failure: crate::tls::Failure) {
+        if let Some(door) = label(self.0) {
+            metrics::counter!(TLS_HANDSHAKE_FAILURES, "door" => door, "reason" => failure.reason())
+                .increment(1);
+        }
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        move_open(self.0, |level| level.saturating_sub(1));
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    /// These names go into dashboards, so they are asserted against literals.
+    #[test]
+    fn the_names_are_what_a_dashboard_expects() {
+        assert_eq!(CONNECTIONS_OPEN, "dns_api_connections_open");
+        assert_eq!(
+            TLS_HANDSHAKE_FAILURES,
+            "dns_api_tls_handshake_failures_total"
+        );
+        assert_eq!(ATTEMPTS_REFUSED, "dns_api_attempts_refused_total");
+        assert_eq!(BODIES_WAITING, "dns_api_bodies_waiting_total");
+    }
+
+    /// The socket counts in no metric of a door.
+    #[test]
+    fn the_socket_counts_nothing() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        metrics::with_local_recorder(&recorder, || {
+            let open = Open::start(Door::Socket);
+            open.failed(crate::tls::Failure::Eof);
+            let mut answer = axum::response::Response::default();
+            answer.extensions_mut().insert(Counted::Busy);
+            answered(Door::Socket, &answer);
+        });
+        assert!(!handle.render().contains("dns_api_"), "{}", handle.render());
+    }
+}

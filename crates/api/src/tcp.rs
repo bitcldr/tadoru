@@ -186,7 +186,7 @@ pub async fn serve_with(
                     app.clone(),
                     Arc::clone(&tls),
                     closed.clone(),
-                    (place, seat),
+                    (place, seat, crate::telemetry::Open::start(door)),
                     limits,
                 ));
             }
@@ -248,13 +248,18 @@ async fn connection(
     app: axum::Router,
     tls: crate::tls::Live,
     mut closed: tokio::sync::watch::Receiver<bool>,
-    _places: (tokio::sync::OwnedSemaphorePermit, Seat),
+    places: (
+        tokio::sync::OwnedSemaphorePermit,
+        Seat,
+        crate::telemetry::Open,
+    ),
     limits: Limits,
 ) {
     let deadline = Instant::now() + crate::tls::HANDSHAKE_TIMEOUT;
     let stream = match crate::tls::handshake(stream, &tls, deadline).await {
         Ok(stream) => stream,
         Err(failure) => {
+            places.2.failed(failure);
             tracing::debug!(%peer, reason = failure.reason(), "a handshake of a door failed");
             return;
         }
@@ -748,6 +753,63 @@ mod tests {
 
     /// The most that any wait of these tests may take, so a broken bound fails rather than hangs.
     const AT_MOST: Duration = Duration::from_secs(5);
+
+    /// A connection counts in the gauge of its door from its place to its end, and a handshake
+    /// that fails counts with the door and the reason. A connection that opened before the
+    /// recorder arrived leaves the gauge at 0 when it closes, not at -1.
+    ///
+    /// The console door, which no other test of this binary serves, because the level of a door is
+    /// the process's.
+    #[tokio::test]
+    async fn a_connection_counts_while_open_and_a_failed_handshake_counts() {
+        use tokio::io::AsyncWriteExt as _;
+        let (_dir, state, _manager, _) = crate::testing::served();
+        let (tls, _root) = certificate();
+        let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = bound.address().unwrap();
+        let door = Door::Console;
+        tokio::spawn(serve_with(
+            bound,
+            door,
+            state,
+            tls,
+            |_| false,
+            std::future::pending::<()>(),
+            SMALL,
+        ));
+        // Before the recorder, as a connection can open before a revision names `metrics_listen`.
+        let first = tokio::net::TcpStream::connect(address).await.unwrap();
+        let start = Instant::now();
+        while crate::telemetry::open_level(door) != 1 {
+            assert!(
+                start.elapsed() < AT_MOST,
+                "the connection never took its place"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let metrics = recorder.handle();
+        // A runtime of one thread, so every task of the door sees this recorder.
+        let _recorder = metrics::set_default_local_recorder(&recorder);
+        let shows = |needle: &'static str| {
+            let metrics = metrics.clone();
+            async move {
+                let start = Instant::now();
+                while !metrics.render().contains(needle) {
+                    assert!(start.elapsed() < AT_MOST, "{}", metrics.render());
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }
+        };
+        drop(first);
+        shows(r#"dns_api_connections_open{door="console"} 0"#).await;
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        shows(r#"dns_api_connections_open{door="console"} 1"#).await;
+        stream.write_all(b"GET / HTTP/1.1\r\n\r\n").await.unwrap();
+        shows(r#"dns_api_tls_handshake_failures_total{door="console",reason="protocol"} 1"#).await;
+        shows(r#"dns_api_connections_open{door="console"} 0"#).await;
+        assert!(!metrics.render().contains("-1"), "{}", metrics.render());
+    }
 
     /// Whether the door closed `stream` at once, before any handshake: a read ends rather than
     /// waits.

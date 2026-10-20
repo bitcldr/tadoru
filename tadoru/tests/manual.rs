@@ -9,7 +9,7 @@
 //! `manual/configuration.md` in `crates/config/src/raw.rs`, `manual/cli.md` in
 //! `tadoru/src/main.rs`, and the generated `manual/api.md` in
 //! `crates/api/src/reference.rs`. `manual/observability.md` names every metric, and the
-//! names live in five crates, so its test is here and reads their `telemetry.rs` files.
+//! names live in six crates, so its test is here and reads their `telemetry.rs` files.
 
 // A test panics where a program would answer, and that is the point of `expect` here: the
 // message says which step of the setup failed.
@@ -149,7 +149,7 @@ fn no_page_cites_a_decision() {
 /// Every metric name that a `telemetry.rs` of the workspace declares, sorted.
 ///
 /// A metric is a `pub const` whose value starts with `dns_`, which is how each crate names the
-/// metrics it records. The file is read as text, because five crates hold the names and none of
+/// metrics it records. The file is read as text, because six crates hold the names and none of
 /// them depends on the others.
 fn metric_names() -> Vec<String> {
     let crates = manual()

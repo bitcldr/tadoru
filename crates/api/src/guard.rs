@@ -720,6 +720,7 @@ fn busy() -> Problem {
         "Too many bodies are arriving at once",
         "the bodies in flight filled their budget for 5 seconds. Try again in a moment",
     )
+    .counted(crate::telemetry::Counted::Busy)
 }
 
 /// The answer to a matched route that the table does not name.
@@ -1164,6 +1165,39 @@ mod tests {
         assert_eq!(
             ask(&router, "GET", "/api/server", Some("guess.wrong"), false).await,
             (StatusCode::TOO_MANY_REQUESTS, false)
+        );
+    }
+
+    /// Each 429 of a bad token counts with the door of its request and the class `credential`, and
+    /// the socket counts none.
+    #[tokio::test]
+    async fn each_refused_token_counts_with_its_door() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let metrics = recorder.handle();
+        let _recorder = metrics::set_default_local_recorder(&recorder);
+        let (_dir, state, _manager, _) = crate::testing::served();
+        // The socket shares the key of the identifier, so all of its tries are refused too.
+        let statuses = [
+            (Door::Console, [StatusCode::UNAUTHORIZED; 10].as_slice(), 2),
+            (Door::Socket, &[], 12),
+        ];
+        for (door, unauthorized, refused) in statuses {
+            let router = crate::testing::router(state.clone(), door);
+            let expected = unauthorized
+                .iter()
+                .copied()
+                .chain(std::iter::repeat_n(StatusCode::TOO_MANY_REQUESTS, refused));
+            for status in expected {
+                let asked = ask(&router, "GET", "/api/server", Some("guess.wrong"), false).await;
+                assert_eq!(asked, (status, false), "{door:?}");
+            }
+        }
+        let rendered = metrics.render();
+        let refused = r#"dns_api_attempts_refused_total{door="console",class="credential"} 2"#;
+        assert!(rendered.contains(refused), "{rendered}");
+        assert_eq!(
+            rendered.matches("dns_api_attempts_refused_total{").count(),
+            1
         );
     }
 
@@ -1679,6 +1713,9 @@ mod tests {
     /// A full budget holds the next part for 5 seconds, then answers 503.
     #[tokio::test(start_paused = true)]
     async fn a_full_budget_is_503() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let metrics = recorder.handle();
+        let _recorder = metrics::set_default_local_recorder(&recorder);
         let (_dir, state, _manager, _) = crate::testing::served();
         let router = crate::testing::router(state.clone(), crate::Door::Api);
         let held = hold_logins(&router, &state, OPEN_BUDGET / SMALL_BODY).await;
@@ -1694,6 +1731,9 @@ mod tests {
         for login in held {
             assert_eq!(login.await.unwrap(), StatusCode::REQUEST_TIMEOUT);
         }
+        let rendered = metrics.render();
+        let waiting = r#"dns_api_bodies_waiting_total{door="api"} 1"#;
+        assert!(rendered.contains(waiting), "{rendered}");
         assert_eq!(state.bodies.left(), (OPEN_BUDGET, PROTECTED_BUDGET));
     }
 
