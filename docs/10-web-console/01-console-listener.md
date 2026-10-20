@@ -1,5 +1,6 @@
 # The Console Listener
 
+Tracked in [#356](https://github.com/Tadoru-DNS/tadoru/issues/356).
 
 ## What
 
@@ -1082,7 +1083,7 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       It holds that the hash of each one is in the policy. That test checks the file of the
       console. `manual/console.md` gains the console, the certificate, the proxy, `api_trust`
       and the buffer of nginx. `manual/building.md` says how to build with the feature. Exit
-      criteria 1 and 2 need it.
+      criteria 1 and 2 need it. (#324, #328)
 - [ ] The image build runs `scripts/fetch-console.sh` and builds with the feature, in the
       Dockerfile, `packaging.yml` and `nightly-images.yml`. A CI job runs the script and the tests
       that need the embedded files. A test of `packaging/` holds that the Dockerfile reads
