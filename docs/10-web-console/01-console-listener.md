@@ -552,9 +552,12 @@ What the budgets do not count, each with its bound:
   the requests: 256 connections, each with 32 streams of HTTP/2.
 - **A copy in the handler.** A handler that turns its body into text holds a second copy, as long
   as the body.
-- **A change that outlives its answer.** A change that runs past `WRITE_TIMEOUT` keeps its text
-  in the write path after the answer gives the bytes back. `WRITING_AT_ONCE` bounds those
-  changes to 8, of at most 1 MiB each.
+- **A change that outlives its answer.** A change or a refusal that runs past its deadline
+  keeps its text in the write path after the answer gives the bytes back. `WRITING_AT_ONCE`
+  bounds those to 8 together, of at most 1 MiB each.
+- **A read of the ledger that outlives its answer.** A read for a key that runs past the deadline
+  answers `ledger-unread` and runs on, with no body text. The caps of a door and the threads of
+  the blocking pool bound those reads.
 - **The time of the handler.** A body holds its bytes until the handler has its answer. A login
   waits up to 5 seconds for the hashing permit, so a stranger's login holds its body for about
   15 seconds.
@@ -1091,16 +1094,26 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       does not arrive to 408, and its bytes back in the budget. A test fills a budget and holds the
       next request to 503. The OpenAPI document declares the 408, the 413 and the 503. Exit
       criterion 3 needs it.
-- [ ] One deadline for a change of a zone, across its tries. `zone_changes` tries a change up to
-      three times, and each try waits up to `WRITE_TIMEOUT`, so a change can outlast
-      `REQUEST_TIMEOUT` and end in its bare 503. A test delays a body, answers `Moved` late and
-      blocks the retry, and holds the answer to the problem document of the change. Found by the
-      review of the limits of a body.
-- [ ] Bound the work that keeps a body after its answer. A refused keyed change
+- [x] One deadline for a change of a zone, across its tries. `zone_changes` tries a change up to
+      three times, and each try waited up to `WRITE_TIMEOUT`, so a change could outlast
+      `REQUEST_TIMEOUT` and end in its bare 503. Now one instant bounds every try of a change of a
+      zone, its reads of the ledger and of the files, and the checks and the write of a freeze or
+      a thaw. A try that starts with no time left records nothing and answers `out-of-time`, which
+      is safe to send again. A test holds a first try behind a held change until it meets `Moved`,
+      holds the second try on the write path again, and holds the answer to `still-writing` at
+      `WRITE_TIMEOUT` after the request began. A test holds a try with no time left to no
+      revision and no row. Found by the review of the limits of a body.
+- [x] Bound the work that keeps a body after its answer. A refused keyed change
       (`refuse_keyed_as`) and a change past `WRITE_TIMEOUT` keep their text in a blocking task
-      after the answer gives the bytes back. The first takes no place in `WRITING_AT_ONCE`. A test
-      blocks the write path, cancels such requests, and holds the tasks to a bound. Found by the
-      review of the limits of a body.
+      after the answer gives the bytes back. The first took no place in `WRITING_AT_ONCE`, and
+      waited with no bound. Now every refusal takes a place and waits until the deadline of its
+      route, as a change does. A refusal is answered once the applier decided it: one with no key
+      that is not decided by the deadline answers `out-of-time`, never its problem, because a
+      stale `If-Match` is a conflict first. A test holds the write path, fills the places with
+      keyed refusals, holds the next one to `too-many-changes`, holds the waiting ones to
+      `still-writing` at the deadline, and holds the change to land after the hold goes. A test
+      holds a stale refusal with no key to `out-of-time`. Found by the review of the limits of a
+      body.
 - [x] The answer headers of every door, and the reading of `/api/health` that chooses between
       `Liveness` and the whole report. A test per header holds its value on an API answer. With a
       dead cookie, `/api/openapi.json`, `/api/setup` and `POST /api/session` answer as before, and a
