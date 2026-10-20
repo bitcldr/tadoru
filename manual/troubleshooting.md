@@ -1293,7 +1293,7 @@ sqlite3 /path/to/state/control.sqlite \
 | 403    | A role that is not allowed, or a cookie without its forgery token                                       | Use an account with the role, or send `x-csrf-token`                                                             |
 | 409    | The revision moved, that change was already refused, or the key names a change of the records of a zone | Read again and send the new `If-Match`, or a new `Idempotency-Key`                                               |
 | 422    | A setting the server cannot use                                                                         | Read the `setting` and `line` in the problem document                                                            |
-| 429    | Too many failed attempts with this credential                                                           | Wait the seconds the answer names                                                                                |
+| 429    | Too many failed attempts with this credential, or too many attempts at once (`too-many-in-flight`)      | Wait the seconds the answer names. For `too-many-in-flight`, try again after a second                            |
 | 503    | The query log is off, a change did not settle in time, or the server is stopping (`stopping`)           | For a change, read `GET /api/revisions` for the outcome. After `stopping`, send it again once the server is back |
 
 The blocking routes have six of their own. The `type` in the document says which:

@@ -302,7 +302,7 @@ fn caller(
 
 /// Which account a bearer token acts as.
 fn from_token(state: &ApiState, presented: &Presented, now: i64) -> Result<String, Problem> {
-    state.attempts.allow(&presented.id)?;
+    let attempt = state.attempts.allow(&[&presented.id])?;
 
     let refuse = || unauthenticated("that API token is not one this server knows");
     let Some(token) = state
@@ -310,7 +310,7 @@ fn from_token(state: &ApiState, presented: &Presented, now: i64) -> Result<Strin
         .token(&presented.id)
         .map_err(|error| Problem::storage("The token could not be read", error))?
     else {
-        state.attempts.failed(&presented.id);
+        attempt.failed();
         return Err(refuse());
     };
 
@@ -320,15 +320,15 @@ fn from_token(state: &ApiState, presented: &Presented, now: i64) -> Result<Strin
         && token.usable_at(now)
         && token_matches(&presented.secret, &token.verifier);
     if !usable {
-        state.attempts.failed(&presented.id);
+        attempt.failed();
         return Err(refuse());
     }
 
     let Some(account) = token.account else {
-        state.attempts.failed(&presented.id);
+        attempt.failed();
         return Err(refuse());
     };
-    state.attempts.succeeded(&presented.id);
+    attempt.succeeded();
     Ok(account)
 }
 
@@ -340,7 +340,7 @@ fn from_session(
     now: i64,
     changes: Changes,
 ) -> Result<String, Problem> {
-    state.attempts.allow(&presented.id)?;
+    let attempt = state.attempts.allow(&[&presented.id])?;
 
     let refuse = || unauthenticated("that session is not one this server knows, or it has ended");
     let Some(session) = state
@@ -348,13 +348,16 @@ fn from_session(
         .session(&presented.id)
         .map_err(|error| Problem::storage("The session could not be read", error))?
     else {
-        state.attempts.failed(&presented.id);
+        attempt.failed();
         return Err(refuse());
     };
     if !session.usable_at(now) || !token_matches(&presented.secret, &session.verifier) {
-        state.attempts.failed(&presented.id);
+        attempt.failed();
         return Err(refuse());
     }
+    // The cookie proved the caller. A missing forgery token below is a refusal of the request,
+    // not a guess at the session.
+    attempt.succeeded();
 
     // The forgery token, for anything that changes something. A read is not
     // protected by it, because a read another site provokes tells that site
@@ -378,7 +381,6 @@ fn from_session(
             ));
         }
     }
-    state.attempts.succeeded(&presented.id);
     Ok(session.account)
 }
 
@@ -438,6 +440,14 @@ const WINDOW: Duration = Duration::from_secs(60);
 /// attacker keep guessing, and running out of memory lets them stop the server.
 const TRACKED: usize = 4096;
 
+/// The most keys with an attempt in flight at once.
+///
+/// A key with an attempt in flight is never dropped, so these entries are the part of the map
+/// that pruning cannot reclaim. Half of it stays for keys with nothing in flight. Without this
+/// bound, thousands of tries held open filled the map, so it grew past `TRACKED`, or the one
+/// entry left to drop was a victim at the limit, whose count then started again. Found by review.
+const IN_FLIGHT: usize = TRACKED / 2;
+
 /// The longest key this map holds.
 ///
 /// The count is bounded and the keys were not, so `TRACKED` entries of a key the
@@ -466,96 +476,257 @@ fn bucket(key: &str) -> &str {
     }
 }
 
-/// Failed attempts, counted per identifier.
+/// Failed attempts, counted per key, with the attempts in flight reserved
+/// (`10-web-console/01-console-listener.md`, "Failed attempts").
 ///
-/// Per identifier and not per address, because the only listener is a socket and a
-/// socket has no address. The per-address form arrives with the TCP listener,
-/// which `09-http-api.md` holds until this file's work is done.
+/// Each key holds two numbers in its window: the failures that are done, and the reservations of
+/// attempts in flight. [`Attempts::allow`] reserves one attempt on every key of it, under one lock,
+/// where every key has room. So a hundred guesses at once cannot all pass before one of them is
+/// counted, and a good try that finishes beside a bad one clears nothing but its own reservation.
 #[derive(Debug, Default)]
 pub struct Attempts {
-    counted: Mutex<HashMap<String, (u32, Instant)>>,
+    counted: Mutex<HashMap<String, Count>>,
+}
+
+/// What one key holds in its window.
+#[derive(Debug, Clone, Copy)]
+struct Count {
+    /// The failures that are done.
+    failures: u32,
+    /// The attempts in flight that [`Attempts::allow`] reserved and nothing settled yet.
+    reserved: u32,
+    /// When the window of the failures started.
+    since: Instant,
+}
+
+impl Count {
+    fn new() -> Self {
+        Self {
+            failures: 0,
+            reserved: 0,
+            since: Instant::now(),
+        }
+    }
+
+    /// Start a new window where the old one has passed. The reservations stay, because their
+    /// attempts are still in flight.
+    fn age(&mut self) {
+        if self.since.elapsed() >= WINDOW {
+            self.failures = 0;
+            self.since = Instant::now();
+        }
+    }
+}
+
+/// One attempt in flight, reserved on each of its keys.
+///
+/// It ends in one of three ways. [`Reservation::failed`] turns it into a failure on each key, and
+/// [`Reservation::succeeded`] gives it back and clears the failures of its keys. A drop, for any
+/// other end such as an error of the store, a 503 or a client that went away, gives it back and
+/// counts nothing. So a server that is busy locks nobody out, and a request that the runtime
+/// cancels leaks no reservation.
+#[derive(Debug)]
+#[must_use = "a reservation that is not settled counts nothing"]
+pub struct Reservation<'a> {
+    attempts: &'a Attempts,
+    keys: Vec<String>,
+}
+
+impl Reservation<'_> {
+    /// A wrong credential: the reservation becomes a failure on each key.
+    pub fn failed(mut self) {
+        let keys = std::mem::take(&mut self.keys);
+        let mut counted = self.attempts.locked();
+        for key in keys {
+            let count = counted.entry(key).or_insert_with(Count::new);
+            count.reserved = count.reserved.saturating_sub(1);
+            count.age();
+            if count.failures == 0 {
+                // The window starts at the first failure, not at the first try.
+                count.since = Instant::now();
+            }
+            count.failures = count.failures.saturating_add(1);
+        }
+    }
+
+    /// The credential proved a caller: the reservation goes, and so do the failures of its keys.
+    /// The reservations of other attempts in flight stay.
+    pub fn succeeded(mut self) {
+        let keys = std::mem::take(&mut self.keys);
+        let mut counted = self.attempts.locked();
+        for key in keys {
+            if let Some(count) = counted.get_mut(&key) {
+                count.reserved = count.reserved.saturating_sub(1);
+                count.failures = 0;
+                if count.reserved == 0 {
+                    counted.remove(&key);
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        if self.keys.is_empty() {
+            return;
+        }
+        let mut counted = self.attempts.locked();
+        for key in self.keys.drain(..) {
+            if let Some(count) = counted.get_mut(&key) {
+                count.reserved = count.reserved.saturating_sub(1);
+                if count.reserved == 0 && count.failures == 0 {
+                    counted.remove(&key);
+                }
+            }
+        }
+    }
 }
 
 impl Attempts {
-    /// Count an attempt, and refuse it when this identifier has had too many.
+    /// Reserve one attempt on every key of it, or refuse it with 429 where one key has had too
+    /// many, the reservations of attempts in flight included.
     ///
-    /// Counting on the way **in** rather than on the way out. Checking first and
-    /// counting afterwards let a hundred wrong passwords sent at once all pass the
-    /// check before any of them was counted, which is a limit of ten that stops
-    /// nothing. Found by review.
-    ///
-    /// A success calls `succeeded`, which forgets the count, so an ordinary person
-    /// getting their password right never sees this.
-    pub fn allow(&self, key: &str) -> Result<(), Problem> {
+    /// Every key is checked before any is reserved, so a refusal reserves nothing on any key, and
+    /// before anything is dropped, so a refusal costs nobody else their count. A key that appears
+    /// twice, or two keys that share a bucket, count once. It refuses with 429 as well where the
+    /// tries in flight have no room for a new one, rather than grow past `TRACKED` or drop a key
+    /// that matters.
+    pub fn allow(&self, keys: &[&str]) -> Result<Reservation<'_>, Problem> {
+        let keys = normal(keys);
         let mut counted = self.locked();
-        prune(&mut counted);
-        let entry = counted
-            .entry(bucket(key).to_string())
-            .or_insert((0, Instant::now()));
-        if entry.1.elapsed() >= WINDOW {
-            *entry = (0, Instant::now());
+        counted.retain(|_, count| count.reserved > 0 || count.since.elapsed() < WINDOW);
+        over_limit(&mut counted, &keys)?;
+        make_room(&mut counted, &keys)?;
+        for key in &keys {
+            let count = counted.entry(key.clone()).or_insert_with(Count::new);
+            count.reserved = count.reserved.saturating_add(1);
         }
-        if entry.0 >= FAILURES {
-            let waiting = WINDOW.saturating_sub(entry.1.elapsed()).as_secs() + 1;
-            return Err(Problem::new(
-                StatusCode::TOO_MANY_REQUESTS,
-                "too-many-attempts",
-                "Too many failed attempts",
-                format!("wait {waiting} seconds and try again"),
-            ));
-        }
-        entry.0 = entry.0.saturating_add(1);
-        Ok(())
+        Ok(Reservation {
+            attempts: self,
+            keys,
+        })
     }
 
-    /// Count a failure that `allow` did not already count.
+    /// Refuse an attempt with 429 where one of its keys has had too many, as [`Attempts::allow`]
+    /// would, but reserve nothing.
     ///
-    /// Kept because a caller reads better for saying what happened, and because a
-    /// path that fails without having called `allow` still has to count. Counting
-    /// twice for one attempt only makes the limit stricter.
-    pub fn failed(&self, key: &str) {
-        let mut counted = self.locked();
-        prune(&mut counted);
-        let entry = counted
-            .entry(bucket(key).to_string())
-            .or_insert((0, Instant::now()));
-        if entry.1.elapsed() >= WINDOW {
-            *entry = (0, Instant::now());
-        }
-        entry.0 = entry.0.saturating_add(1);
+    /// A login checks here before it waits for the hashing permit, so a stranger past a limit
+    /// costs no hash, and it reserves after the permit. So the tries in flight of logins are bound
+    /// by the permits, and a flood of logins that wait cannot fill the room of the tries in flight
+    /// that a token or a session needs. Found by review.
+    pub fn check(&self, keys: &[&str]) -> Result<(), Problem> {
+        over_limit(&mut self.locked(), &normal(keys))
     }
 
-    /// Forget the failures for an identifier that has just succeeded.
-    pub fn succeeded(&self, key: &str) {
-        self.locked().remove(bucket(key));
+    /// The failures that are done for `key`, for a test.
+    #[cfg(test)]
+    fn failures(&self, key: &str) -> u32 {
+        self.locked()
+            .get(bucket(key))
+            .map_or(0, |count| count.failures)
     }
 
-    fn locked(&self) -> std::sync::MutexGuard<'_, HashMap<String, (u32, Instant)>> {
+    /// The reservations in flight for `key`, for a test.
+    #[cfg(test)]
+    fn reserved(&self, key: &str) -> u32 {
+        self.locked()
+            .get(bucket(key))
+            .map_or(0, |count| count.reserved)
+    }
+
+    fn locked(&self) -> std::sync::MutexGuard<'_, HashMap<String, Count>> {
         self.counted
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
-/// Drop what has aged out, and then what matters least, until the map is bounded.
+/// The answer to an attempt that one of its keys has no room for.
+fn too_many(detail: String) -> Problem {
+    Problem::new(
+        StatusCode::TOO_MANY_REQUESTS,
+        "too-many-attempts",
+        "Too many failed attempts",
+        detail,
+    )
+}
+
+/// The answer to an attempt that the tries in flight have no room for.
+fn in_flight() -> Problem {
+    Problem::new(
+        StatusCode::TOO_MANY_REQUESTS,
+        "too-many-in-flight",
+        "Too many attempts at once",
+        "too many tries are in flight at once. Wait a second and try again",
+    )
+}
+
+/// The keys of one attempt, each in its bucket, each once.
+fn normal(keys: &[&str]) -> Vec<String> {
+    let mut keys: Vec<String> = keys.iter().map(|key| bucket(key).to_string()).collect();
+    keys.sort_unstable();
+    keys.dedup();
+    keys
+}
+
+/// The refusal of an attempt one of whose keys has had too many.
+fn over_limit(counted: &mut HashMap<String, Count>, keys: &[String]) -> Result<(), Problem> {
+    for key in keys {
+        let Some(count) = counted.get_mut(key) else {
+            continue;
+        };
+        count.age();
+        if count.failures.saturating_add(count.reserved) >= FAILURES {
+            return Err(if count.failures >= FAILURES {
+                let waiting = WINDOW.saturating_sub(count.since.elapsed()).as_secs() + 1;
+                too_many(format!("wait {waiting} seconds and try again"))
+            } else {
+                in_flight()
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Drop what matters least until the map has room for the new ones of `keys`. Refuse where the
+/// tries in flight have no room.
 ///
-/// An identifier that has reached the limit is the last thing to drop. Dropping the
-/// oldest first let somebody flush a victim's count by sending failures under
-/// thousands of invented identifiers: the victim's entry was the oldest, so it went
-/// and the count started again. Found by review.
-fn prune(counted: &mut HashMap<String, (u32, Instant)>) {
-    counted.retain(|_, (_, since)| since.elapsed() < WINDOW);
-    while counted.len() >= TRACKED {
+/// A key with an attempt in flight is never dropped, because its reservation would then count
+/// nothing when it settles. `IN_FLIGHT` bounds those, so the rest of the map always has room to
+/// drop. A key below the limit goes first, then a key at the limit. Of each, the key with the fewest
+/// failures goes first, and of those the oldest, which has the least of its window left. So to
+/// flush a victim with some failures, an attacker must hold every other idle key of the map at as
+/// many failures or more. With tries held in flight, half of the map is idle, so a flush costs at
+/// least 2,048 failures for each failure that it clears. Dropping the oldest below the limit let
+/// 4,096 single failures flush a victim at nine. Dropping the newest at the limit let one fresh key
+/// flush a victim that the attacker had just filled. Refusing new keys instead lets the same fill
+/// lock out every new key. Found by review, four times.
+fn make_room(counted: &mut HashMap<String, Count>, keys: &[String]) -> Result<(), Problem> {
+    let busy = counted.values().filter(|count| count.reserved > 0).count();
+    let idle_keys = keys
+        .iter()
+        .filter(|key| counted.get(*key).is_none_or(|count| count.reserved == 0))
+        .count();
+    if busy + idle_keys > IN_FLIGHT {
+        return Err(in_flight());
+    }
+    let new = keys
+        .iter()
+        .filter(|key| !counted.contains_key(*key))
+        .count();
+    while counted.len() + new > TRACKED {
         let Some(least) = counted
             .iter()
-            // Below the limit first, and among those the oldest.
-            .min_by_key(|(_, (failures, since))| (*failures >= FAILURES, *since))
+            .filter(|(key, count)| count.reserved == 0 && !keys.contains(key))
+            .min_by_key(|(_, count)| (count.failures >= FAILURES, count.failures, count.since))
             .map(|(key, _)| key.clone())
         else {
-            break;
+            return Err(in_flight());
         };
         counted.remove(&least);
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -645,41 +816,266 @@ mod tests {
         admin.may_manage_accounts().unwrap();
     }
 
+    /// One wrong try: reserve, then fail.
+    fn fail(attempts: &Attempts, key: &str) {
+        attempts.allow(&[key]).expect("still allowed").failed();
+    }
+
     /// Failures are counted per identifier, refused past the limit, and forgotten
     /// when the identifier succeeds.
     #[test]
     fn too_many_failures_wait() {
         let attempts = Attempts::default();
-
-        // `allow` counts the attempt itself, so the limit is reached by trying rather
-        // than by reporting a failure afterwards.
         for _ in 0..FAILURES {
-            attempts.allow("t1").expect("still allowed");
+            fail(&attempts, "t1");
         }
-        let problem = attempts.allow("t1").expect_err("that is enough");
+        let problem = attempts.allow(&["t1"]).expect_err("that is enough");
         assert_eq!(problem.status, StatusCode::TOO_MANY_REQUESTS.as_u16());
 
         // Another identifier is unaffected, which is what "per identifier" means.
-        attempts.allow("t2").expect("a different token");
-
-        attempts.succeeded("t1");
-        attempts
-            .allow("t1")
-            .expect("a success forgets the failures");
+        drop(attempts.allow(&["t2"]).expect("a different token"));
     }
 
-    /// A success forgets the attempts, so somebody who types their password wrong
+    /// Ten wrong tries reach the limit, not five: a failure adds nothing to the count that its
+    /// reservation already took. Gap S2 of the admin portal. The numbers are written out, so a
+    /// change of `FAILURES` fails here.
+    #[test]
+    fn ten_wrong_tries_and_not_five_reach_the_limit() {
+        let attempts = Attempts::default();
+        for _ in 0..9 {
+            fail(&attempts, "alice");
+        }
+        assert_eq!(attempts.failures("alice"), 9);
+        fail(&attempts, "alice");
+        assert_eq!(attempts.failures("alice"), 10);
+        attempts.allow(&["alice"]).expect_err("the eleventh");
+    }
+
+    /// A key twice in one attempt, or two long keys that share the bucket, count once.
+    #[test]
+    fn a_key_twice_counts_once() {
+        let attempts = Attempts::default();
+        for _ in 0..9 {
+            fail(&attempts, "x");
+        }
+        let both = attempts.allow(&["x", "x"]).expect("the tenth try");
+        assert_eq!(attempts.reserved("x"), 1);
+        both.failed();
+        assert_eq!(attempts.failures("x"), 10);
+
+        let long = |n: usize| format!("{}{n}", "a".repeat(KEY_LONGEST));
+        attempts
+            .allow(&[&long(1), &long(2)])
+            .expect("room")
+            .failed();
+        assert_eq!(attempts.failures(&long(3)), 1);
+    }
+
+    /// The tries in flight cannot fill the map. Past `IN_FLIGHT` keys held open, a new key is
+    /// refused, and the map stays bounded.
+    #[test]
+    fn the_tries_in_flight_cannot_fill_the_map() {
+        let attempts = Attempts::default();
+        let names: Vec<String> = (0..IN_FLIGHT).map(|n| format!("held{n}")).collect();
+        let held: Vec<Reservation<'_>> = names
+            .iter()
+            .map(|name| attempts.allow(&[name]).expect("room"))
+            .collect();
+        let problem = attempts
+            .allow(&["one more"])
+            .expect_err("the tries in flight have no room for it");
+        assert_eq!(problem.status, StatusCode::TOO_MANY_REQUESTS.as_u16());
+        assert_eq!(problem.kind, "/problems/too-many-in-flight");
+        assert_eq!(attempts.locked().len(), IN_FLIGHT);
+        // A key already in flight can take another try.
+        drop(attempts.allow(&["held0"]).expect("a key already held"));
+        drop(held);
+        drop(attempts.allow(&["one more"]).expect("the room came back"));
+    }
+
+    /// A full map of keys at their limit drops the oldest, so a victim whose count an attacker
+    /// fills last keeps it while fresh keys come. Dropping the newest let one fresh key flush the
+    /// victim each cycle. Found by review.
+    #[test]
+    fn a_full_map_drops_the_oldest_key_at_the_limit_and_not_the_newest() {
+        let attempts = Attempts::default();
+        for n in 0..(TRACKED - 1) {
+            for _ in 0..10 {
+                fail(&attempts, &format!("t{n}"));
+            }
+        }
+        for _ in 0..10 {
+            fail(&attempts, "victim");
+        }
+        assert_eq!(attempts.locked().len(), TRACKED);
+        for n in 0..100 {
+            fail(&attempts, &format!("fresh{n}"));
+        }
+        assert_eq!(attempts.locked().len(), TRACKED);
+        assert_eq!(attempts.failures("t0"), 0, "the oldest went first");
+        assert_eq!(
+            attempts.failures("victim"),
+            10,
+            "the victim's count was flushed"
+        );
+        attempts
+            .allow(&["victim"])
+            .expect_err("the victim still waits");
+    }
+
+    /// A victim below the limit keeps its count against keys with fewer failures, though it is
+    /// the oldest of them. Found by review.
+    #[test]
+    fn a_full_map_drops_the_key_with_the_fewest_failures_first() {
+        let attempts = Attempts::default();
+        for _ in 0..9 {
+            fail(&attempts, "victim");
+        }
+        for n in 0..(TRACKED - 1) {
+            fail(&attempts, &format!("t{n}"));
+        }
+        fail(&attempts, "fresh");
+        assert_eq!(attempts.locked().len(), TRACKED);
+        assert_eq!(
+            attempts.failures("victim"),
+            9,
+            "the victim's count was flushed"
+        );
+        assert_eq!(
+            attempts.failures("t0"),
+            0,
+            "the oldest key of one failure went"
+        );
+    }
+
+    /// A refused attempt drops nothing from a full map.
+    #[test]
+    fn a_refusal_drops_nothing() {
+        let attempts = Attempts::default();
+        for _ in 0..10 {
+            fail(&attempts, "b");
+        }
+        for n in 0..(TRACKED - 1) {
+            fail(&attempts, &format!("t{n}"));
+        }
+        assert_eq!(attempts.locked().len(), TRACKED);
+        attempts
+            .allow(&["fresh", "b"])
+            .expect_err("b is at its limit");
+        assert_eq!(attempts.locked().len(), TRACKED);
+        assert!(!attempts.locked().contains_key("fresh"));
+        assert_eq!(
+            attempts.failures("t0"),
+            1,
+            "the refusal dropped another key"
+        );
+    }
+
+    /// `check` refuses as `allow` would, and reserves nothing.
+    #[test]
+    fn a_check_reserves_nothing() {
+        let attempts = Attempts::default();
+        attempts.check(&["alice"]).expect("nothing counted yet");
+        assert!(attempts.locked().is_empty());
+        for _ in 0..10 {
+            fail(&attempts, "alice");
+        }
+        attempts.check(&["alice"]).expect_err("at the limit");
+        assert_eq!(attempts.reserved("alice"), 0);
+    }
+
+    /// A success forgets the failures, so somebody who types their password wrong
     /// twice and then right is not held up.
     #[test]
-    fn a_success_forgets_the_attempts() {
+    fn a_success_forgets_the_failures() {
         let attempts = Attempts::default();
         for _ in 0..(FAILURES - 1) {
-            attempts.allow("t1").expect("still allowed");
+            fail(&attempts, "t1");
         }
-        attempts.succeeded("t1");
+        attempts.allow(&["t1"]).expect("one more").succeeded();
+        assert_eq!(attempts.failures("t1"), 0);
         for _ in 0..(FAILURES - 1) {
-            attempts.allow("t1").expect("the count started again");
+            fail(&attempts, "t1");
         }
+    }
+
+    /// Good and bad tries of one identifier at once count the bad ones alone. A success that
+    /// lands beside them clears the failures that are done, and leaves the reservations of the
+    /// tries still in flight, which then count as they settle.
+    #[test]
+    fn good_and_bad_tries_at_once_count_the_bad_ones() {
+        let attempts = Attempts::default();
+        let bad: Vec<Reservation<'_>> = (0..3)
+            .map(|_| attempts.allow(&["t1"]).expect("room"))
+            .collect();
+        let good = attempts.allow(&["t1"]).expect("room");
+        assert_eq!(attempts.reserved("t1"), 4);
+        good.succeeded();
+        assert_eq!(attempts.reserved("t1"), 3, "the success took the others");
+        for reservation in bad {
+            reservation.failed();
+        }
+        assert_eq!(attempts.failures("t1"), 3);
+        assert_eq!(attempts.reserved("t1"), 0);
+    }
+
+    /// The tries in flight count against the limit, so a hundred guesses at once cannot all pass
+    /// before one of them is counted.
+    #[test]
+    fn tries_in_flight_count_against_the_limit() {
+        let attempts = Attempts::default();
+        let held: Vec<Reservation<'_>> = (0..FAILURES)
+            .map(|_| attempts.allow(&["t1"]).expect("room"))
+            .collect();
+        attempts
+            .allow(&["t1"])
+            .expect_err("ten in flight fill the key");
+        drop(held);
+        assert_eq!(attempts.reserved("t1"), 0);
+        drop(
+            attempts
+                .allow(&["t1"])
+                .expect("the drops gave the room back"),
+        );
+    }
+
+    /// A dropped reservation counts nothing, such as a 503 of the hashing permit or an error of
+    /// the store, so a busy server locks nobody out.
+    #[test]
+    fn a_dropped_reservation_counts_nothing() {
+        let attempts = Attempts::default();
+        for _ in 0..(FAILURES * 3) {
+            drop(
+                attempts
+                    .allow(&["alice"])
+                    .expect("a drop never fills the key"),
+            );
+        }
+        assert_eq!(attempts.failures("alice"), 0);
+        assert_eq!(attempts.reserved("alice"), 0);
+        assert!(attempts.locked().is_empty(), "an empty entry stayed");
+    }
+
+    /// A refusal on a later key reserves nothing on the keys before it.
+    #[test]
+    fn a_refusal_on_one_key_reserves_nothing_on_the_others() {
+        let attempts = Attempts::default();
+        for _ in 0..FAILURES {
+            fail(&attempts, "full");
+        }
+        attempts
+            .allow(&["first", "full"])
+            .expect_err("the second key is at its limit");
+        assert_eq!(attempts.reserved("first"), 0);
+        assert_eq!(attempts.failures("first"), 0);
+        assert!(
+            !attempts.locked().contains_key("first"),
+            "an empty entry stayed"
+        );
+
+        // Both keys reserve and settle together.
+        attempts.allow(&["a", "b"]).expect("room").failed();
+        assert_eq!((attempts.failures("a"), attempts.failures("b")), (1, 1));
     }
 
     /// A key longer than any credential this server accepts is counted under one
@@ -692,7 +1088,7 @@ mod tests {
         let long = |n: usize| format!("{}{n}", "a".repeat(KEY_LONGEST));
 
         for n in 0..FAILURES {
-            attempts.failed(&long(n as usize));
+            fail(&attempts, &long(n as usize));
         }
         assert_eq!(
             attempts.locked().len(),
@@ -703,24 +1099,30 @@ mod tests {
         // Every key that long is now at the limit, which is stricter and is the point:
         // none of them can be a name or an identifier this server issued.
         attempts
-            .allow(&long(999))
+            .allow(&[&long(999)])
             .expect_err("a key that long shares a count that is spent");
 
         // And a name a person can have is untouched by it.
-        attempts.allow("alice").expect("a real name is unaffected");
+        drop(
+            attempts
+                .allow(&["alice"])
+                .expect("a real name is unaffected"),
+        );
     }
 
     /// The map cannot grow without bound, because a caller chooses the keys. And an
     /// identifier that has reached the limit survives the pruning: otherwise
-    /// somebody could flush a victim's count with invented identifiers.
+    /// somebody could flush a victim's count with invented identifiers. A key with a try in
+    /// flight survives it too.
     #[test]
     fn the_count_is_bounded_and_keeps_what_matters() {
         let attempts = Attempts::default();
         for _ in 0..FAILURES {
-            attempts.failed("victim");
+            fail(&attempts, "victim");
         }
+        let in_flight = attempts.allow(&["in flight"]).expect("room");
         for n in 0..(TRACKED + 100) {
-            attempts.failed(&format!("t{n}"));
+            fail(&attempts, &format!("t{n}"));
         }
 
         assert!(
@@ -729,7 +1131,14 @@ mod tests {
             attempts.locked().len()
         );
         attempts
-            .allow("victim")
+            .allow(&["victim"])
             .expect_err("the victim's count was flushed");
+        assert_eq!(
+            attempts.reserved("in flight"),
+            1,
+            "a try in flight was dropped"
+        );
+        in_flight.failed();
+        assert_eq!(attempts.failures("in flight"), 1);
     }
 }
