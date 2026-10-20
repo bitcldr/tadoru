@@ -1,0 +1,1190 @@
+# The Console Listener
+
+
+## What
+
+The management API gets two network listeners. Each one carries TLS (Transport Layer Security).
+
+- `console_listen` serves the web console and the API routes on one origin. The browser loads the
+  pages from `/` and calls `/api` on the same address. So the server needs no CORS
+  ([cross-origin resource sharing](https://en.wikipedia.org/wiki/Cross-origin_resource_sharing)).
+- `api_listen` serves the API routes alone, for a script on another host.
+- Both settings are lists in `node.toml`, and both are empty by default. An empty list binds no
+  port.
+- Both serve the one certificate of the node, from files or from ACME (Automatic Certificate
+  Management Environment, [RFC 8555](https://datatracker.ietf.org/doc/html/rfc8555)). Neither one
+  shares an address with DNS over HTTPS.
+- The console files are inside the binary, behind the Cargo feature `console`. They come from one
+  pinned release of `tadoru-console`. The build checks the release by its SHA-256.
+- Each page has a strict content security policy (CSP). The policy carries the hashes that the
+  console build writes to `csp-hashes.json`.
+- A request over TCP gets none of the trust of the socket. Every door checks the role of a route
+  before it reads a body. Failed attempts count per address. `api_trust` names the reverse proxies
+  whose client header the server believes.
+
+This file uses the word door for one way into the API: the socket `api.sock`, an address of
+`api_listen`, or an address of `console_listen`.
+
+## Why
+
+The console is a static export that has no server of its own (console ADR-001). Tadoru has to
+serve it, or nobody can open it. Today the API answers only on its socket. The socket is a file
+on one machine, so a browser on another machine cannot reach it. The workaround of
+`docs/99-reference/admin-portal-gaps.md` puts a reverse proxy in a second container on the socket.
+That proxy then gets the trust of the socket, which gap S1 names.
+
+ADR-018 refuses a network listener until it carries TLS. A bearer token or a session cookie over
+plain HTTP is a secret that any machine on the path can read and use again. ADR-086 gives that
+listener to this phase. So this file adds the listener, and it adds TLS in the same step.
+
+Four more gaps close with it:
+
+- **A5.** `/api/health` is open, and it names settings, refusals and the state of blocking. On a
+  socket, the caller is somebody an operator let into a group. On an address, the caller is
+  whoever reached the port.
+- **S2.** Failed logins count per uid and name. Behind one proxy, every user shares one count.
+  Anybody who reaches the login form can lock `admin` out again and again.
+- **S3.** The session cookie has no `Secure` flag. A browser can send it over plain HTTP.
+- **S5.** An accept error ends the API listener, and then the process. A listener on the network
+  gets more connections, and more errors, than a socket.
+
+## Spec
+
+No RFC (Request for Comments) defines a web console. The rules below come from the standards
+that the doors speak.
+
+### HTTP semantics ([RFC 9110](https://datatracker.ietf.org/doc/html/rfc9110))
+
+- `GET` and `HEAD` are the methods of a file. A `HEAD` answer carries the headers of the `GET`
+  answer and no body (section 9.3.2).
+- 405 must carry an `Allow` header with the methods that the target takes (section 15.5.6).
+- 308 is a permanent redirect that keeps the method and the body (section 15.4.9). Its `Location`
+  can be a relative reference.
+- An `ETag` names one version of a file (section 8.8.3). A `GET` with `If-None-Match` that names
+  the current tag answers 304 with no body (sections 13.1.2 and 15.4.5).
+
+### Caching (RFC 9111, RFC 8246)
+
+[RFC 9111](https://datatracker.ietf.org/doc/html/rfc9111) is HTTP caching, and
+[RFC 8246](https://datatracker.ietf.org/doc/html/rfc8246) adds `immutable`.
+
+- `no-store` keeps an answer out of every cache (RFC 9111 section 5.2.2.5). An API answer can
+  hold a forgery token or the query log, so no cache keeps one.
+- `no-cache` lets a cache keep an answer, but the cache must ask the server again before it uses
+  it (RFC 9111 section 5.2.2.4).
+- `immutable` tells a browser that the file at that URL never changes. The browser then does not
+  ask again while the answer is fresh (RFC 8246 section 2).
+
+### Cookies ([RFC 6265](https://datatracker.ietf.org/doc/html/rfc6265))
+
+- A browser sends a cookie with `Secure` only over a secure channel (section 4.1.2.5).
+- A script in the page cannot read a cookie with `HttpOnly` (section 4.1.2.6).
+- `Path` limits the cookie to the paths under it (section 4.1.2.4).
+- A cookie is not isolated by port. A cookie that one port of a host sets goes to every port of
+  that host (section 8.5).
+- `SameSite=Strict` keeps the cookie off every request that another site starts. The draft
+  successor of RFC 6265 defines it:
+  [Cookies: HTTP State Management Mechanism](https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-rfc6265bis).
+
+### Content Security Policy ([CSP Level 3](https://www.w3.org/TR/CSP3/))
+
+- A hash source such as `'sha256-...'` in `script-src` allows one inline `<script>` element whose
+  text has that digest. In `style-src`, it allows one `<style>` element. That is true also for
+  an element that a script adds to the page.
+- `'unsafe-inline'` allows every inline script or style. The server never sends it.
+- `default-src` does not cover `base-uri`, `form-action` and `frame-ancestors`. A policy has to
+  name each of them.
+- `frame-ancestors 'none'` stops every other page from showing this one in a frame.
+
+### TLS (RFC 8446, RFC 7301, RFC 9325)
+
+[RFC 8446](https://datatracker.ietf.org/doc/html/rfc8446) is TLS 1.3,
+[RFC 7301](https://datatracker.ietf.org/doc/html/rfc7301) is ALPN, and
+[RFC 9325](https://datatracker.ietf.org/doc/html/rfc9325) gives the rules for using TLS.
+
+- TLS 1.2 and TLS 1.3, with TLS 1.3 first (RFC 9325 section 3.1.1).
+- ALPN (Application-Layer Protocol Negotiation) picks HTTP/2 or HTTP/1.1. A client that offers
+  only other protocols fails the handshake (RFC 7301 section 3.2).
+
+### The client address behind a proxy
+
+No RFC defines `X-Forwarded-For`. Caddy and Traefik send it by default, and nginx sends it with one
+line of its configuration. Each proxy adds the address that it saw to the end of the list. So
+only the last entry is the word of the proxy, and the entries before it are the word of the
+client. `Forwarded` of [RFC 7239](https://datatracker.ietf.org/doc/html/rfc7239) is not read, for
+the reasons of `08-encrypted-transports/02-doh.md`.
+
+## Design
+
+### Who can reach what
+
+- **`api.sock`.** The socket in the runtime directory, at mode 0660. Local users in the service
+  group can connect. The server's uid and root act as `operator` on the routes of ADR-025 and the
+  ADRs that extend it. It serves the API.
+- **`api_listen`.** Each address of the list. Any machine that can route to the address can
+  connect. The kernel vouches for nobody. It serves the API.
+- **`console_listen`.** Each address of the list, with the same reach and the same trust as
+  `api_listen`. It serves the console files and the API.
+
+The socket keeps every rule of trust that it has today. ADR-025, ADR-031, ADR-032, ADR-041 and
+ADR-087 say that the kernel's word does not travel to a TCP listener. So a TCP door reads no peer
+credential and inserts no `Local` and no `Peer` extension. Every route that takes
+`reader_or_socket` or `writer_or_socket` then falls to the credential path, and a request with no
+credential gets 401. A program on the same machine that connects to `127.0.0.1` gets no more than
+a program on another host.
+
+An empty `console_listen` and an empty `api_listen` bind nothing. That is the default, so a node
+that names neither has the socket alone, as today. A build without the `console` feature holds no
+console file, and it refuses a revision that names a `console_listen` address.
+
+No CORS. No answer of any door carries an `Access-Control-` header. `OPTIONS` answers 405 with
+`Allow`, as a method that a route does not take. So a page of another origin cannot read an
+answer. A request with a JSON body from another origin needs a preflight, and the preflight gets
+405, so the browser never sends the request. A form of another site can post, but it cannot send
+`application/json`, so a route that takes JSON answers 415. A form also carries no forgery token,
+so a change answers 403. `SameSite=Strict` keeps the session cookie off it as well.
+
+### The settings
+
+Four settings in `node.toml`. All four belong to this machine, as the other listeners do.
+
+| Setting             | Default             | What it does                                       |
+| ------------------- | ------------------- | -------------------------------------------------- |
+| `console_listen`    | `[]`                | Addresses for the console and the API. Port 8443   |
+| `api_listen`        | `[]`                | Addresses for the API alone. Port 8453             |
+| `api_trust`         | `[]`                | Proxies whose client header the two lists believe  |
+| `api_client_header` | `"X-Forwarded-For"` | Where a proxy of `api_trust` names the client      |
+
+`console_listen` and `api_listen` take the entries of `listen`, with its refusals: a name, a
+wildcard address and port zero. A wildcard is refused here too, although TCP can serve one. An
+address names one interface, so the operator says which network reaches the API. A wildcard
+reaches every interface, also one that the operator forgot, such as the WAN (wide area network)
+side of a router.
+
+One TCP address and port serves one listener. An address and port of `console_listen` cannot
+also be in `api_listen`, and the reverse is true too. Neither list can share an address and port
+with `listen`, `tls_listen`, `https_listen`, `http_listen`, `acme_http_listen` or
+`metrics_listen`. An address of `quic_listen` or `http3_listen` can have the same port, because
+those are UDP.
+
+A non-empty `console_listen` or `api_listen` needs a certificate source: the two files of
+`tls_certificate_file` and `tls_private_key_file`, or `acme_names`. That is the rule of
+`tls_listen` and `https_listen`. A non-empty `acme_names` needs a TLS listener, and the two lists
+count as TLS listeners for that rule. `acme_challenge = "tls-alpn-01"` still needs `tls_listen` or
+`https_listen`. It is also refused where an address of the two lists takes port 443. The
+authority asks port 443, and a door there answers no challenge (see "TLS on the doors").
+
+`api_trust` takes addresses and subnets, up to 16. It reads through `check::not_a_mapped_range`,
+as every list of client rules does. It refuses entries that together hold every address of a
+family, through `holds_every_address`, the rule of `proxy_protocol_from`. Such a list lets any
+machine on the internet choose the address that its failed logins count under.
+`api_client_header` must be a valid header name, the rule of `http_client_header`.
+
+`api_listen` was one string, and every value but the empty string was refused (ADR-018). It
+becomes a list, so the two doors have one shape. The reader still takes the old form, because a
+hand-written `api_listen = ""` in an active generation must not stop a start after an upgrade.
+`""` reads as `[]`, and one address reads as a list of one. The schema names the list alone,
+through `#[schema(value_type = ...)]` on the raw field. The default port moves from 8053 to
+8453, because 8053 is the default port of `http_listen`.
+
+The type of `api_listen` in `GET /api/node` changes from a string to a list. `info.version` moves
+once for the phase, at the last task of the phase that changes a type, and not in this task. That is
+the rule of the phase, and no release is cut between the two. Before `console_listen` serves a
+console, the pin names a console release that reads `api_listen` in both shapes (see Tasks). So no
+console that this server embeds meets a field that it cannot read.
+
+`config::Node` keeps `console_listen: Vec<SocketAddr>`, `api_listen: Vec<SocketAddr>`,
+`api_trust: Vec<dns_proto::IpNet>` and `api_client_header`. The accessors are `console_listen()`,
+`api_listen()`, `api_trust()` and `api_client_header()`. The first three return slices, as
+`tls_listen()` does. `api_listen()` returned `Option<SocketAddr>`, and its callers move to the
+slice.
+
+To move an address and port from one list to the other takes two revisions, as for every other
+listener. In one revision, the old listener still holds the port while the preflight binds the new
+one. So the revision is refused, as the test of a move from plain to TLS in `listeners.rs` holds.
+
+### The doors in code
+
+`api` names a door with an enum:
+
+```rust
+/// Which way a request came into the API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Door {
+    /// `api.sock`, where the kernel says who connected.
+    Socket,
+    /// An address of `api_listen`.
+    Api,
+    /// An address of `console_listen`.
+    Console,
+}
+```
+
+The door is a fact of the router, not of the accept loop. `api::router(Door)` builds the router of
+one door, and its outermost layer inserts that `Door` into every request. So no request reaches a
+handler without the door that it came through. The extractor `FromDoor` refuses a request with no
+`Door` with 500, so a router that somebody builds without the layer fails closed. It never reads
+as the socket. A test that builds a request by hand goes through `router(Door::Socket)` or inserts
+the door itself.
+
+A TCP accept loop inserts one fact per connection: `TcpPeer`, the address of the TCP peer. The
+client address is a fact of each request. A proxy carries the requests of many users on one
+connection, over HTTP/2 and over a kept HTTP/1.1 connection. So the second layer of a TCP
+router reads `TcpPeer`, `api_trust` and the client header of this request, and it inserts:
+
+```rust
+/// The address that a request over TCP counts under. Made for each request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Remote {
+    /// The TCP peer: the client, or a proxy in front of it.
+    pub peer: SocketAddr,
+    /// The client. The peer, or the address that a proxy of `api_trust` named in this request.
+    pub client: IpAddr,
+}
+```
+
+A TCP router whose request holds no `TcpPeer` answers 500, for the same reason as `FromDoor`.
+
+The three routers share every route:
+
+- `router(Door::Socket)` is the router of today, with the guards and the answer headers below.
+- `router(Door::Api)` adds the `Remote` layer. A path outside `/api` answers 404 with a problem
+  document, as today.
+- `router(Door::Console)` is the router of `Door::Api` for `/api` and every path under it. Every
+  other path goes to the console files.
+
+So a path under `/api` answers the same on `console_listen` as on `api_listen`. Two kinds of path
+are under `/api`: `/api` itself, and a path that starts with `/api/`. `/apix` is a console path.
+
+### TLS on the doors
+
+The two doors use one TLS configuration, which the certificate of the node fills. It is a fifth
+configuration beside DoT (DNS over TLS), DoH (DNS over HTTPS), DoQ (DNS over QUIC) and DoH3:
+
+- TLS 1.2 and TLS 1.3, the defaults of rustls with the `ring` provider.
+- ALPN `h2`, then `http/1.1`. A client that offers no ALPN gets HTTP/1.1. A client that offers
+  only other protocols fails the handshake. A browser loads many files of the console at once, and
+  one HTTP/2 connection carries them all.
+- Tickets from a ticketer of its own and a session cache of its own. No ticket of a DNS listener
+  resumes on a door, and no ticket of a door resumes on a DNS listener.
+- No early data and no client certificate. The server name of the handshake (SNI) is not read,
+  because one certificate serves every name.
+
+`api::tls::server_config(CertifiedKey) -> Result<rustls::ServerConfig, rustls::Error>` builds
+it, as `server::https::server_config` builds the one of DoH. `api::tls::Live` is
+`Arc<ArcSwapOption<rustls::ServerConfig>>`, and each door reads it after the ClientHello arrives,
+through `tokio_rustls::LazyConfigAcceptor`. So every handshake that starts after a change of
+certificate meets the new one, as `01-dot.md` designs.
+
+The binary fills the slot. `Configurations` in `tadoru/src/listeners.rs` gains `management`, and
+`Lives` gains the matching slot. `Served::store` writes it after DoH and before the QUIC
+endpoints, and `Served::clear` empties it in the same order. So the generation lock of
+`06-acme.md` covers it, and the file reload of `01-dot.md` and the ACME task publish to it with no
+new code. While ACME has not finished its first order, the slot is empty. A door then closes each
+connection after its ClientHello and counts the reason `no_certificate`.
+
+The doors answer no TLS-ALPN-01 challenge. A ClientHello that offers `acme-tls/1` fails the
+handshake. The authority asks on port 443, where DoH or DoT answers it (`06-acme.md`). The
+configuration refuses `tls-alpn-01` where a door takes port 443, so the authority never meets a
+door there.
+
+`api` holds the handshake itself, about 40 lines, and does not depend on `server`. `server`
+depends on `pipeline`, and `api` must never depend on `pipeline` (`01-architecture.md`). The
+rejected way was the handshake of `server::tls`, which knows the challenge table. That handshake
+puts the query path under the API.
+
+### Routes, open and protected
+
+One table in `api::routes`, `ROUTES`, holds each operation: its method, its path template, what it
+needs, and the most body that it reads. The guards read it. `routes::PATHS` holds paths alone, so a
+second method on a path that is already there changes nothing in it. So the test of `ROUTES`
+compares it with the operations of the OpenAPI document, method and path, in both directions. The
+test of `09-http-api.md` already holds the document to the router: each method that the document
+names is a method that the router takes, and every other method of that path answers 405. Take a
+method added to the router without a row. Either the document misses it, and that test refuses it,
+or `ROUTES` misses it, and this test refuses it.
+
+What a route needs is one of five values:
+
+- **Open:** no credential.
+- **Viewer**, **Operator** or **Admin:** a credential whose account has at least that role.
+- **Own:** a credential of any role, for a change of its own credentials. The handler checks
+  whose credentials they are, as today.
+
+A row also says whether the socket's word counts for it. Those are the rows of ADR-025, ADR-031,
+ADR-032, ADR-041 and ADR-087. Over TCP only the role counts. A change with a session cookie also
+needs the forgery token in `x-csrf-token`, as today. The roles are the ones that each handler
+checks today.
+
+The open routes:
+
+| Route               | Methods   | Body, at most | Over TCP                                     |
+| ------------------- | --------- | ------------- | -------------------------------------------- |
+| `/api/health`       | GET, HEAD | none          | Liveness with no credential, see below       |
+| `/api/openapi.json` | GET, HEAD | none          | The schema document                          |
+| `/api/setup`        | POST      | 16 KiB        | The body carries the setup token             |
+| `/api/session`      | POST      | 16 KiB        | The body carries the name and the password   |
+| Outside `/api`      | GET, HEAD | 16 KiB        | The console files, on `console_listen` alone |
+
+The reads. Each one takes `GET` and `HEAD` and reads no body:
+
+| Route                                               | Needs  | Socket |
+| --------------------------------------------------- | ------ | ------ |
+| `/api/server`, `/api/node`, `/api/revisions`        | Viewer | Yes    |
+| `/api/blocking/sources`, `/api/blocking/state`      | Viewer | Yes    |
+| `/api/cache`                                        | Viewer | Yes    |
+| `/api/zones`, `/api/zones/{id}`                     | Viewer | Yes    |
+| `/api/zones/{id}/records`, `/api/zones/{id}/export` | Viewer | Yes    |
+| `/api/clients`, `/api/queries`                      | Viewer | No     |
+| `/api/stats/hourly`, `/api/stats/top`               | Viewer | No     |
+| `/api/tokens`                                       | Own    | No     |
+| `/api/accounts`, `/api/accounts/history`            | Admin  | No     |
+
+The changes:
+
+| Route                                  | Methods       | Needs    | Socket | Body, at most |
+| -------------------------------------- | ------------- | -------- | ------ | ------------- |
+| `/api/server`, `/api/node`             | PATCH, PUT    | Operator | Yes    | 1 MiB         |
+| `/api/revisions/{revision}/rollback`   | POST          | Operator | Yes    | 16 KiB        |
+| `/api/blocking/sources/{id}/refresh`   | POST          | Operator | Yes    | 16 KiB        |
+| `/api/blocking/sources/{id}/accept`    | POST          | Operator | Yes    | 16 KiB        |
+| `/api/blocking/state`                  | PUT           | Operator | Yes    | 16 KiB        |
+| `/api/cache/flush`                     | POST          | Operator | Yes    | 16 KiB        |
+| `/api/zones`                           | POST          | Operator | Yes    | 8 MiB         |
+| `/api/zones/{id}`                      | PATCH         | Operator | Yes    | 1 MiB         |
+| `/api/zones/{id}`                      | DELETE        | Operator | Yes    | 16 KiB        |
+| `/api/zones/{id}/freeze`, `.../thaw`   | POST          | Operator | Yes    | 16 KiB        |
+| `/api/zones/{id}/records`              | POST          | Operator | No     | 8 MiB         |
+| `/api/queries/redact`                  | POST          | Operator | No     | 16 KiB        |
+| `/api/accounts`                        | POST          | Admin    | No     | 16 KiB        |
+| `/api/accounts/{account}`              | PATCH, DELETE | Admin    | No     | 16 KiB        |
+| `/api/accounts/{account}/password`     | PUT           | Own      | No     | 16 KiB        |
+| `/api/session`                         | DELETE        | Own      | No     | 16 KiB        |
+| `/api/tokens`                          | POST          | Own      | No     | 16 KiB        |
+| `/api/tokens/{token}`                  | DELETE        | Own      | No     | 16 KiB        |
+
+The freeze, the thaw and the change of records come with phase 09 (`07-zone-types.md`,
+`06-freeze-thaw.md`). Their rows land with their routes. ADR-087 admits the socket for the freeze
+and the thaw. The change of records waits for its own ADR, so its row says No until that ADR says
+otherwise. A route that a later feature of this phase adds gets a row in the same commit, with
+what it needs and its limit. `02-session-and-node.md` adds `GET /api/session` and the open answer
+that says whether setup is still needed. Their rows and their limits are that file's.
+
+The body of a change of the configuration is a file of text or an object of settings. 1 MiB is
+far past any real one. A zone and a change of records can hold many records, so they keep
+`MAX_BODY`, 8 MiB.
+
+### What the doors add to the answers
+
+Each route keeps its own body and its own answers in the OpenAPI document, and `manual/api.md`
+shows them. The guards add answers that a route did not give before. Each one is a problem document
+(`application/problem+json`). Each task that adds one declares it on every route that can give it,
+and it regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_REFERENCE=1`.
+
+| Status | Problem type        | When                                          | Routes         |
+| ------ | ------------------- | --------------------------------------------- | -------------- |
+| 400    | `proxy-header`      | A trusted proxy named no single address       | Every one, TCP |
+| 401    | `unauthenticated`   | No credential, or one that proves no caller   | Protected, (a) |
+| 403    | `forbidden`         | The role is too low, before any body is read  | Protected      |
+| 413    | `body-too-large`    | The body passes the limit of the route        | With a body    |
+| 429    | `too-many-attempts` | A key of failed attempts is at its limit      | Protected, (b) |
+| 408    | `body-too-slow`     | The body did not arrive within 10 s           | With a body    |
+| 503    | `busy`              | The budget of bodies stayed full for 5 s      | With a body    |
+
+(a) and `/api/health`, for a credential that proves no caller. (b) and `/api/health`,
+`/api/setup` and `POST /api/session`.
+
+An open route reads no credential that the request carries, with one exception: `/api/health`
+reads it to choose between `Liveness` and the whole report. `/api/openapi.json`, `/api/setup`,
+`POST /api/session` and the console paths ignore `Authorization` and `Cookie`. A browser sends its
+cookie on every request, so a dead session cookie must not stand between the user and a new login.
+`/api/setup` and `POST /api/session` count their own attempts, of the login class, from what the
+body carries.
+
+401 and 403 now come before 400 and 415, because the body is never read before the check. The
+OpenAPI document says that order in the description of each answer.
+
+Every 405 of every door carries `Allow` with the methods that the path takes. The fallback of the
+API, `wrong_method`, writes it from `ROUTES` where axum does not.
+
+### `/api/health` on a TCP door
+
+The open half of `/api/health` shrinks on a TCP door. That is the task of
+`03-config-store-and-api/09-http-api.md` that waits for this listener:
+
+- With no credential, a TCP door answers `Liveness`, which is `{ "live": true }`. It tells a caller
+  nothing that the handshake did not, and a monitor with no account still learns that the server
+  is up.
+- With a credential that proves no caller, the answer is 401, and it counts as a failed attempt. A
+  dead session cookie is cleared as well (`Max-Age=0`), so the console goes to its login page. A
+  monitor with a revoked token then fails loudly, rather than looking alive.
+- With a credential of any role, a TCP door answers the whole `Health` report, as today.
+- The socket answers the whole report to every caller, as today.
+
+The open half holds no other field. A field that a feature of this phase adds to the report goes
+in the whole report, behind the credential.
+
+The OpenAPI document declares the 200 of `/api/health` as `anyOf` `Health` and `Liveness`. A whole
+report also holds `live`, so `oneOf` refuses every whole report. The console reads the report with
+a session. So it gets `Health` while its session lives, and 401 after the session ends.
+
+`/api/setup` stays open on a TCP door. A first boot from the browser needs it, and the token in the
+file under the state root is what proves the caller (ADR-008). Its secret is 32 random bytes, and
+the failed attempts below bound each address.
+
+### The session cookie on a TCP door
+
+A login over a TCP door sets:
+
+```text
+tadoru_session=<id>.<secret>; Path=/api; Secure; HttpOnly; SameSite=Strict; Max-Age=28800
+```
+
+A logout over a TCP door clears it with the same flags and `Max-Age=0`. The socket keeps the cookie
+without `Secure`, because a browser reaches the socket only through a bridge of plain HTTP on the
+same machine. `Secure` there stops the browser from sending the cookie at all
+(`10-auth-tokens.md`). One function, `auth::session_cookie(door, value, max_age)`, writes every
+form, so no handler writes the flags itself.
+
+The name stays `tadoru_session`, because console ADR-003 names it. The prefix `__Host-` was
+rejected: it needs `Path=/`, and the cookie has no use outside `/api`.
+
+A cookie is not isolated by port (RFC 6265 section 8.5). A session that `console_listen` started is
+sent to `api_listen` on the same host name, and that is the same server. It is also sent to any
+other service on that host name with a path under `/api`. So the manual tells an operator to give
+the console a host name that no other web service shares.
+
+### What an answer carries
+
+Every answer of every door carries these headers. The socket gets them too, because a store
+must not keep a forgery token whichever door it came through.
+
+An API answer:
+
+- `Cache-Control: no-store`.
+- `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`. A JSON answer opened as
+  a page runs nothing.
+- `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and
+  `Cross-Origin-Resource-Policy: same-origin`.
+- `ETag` with the revision, where a read has one, as today.
+
+A console file:
+
+- `Cache-Control: public, max-age=31536000, immutable` under `/_next/static/`, and `no-cache` for
+  every other file. The files under `/_next/static/` carry a digest in their names, so a new
+  console is a new name. The pages change with each server build, so a browser asks again.
+- `Content-Security-Policy` with the policy of the console, below.
+- `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
+  `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Resource-Policy: same-origin`.
+- `X-Frame-Options: DENY`, for browsers that predate `frame-ancestors`.
+- `ETag` with the digest of the file.
+
+No door sends `Strict-Transport-Security`. That header covers the whole host name and every port of
+it. A homelab host name often serves plain HTTP on another port, and the header breaks that
+service in every browser that once opened the console. No door sends a `Server` header, as hyper
+does by default.
+
+### The guards of every door
+
+Two layers run on every door before a handler reads anything. Both are `route_layer`s of axum, so
+they run after a route matched and before the extractors of its handler. A path that no route
+serves, and a method that a path does not take, go to the fallbacks with no guard. So `OPTIONS`
+and an unknown path keep their 405 and 404.
+
+1. **The role comes before the body.** The layer finds the row of the matched path and method.
+   For a protected row, it proves the caller from the headers and checks the role of the row,
+   before the handler reads the body. A request with no credential gets 401. A request whose
+   credential proves no caller gets 401 or 429. A request whose role is too low gets 403. The body
+   of each of them is never read. On the socket, the socket's word counts for a row that takes it,
+   with the rules of ADR-025: a credential that arrives wins. The handler keeps its own check, as
+   today, so no call site of `auth` changes. That check reads one indexed row a second time. Its
+   attempt counts nothing where it succeeds, because a success gives its reservation back. A
+   credential revoked between the two reads gets 401 from the handler, which is the right answer.
+2. **The body is bounded twice.** A declared `Content-Length` past the limit of the row answers
+   413 at once, before the request takes anything from a budget. The layer wraps every other body
+   in `http_body_util::Limited` at the limit of the row. So a body with no length that runs past it
+   answers 413 too. Then the request takes bytes from a budget of bodies in flight: its declared
+   length, or the limit of the row for a body with no length. The open routes and the console paths
+   share a budget of 4 MiB. The protected routes share one of 28 MiB, after the role check. A
+   request that cannot take its bytes within 5 seconds answers 503 `busy`. The body must then
+   arrive within 10 seconds, or the request answers 408 and gives its bytes back. Otherwise the
+   bytes come back at the moment the handler is done with the body.
+
+So no caller, with a credential or without, makes the server hold more than 32 MiB of request
+bodies. A stranger who sends heads with no body can fill the 4 MiB of the open routes. Each head
+holds its bytes for 10 seconds at most, and nothing more. A caller who proved its role still finds
+the 28 MiB. A viewer cannot send 8 MiB to a write route, because the 403 comes first. This closes
+the task of `09-http-api.md` that says no route reads its body before the credential, on every
+door.
+
+A TCP door adds one more layer, outside these two: the `Remote` of each request, which the next
+part describes. The failed attempts read it.
+
+### The address of a caller and `api_trust`
+
+A proxy sends every request from its own address. The real client is in its client header. The
+door believes the header only from a peer in `api_trust`. That is the rule of ADR-033: a claim
+counts only from a trusted sender.
+
+1. A peer whose address is in `api_trust` is a proxy. The layer reads the last address of the last
+   field of `api_client_header` in this request. A proxy appends the address that it saw, so that
+   entry is the one that this proxy wrote. The entries before it came from the client.
+2. A proxy that sends no such header, or a last entry that is not one address, gets 400 with the
+   problem type `proxy-header`. A proxy that somebody set up wrong then shows at once, rather than
+   as one user with the address of the proxy. One address has no port and no brackets. A mapped
+   IPv6 address reads as its IPv4 address. This is the rule of `02-doh.md`.
+3. A peer outside `api_trust` is the client. Its header changes nothing.
+4. The address goes into `Remote::client`, for this request alone. It keys the failed attempts,
+   and it is in the log line of a login. The per-peer connection cap reads `TcpPeer`, because a
+   connection belongs to the proxy. A peer in `api_trust` is exempt from that cap, because it
+   carries the connections of many users. The cap of the listener, 256, still bounds it. The
+   connection keeps whether it was exempt. A request on an exempt connection whose peer is no
+   longer in `api_trust` gets no answer: HTTP/2 resets its stream, HTTP/1.1 answers 503 with
+   `Connection: close`, and the connection starts its bounded shutdown. Served as an ordinary
+   client instead, that peer keeps connections that its cap never counted. This is the rule of
+   DoH (`crates/server/src/https.rs`, `answer`).
+5. The audit rows do not carry the address yet. Phase 15 owns the audit log
+   (`15-authn-authz/05-audit-log.md`).
+
+`api_trust` is a list apart from `http_trust` of DoH. The two lists grant two powers. A proxy in
+`http_trust` names the DNS client of a query. A proxy in `api_trust` names the address that the
+failed logins of the management API count under. An operator can put a public proxy in front of
+DoH and keep the console on the LAN. ADR-089 records the choice.
+
+The door reads one hop of proxy. A chain of two proxies, such as a CDN (content delivery network)
+and then Caddy, counts every user under the address of the outer one. That is the rule of DoH as
+well.
+
+The door reads no PROXY protocol header, even from a source in `proxy_protocol_from`. That list is
+about the DNS listeners. A PROXY header comes before the ClientHello, so on a door it fails the
+handshake.
+
+### Failed attempts
+
+`auth::Attempts` counts failures today under the identifier of a token or a session, and under
+`uid:<n> <name>` for a login. This file changes how it counts, on every door, and it adds keys of
+the address on a TCP door.
+
+**Two classes.** A password, a setup token and the current password of a password change are the
+login class. A bearer token and a session cookie are the credential class. Each class has its own
+keys. So a stranger who sends bad tokens to every route cannot use up the budget that a login
+needs.
+
+**The keys on a TCP door.** A prefix is the whole IPv4 address, or the first 64 bits of an IPv6
+address. One host or one home network holds a whole IPv6 `/64`, so a key per address there gives an
+attacker 2^64 fresh counts. A home connection often gets a `/56` or a `/48`, so a second key covers
+the `/48`:
+
+| Key                     | What it counts                                    | Limit a minute |
+| ----------------------- | ------------------------------------------------- | -------------- |
+| `login <prefix> <name>` | Failed logins of one name from one prefix         | 10             |
+| `login <prefix>`        | Every failed login from one prefix                | 30             |
+| `login <v6 /48>`        | Every failed login from one IPv6 `/48`            | 120            |
+| `<token or session id>` | Failed tries of one identifier, as today          | 10             |
+| `cred <prefix>`         | Every failed token or session from one prefix     | 30             |
+| `cred <v6 /48>`         | Every failed token or session from one IPv6 `/48` | 120            |
+
+The key of a name bounds the guesses at one name from one prefix to 10, where the key of the prefix
+allows 30. No key counts one name across addresses. Such a key lets any stranger lock that name
+out for everybody, which is gap S2 again.
+
+**Reserve, then settle.** Each key holds two numbers in its window: the failures that are done,
+and the reservations of attempts in flight. `Attempts::allow` takes the keys of one attempt and,
+under the one lock, checks every key: the two numbers together must be under its limit. Only where
+every key passes does it add one reservation to each, and it returns a `Reservation`. Where one key
+fails, it changes nothing and answers 429. So a hundred guesses at once cannot all pass before one
+of them is counted, which is why today's code counts on the way in.
+
+A `Reservation` ends in one of three ways, and each one changes the keys of that attempt alone:
+
+- **`failed`:** a wrong credential. The reservation becomes a failure on each key.
+- **`succeeded`:** the credential proved a caller. The reservation goes from each key. On the key
+  of the name or the identifier, the failures that are done are cleared too, as `succeeded` does
+  today. The reservations of other attempts in flight stay. On the key of an address, the failures
+  stay: they age out with the window, so a caller with one good account cannot clear its count
+  between guesses at other names.
+- **dropped:** anything else, such as a 503 of `HASHING_WAIT`, an error of the store, a timeout or
+  a client that went away. The reservation goes, and nothing counts. A server that is busy then
+  locks nobody out. `Drop` does this, so a request that the runtime cancels leaks no reservation.
+
+`failed` adds nothing to a count that the reservation already took. So ten wrong passwords, not
+five, reach the limit of a name (gap S2), and a console that polls with a good session counts
+nothing.
+
+A login checks every key of the login class before it waits for the hashing permit. So a stranger
+past a limit costs no argon2id hash. The hashing permit of `10-auth-tokens.md` is the last bound:
+four hashes at once, each a tenth of a second. A stranger with many `/48`s can still keep it busy.
+The login of an administrator then waits up to `HASHING_WAIT`, 5 seconds, and answers 503. The
+socket is the way in that such an attacker cannot reach.
+
+On the socket, the login key stays `uid:<n> <name>`, and the socket has no key of an address. The
+classes, the reservation and the refund apply there too.
+
+Behind a proxy that is not in `api_trust`, every user has the address of the proxy. One stranger
+behind it then reaches the limit of the address for every user. A NAT (network address
+translation) router does the same for the users behind it. `api_trust` removes that cost for a
+proxy, and the manual says so beside both settings.
+
+### The console files in the binary
+
+The console is one release of `tadoru-console`, pinned in this repository. ADR-090 (the pinned
+console) records the decision. A new console is a commit here that changes the pin.
+
+The work splits as RustFS splits it: a script fetches and unpacks the release, and the build
+embeds what the script unpacked. RustFS takes "latest" and embeds the folder with `rust-embed`.
+Here the pin names one release and every file of it, and the build checks each file before it
+embeds it.
+
+`crates/console-files/console.toml` is the pin. It names the release, the digest of its zip file,
+and each file that the zip holds with the digest of that file:
+
+```toml
+# The one release of tadoru-console that this server embeds. scripts/fetch-console.sh --pin
+# writes this file. A new console is a commit that changes it.
+version = "0.1.0"
+url = "https://github.com/Tadoru-DNS/tadoru-console/releases/download/v0.1.0/tadoru-console-0.1.0.zip"
+sha256 = "<the 64 hexadecimal digits of the zip file>"
+
+[[file]]
+path = "index.html"
+sha256 = "<the 64 hexadecimal digits of the file>"
+
+[[file]]
+path = "_next/static/chunks/app/(dashboard)/page-<hash>.js"
+sha256 = "<the 64 hexadecimal digits of the file>"
+```
+
+The pin is checked as it is read. The URL must end in `tadoru-console-<version>.zip`, so the lines
+of the pin cannot name two releases. Each `path` follows the rules of a name below, no path comes
+twice, and `index.html`, `404.html` and `csp-hashes.json` are there.
+
+**The script.** `scripts/fetch-console.sh` has two modes, and it needs `curl`, `unzip` and
+`sha256sum` (or `shasum -a 256` on macOS).
+
+- With no argument, it reads the pin. It downloads the zip with
+  `curl --fail --location --proto =https`, and it checks the SHA-256 of the zip against the pin.
+  A digest that differs stops the script, and nothing is unpacked. It then unpacks the zip with
+  `unzip -q` into a fresh directory beside the target, and it renames that directory onto
+  `crates/console-files/unpacked/`. An unpack cut short therefore never leaves half a console in
+  the place that the build reads. `.gitignore` gains that directory.
+- With `--pin <version>`, it downloads the release of that version and the `.sha256` file that
+  the console publishes beside it. It checks the zip against that file, unpacks it, and writes
+  `console.toml` with the digest of each file. That is how a new console comes in: run the script,
+  read the change of the pin, and commit it.
+
+The script is the one place that reads a zip. A file that `unzip` writes is checked by the build,
+whatever the zip held.
+
+**The build.** `build.rs` runs its checks only with the feature `embed`. It fetches nothing and
+unpacks nothing. A build script that downloads breaks an offline build and a sandboxed one. It
+reads the directory that `TADORU_CONSOLE_DIR` names, or `crates/console-files/unpacked/`:
+
+- **No directory.** A build with the feature and no directory fails. The message names
+  `scripts/fetch-console.sh` and `TADORU_CONSOLE_DIR`.
+- **The walk.** It walks the directory with `std::fs::symlink_metadata`, so it follows no link. A
+  link, or anything that is not a regular file or a directory, fails the build.
+- **The list decides.** It computes the SHA-256 of each file with `sha2`. A file that the list
+  of the pin lacks fails the build, and so does a listed file that is missing or whose digest
+  differs. Each message names the path. So the build embeds the files of the pinned release and
+  nothing else, whatever else stands in the directory.
+- **The names.** A path is UTF-8 with no control character, no `\`, no `%`, no `?` and no `#`. It
+  has no empty segment, no `.` or `..` segment, no leading `/`, and at most 512 bytes.
+  Parentheses are allowed: the route groups of the console, such as `(dashboard)`, appear in the
+  names of the chunks that Next.js writes. More than 4096 files, or more than 64 MiB in all, fails
+  the build.
+- **The type of each file.** A table maps each extension to its `Content-Type`: `html`, `js`,
+  `mjs`, `css`, `json`, `txt`, `svg`, `ico`, `png`, `webp`, `woff2`, `woff` and `webmanifest`.
+  Text types carry `charset=utf-8`. A file with another extension fails the build, and the message
+  names the file and the table. With `nosniff`, a wrong type stops a script in the browser. So a
+  new kind of file is a decision here, not a guess.
+- **The hashes.** `csp-hashes.json` must be one JSON object with exactly the keys `script-src`
+  and `style-src`. Each value is a list of strings. Each string must be `'sha256-`, then 43
+  characters of base64, then `='`. Anything else fails the build. So no release of the console can
+  put `'unsafe-inline'`, a host or another keyword into the policy of this server.
+- **The output.** `build.rs` writes `files.rs` into `OUT_DIR`. It holds a table sorted by path.
+  Each row has `include_bytes!` of the absolute path of the checked file, its type and its tag. It
+  also holds the policy as one constant. The tag is the first 16 hexadecimal digits of the SHA-256
+  of the file, in quotes. `cargo:rerun-if-changed` names the pin and the directory, and
+  `cargo:rerun-if-env-changed` names `TADORU_CONSOLE_DIR`.
+
+The checks of the build are pure functions in `crates/console-files/src/check.rs`: they take the
+text of the pin and a list of paths with their bytes. `build.rs` takes the same file with
+`#[path = "src/check.rs"]`, so the tests of the crate test the code that the build runs.
+`build.rs` itself only walks the directory and writes `files.rs`.
+
+**`include_bytes!`, not `rust-embed`.** RustFS embeds its folder with the `rust-embed` crate. Here
+the table that `build.rs` writes embeds the files with `include_bytes!`, for three reasons:
+
+- The rows of the table are the files that the checks passed, and no others. `rust-embed` walks
+  the folder again by its own rules, apart from the checks. A file that the checks never saw can
+  then enter the binary.
+- The type and the tag of each file come from the same checks. `rust-embed` brings its own guess
+  of a type, through `mime_guess`, which disagrees with the closed table above.
+- It needs no new dependency. `include_bytes!` is the language, and `build.rs` needs only `sha2`,
+  `toml` and `serde_json`, which the workspace already holds.
+
+The crate answers two questions:
+
+```rust
+/// One file of the console, as the build embedded it.
+pub struct File {
+    pub path: &'static str,
+    pub body: &'static [u8],
+    pub content_type: &'static str,
+    pub etag: &'static str,
+}
+
+/// What a path of a request names.
+pub enum Lookup<'a> {
+    /// A file, as it is.
+    Found(&'a File),
+    /// A directory whose `index.html` exists, written without its last `/`.
+    AddSlash,
+    /// A path with a file extension and no file. The body is `404.html`.
+    Missing(&'a File),
+    /// Any other path. The body is `index.html`.
+    Page(&'a File),
+    /// A path whose escapes do not decode to a name that the table can hold.
+    Refused,
+}
+
+impl Files {
+    /// Every file of the pinned build. Only with the feature `embed`.
+    pub fn embedded() -> &'static Files;
+    pub fn lookup(&self, path: &str) -> Lookup<'_>;
+    /// The value of `Content-Security-Policy` for a console file.
+    pub fn policy(&self) -> &'static str;
+}
+```
+
+`Files` is a table that a test can also build by hand. So the rules of `lookup` have tests with no
+unpacked console and no feature.
+
+`api` gains the feature `console`, which turns on `dep:console-files` and `console-files/embed`.
+The binary gains the feature `console`, which turns on `api/console`. The feature is off by
+default, so `cargo build` and `cargo test` need no download. The image build turns it on. Without
+it, the crate is not in the build at all, so the binary holds no console file. The preflight of
+the binary then refuses a revision with a non-empty `console_listen`: "console_listen names
+192.168.1.2:8443, and this build holds no console. Build with the console feature, or use
+api_listen".
+
+Rejected: the files in this repository. Each console release then adds megabytes of generated
+JavaScript to the history. Rejected: "latest" at build time, which RustFS does. Two builds of one
+commit then hold two consoles. Rejected: a zip reader in Rust, our own or the `zip` crate. The
+script and `unzip` do that work outside the build, and the list of digests checks what they wrote.
+ADR-090 records the choice.
+
+### Serving a console file
+
+A console path is the path of the request target, with no query. The lookup decodes each `%`
+escape once, strictly: two hexadecimal digits, and a result that is UTF-8. A path that does not
+decode, or that decodes to a byte that no name can hold, answers 400. Those bytes are `/` from
+`%2F`, `\`, `%`, a control character, `?` and `#`. The decoded path then matches a name of the
+table. A browser writes `(` and `)` as they are, and a client that escapes them as `%28` and `%29`
+reaches the same file. The lookup never touches a file system, so no path can leave the table.
+
+| Request                                                  | Answer                           |
+| -------------------------------------------------------- | -------------------------------- |
+| `GET` or `HEAD` of `/`                                   | 200, `index.html`                |
+| A path that names a file of the table                    | 200, that file                   |
+| A path that ends in `/`, where `<path>index.html` is one | 200, that file                   |
+| No last `/`, and `<path>/index.html` is a file           | 308 to `<path>/`, with the query |
+| Any other path whose last segment holds a `.`            | 404, with the body of `404.html` |
+| Any other path                                           | 200, `index.html`                |
+| A path that does not decode                              | 400                              |
+| A method that is not `GET` or `HEAD`                     | 405, with `Allow: GET, HEAD`     |
+| `If-None-Match` that names the tag of the file           | 304, with no body                |
+
+The export uses `trailingSlash`, so each page is a directory with its own `index.html`, and its
+links end in `/` (console `01-architecture.md`). The 308 sends a path written by hand, such as
+`/settings/dns`, to the page that the export made for it. The `Location` is a path, so it repeats
+no `Host` header that a client sent. The rule for a file extension and the rule for `index.html`
+are the rules of console ADR-002.
+
+A `HEAD` answer carries the headers and the `Content-Length` of the `GET` answer, and no body. A
+`Range` header is ignored, so the answer is always the whole file. The server serves each file as
+it is. It rewrites no byte, it adds no prefix and it compresses nothing.
+
+### The content security policy
+
+Every console file goes out with one policy, which the build writes as a constant:
+
+```text
+default-src 'self'; script-src 'self' <each script hash>; style-src 'self' <each style hash>;
+object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'
+```
+
+The value is one line. It has `default-src 'self'` and `frame-ancestors 'none'`, which console
+ADR-017 tests against, and the two lists of `csp-hashes.json`, in the order of the file. It never
+has `'unsafe-inline'`, `'unsafe-eval'` or `'unsafe-hashes'`. The reader of the hashes cannot
+produce one of them.
+
+Three directives are new to the console: `object-src 'none'`, `base-uri 'none'` and
+`form-action 'self'`. `default-src` does not cover the last two. The console has no plugin and no
+`<base>` element. No form of it posts to another origin. So none of the three changes what a page
+does. The console's own `scripts/serve-csp.ts` must send the same value, so a test of the
+console sees what the server sends. That change goes into the console release that the pin names.
+
+The list of script hashes covers every inline script of every page, because `csp-hashes.json` is
+one list for the whole export. A Next.js page carries several inline scripts, so the header can
+grow to some kilobytes. A proxy with a small buffer for the headers of an answer refuses it. nginx
+keeps one memory page by default, through `proxy_buffer_size`, which is 4 KiB on most machines. So
+`build.rs` measures the policy. It prints a `cargo:warning` past 4 KiB, and it fails the build past
+16 KiB. The manual names the nginx setting to raise. A map of hashes per page needs a change of
+`csp-hashes.json` in the console, and this file asks the console for it now. Until it arrives, the
+server sends the one list that the console tests.
+
+### Where the code lives
+
+| Part                                                        | Crate or file                  |
+| ----------------------------------------------------------- | ------------------------------ |
+| The four settings and their refusals                        | `crates/config/src/node.rs`    |
+| `Door`, `Remote`, `ROUTES` and the guards                   | `crates/api/src/guard.rs`      |
+| The cookie function and the two classes of attempts         | `crates/api/src/auth.rs`       |
+| The TLS configuration and the handshake                     | `crates/api/src/tls.rs`        |
+| The accept loop, the caps, the timeouts                     | `crates/api/src/tcp.rs`        |
+| The metric names                                            | `crates/api/src/telemetry.rs`  |
+| The answer of a console path                                | `crates/api/src/console.rs`    |
+| The pin, the checks, the table, the policy                  | `crates/console-files/`        |
+| The bind, the certificate slot, the trust                   | `tadoru/src/listeners.rs`      |
+| The refusal of `console_listen` with no console             | `tadoru/src/main.rs`           |
+| The download, the check and the unpack of the release      | `scripts/fetch-console.sh`     |
+
+The raw form of the four settings is in `crates/config/src/raw.rs`, beside `node.rs`.
+
+`api` gains `rustls`, `tokio-rustls`, `metrics` and `http-body-util`, which the workspace already
+holds. Its `description` in `Cargo.toml` changes: the API serves a Unix socket and the TLS
+listeners, and the console files where the feature is on. `console-files` gets a `description`
+of its own, and a row in `manual/crates.md`. `01-architecture.md` gains the crate and two rules:
+`api` holds the listeners of the management API and never depends on `server`, and
+`console-files` is pure and depends on nothing in the workspace.
+
+`api::tcp` follows the accept loop of `tcp.rs` in `server` where the two face the same problem, and
+it shares no code with it. The rules that it copies are the bounded graceful shutdown of
+`02-doh.md` and the rule that no accept error ends a listener (below). Each copy has its own tests.
+
+### The limits of a request
+
+- **Connections:** 256 for one door address, and 16 for one TCP peer. A browser opens six over
+  HTTP/1.1 and one over HTTP/2. A peer in `api_trust` is exempt from the cap of 16, and the cap of
+  256 still holds it.
+- **The handshake:** 10 seconds, the ClientHello included, as for DoT.
+- **An idle connection:** 30 seconds. The console polls 15 seconds after each read, so it keeps one
+  connection.
+- **The head of a request:** 16 KiB, read within 30 seconds. hyper starts the timer of the head
+  while it waits on a kept connection, so 10 seconds closed kept connections (`02-doh.md`).
+- **HTTP/2:** 32 streams at once on one connection.
+- **A body:** the limit of its route, a share of a budget of bodies in flight (4 MiB for the open
+  routes, 28 MiB for the protected ones), and 10 seconds to arrive.
+- **One request:** 30 seconds, and 20 for a change: `REQUEST_TIMEOUT` and `WRITE_TIMEOUT`, as
+  today.
+- **A graceful shutdown:** 10 seconds at most. A peer that never acknowledges the PING frame of
+  HTTP/2 is dropped at that bound (`02-doh.md`).
+
+The accept loop of a door never ends on an accept error. Two examples are too many open files and
+a connection that the client reset before the accept. That is the rule of the DNS transports,
+`Failures::absorb` in `crates/server/src/lib.rs`
+(`01-wire-format-and-transports/06-tcp-transport.md`). An error about one peer is a line at
+`debug`. A run of other errors logs at `warn` at its start and at every 10000th failure. After its
+first few failures, the run waits a moment between accepts. `api` cannot call that function, so
+`api::tcp` holds a copy of the rule. The socket listener gets the same copy, which closes the open
+task of `09-http-api.md` and gap S5.
+
+### Reload, start and stop
+
+The doors follow `07-hot-reload.md`, as every listener does.
+
+- The preflight binds each new address of `console_listen` and `api_listen`, as a
+  `std::net::TcpListener`. A held port refuses the revision, and the old doors keep serving.
+- The commit serves each new address and stops each address that the revision drops. A dropped
+  address closes its listening socket. Each open connection on it then gets the bounded graceful
+  shutdown. So the answer to the request that dropped the address still arrives.
+- `api_trust` and `api_client_header` are one `ArcSwap` that each commit stores. A new list needs no
+  new listener, and it counts from the next request. A connection that was exempt as a proxy and
+  is no longer trusted closes at its next request.
+- A change of certificate needs no new listener either, because each handshake reads the slot.
+- A start binds the doors in the preflight of the start, and a bind failure stops the start with
+  the reason, as for every listener.
+
+The listener set keys a door by `Kind::Console` or `Kind::Api` and its address. Each door address
+costs 256 connections against the descriptor budget. The packaging test, which holds `LimitNOFILE`
+to the listening addresses, counts each door address at its own weight.
+
+### Metrics and logs
+
+The names live in `crates/api/src/telemetry.rs`, with the prefix `dns_` of every metric of the
+workspace, so `tadoru/tests/manual.rs` holds them to `manual/observability.md`:
+
+- `dns_api_connections_open`, a gauge with the label `door`: `api` or `console`.
+- `dns_api_tls_handshake_failures_total`, a counter with the labels `door` and `reason`:
+  `timeout`, `protocol`, `eof` and `no_certificate`, as the reasons of `01-dot.md`.
+- `dns_api_attempts_refused_total`, a counter with the labels `door` and `class`, for each 429.
+- `dns_api_bodies_waiting_total`, a counter with the label `door`, for each 503 `busy`.
+
+A failed login logs at `info` with the door, the client address and the name. The first 429 of a
+key in its window logs at `warn`. A 400 `proxy-header` logs at `warn` with the peer, because it
+means a proxy that somebody set up wrong. No line carries a password, a token or a cookie.
+
+### What this file leaves out
+
+- A Unix socket for a local proxy in front of the console, as `doh.sock` is for DoH. The proxy
+  connects to `console_listen` over TLS instead.
+- The PROXY protocol on a door. A proxy of HTTP names the client in its header.
+- A certificate that the server makes itself where no source is named. A browser warns about a
+  self-signed certificate on every visit, and an operator who accepts that once accepts it for an
+  attacker too. A node with no certificate source uses the socket, or names a certificate.
+- CORS for a console on another origin (gap A3).
+- The address in the audit rows, which phase 15 owns.
+- Per-page policies, until the console writes a map of hashes per page.
+
+### What this file takes from each RFC
+
+- [RFC 9110](https://datatracker.ietf.org/doc/html/rfc9110): `GET` and `HEAD` of a file, 405 with
+  `Allow`, 308, `ETag` and `If-None-Match` with 304. No `Range`, and no other conditional header.
+- [RFC 9111](https://datatracker.ietf.org/doc/html/rfc9111): `no-store` on every API answer, and
+  `no-cache` and `max-age` on the console files. The server holds no cache.
+- [RFC 8246](https://datatracker.ietf.org/doc/html/rfc8246): `immutable` on the files under
+  `/_next/static/`.
+- [RFC 6265](https://datatracker.ietf.org/doc/html/rfc6265): `Secure`, `HttpOnly` and `Path` on the
+  session cookie. `SameSite` comes from its draft successor.
+- [CSP Level 3](https://www.w3.org/TR/CSP3/): hash sources, `default-src`, `object-src`,
+  `base-uri`, `form-action` and `frame-ancestors`. No reporting.
+- [RFC 7301](https://datatracker.ietf.org/doc/html/rfc7301),
+  [RFC 9325](https://datatracker.ietf.org/doc/html/rfc9325) and
+  [RFC 9113](https://datatracker.ietf.org/doc/html/rfc9113): the TLS settings above, and the
+  HTTP/2 limits. rustls and hyper implement the protocols.
+
+## Tasks
+
+The first thirteen tasks give exit criterion 3, `api_listen` over TLS. The next seven give exit
+criteria 1 and 2, the console. The guards and the failed attempts land before the task that
+exposes `api_listen`, so no build serves a TCP door without them. Each task that adds an answer or
+a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_REFERENCE=1`.
+
+- [ ] The four settings in `node.toml`, with the refusals of "The settings" and a test for each
+      one, the refusal of `tls-alpn-01` with a door on port 443 included. `api_listen` becomes a
+      list, and the reader still takes the old string form. `acme_names` counts the two lists as
+      TLS listeners. The preflight of the binary still refuses a non-empty `api_listen` with the
+      message of ADR-018, until the task that exposes it. It refuses a non-empty `console_listen`
+      until the task that serves that. `manual/configuration.md` gains the four settings, and
+      `manual/api.md` is generated again, because `raw::Node` feeds the schema. Exit criteria 1,
+      2 and 3 need it.
+- [ ] `Door` as a fact of the router, the extractor that fails closed, and `ROUTES` with a row for
+      every operation. A test compares `ROUTES` with the operations of the OpenAPI document in both
+      directions. It fails for a second method added to a path that is already there. Every 405
+      carries `Allow`, and a test holds it on every path, `OPTIONS` included. Every test that
+      builds a router names `Door::Socket`. Exit criterion 3 needs it.
+- [ ] `Attempts` with reservations: `allow` over the keys of one attempt, under one lock, and a
+      `Reservation` that ends in `failed`, `succeeded` or a drop. The keys stay those of today, so
+      every caller of `allow`, `failed` and `succeeded` moves to the reservation and nothing else
+      changes. A test runs good and bad tries of one token at once and holds the count of the
+      identifier to the bad ones. A test holds a later key at its limit to a 429 that reserves
+      nothing on the earlier keys. A test holds a dropped reservation, such as a 503 of the hashing
+      permit, to no count. A test holds that ten wrong passwords, and not five, reach the limit.
+      Exit criterion 3 needs it.
+- [ ] The two classes and the keys of an address and of the `/48`, with the prefix of 64 bits.
+      The keys take an address as an argument, so the tests need no TCP door. A test sends 100
+      requests with a good token from one address in a minute, and all of them answer. A test
+      sends 31 bad tokens at once from one address, and at least one gets 429. A test holds that a
+      stranger who locks a name from one address leaves it open from another. A test holds failures
+      from 200 `/64`s of one `/48` to the limit of the `/48`. A test holds that bad tokens leave the
+      login budget whole. `manual/accounts.md` says how the count works. This ticks the
+      per-address task of `10-auth-tokens.md`. Exit criterion 3 needs it.
+- [ ] The guard of the role, as a layer that reads `ROUTES` and is not yet on any router. Unit
+      tests run it through a small router of its own. They hold the 401, the 429 and the 403. They
+      hold the socket's word for a row that takes it, and a credential that wins over that word.
+      Exit criterion 3 needs it.
+- [ ] The guard of the role on every door. The routers of the API take the layer. A test sends
+      8 MiB with no credential to `PATCH /api/server` and gets 401, and with a viewer token gets
+      403. Both hold that the server read the head alone. A test on the socket holds that the uid of
+      the server still writes. The OpenAPI document declares the 401, the 403 and the 429 on every
+      protected route, and the order before 400 and 415. This ticks the body task of
+      `09-http-api.md`. Exit criterion 3 needs it.
+- [ ] The limits of a body and the two budgets of bodies in flight. A test holds a head that
+      declares one byte past the limit of its row to 413, with nothing taken from a budget. A test
+      holds a body with no length that runs past the limit to 413. A test fills the open budget with
+      heads that send no body, and holds a protected request to its answer. A test holds a body that
+      does not arrive to 408, and its bytes back in the budget. A test fills a budget and holds the
+      next request to 503. The OpenAPI document declares the 408, the 413 and the 503. Exit
+      criterion 3 needs it.
+- [ ] The answer headers of every door, and the reading of `/api/health` that chooses between
+      `Liveness` and the whole report. A test per header holds its value on an API answer. With a
+      dead cookie, `/api/openapi.json`, `/api/setup` and `POST /api/session` answer as before, and a
+      test holds it. A login with a dead cookie gets a new session. `manual/api.md` says that
+      every answer carries `Cache-Control: no-store`. Exit criterion 3 needs it.
+- [ ] `api::tls`: the TLS configuration and the handshake, with the ALPN and the slot of an
+      empty certificate. The tests use a certificate from `rcgen`. A client with `h2` gets
+      HTTP/2, and a client with no ALPN gets HTTP/1.1. A client with only `dot` or only
+      `acme-tls/1` fails the handshake. Exit criterion 3 needs it.
+- [ ] `api::tcp`: the accept loop with its caps and timeouts, `TcpPeer`, the bounded graceful
+      shutdown, and the copy of the rule of accept errors for the doors and for the socket.
+      `auth::session_cookie` adds `Secure` on a TCP door. A test runs a door on loopback, and a
+      rustls client with a bearer token reads `/api/server`. A test holds every route that takes
+      the socket's word to 401 over TCP with no credential. A test holds the `Secure` flag of a
+      login over TCP, and its absence on the socket. A test holds that an accept error leaves the
+      loop running. Exit criterion 3 needs it.
+- [ ] `Remote` for each request, `api_trust` and `api_client_header`, and `/api/health` on a TCP
+      door. A test sends two requests on one connection of a trusted proxy, with two client
+      addresses, and holds them to two keys. A test holds a header from a peer outside `api_trust`
+      to no effect, and a trusted proxy with no header to 400. A test drops the proxy from
+      `api_trust`, and holds its open connection to a close at its next request. An open health
+      read gets `Liveness`. A dead cookie gets 401, and the cookie is cleared. A viewer token gets
+      the whole report. The OpenAPI document declares the 400 and `anyOf` for the health answer.
+      `manual/troubleshooting.md` gains `proxy-header`, the 408, the 429 and the 503. This ticks the
+      task of `09-http-api.md` that shrinks `/health` and its `X-Forwarded-For` task. Exit
+      criterion 3 needs it.
+- [ ] The listener set holds `api_listen`, still refused by `node_refusals`. `Kind::Api`, the bind
+      in the preflight, the serve after the commit and the stop of a dropped address.
+      `Configurations` gains `management`, and `Served::store` and `Served::clear` write its slot.
+      The trust is stored at each commit. The tests drive the listener set directly. A client on
+      loopback reads `/api/server` with a token. A revision that drops the address still delivers
+      its own answer. A change of certificate reaches the door. A move from `api_listen` to
+      `console_listen` in one revision is refused. Exit criterion 3 needs it.
+- [ ] `api_listen` exposed. The refusal of `api_listen` in `node_refusals` goes. The metrics land
+      in `crates/api/src/telemetry.rs`, with their rows in `manual/observability.md`. The packaging
+      test counts the door at 256. `manual/console.md` is a new page that starts with `api_listen`
+      and a token. It joins the tables of `manual/README.md` and of `README.md`. Exit criterion 3
+      needs it.
+- [ ] `console-files`, part one: the crate, its `description`, its row in `manual/crates.md`,
+      `01-architecture.md`, and `check.rs`. It holds the reader of the pin and the rules of a name.
+      It matches the files with the list and holds the bounds and the table of types. It reads
+      `csp-hashes.json` and writes the policy, with its warning and its bound. Nothing depends on
+      the crate yet. The tests give the checks lists of paths and bytes. They refuse a file that
+      the pin lacks, a listed file that is missing and a digest that differs. They refuse a name
+      that holds `..`, a control character or `%`, and a hash string with `'unsafe-inline'`. They
+      take a UTF-8 name and a name with `(dashboard)`. Exit criteria 1 and 2 need it.
+- [ ] `scripts/fetch-console.sh`, its two modes, the first `console.toml`, and the line of
+      `.gitignore`. A run with no argument fetches the pinned release, checks it and unpacks it,
+      and a second run replaces the directory whole. A run against a zip whose digest differs
+      unpacks nothing. A run of `--pin` writes a pin that the reader of part one takes. The CI job
+      of the image task runs the script on every build with the feature. Exit criteria 1 and 2
+      need it.
+- [ ] `console-files`, part two: `build.rs` behind `embed`. It walks the directory, refuses a link,
+      runs the checks of part one and writes `files.rs` with `include_bytes!`. A build with the
+      feature and no directory fails, and its message names the script. A build over the unpacked
+      pinned release prints the size of the policy. Exit criteria 1 and 2 need it.
+- [ ] `console-files`, part three: `Files`, `lookup` with the decoding of escapes, and a property
+      test. For any string, `lookup` never panics. It returns a file of the table, a fallback file,
+      `AddSlash` or `Refused`. It never returns `AddSlash` for a path that ends in `/`. A test holds
+      each row of "Serving a console file" with a table built by hand, and `%28dashboard%29` to the
+      file of `(dashboard)`. Exit criteria 1 and 2 need it.
+- [ ] The console door: `api::console`, `router(Door::Console)` and the features `console` of
+      `api` and of the binary. A test holds each row of "Serving a console file" through the
+      router: the status, the body and the headers. A test of a build without the feature holds
+      the refusal of `console_listen`. Exit criteria 1 and 2 need it.
+- [ ] The first pin of a compatible console (needs a release of `tadoru-console`). The console
+      release reads `api_listen` as a string or as a list, and its `scripts/serve-csp.ts` sends the
+      policy of this file. Its contract check takes the number that the server sends at that time.
+      The pin names that release before `console_listen` serves any console. Exit criterion 1 needs
+      it.
+- [ ] The binary serves `console_listen`, and `node_refusals` refuses it in a build without the
+      feature. A test of a build with the feature reads each inline script of each embedded page.
+      It holds that the hash of each one is in the policy. That test checks the file of the
+      console. `manual/console.md` gains the console, the certificate, the proxy, `api_trust`
+      and the buffer of nginx. `manual/building.md` says how to build with the feature. Exit
+      criteria 1 and 2 need it.
+- [ ] The image build runs `scripts/fetch-console.sh` and builds with the feature, in the
+      Dockerfile, `packaging.yml` and `nightly-images.yml`. A CI job runs the script and the tests
+      that need the embedded files. A test of `packaging/` holds that the Dockerfile reads
+      the pin and names no digest of its own. `manual/install.md` says that the image holds the
+      console. The release binary with the feature waits (needs the release workflow).
+- [ ] The live check, a manual test of the maintainer: a build with the feature serves the pinned
+      console on `console_listen` with a certificate. Each page of the page map loads in Firefox and
+      in Chrome with no violation of the policy in the developer console. The network panel shows
+      every call to `/api` on the origin of the page, and the session cookie with `Secure`. A
+      script on another host reads `/api/server` on `api_listen` with a token. Exit criteria 1
+      and 3 need it.
+
+One task of this file lands last in the phase, after feature 07, so `00-phase.md` lists it as the
+final task of the phase: the second pin. It names the console release that takes the
+`info.version` of the phase. That release uses the routes of features 02 to 07 (needs a release of
+`tadoru-console`). It lands in the same commit as the move of `info.version`, or right after it.
+Exit criterion 7 needs the pinned console to use the final routes.
+
+`docs/00-project/03-rfc-index.md` changes in the tasks whose code each row describes. RFC 9110,
+RFC 6265, RFC 8246, CSP Level 3 and draft-ietf-httpbis-rfc6265bis gain rows at `partial`. RFC
+7301, RFC 9111, RFC 9113 and RFC 9325 add phase 10. This file owns them, through "What this file
+takes from each RFC". `docs/99-reference/glossary.md` gains CSP, CORS and door with the first task
+that uses each.
+
+## Testing
+
+**Unit and integration, in `cargo test`.**
+
+- Every row of `ROUTES` answers 401 on a TCP door with no credential, except the open rows. The
+  same walk with a token of each role holds the role column, with 403 below it. `ROUTES` and the
+  operations of the OpenAPI document match in both directions. So a second method on a path that
+  is already there fails the test until it has a row.
+- A caller on the socket with the server's uid acts as `operator`. The same request over TCP from
+  loopback gets 401.
+- A login over TCP sets the cookie with `Secure`, `HttpOnly`, `SameSite=Strict` and `Path=/api`.
+  A login on the socket sets it without `Secure`.
+- No answer of any door carries a header that starts with `Access-Control-`. `OPTIONS` answers 405
+  with `Allow`, on a protected path as well.
+- An open `/api/health` over TCP answers `{ "live": true }` alone. A viewer token gets the whole
+  report. A bad token gets 401 and counts a failure, and a dead cookie gets 401 and is cleared.
+- A head that declares more than the limit of its row answers 413 and takes nothing from a
+  budget. A body of 8 MiB with no credential or with a viewer token to `PATCH /api/server` answers
+  401 or 403 before the body is read. Heads with no body fill the open budget alone. A full budget
+  answers 503, and a body that does not arrive answers 408.
+- Good and bad tries of one identifier at once count the bad ones alone. A 503 of the hashing
+  permit counts nothing. A dead cookie does not stop `POST /api/session`.
+- Ten wrong passwords for one name from one address reach the limit, and the eleventh answers 429
+  without a hash. The same name from another address still logs in. A hundred good requests from
+  one address all answer. Two IPv6 addresses of one `/64` share a count, and 200 `/64`s of one `/48`
+  reach the limit of the `/48`.
+- A trusted proxy that names a client: the count is the client's, for each request of a connection.
+  A proxy with no header: 400. A peer outside `api_trust` that sends a header: its own address.
+- A handshake that offers only `dot`, or only `acme-tls/1`, fails. A client with no ALPN gets
+  HTTP/1.1, and a client that offers `h2` gets HTTP/2.
+- An empty `console_listen` and an empty `api_listen` bind nothing: the listener set holds no
+  door. A revision that adds an address binds it, and one that drops it stops it.
+- Each row of the table of "Serving a console file", and an escaped path.
+- The checks of the build refuse a file that the pin lacks, a listed file that is missing, a
+  digest that differs, a link, and each bad name. They take a UTF-8 name and a name with
+  `(dashboard)`.
+- Every inline script of every embedded page has its hash in the policy, and the policy holds no
+  `'unsafe-` keyword (with the feature).
+
+**Watch it fail.** The test of the socket's word over TCP fails with the extensions inserted on the
+TCP door. The test of ten wrong passwords fails with the second count put back. The test of a
+hundred good requests fails with the refund taken out. The test of two clients on one connection
+fails with `Remote` made once per connection. The test of a viewer's 8 MiB fails with the role
+checked in the handler alone. The test of good and bad tries at once fails with `succeeded` that
+clears the whole key, as today.
+
+**Live.** The manual test of the tasks, and these calls:
+
+```bash
+curl --cacert ca.pem -H "Authorization: Bearer $TOKEN" https://dns.example.net:8453/api/server
+curl --cacert ca.pem -sI https://dns.example.net:8443/ | grep -i content-security-policy
+curl --cacert ca.pem -s https://dns.example.net:8443/api/health
+```
+
+## References
+
+- [RFC 9110](https://datatracker.ietf.org/doc/html/rfc9110) - HTTP Semantics. Section 9.3.2 is
+  `HEAD`, 8.8.3 `ETag`, 13.1.2 `If-None-Match`, 15.4.5 304, 15.4.9 308 and 15.5.6 405.
+- [RFC 9111](https://datatracker.ietf.org/doc/html/rfc9111) - HTTP Caching. Sections 5.2.2.4 and
+  5.2.2.5.
+- [RFC 8246](https://datatracker.ietf.org/doc/html/rfc8246) - HTTP Immutable Responses.
+- [RFC 6265](https://datatracker.ietf.org/doc/html/rfc6265) - HTTP State Management Mechanism,
+  the cookies. Section 4.1.2 is the attributes, and section 8.5 the ports.
+- [Cookies: HTTP State Management Mechanism](https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-rfc6265bis)
+  - the draft successor of RFC 6265, for `SameSite`.
+- [Content Security Policy Level 3](https://www.w3.org/TR/CSP3/) - the policy and hash sources.
+- [RFC 8446](https://datatracker.ietf.org/doc/html/rfc8446) - TLS 1.3.
+- [RFC 7301](https://datatracker.ietf.org/doc/html/rfc7301) - ALPN.
+- [RFC 9325](https://datatracker.ietf.org/doc/html/rfc9325) - the rules for using TLS.
+- [RFC 7239](https://datatracker.ietf.org/doc/html/rfc7239) - `Forwarded`, which this file does
+  not read.
+- RustFS, `build-rustfs.sh` (`download_console_assets`) and `rustfs/src/admin/console.rs` - the
+  split of a script that fetches and a build that embeds, which this file follows with a pin.
+- ADR-008, ADR-018, ADR-020, ADR-025, ADR-033, ADR-059, ADR-086 and ADR-087 in
+  `00-project/02-decisions.md`, and the three drafts of this feature.
+- Console ADR-001, ADR-002, ADR-003, ADR-004 and ADR-017 in the decision log of `tadoru-console`,
+  and its `scripts/release.ts`.
+- `03-config-store-and-api/09-http-api.md` and `10-auth-tokens.md` - the API and its credentials.
+- `08-encrypted-transports/01-dot.md`, `02-doh.md` and `06-acme.md` - the certificate, its slots,
+  the handshake and the rules that these doors copy.
+- `docs/99-reference/admin-portal-gaps.md` - gaps A1, A2, A3, A5, S1, S2, S3 and S5.
