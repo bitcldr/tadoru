@@ -4514,6 +4514,13 @@ mod tests {
         roots_of_path(dir.path())
     }
 
+    /// The origin of a checkpoint by hand in a test: a person on the command line.
+    pub(super) fn by_hand() -> tadoru_core::ChangeOrigin {
+        tadoru_core::ChangeOrigin::Api {
+            user: "operator".to_string(),
+        }
+    }
+
     /// [`roots_of`] for a path, for a test that hands the roots to another thread.
     pub(super) fn roots_of_path(dir: &std::path::Path) -> Roots {
         let decided = |name: &str| Decided {
@@ -7313,7 +7320,10 @@ mod tests {
                 .map(drop),
         );
         stopping("recover", manager.recover(200).map(drop));
-        stopping("checkpoint", manager.checkpoint(&zone, 200).map(drop));
+        stopping(
+            "checkpoint",
+            manager.checkpoint(&zone, by_hand(), 200).map(drop),
+        );
         stopping(
             "replay_and_publish",
             manager
