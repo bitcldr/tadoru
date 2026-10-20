@@ -3472,3 +3472,27 @@ Decided 2026-10-19, with the design of `10-web-console/05-blocking-and-clients.m
     for ADR-025's reason. The kernel has nothing to say about a caller on a network address.
   - `03-config-store-and-api/09-http-api.md` lists the routes that take the socket, and gains these
     eight.
+
+## ADR-100: The doors of the management API take TLS 1.3 alone
+
+Decided 2026-10-20, with the task `api::tls` of `10-web-console/01-console-listener.md`.
+
+- **Context:** ADR-088 gives the management API two TLS listeners, the doors. The design took TLS
+  1.2 and TLS 1.3, the defaults of rustls, as DoT and DoH do. Review of the handshake found that
+  rustls 0.23 ages no TLS 1.2 session. Its cache of sessions keeps an entry by count and never by
+  age. Its ticket key turns only when a ticket is used, so after a quiet week the old key still
+  opens a ticket. A renewed TLS 1.2 ticket keeps the master secret of the first handshake. So a
+  TLS 1.2 client can resume a session of any age, and RFC 9325 section 3.4 asks for a bound. A TLS
+  1.3 ticket carries its age, and a resumed TLS 1.3 connection derives new secrets.
+- **Decision:** the doors take TLS 1.3 alone. They keep tickets, from a ticketer of their own, and
+  no cache of sessions.
+- **Why not keep TLS 1.2 and bound it:** a bound needs a ticketer of our own that reads the age of
+  the first handshake, and a cache that ages. That is code of the TLS layer, which ADR-001 leaves to
+  rustls. The doors serve a browser and `curl`, and every current one speaks TLS 1.3.
+- **Why not TLS 1.2 without resumption:** rustls offers no switch for that. It would need the same
+  ticketer of our own, to refuse a TLS 1.2 ticket.
+- **Consequences:**
+  - A client that speaks TLS 1.2 alone fails the handshake of a door, and counts as `protocol`.
+  - DoT and DoH keep TLS 1.2, for older phones (`08-encrypted-transports/01-dot.md`). Their cache of
+    sessions has the same unbounded age, which a task of `01-dot.md` takes.
+

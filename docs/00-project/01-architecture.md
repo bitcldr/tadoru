@@ -56,6 +56,9 @@ Dependency rules that prevent cycles (from external review):
   query path can name. The zones arrive compiled, so a lookup there is a map read. `zone` never
   depends on `pipeline`.
 - `api` and `cluster` both produce commands; neither calls the other.
+- `api` holds the listeners of the management API, their TLS and their handshake included, and never
+  depends on `server` (ADR-088). `server` depends on `pipeline`, so the handshake of `server` would
+  put the query path under the API.
 - `api` depends on `dns-proto`, the pure leaf, for the cache routes: a name read from a request and
   a record written as text (`06-advanced-cache/04-cache-api.md`). It still never depends on
   `pipeline`. A request for the query path travels over a channel the binary answers.

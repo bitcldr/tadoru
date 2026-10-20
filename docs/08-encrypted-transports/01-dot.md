@@ -443,6 +443,11 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
       settings payload (`com.apple.dnsSettings.managed`, protocol `TLS`), because iOS has no
       setting for it. Either one passes the
       check.
+- [ ] Bound the age of a resumed TLS 1.2 session of DoT and DoH. rustls keeps its cache of sessions
+      by count and never by age, its ticket key turns only when a ticket is used, and a renewed
+      TLS 1.2 ticket keeps the master secret, so a TLS 1.2 client can resume a session of any age,
+      against RFC 9325 section 3.4. A test holds a session past the bound to a full handshake.
+      Found by the review of the TLS of the management API (ADR-100).
 
 ## Testing
 
