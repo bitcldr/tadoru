@@ -738,6 +738,58 @@ mod tests {
         assert!(txt(&live).is_empty());
     }
 
+    /// An add whose own zone fills the set, with no other zone past its base, promises no
+    /// checkpoint: nothing is due, and the reason says to make room. Review found the checkpoints
+    /// promised where none came (AM1-01).
+    #[test]
+    fn an_add_that_fills_the_set_alone_promises_no_checkpoint() {
+        let (_dir, manager, live) = serving();
+        manager.set_room_for_tests(u64::MAX, 1);
+        let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
+        let outcome = manager.submit_acme_record(record, acme_id(), 200);
+        let AcmeOutcome::RefusedRetry(reason) = outcome else {
+            panic!("an add past the room of the set waits: {outcome:?}");
+        };
+        assert!(reason.contains("Remove records"), "{reason}");
+        assert!(!reason.contains("noted due"), "{reason}");
+        assert!(!reason.contains("checkpoint gives back"), "{reason}");
+        assert!(manager.checkpoints.lock().unwrap().due.is_empty());
+    }
+
+    /// A zone held stopped counts one whole master file, and no checkpoint comes for it: the
+    /// refusal names it, with its way out, and promises it no checkpoint (AM1-01).
+    #[test]
+    fn an_add_past_a_held_zone_names_it_and_its_way_out() {
+        use super::super::updates::tests::add_room_zone;
+        let (_dir, manager, live) = serving();
+        add_room_zone(&manager);
+        let other = zone::ZoneId::new("other-test").unwrap();
+        manager
+            .stopped
+            .lock()
+            .unwrap()
+            .insert(other.clone(), std::sync::Arc::from("held for the test"));
+        let record = manager
+            .recorded_generation(live.load().revision)
+            .unwrap()
+            .unwrap();
+        let total: u64 = record.manifest.iter().map(|entry| entry.bytes).sum();
+        manager.set_room_for_tests(1 << 20, total + (1 << 19));
+        let add = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
+        let outcome = manager.submit_acme_record(add, acme_id(), 200);
+        let AcmeOutcome::RefusedRetry(reason) = outcome else {
+            panic!("an add past a held zone waits: {outcome:?}");
+        };
+        for words in [
+            "These zones count one whole master file, and no checkpoint comes for them on its own: \
+             other-test",
+            "`tadoru zone journal remake <zone-id>` binds a zone",
+        ] {
+            assert!(reason.contains(words), "{words}: {reason}");
+        }
+        assert!(!reason.contains("noted due"), "{reason}");
+    }
+
     /// An add past the room of the set waits, the zones with updates are noted due, and once a
     /// checkpoint of one frees its room, the add applies (ADR-094).
     #[test]
@@ -780,7 +832,17 @@ mod tests {
         let AcmeOutcome::RefusedRetry(reason) = outcome else {
             panic!("an add past the room of the set waits: {outcome:?}");
         };
-        assert!(reason.contains("a whole configuration holds"), "{reason}");
+        // The zone, the reason and the way out.
+        for words in [
+            "This update of zone example-test needs that room",
+            "a whole configuration holds",
+            "Remove records, or make the configuration smaller",
+            "These zones are noted due, and each checkpoint gives back the room past its file: \
+             other-test",
+            "Once there is room, the next order puts the record in",
+        ] {
+            assert!(reason.contains(words), "{words}: {reason}");
+        }
         assert!(!held(&manager, &waiting));
         assert!(
             manager.checkpoints.lock().unwrap().due.contains_key(&other),
@@ -930,7 +992,14 @@ mod tests {
                 let AcmeOutcome::RefusedRetry(reason) = outcome else {
                     panic!("{at}: a frozen zone refuses for now: {outcome:?}");
                 };
-                assert!(reason.contains("frozen"), "{reason}");
+                // The zone, the reason and the way out.
+                for words in [
+                    "zone example-test is frozen",
+                    "Thaw it with tadoru zone thaw example-test, and the next order puts the \
+                     record in",
+                ] {
+                    assert!(reason.contains(words), "{words}: {reason}");
+                }
             }
         }
         assert!(held(&manager, &add));

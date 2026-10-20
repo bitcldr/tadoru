@@ -360,8 +360,9 @@ is an alias is one such case. These are others:
   whose text is past 16 MiB takes no update: run `tadoru zone freeze <zone-id>`, make its files
   smaller, then run `tadoru zone thaw <zone-id>`. Where the whole
   configuration is full, the server writes the zones with updates back to their files. An update
-  sent again after that can pass. The record of an ACME challenge waits for that in the same way.
-  Where one zone is past its file, its order fails.
+  sent again after that can pass. The record of an ACME challenge is refused in the same way, and
+  its order fails with `cannot go in now`, as [An ACME order that fails](#an-acme-order-that-fails)
+  says. Where one zone is past its file, its order fails too.
 
 A rule by address never covers the SOA record or the NS set at the apex. An update that changes
 either gets REFUSED with code 18, whatever `types` says.
@@ -1073,6 +1074,8 @@ Other failures name what went wrong on the way:
 | `the store failed`                                              | The server failed to write `pki/acme/`. Check the disk and the owner of the state root                                                                                                                                                                                                                                                                                      |
 | `the name servers did not all hold the record within 5 minutes` | Read the server, the address and the reason that the problem names for each. `no answer` from an address of this network is often a router without NAT loopback: list that address in `acme_dns01_skip`. `has no AA bit` means a resolver answered at that address, not the zone. `holds no TXT record` or `holds no CNAME` means that server holds an old copy of the zone |
 | `the name servers of zone` ... `are not known`                  | The server found no address for a name server of the zone. Give the name server an A or AAAA record in a zone of yours, or a `[[forward]]` for its name                                                                                                                                                                                                                     |
+| `cannot go in now` ... `is frozen`                 | The zone that takes the record of the challenge is frozen, and the problem names it. Thaw it with `tadoru zone thaw <zone-id>`. The next order puts the record in, after the wait above. A restart of the server ends the wait |
+| `cannot go in now` ... `a whole configuration holds` | The zones need more room for their checkpoints than the whole configuration holds. The problem names the zone of the record, and each zone that frees room and how, as [A file that is too large](#a-file-that-is-too-large) says: the zones noted due give it back at their checkpoint, a frozen zone after its thaw, and a zone that counts a whole master file once its journal binds again: `tadoru zone checkpoint`, a cut or a remake, as the problem names. Or remove records, or make the configuration smaller. Once there is room, the next order puts the record in, after the wait above. A restart of the server ends the wait |
 
 A second warning reads `the retry of a DNS-01 order waits the negative lifetime of its zone`. It
 comes after a failed `dns-01` order whose record the authority was told to read. A resolver of the

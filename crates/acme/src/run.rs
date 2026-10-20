@@ -576,7 +576,7 @@ impl Run<'_> {
                         break;
                     }
                     AcmeOutcome::Unsettled(why) => unsettled = Some(why),
-                    AcmeOutcome::RefusedRetry(why) | AcmeOutcome::RefusedFinal(why) => {
+                    AcmeOutcome::RefusedRetry(ref why) | AcmeOutcome::RefusedFinal(ref why) => {
                         if unsettled.is_none() {
                             pending().adds.retain(|known| known != add.as_str());
                             if let Err(error) = self.store.drop_challenge(add.as_str()) {
@@ -587,8 +587,15 @@ impl Run<'_> {
                                 );
                             }
                         }
+                        // A refusal for now names the zone, its reason and the way out, as the
+                        // applier gives it, such as the thaw of a frozen zone or the room of a
+                        // full set (`09-acme-dns01.md`). The order fails either way (ADR-082).
+                        let problem = match outcome {
+                            AcmeOutcome::RefusedRetry(_) => "cannot go in now",
+                            _ => "was refused",
+                        };
                         return Err(RunError::Challenge(format!(
-                            "the record of {name} was refused: {why}"
+                            "the record of {name} {problem}: {why}"
                         )));
                     }
                 }
@@ -1236,8 +1243,12 @@ mod tests {
         let error = dns01_order(&authority, &fixture, &store, || {})
             .await
             .expect_err("a refused add fails the order");
+        // A refusal for now says that the record cannot go in now, and keeps the reason of the
+        // applier, which names the zone and the way out.
         assert!(
-            matches!(&error, RunError::Challenge(why) if why.contains(frozen)),
+            matches!(&error, RunError::Challenge(why)
+                if why.contains("the record of *.example.net cannot go in now")
+                    && why.contains(frozen)),
             "{error:?}"
         );
         assert_eq!(

@@ -1241,9 +1241,16 @@ impl ConfigManager {
                  thaw",
                 frozen.serial
             );
+            // The record of a challenge fails its order with this reason, so it names the way out
+            // (`09-acme-dns01.md`).
             return Err(match writer {
                 Writer::Client(..) => UpdateFailed::Frozen { reason },
-                Writer::Acme(_) => UpdateFailed::Waits { reason },
+                Writer::Acme(_) => UpdateFailed::Waits {
+                    reason: format!(
+                        "{reason}. Thaw it with tadoru zone thaw {id}, and the next order puts \
+                         the record in"
+                    ),
+                },
             });
         }
         // After the stop, so a zone that a generation stopped says why.
@@ -1315,7 +1322,11 @@ impl ConfigManager {
                 }
                 return Err(match writer {
                     Writer::Client(..) => UpdateFailed::refused(Rcode::REFUSED, reason),
-                    Writer::Acme(_) => UpdateFailed::Waits { reason },
+                    Writer::Acme(_) => UpdateFailed::Waits {
+                        reason: format!(
+                            "{reason}. Once there is room, the next order puts the record in"
+                        ),
+                    },
                 });
             }
         }
