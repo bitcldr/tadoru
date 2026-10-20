@@ -670,6 +670,9 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     let anchor_report = Arc::new(arc_swap::ArcSwap::from_pointee(anchors::first_report(
         &root_keys,
     )));
+    // Where each ANAME owner stands, which the flattening task writes and `GET /api/zones/{id}`
+    // reads (`09-authoritative-zones/03-aname.md`).
+    let aname_report: Arc<arc_swap::ArcSwap<tadoru_core::AnameReport>> = Arc::default();
     // The entries a probe lifted. The NTA task is the one writer, and the health report reads it.
     let lifted: Arc<arc_swap::ArcSwap<HashSet<tadoru_core::NegativeAnchor>>> = Arc::default();
     {
@@ -694,7 +697,11 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             Arc::clone(&live),
             Arc::clone(&clock),
         );
-        aname::watch(service.clone(), Arc::clone(&live));
+        aname::watch(
+            service.clone(),
+            Arc::clone(&live),
+            Arc::clone(&aname_report),
+        );
     }
     let (listeners, stopping) = listeners::Listeners::new(
         MAX_UDP_PAYLOAD,
