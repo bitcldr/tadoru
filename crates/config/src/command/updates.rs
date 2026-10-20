@@ -3768,6 +3768,16 @@ pub(super) struct GenerationReplay {
     frozen: Vec<(zone::ZoneId, zone::journal::Frozen)>,
 }
 
+impl GenerationReplay {
+    /// The head that the replay of the generation gives zone `id`, where it replayed the zone.
+    pub(super) fn head_of(&self, id: &zone::ZoneId) -> Option<Head> {
+        self.heads
+            .iter()
+            .find(|(zone, _)| zone == id)
+            .map(|(_, head)| *head)
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     /// Set by a test to check the next generation of this thread against its files alone. A build
@@ -6307,6 +6317,251 @@ pub(super) mod tests {
             .submit_update(command("u3", add("h2", 2)), 310)
             .unwrap();
         assert!(serves(&live, "h2"));
+    }
+
+    /// The room of the set of the running revision, as the writers count it.
+    fn running_room(manager: &ConfigManager, live: &Live) -> u64 {
+        let record = manager
+            .recorded_generation(live.load().revision)
+            .unwrap()
+            .unwrap();
+        manager.running_set(&record).unwrap()
+    }
+
+    /// A note file of `bytes` octets, for a generation of a known size.
+    fn sized_note(name: &str, bytes: usize) -> Payload {
+        Payload::CreateFile {
+            path: std::path::PathBuf::from(format!("notes/{name}.md")),
+            content: "x".repeat(bytes),
+        }
+    }
+
+    /// The real bytes of the files of the running revision.
+    fn real_bytes(manager: &ConfigManager, live: &Live) -> u64 {
+        let record = manager
+            .recorded_generation(live.load().revision)
+            .unwrap()
+            .unwrap();
+        record.manifest.iter().map(|entry| entry.bytes).sum()
+    }
+
+    /// An edit of the operator that raises the room of the set past the whole configuration is
+    /// refused, writes no generation, and notes the zones with updates due. The same edit passes
+    /// where no zone has updates past its base, because then only the real bytes count, and a
+    /// smaller edit passes (ADR-096).
+    #[test]
+    fn an_edit_that_raises_the_room_of_the_set_past_the_whole_is_refused() {
+        let (_dir, manager, live) = serving();
+        let set = real_bytes(&manager, &live) + 1500;
+        manager.set_room_for_tests(u64::MAX, set);
+        // No zone with updates: the real bytes alone, which fit.
+        generation(&manager, "fits", sized_note("fits", 1000), 150);
+        manager
+            .submit(
+                super::super::tests::command(
+                    "gone",
+                    Payload::DeleteFile {
+                        path: std::path::PathBuf::from("notes/fits.md"),
+                    },
+                ),
+                160,
+            )
+            .unwrap();
+
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        assert!(running_room(&manager, &live) > real_bytes(&manager, &live) + 500);
+        let revision = manager.generations.current().unwrap();
+        let refused = manager.submit(
+            super::super::tests::command("big", sized_note("big", 1000)),
+            210,
+        );
+        let Err(CommandError::Invalid(error)) = refused else {
+            panic!("the edit is refused: {refused:?}");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("once each zone with updates is checkpointed"),
+            "{error}"
+        );
+        assert_eq!(
+            manager.generations.current().unwrap(),
+            revision,
+            "no generation"
+        );
+        assert!(due(&manager), "the zone with updates is due");
+        generation(&manager, "small", sized_note("small", 10), 220);
+    }
+
+    /// A generation that does not raise the room of the set passes, even past the whole, so an
+    /// operator can always make the configuration smaller (ADR-096).
+    #[test]
+    fn an_edit_that_lowers_the_room_of_the_set_passes_past_the_whole() {
+        let (_dir, manager, live) = serving();
+        generation(&manager, "note", sized_note("old", 2000), 150);
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        let before = running_room(&manager, &live);
+        manager.set_room_for_tests(u64::MAX, before - 3000);
+        let refused = manager.submit(
+            super::super::tests::command("more", sized_note("more", 1)),
+            210,
+        );
+        assert!(
+            matches!(refused, Err(CommandError::Invalid(_))),
+            "{refused:?}"
+        );
+        manager
+            .submit(
+                super::super::tests::command(
+                    "less",
+                    Payload::DeleteFile {
+                        path: std::path::PathBuf::from("notes/old.md"),
+                    },
+                ),
+                220,
+            )
+            .unwrap();
+    }
+
+    /// A thaw whose files raise the room of the set past the whole is refused, and the zone stays
+    /// frozen (ADR-096).
+    #[test]
+    fn a_thaw_past_the_room_of_the_set_is_refused() {
+        let (dir, manager, live, frozen) = frozen_serving();
+        manager.set_room_for_tests(u64::MAX, running_room(&manager, &live) + 100);
+        let comment = format!("; {}\n", "c".repeat(4000));
+        std::fs::write(root_records(&dir), records_at(frozen.serial + 1, &comment)).unwrap();
+        let refused = manager.thaw(
+            &example_test(),
+            id("thaw-1"),
+            operator(),
+            400,
+            crate::ThawSerial::AsWritten,
+        );
+        let Err(CommandError::Invalid(error)) = refused else {
+            panic!("the thaw is refused: {refused:?}");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("once each zone with updates is checkpointed"),
+            "{error}"
+        );
+        assert!(example_served(&live).frozen().is_some(), "still frozen");
+    }
+
+    /// A zone held stopped counts one whole master file in the room of the set of a generation, so
+    /// an edit that fits without it is refused with it (ADR-096).
+    #[test]
+    fn a_zone_held_stopped_counts_a_whole_file_in_the_room_of_a_generation() {
+        let (_dir, manager, live) = serving();
+        add_room_zone(&manager);
+        let other = zone::ZoneId::new("other-test").unwrap();
+        let set = running_room(&manager, &live) + 200;
+        manager.set_room_for_tests(4000, set);
+        manager.stopped.lock().unwrap().insert(
+            other.clone(),
+            std::sync::Arc::from("a test holds it stopped"),
+        );
+        let refused = manager.submit(
+            super::super::tests::command("n1", sized_note("n1", 100)),
+            200,
+        );
+        assert!(
+            matches!(refused, Err(CommandError::Invalid(_))),
+            "{refused:?}"
+        );
+        manager.stopped.lock().unwrap().remove(&other);
+        generation(&manager, "n2", sized_note("n2", 100), 210);
+    }
+
+    /// A zone that the new marks list as unmarked counts one whole master file in the room of the
+    /// set of a generation: here after a rollback, which lists the zone (ADR-096).
+    #[test]
+    fn a_zone_listed_unmarked_counts_a_whole_file_in_the_room_of_a_generation() {
+        let (_dir, manager, live) = serving();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        generation(&manager, "note", note(), 250);
+        generation(&manager, "back", Payload::Rollback { to: 1 }, 300);
+        let record = manager
+            .recorded_generation(live.load().revision)
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.unmarked, ["example-test"]);
+        let real = real_bytes(&manager, &live);
+        manager.set_room_for_tests(4000, real + 1000);
+        let refused = manager.submit(
+            super::super::tests::command("n1", sized_note("n1", 100)),
+            400,
+        );
+        let Err(CommandError::Invalid(error)) = refused else {
+            panic!("the edit is refused: {refused:?}");
+        };
+        // The refusal names the zone and what frees it, and promises no checkpoint for it.
+        let error = error.to_string();
+        assert!(
+            error.contains("example-test") && error.contains("a freeze"),
+            "{error}"
+        );
+        assert!(!error.contains("noted due"), "{error}");
+    }
+
+    /// With no live snapshot of the running revision, as in the command line and at the reconcile
+    /// of a start, an edit that does not raise the count still passes past the whole, and one that
+    /// raises it is still refused: the count of the running revision has a lower bound from its
+    /// own files (ADR-096).
+    #[test]
+    fn with_no_live_snapshot_an_edit_that_lowers_the_room_still_passes() {
+        for starting in [false, true] {
+            let (_dir, mut manager, live) = serving();
+            generation(&manager, "old", sized_note("old", 3000), 150);
+            manager
+                .submit_update(command("u1", add("a", 1)), 200)
+                .unwrap();
+            let before = running_room(&manager, &live);
+            manager.set_room_for_tests(u64::MAX, before - 4000);
+            manager.live = starting.then(|| Arc::new(Live::starting()));
+            let refused = manager.submit(
+                super::super::tests::command("more", sized_note("more", 10)),
+                210,
+            );
+            assert!(
+                matches!(refused, Err(CommandError::Invalid(_))),
+                "{refused:?}"
+            );
+            manager
+                .submit(
+                    super::super::tests::command(
+                        "less",
+                        Payload::DeleteFile {
+                            path: std::path::PathBuf::from("notes/old.md"),
+                        },
+                    ),
+                    220,
+                )
+                .unwrap_or_else(|error| panic!("starting {starting}: {error}"));
+        }
+    }
+
+    /// A generation that leaves a zone with updates as it was counts no bound again: the bound
+    /// that the update carried serves (ADR-096).
+    #[test]
+    fn a_generation_counts_no_bound_that_an_update_carried() {
+        let (_dir, manager, _live) = serving();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        let counts = || super::super::room::TEXT_COUNTS.with(std::cell::Cell::get);
+        let start = counts();
+        generation(&manager, "n1", sized_note("n1", 10), 210);
+        generation(&manager, "n2", sized_note("n2", 10), 220);
+        assert_eq!(counts(), start, "no count");
     }
 
     /// A zone held stopped counts one whole master file in the room of the set, because the zone
