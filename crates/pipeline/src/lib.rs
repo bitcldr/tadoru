@@ -317,6 +317,10 @@ pub struct DnsService {
     /// binary writes. Shared by every clone and kept across a reload, because a revision does not
     /// hold them (`09-authoritative-zones/07-zone-types.md`).
     learned: Arc<LearnedStubs>,
+    /// The stub routes of the policy in force, published with each policy that is put in force
+    /// ([`DnsService::stubs_in_force`]), for the zone routes of the API. A builder gets one of its
+    /// own, as it gets a policy of its own.
+    in_force: Arc<ArcSwap<zone::StubsInForce>>,
 }
 
 /// The servers that each stub zone that learns them learned at its last refresh, by the id of its
@@ -1906,7 +1910,12 @@ enum Route<'p> {
 /// A stub zone that is on, with the client that walks from its servers.
 #[derive(Debug, Clone)]
 struct StubRoute {
+    /// The id of the stub zone, which the report of the routes in force names it by.
+    id: zone::ZoneId,
     apex: Name<'static>,
+    /// What a stub that learns its servers starts at, its last refresh, which the route was built
+    /// from. `None` for a static stub and for a learned one before its first refresh.
+    learned: Option<Arc<zone::LearnedStub>>,
     /// Whether the answers of the stub are held to the check of rebinding, its `rebind_protection`.
     protected: bool,
     /// The client whose walk starts at the servers of the stub. `None` for a stub with no servers
@@ -2036,6 +2045,24 @@ impl RouteWalk {
             Self::Root(walk) => walk.delegations(),
             Self::Stub(walk) => walk.delegations(),
         }
+    }
+}
+
+/// The stub routes of `policy`, as the report of the routes in force gives them.
+fn stubs_in_force_of(policy: &Policy) -> zone::StubsInForce {
+    zone::StubsInForce {
+        revision: policy.revision,
+        stubs: policy
+            .stubs
+            .iter()
+            .map(|stub| {
+                let route = zone::StubInForce {
+                    apex: stub.apex.clone(),
+                    learned: stub.learned.clone(),
+                };
+                (stub.id.clone(), route)
+            })
+            .collect(),
     }
 }
 
@@ -2207,7 +2234,9 @@ fn build_stub_routes(
                 })
             });
             StubRoute {
+                id: stub.id().clone(),
                 apex,
+                learned,
                 protected,
                 forwarder,
                 epoch,
@@ -3145,6 +3174,7 @@ impl DnsService {
             flattened: Arc::default(),
             updates: None,
             learned: Arc::default(),
+            in_force: Arc::default(),
         }
     }
 
@@ -3202,7 +3232,27 @@ impl DnsService {
         if moved || renewed || policy.cache_generation != running.cache_generation {
             policy.asking = Arc::new(InFlight::new(InFlight::<()>::DEFAULT_LIMIT));
         }
+        self.put_in_force(policy);
+    }
+
+    /// Put `policy` in force, then publish its stub routes ([`DnsService::stubs_in_force`]). The
+    /// two are two pointers, so a reader between the two stores sees the routes of the policy
+    /// before: of another revision, whose revision says so, or of the same revision before a
+    /// refresh of a learned stub, which shows the servers before for that one store. Routes that
+    /// no policy had are never seen. The window was accepted for an admin view: it changes no
+    /// answer of DNS (review ZS2-001).
+    fn put_in_force(&self, policy: Policy) {
+        let in_force = stubs_in_force_of(&policy);
         self.policy.store(Arc::new(policy));
+        self.in_force.store(Arc::new(in_force));
+    }
+
+    /// The stub routes of the policy in force, as the query path built them: which stubs are
+    /// routed, and what each learned stub starts at, with the revision they come from. For the
+    /// zone routes of the API, which read it and never write it; the binary hands it over behind a
+    /// read-only handle (`09-authoritative-zones/07-zone-types.md`).
+    pub fn stubs_in_force(&self) -> Arc<ArcSwap<zone::StubsInForce>> {
+        Arc::clone(&self.in_force)
     }
 
     /// This service, sending each update that the policy lets in to `channel`, whose other end
@@ -4130,6 +4180,7 @@ impl DnsService {
         self.settle_generation(&mut policy, &running, None);
         renew_chains(&mut policy, &running);
         route_stub_servers(&mut policy);
+        self.in_force = Arc::new(ArcSwap::from_pointee(stubs_in_force_of(&policy)));
         self.policy = Arc::new(ArcSwap::from_pointee(policy));
         self
     }
@@ -4221,7 +4272,7 @@ impl DnsService {
         self.flattened.hand_over(revision, &dropped, |owner, set| {
             policy.keeps_set(owner, set)
         });
-        self.policy.store(Arc::new(policy));
+        self.put_in_force(policy);
         // Spans answer names they are not stored under, so no lookup under the new generation
         // reaches the old zones, and the store drops them now rather than at eviction. A proof in
         // flight under the old generation can still write one zone after this. It is never read,
@@ -4304,7 +4355,7 @@ impl DnsService {
         // zones refuse, so each set is judged again before a query reads them.
         self.flattened
             .judge_again(|owner, set| policy.keeps_set(owner, set));
-        self.policy.store(Arc::new(policy));
+        self.put_in_force(policy);
     }
 
     /// Forward to these upstreams, with the defaults for everything else.
@@ -35522,6 +35573,57 @@ mod tests {
             let ftp = query_with_edns(b"\x03ftp\x04corp\x07example\x00", RecordType::A, 1232);
             assert_eq!(answer_from(&service, &ftp).await.rcode(), Rcode::NOERROR);
             assert_eq!(asked.load(Ordering::SeqCst), 1, "the learned server");
+        }
+
+        /// The report of the stub routes in force follows the policy, not the map of what the
+        /// stubs learned: a refresh that the map holds shows once `reload_learned_stubs` puts it
+        /// in force. A stub that is off has no route, and a reload brings its revision. Review
+        /// found the API reading the map, ahead of the routes.
+        #[test]
+        fn the_stubs_in_force_follow_the_policy() {
+            let primary: SocketAddr = "192.0.2.53:53".parse().expect("an address");
+            let learned = Arc::new(LearnedStubs::default());
+            let off = zone::StubZone::new(
+                zone::ZoneId::new("lab-example").expect("an id"),
+                name("lab.example"),
+                false,
+                zone::StubSource::Learned {
+                    primaries: vec![primary],
+                },
+            )
+            .expect("a stub zone");
+            let service = DnsService::new()
+                .with_learned_stubs(Arc::clone(&learned))
+                .built_with(with_stubs(
+                    primary,
+                    vec![learning_stub(primary), off],
+                    Arc::default(),
+                ));
+            let in_force = service.stubs_in_force();
+            let routed: Vec<zone::ZoneId> = in_force.load().stubs.keys().cloned().collect();
+            assert_eq!(routed, [corp()], "a stub that is off has no route");
+            assert_eq!(in_force.load().stubs[&corp()].learned, None);
+            let now = std::time::SystemTime::now();
+            learned.put(corp(), learned_at(DC1, now));
+            learned.put(
+                zone::ZoneId::new("lab-example").expect("an id"),
+                learned_at(DC1, now),
+            );
+            assert_eq!(
+                in_force.load().stubs[&corp()].learned,
+                None,
+                "the map alone"
+            );
+            service.reload_learned_stubs();
+            let report = in_force.load();
+            assert_eq!(
+                report.stubs[&corp()].learned.as_deref(),
+                Some(&learned_at(DC1, now))
+            );
+            assert_eq!(report.stubs.len(), 1, "a stub that is off has no route");
+            service.reload(4, service.settings());
+            assert_eq!(in_force.load().revision, 4);
+            assert!(Arc::ptr_eq(&service.clone().stubs_in_force(), &in_force));
         }
 
         /// Past the expire of what it learned, the walk of a learned stub asks nobody and answers
