@@ -209,6 +209,13 @@ pub fn router(state: ApiState, door: Door) -> Router {
 /// an answer carries"). The socket gets them too, because a store must not keep a forgery token
 /// whichever door it came through. A JSON answer opened as a page runs nothing.
 async fn answer_headers(mut answer: axum::response::Response) -> axum::response::Response {
+    door_headers(&mut answer);
+    answer
+}
+
+/// Put the headers of every answer on `answer`, for an answer that the accept loop of a TCP door
+/// makes outside the router.
+pub(crate) fn door_headers(answer: &mut axum::response::Response) {
     use axum::http::{HeaderValue, header};
     let headers = answer.headers_mut();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -228,7 +235,6 @@ async fn answer_headers(mut answer: axum::response::Response) -> axum::response:
         axum::http::HeaderName::from_static("cross-origin-resource-policy"),
         HeaderValue::from_static("same-origin"),
     );
-    answer
 }
 
 /// The answer for a path this server does not serve.

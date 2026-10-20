@@ -125,6 +125,7 @@ dependencies = [
  "blocklist-sources",
  "config",
  "dns-proto",
+ "h2",
  "http-body-util",
  "hyper",
  "hyper-util",
