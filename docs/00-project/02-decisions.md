@@ -3496,3 +3496,86 @@ Decided 2026-10-20, with the task `api::tls` of `10-web-console/01-console-liste
   - DoT and DoH keep TLS 1.2, for older phones (`08-encrypted-transports/01-dot.md`). Their cache of
     sessions has the same unbounded age, which a task of `01-dot.md` takes.
 
+## ADR-094: Every writer of a zone leaves room for its checkpoint
+
+Decided 2026-10-20, with the first task of `09-authoritative-zones/10-dynamic-updates-later.md`.
+ADR-095 is held for the record change of the API, which waits for this decision.
+
+- **Context:** a checkpoint writes the zone at its head as `records.zone` in a generation
+  (ADR-070). The generation holds one master file to 16 MiB and the whole configuration to
+  256 MiB. A change of records makes no generation, so no writer of a journal checks either cap.
+  Three writers can grow a zone until its checkpoint no longer fits: an update, the record of an
+  ACME challenge, and later the record change of the API. The checkpoint then fails, it is tried
+  again, and the journal grows with nothing to stop it. The export of a zone does not add up
+  record by record: `$TTL` and the widths of its columns follow the whole zone. Drafts 2 and 3 of
+  the record change failed on that (AD2-001, AD3-001). The 256 MiB is also a sum over every zone,
+  so a check of one zone alone does not hold it.
+- **Decision:**
+  1. The bound E of a zone is an upper bound of its export that adds up record by record. It is
+     the sum of these parts:
+     - the apex, and 25 octets for `$ORIGIN` and `$TTL`
+     - for each record, served or turned off, its master line and 64 octets, and 512 more for the
+       SOA
+     - for each ANAME target, its owner, its target and 80 octets
+
+     The 64 octets cover the widest columns that the export pads, and the 512 cover the lines of
+     the numbers of a SOA. A change carries the bound: the bound after is the bound before, less
+     each record that leaves, plus each record that joins (`zone::Zone::text_bound`,
+     `zone::Change::text_bound_after`). The change carries records alone. A writer that changes
+     the ANAME sets of a zone carries their lines too.
+  2. The room of a zone past its file is what its checkpoint can add to the files of the running
+     revision:
+     - A zone with a transaction past its base, which the snapshot serves whole, takes its bound
+       less its `records.zone`. Where the file is larger, it takes none.
+     - A zone held stopped or at its files, a zone that the running revision lists as unmarked,
+       one whose head did not settle, and one that the snapshot does not serve take one whole
+       master file less their `records.zone`. The zone served can lack part of their journal.
+     - Any other zone takes none.
+
+     The room of the set is every file of the running revision, plus the room past its file of
+     each zone.
+  3. A change passes where the zone after fits one master file by its bound, and the set after
+     fits the whole configuration. Otherwise only a change whose zone after writes a shorter
+     export passes, where that export fits one master file and the set. So a zone past a cap by
+     its loose bound can shrink, and its text never grows there. A zone past a cap by its export
+     takes no change of records: its operator freezes it, edits its files and thaws it. The check
+     runs in `apply_update`, after the zone after is built and before the checks across files. So
+     every writer of a change of records meets it.
+  4. The refusal of a zone past one master file is final: a client update gets REFUSED and its row
+     is stored failed, and the record of an ACME challenge is refused for good. A set past the
+     whole configuration waits for the checkpoints of the zones with updates, which each free
+     their room. Those zones are noted due. A client update gets REFUSED, and the record of an
+     ACME challenge is tried again.
+  5. A bound that is less than the records that a change removes drifted from its zone. The change
+     is refused, and the next update counts the bound again.
+  6. A checkpoint keeps the layout of the file where the kept text fits one master file, and what
+     the other zones leave of the whole configuration with their room counted. Otherwise it writes
+     the export, which the bound holds, and logs once that the layout was not kept.
+  7. The bound of a zone is counted record by record once. It is kept under the place of its head,
+     the digest of its journal up to that place, and the digests of its `records.zone` and its
+     `zone.toml`. A revision that changes none of them keeps it, and a checkpoint keeps it under
+     the file that it writes. Each update carries it from there.
+- **Why this is enough:** a checkpoint writes the export, which its room holds, or a kept text that
+  the room of the other zones leaves space for. The zone then has nothing past its base, so it
+  counts its new file alone. So the room of the set never passes the whole configuration at a
+  checkpoint. Each bound fits one master file, and the room of the set fits the whole
+  configuration. While both hold, every checkpoint fits, in any order.
+- **Why not the exact size of the checkpoint:** the text that a checkpoint writes is known only by
+  building it, which costs seconds to minutes under the lock of the applier in a large zone. A
+  bound per record costs one master line per record of the change.
+- **Why not a check of each zone alone:** two zones can each fit against the file of the other, and
+  the second checkpoint then passes 256 MiB.
+- **Consequences:**
+  - The bound is loose. A record of type A counts about 100 octets, so 16 MiB holds about 160,000,
+    more than the 100,000 records that a zone holds. A TXT record of 250 characters counts about 350
+    octets, so 16 MiB holds about 48,000 of them, where the export of about 60,000 fits. So a zone
+    near the cap is refused while its checkpoint still fits.
+  - A count of the bound of 99,000 records of type A takes about 60 ms, and their export about
+    270 ms, in a release build. The count runs once for a zone, and again only after a revision
+    that changes its files. A zone past a cap counts its export twice for each change.
+  - A zone held stopped, at its files, or with an unsettled head counts one whole master file.
+    Sixteen such zones fill the set, and every update that grows a zone waits until they settle.
+  - A generation is not checked against the room of the set. An edit by the operator, a thaw or a
+    restore can raise the files so that a later checkpoint of another zone fails. Each update that
+    grows a zone is then refused, so the journal stops growing, and the operator makes the
+    configuration smaller. A task of `10-dynamic-updates-later.md` checks a generation too.

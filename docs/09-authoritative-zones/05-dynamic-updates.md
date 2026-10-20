@@ -1623,11 +1623,35 @@ zone with nothing past its base, all before it writes a row. Where the running r
 marks the zone with base and head at the journal's head, the checkpoint is done and writes nothing.
 Each attempt has an id of its own, so a failure, or a rollback that lists the zone again, never
 stops a later attempt at the same head. `zones::checkpoint_text` writes the change through
-`Document::apply`, and keeps the text only where it reads back as the zone at the head. Otherwise it
-writes the export under the same check and logs once that the layout of the file was not kept. A
+`Document::apply`, and keeps the text only where it reads back as the zone at the head, fits one
+master file, and fits what the other zones leave of the whole configuration, as the room below
+counts it. Otherwise it writes the export under the same check and
+logs once that the layout of the file was not kept. A
 listed zone whose journal is whole is bound to its files, as the maintainer decided. After the
 publish, the zone's head moves to the new revision. Review found a failed attempt that stopped every
 later one, and a rollback that left no way back.
+
+Every writer of a zone leaves room for its checkpoint (ADR-094). `zone::Zone::text_bound` is an
+upper bound of the export of a zone that adds up record by record, and each change carries it
+(`zone::Change::text_bound_after`). Take a zone with a transaction past its base that the snapshot
+serves whole. Its room past its file is its bound less its `records.zone`. Some zones can lack part
+of their journal in the zone served. Such a zone is held stopped or at its files, or the running
+revision lists it as unmarked. Or its head did not settle, or the snapshot does not serve it. Each
+such zone takes one whole master file less its file instead. The room of the set is every file of the running
+revision, plus the room past its file of each zone. `apply_update` passes a change where the zone
+after fits 16 MiB by its bound and the set after fits 256 MiB (`command/room.rs`). Otherwise it passes
+only a change whose zone after writes a shorter export that fits 16 MiB and the set. So a zone past
+a cap by its bound can shrink. A zone past a cap by its export needs a freeze, an edit and a thaw. The check
+runs after the zone after is built and before the checks across files. A client update, the record of
+an ACME challenge and the record change of the API all meet it. Past one file, a client update gets
+REFUSED and the ACME record is refused for good. Past the set, the zones with updates are noted due,
+a client update gets REFUSED, and the ACME record is tried again. A bound less than the records that a
+change removes refuses the change, and the next update counts it again. The bound is kept under three
+things: the place of the head, the digest of the journal up to it, and the digests of the files of
+the zone. A revision that changes neither keeps
+it, and a checkpoint keeps it under the file it writes. A checkpoint writes a text that fits one file
+and what the other zones leave of the set, so every checkpoint fits. A generation does not count the
+room yet (`10-dynamic-updates-later.md`).
 
 The zone at the head is the zone that this process serves, where its head proves it: `Head::At` at
 the last whole transaction of the journal, with the digest of that journal, under the running
