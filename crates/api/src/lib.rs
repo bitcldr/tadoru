@@ -22,6 +22,7 @@
 
 pub mod auth;
 pub mod cache;
+pub mod guard;
 pub mod problem;
 pub mod reference;
 pub mod routes;
@@ -35,6 +36,7 @@ use std::sync::Arc;
 use axum::Router;
 use config::{ConfigManager, Live};
 
+pub use guard::{Door, FromDoor};
 pub use problem::Problem;
 
 /// Everything a handler needs. Cheap to clone: four pointers.
@@ -152,8 +154,11 @@ impl Blocking {
     }
 }
 
-/// The whole API, mounted under `/api`.
-pub fn router(state: ApiState) -> Router {
+/// The whole API, mounted under `/api`, for the requests of one door.
+///
+/// The outermost layer inserts `door` into every request, so no request reaches a handler without
+/// the door that it came through (`10-web-console/01-console-listener.md`).
+pub fn router(state: ApiState, door: Door) -> Router {
     Router::new()
         .nest("/api", routes::router())
         // A path nobody serves and a method a path does not take both answer with a
@@ -173,6 +178,7 @@ pub fn router(state: ApiState) -> Router {
             axum::http::StatusCode::SERVICE_UNAVAILABLE,
             REQUEST_TIMEOUT,
         ))
+        .layer(axum::Extension(door))
 }
 
 /// The answer for a path this server does not serve.
@@ -182,18 +188,33 @@ async fn unknown(method: axum::http::Method, uri: axum::http::Uri) -> axum::resp
 }
 
 /// The answer for a method a path does not take.
+///
+/// It reads the door, so a router built without the layer of its door answers 500 here too, and a
+/// test of the real router through it proves the layer.
 async fn wrong_method(
+    _door: FromDoor,
+    matched: Option<axum::extract::MatchedPath>,
     method: axum::http::Method,
     uri: axum::http::Uri,
 ) -> axum::response::Response {
     use axum::response::IntoResponse as _;
-    problem::Problem::new(
+    let mut answer = problem::Problem::new(
         axum::http::StatusCode::METHOD_NOT_ALLOWED,
         "method-not-allowed",
         "That path does not take that method",
         format!("{uri} does not answer {method}"),
     )
-    .into_response()
+    .into_response();
+    // RFC 9110 section 15.5.6: a 405 names the methods that the path takes. `ROUTES` names them,
+    // so the header holds whatever axum would have written.
+    if let Some(allow) = matched.and_then(|matched| guard::allow(matched.as_str()))
+        && let Ok(value) = axum::http::HeaderValue::from_str(&allow)
+    {
+        answer
+            .headers_mut()
+            .insert(axum::http::header::ALLOW, value);
+    }
+    answer
 }
 
 /// The largest request body this accepts.
@@ -377,7 +398,7 @@ async fn serve_on(
     state: ApiState,
     owner: Option<u32>,
 ) -> std::io::Result<()> {
-    let app = router(state);
+    let app = router(state, Door::Socket);
     loop {
         let (stream, _) = listener.accept().await?;
         // Who is on the other end, decided here and once per connection. The policy
@@ -949,7 +970,7 @@ mod tests {
         };
 
         // A read, with nothing but the connection behind it.
-        let answer = router(state.clone())
+        let answer = router(state.clone(), Door::Socket)
             .oneshot(with_local(
                 Request::builder()
                     .uri("/api/server")
@@ -961,7 +982,7 @@ mod tests {
         assert_eq!(answer.status(), 200, "a local caller reads the settings");
 
         // And a change.
-        let answer = router(state.clone())
+        let answer = router(state.clone(), Door::Socket)
             .oneshot(with_local(
                 Request::builder()
                     .method("PATCH")
@@ -975,7 +996,7 @@ mod tests {
         assert_eq!(answer.status(), 200, "a local caller changes the settings");
 
         // The accounts are not on this path at all.
-        let answer = router(state.clone())
+        let answer = router(state.clone(), Door::Socket)
             .oneshot(with_local(
                 Request::builder()
                     .uri("/api/accounts")
@@ -991,7 +1012,7 @@ mod tests {
         );
 
         // Without the extension, the same request is unauthenticated.
-        let answer = router(state)
+        let answer = router(state, Door::Socket)
             .oneshot(
                 Request::builder()
                     .uri("/api/server")
@@ -1011,7 +1032,7 @@ mod tests {
         use tower::ServiceExt as _;
 
         let (_dir, state, _manager, token) = testing::served();
-        let answer = router(state)
+        let answer = router(state, Door::Socket)
             .oneshot(
                 Request::builder()
                     .uri("/api/server")
@@ -1057,7 +1078,7 @@ mod tests {
         let (_dir, state, manager, token) = testing::served();
         let revision = manager.generations().current().unwrap().unwrap();
         let read = |state: ApiState| {
-            router(state).oneshot(
+            router(state, Door::Socket).oneshot(
                 Request::builder()
                     .uri("/api/server")
                     .header("accept", "text/plain")
@@ -1135,7 +1156,7 @@ mod tests {
         let (_dir, state, manager, token) = testing::served();
         let before = manager.generations().current().unwrap();
         manager.close();
-        let answer = router(state)
+        let answer = router(state, Door::Socket)
             .oneshot(
                 Request::builder()
                     .method("PATCH")
@@ -1168,7 +1189,7 @@ mod tests {
 
         let (_dir, state, manager, token) = testing::served();
         let patch = |state: ApiState, body: &'static str| {
-            router(state).oneshot(
+            router(state, Door::Socket).oneshot(
                 Request::builder()
                     .method("PATCH")
                     .uri("/api/server")
@@ -1222,7 +1243,7 @@ mod tests {
         assert!(written.contains("\ndefault_ttl = 600\n"), "{written}");
 
         // GET answers with every key of the table that has a value.
-        let answer = router(state)
+        let answer = router(state, Door::Socket)
             .oneshot(
                 Request::builder()
                     .uri("/api/server")
