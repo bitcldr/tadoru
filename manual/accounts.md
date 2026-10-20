@@ -54,6 +54,14 @@ header. A browser sends a cookie whether or not the page meant to. So a cookie o
 lets another site make a request in your name. A change without the header answers 403. A
 bearer token needs no forgery token, because a browser does not send one by itself.
 
+The cookie of a session carries no `Secure` flag on the socket, so a bridge of plain HTTP on the
+same machine still works in every browser. If you put a TLS proxy in front of `api.sock`, make the
+proxy add `Secure` to the cookie, or the browser sends it to any plain HTTP port of the same host
+name. With nginx 1.19.3 or later, that is `proxy_cookie_flags tadoru_session secure;`. With Caddy,
+it is `header_down Set-Cookie "^(tadoru_session=.*)$" "$1; Secure"` inside the `reverse_proxy`
+block. A proxy in front of `api_listen` or `console_listen` needs neither, because a TCP door sets
+`Secure` itself.
+
 A session stays on the server that issued it. A restore ends the sessions the archive
 carried, and a failover in a later release asks for the password again.
 
