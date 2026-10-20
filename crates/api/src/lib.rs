@@ -27,6 +27,7 @@ pub mod problem;
 pub mod reference;
 pub mod routes;
 pub mod setup;
+pub mod tcp;
 pub mod tls;
 pub mod zone_changes;
 pub mod zone_freeze;
@@ -447,8 +448,20 @@ async fn serve_on(
     owner: Option<u32>,
 ) -> std::io::Result<()> {
     let app = router(state, Door::Socket);
+    // No accept error ends the loop: an error about one peer, or a run of too many open files,
+    // would otherwise end the management API with it (gap S5). The rule is the one of the doors.
+    let mut failures = tcp::Failures::default();
     loop {
-        let (stream, _) = listener.accept().await?;
+        let (stream, _) = match listener.accept().await {
+            Ok(accepted) => {
+                failures.cleared();
+                accepted
+            }
+            Err(error) => {
+                failures.absorb(&error).await;
+                continue;
+            }
+        };
         // Who is on the other end, decided here and once per connection. The policy
         // lives beside the uid that owns the socket, and a connection this refuses
         // carries no extension at all, so a handler cannot mistake a claim for a
