@@ -1285,7 +1285,9 @@ this needs the state root to itself. Stop the process that holds it, which is us
 ```
 
 Usually the server holds it. Another command line under the lock holds it the same way,
-such as an offline `config apply` in a script that is still running. The second line of
+such as an offline `config apply` in a script that is still running. A `tadoru zone export` with
+the server stopped holds it too, while it reads, so a start in that moment fails with this
+refusal. Start the server again once the export ends. The second line of
 `zone import` names one more way: write the files of the zone into the config root, and the
 server applies them.
 
@@ -1361,6 +1363,32 @@ The log of the server holds the whole error, with the path. Something changed th
 on the disk after the revision was made. Roll back to a revision that verifies, such as
 `tadoru config rollback 3`, or restore from a backup. Until then, the next change of the
 configuration is refused for the same reason. The other files of the revision still read.
+
+## `tadoru zone export` refuses
+
+`tadoru zone export` asks a running server for the zone over its socket. With the server stopped,
+it reads as the start reads, and writes no file of the state root. It takes the lock of the state
+root and reads the record of the revisions in `control.sqlite`. It holds every file of the running
+revision to its record, and replays the journal of every zone, then checks the whole set. So a
+damaged file or journal of another zone can refuse the export of this one, as it stops that zone
+at a start. Each refusal names the file or the answer:
+
+| The refusal says                                        | What it means, and what to do                                                                                                                                 |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cannot be read by this user. It is the server's alone` | Run the command as the user of the server or as root: `sudo -u tadoru tadoru zone export <zone>`. A member of the group of the server gets this               |
+| `runs as the user of the server or as root`             | The lock of the state root cannot be taken by this user. Run the command as that user or root                                                                 |
+| `no server took this state root yet`                    | The state root has no `owner.sqlite`, the lock file, and the export makes none. Start the server once, then export                                            |
+| `does not exist, so nothing records the revisions`      | The state root has no `control.sqlite`. Restore it from a backup                                                                                              |
+| `whose ledger this reads`                               | With the server stopped, the export reads the whole ledger, which needs the schema of this build. Restart the server with this build, which brings it forward |
+| `there is no record of revision`                        | The running revision has no record to hold its files to. Roll back to a revision that verifies, or restore from a backup                                      |
+| `does not match what was recorded for it`               | A file of the running revision differs from its record, as the start finds it. Roll back to a revision that verifies, or restore from a backup                |
+| `this build knows`                                      | A newer build wrote the database. Run the newer build's `tadoru`                                                                                              |
+| `stops the zone, as the start would stop it`            | The journal of the zone does not place against its files, or its replay breaks a check of the set. The reason follows. A start stops the zone for it too      |
+| `which the next start decides`                          | The last run left a command unfinished, or a thaw that waits for its append. Start the server once, then export                                               |
+| `did not fold into the database`                        | `control.sqlite-wal` holds a log that the last run left. Start the server once, which recovers it                                                             |
+| `the running server answers`                            | The server refused the export over its socket, and its answer follows: 404 for a zone it does not hold, 503 for a zone it stops                               |
+| `no server answers on the socket`                       | Another command line holds the state root, such as a restore. Run the export again once it ends                                                               |
+| `did not finish`                                        | A restore of this state root did not finish. Finish the restore first                                                                                         |
 
 ## One name answers SERVFAIL and the rest work
 

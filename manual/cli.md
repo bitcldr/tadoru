@@ -415,12 +415,37 @@ command takes no lock and reads no root, so it works with or without a server.
 zone with ANAME records prints them too, and the command names them on standard error, because
 this server alone reads those lines.
 
+Run `zone export` as the user of the server or as root. It asks the server over its socket, or it
+takes the lock of the state root and reads `control.sqlite`, and each of them is the server's
+alone:
+
+```
+sudo -u tadoru tadoru zone export home-arpa > home.arpa.zone
+```
+
+With the server stopped, the command takes the lock of the state root and prints the zone at its
+head: the files with the updates of its journal applied, as the server serves them after a start.
+It reads every file of the running revision, each checked against what was recorded for it, as
+the start reads them, so a damaged file of any zone stops it as it stops the start. It writes no
+file of the state root and makes none. It reads `control.sqlite` as a file that
+nothing changes, so a `control.sqlite` that is missing is refused and stays missing. A log that
+the last run left beside it, an older schema, a command that the last run did not finish, and a
+thaw that waits for its append are each refused with the advice to start the server once. A zone
+that the start would stop, for its journal or for the checks across the files, is refused with
+the reason. A journal that ends in a torn append is read up to it, and the command says so on
+standard error. A frozen zone prints the zone at its freeze, and an edit of its files in the
+config root is not in it until the thaw.
+
+While the export holds the lock, a start of the server fails with the lock refusal, and the
+command says on standard error that it holds the lock. Start the server again once the export
+ends.
+
 While the server runs, the command asks it over its socket for the zone at its head, as it
-serves it, with every update that it accepted. Run it as the user of the server or as root, which
-the socket admits. A refusal of the server is the refusal of the command, with what the server
-said: a zone that it does not hold answers 404, and a zone that it stops for its journal answers
-503. The command then reads nothing else. With the server stopped, the command reads the active
-revision and takes no lock.
+serves it, with every update that it accepted. A refusal of the server is the refusal of the
+command, with what the server said: a zone that it does not hold answers 404, and a zone that it
+stops for its journal answers 503. The command then reads nothing else. Where another command
+line holds the state root, such as a restore, and no server answers, the export refuses. So does
+a state root that a restore did not finish.
 
 `zone import` makes a zone from a master file, or replaces the records of a zone, in one revision.
 `--name` makes a new zone that answers for that name, with its `zone.toml` and its `records.zone`.

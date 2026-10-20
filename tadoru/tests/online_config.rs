@@ -958,6 +958,10 @@ fn zone_export_reads_the_running_server() {
     let (ok, online) = run(dir.path(), &runtime, &["zone", "export", "example-test"]);
     assert!(ok, "the export was refused: {online}");
     assert!(online.contains("$ORIGIN example.test."), "{online}");
+    assert!(
+        !online.contains("holds the lock"),
+        "the export took the lock beside a server: {online}"
+    );
 
     let (ok, said) = run(dir.path(), &runtime, &["zone", "export", "other-test"]);
     assert!(
@@ -979,6 +983,7 @@ fn zone_export_reads_the_running_server() {
     server.process.wait().expect("the server ends");
     let (ok, offline) = run(dir.path(), &runtime, &["zone", "export", "example-test"]);
     assert!(ok, "the export with no server was refused: {offline}");
+    assert!(offline.contains("holds the lock"), "{offline}");
     let text = |said: &str| {
         said.lines()
             .filter(|line| !line.starts_with("tadoru zone export:"))
