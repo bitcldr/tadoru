@@ -90,6 +90,4 @@ the tests, the lints and the fuzz targets. [The crates](manual/crates.md) says w
 Whoever changes the code reads [Tadoru Documentation](docs/README.md) first. It maps the design, the decisions and the
 work order. A change to behavior that an operator sees ships with its manual page in the same commit.
 
-## License
 
-[MIT](LICENSE)
