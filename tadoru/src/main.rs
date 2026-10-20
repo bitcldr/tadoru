@@ -1091,10 +1091,15 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             anchors: &anchor_report,
             certificates: listeners.certificate_report(),
             discovery: listeners.discovery_report(),
+            listeners: &listeners,
         },
         &roots.runtime.path,
         stopping,
     ));
+    // The state of the API holds the applier, and the listener set that keeps it for the doors is
+    // a hook of the applier. Forgetting it breaks that loop, so the applier and its database close
+    // when the stop drops them. Found by the test of `zone export` after a stop.
+    listeners.forget_doors();
 
     // The order here is what makes a stop clean, and it is the reverse of the order
     // things were started in.
@@ -2156,6 +2161,8 @@ struct Serving<'a> {
     certificates: Arc<arc_swap::ArcSwap<Vec<tadoru_core::CertificateReport>>>,
     /// What each commit knows about discovery, for the health report.
     discovery: Arc<arc_swap::ArcSwap<tadoru_core::DiscoveryReport>>,
+    /// The listener set, which serves the doors of the API once the API exists.
+    listeners: &'a Arc<listeners::Listeners>,
 }
 
 async fn run(
@@ -2179,6 +2186,7 @@ async fn run(
         anchors,
         certificates,
         discovery,
+        listeners,
     } = serving;
     let snapshot = live.snapshot();
     let listen = snapshot
@@ -2273,6 +2281,9 @@ async fn run(
     // Outside the refresh-task block below, because the switch exists whether or not anything
     // is keeping a list current.
     report_switch(Arc::clone(switch));
+    // The doors of `api_listen` and `console_listen` serve the same state as the socket. The first
+    // commit ran before the API existed, so a door it bound starts serving here.
+    listeners.serve_doors(api.clone());
     let socket_dir = runtime_dir.to_path_buf();
     let serving_api = tokio::spawn(async move { api::serve(&socket_dir, api).await });
 
