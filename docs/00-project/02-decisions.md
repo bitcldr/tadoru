@@ -3579,3 +3579,46 @@ ADR-095 is held for the record change of the API, which waits for this decision.
     restore can raise the files so that a later checkpoint of another zone fails. Each update that
     grows a zone is then refused, so the journal stops growing, and the operator makes the
     configuration smaller. A task of `10-dynamic-updates-later.md` checks a generation too.
+
+## ADR-096: A generation is held to the room of the set, and the ways out of a bad revision warn (extends ADR-094)
+
+Decided 2026-10-20, with the task of `09-authoritative-zones/10-dynamic-updates-later.md` that
+ADR-094 names.
+
+- **Context:** ADR-094 holds each writer of a journal to the room that each checkpoint needs: one
+  master file for a zone, and the whole configuration for the set once each zone with updates is
+  checkpointed. It says that a generation is not checked yet, and that a task of
+  `10-dynamic-updates-later.md` checks a generation too. A generation can raise the files of the set
+  so that the checkpoint of another zone no longer fits. The writers of a generation are not alike:
+  - an edit of the operator, a zone made or deleted, and a thaw, which the operator can make smaller
+  - a rollback and an adoption, which a restore and a start submit, and the recovery of a staged
+    revision, which are the ways out of a bad revision
+  - a checkpoint, which binds a zone to its files
+- **Decision:**
+  1. Every generation counts the room of the set before it is staged, on the files and the zones
+     that it serves: every file, plus the room past its file of each zone with a transaction past
+     its base. A zone that the generation serves whole counts its bound. A zone held stopped or at
+     its files, listed as unmarked, or whose head did not settle counts one whole master file.
+  2. An edit of the operator and a thaw are refused where the count passes the whole configuration
+     and is larger than the count of the running revision. A generation that does not raise the
+     count passes, even past the cap. Where no live snapshot serves the running revision, its count
+     is a lower bound from its own files. So the escape stays with the command line and the start.
+  3. A rollback, an adoption and the recovery of a staged revision warn and activate, whenever the
+     count passes the whole. The refusal and the warning name three kinds of zone: the zones that
+     checkpoints free, the frozen zones, whose room waits for their thaw, and the zones that count
+     a whole file. They say what frees each kind. The zones with updates are noted due for room,
+     which the tick checkpoints whatever their limits say. A frozen zone is not noted due.
+  4. A checkpoint is not counted. It never leaves the count past the whole configuration: it keeps
+     a text only where it fits what the others leave, and otherwise writes the export, which its
+     bound holds.
+- **Why warn and not refuse:** a refusal of a rollback or a restore can lock an operator out of the
+  way back from a bad revision. They already pass the refusals that read the clock for that reason.
+  After the warning, the writers of ADR-094 refuse every update that grows a zone, so the journals
+  stop growing. The operator then makes the configuration smaller, or binds the listed zones again.
+- **Consequences:**
+  - The consequence of ADR-094 that a generation is not checked no longer holds. A restore and a
+    rollback can still leave the set past the whole, with a warning. Until the operator makes room,
+    a later checkpoint of such a zone can fail, as before this decision.
+  - A revision that a build before this check staged is counted at its recovery, and warns.
+  - Each generation that changes no zone counts no bound again, because the cache of the writers
+    keeps it under the files of the zone.

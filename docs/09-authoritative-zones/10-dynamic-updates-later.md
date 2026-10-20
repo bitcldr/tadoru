@@ -14,11 +14,12 @@ the design of each stays in `05-dynamic-updates.md`.
       that can no longer be written. Review of the record change of the API found the gap (AD4-002,
       2026-10-19). ADR-094 decides the room of a zone and of the set, and the design is in
       `05-dynamic-updates.md`.
-- [ ] The check of a generation counts the room of the set (ADR-094): every file of the new
-      generation, plus the room past its file of each zone with a transaction past its base. An edit
-      by the operator, a thaw or a restore then cannot raise the files so that a later checkpoint of
-      another zone fails. With it, the check above holds for every writer of the configuration. It
-      needs the bound of every such zone at each generation.
+- [x] The check of a generation counts the room of the set (ADR-094, ADR-096): every file of the
+      new generation, plus the room past its file of each zone with a transaction past its base.
+      An edit by the operator and a thaw are refused where they raise that room past the whole
+      configuration. A rollback, a restore, an adoption and the recovery of a staged revision warn
+      and activate. So they can still leave the set past the whole until the operator makes room,
+      and each update that grows a zone is refused until then. A checkpoint is not counted.
 - [ ] A replay in `zone` that folds every change of a journal and builds the zone once, so a
       start or a generation costs the records plus the changes, not the records times the
       changes. `Zone::replay`, `Zone::update` and `Zones::with_zone` rebuild the whole zone for each
