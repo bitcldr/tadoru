@@ -118,3 +118,5 @@ the design of each stays in `05-dynamic-updates.md`.
       ADR-079 plans. It holds the lock of the applier across the decision and the making, and
       `check_after` reads the zones held stopped and the unsettled ones as `replay_for_generation`
       does. Tests: a remake beside an update of another zone, and beside a zone held stopped.
+- [x] A zone noted due because the room of the set is full is checkpointed by the tick whatever its
+      limits say (`Why::Room`), and still gives way to waiting updates (review of ADR-098, ARN1-01).

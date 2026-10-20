@@ -1305,12 +1305,13 @@ impl ConfigManager {
                 return Err(UpdateFailed::refused(Rcode::REFUSED, reason));
             }
             // A full set waits for the checkpoints of the zones with updates, which each free the
-            // room past its file, so they are noted due. An update is refused, and the record of a
-            // challenge is tried again.
+            // room past its file, so they are noted due for room, which the tick checkpoints
+            // whatever their limits say. An update is refused, and the record of a challenge is
+            // tried again.
             Some(super::room::NoRoom::Set { reason, due }) => {
                 let now = std::time::Instant::now();
                 for (zone, place) in due {
-                    self.note_due(&zone, place, now);
+                    self.note_room(&zone, place, now);
                 }
                 return Err(match writer {
                     Writer::Client(..) => UpdateFailed::refused(Rcode::REFUSED, reason),
@@ -6254,6 +6255,58 @@ pub(super) mod tests {
             panic!("a head at the append");
         };
         assert_eq!(manager.kept_history(&example_test()), Some(history));
+    }
+
+    /// A full set notes the zones with updates due for room, and the tick checkpoints such a zone
+    /// though it is below every limit and has a policy. Then the add that waited applies. Review
+    /// found the tick dropping such an entry, so the set stayed full for good (ADR-094).
+    #[test]
+    fn the_tick_checkpoints_a_zone_noted_for_room_below_its_limits() {
+        let (_dir, manager, live) = serving();
+        add_room_zone(&manager);
+        manager
+            .submit_update(command("u1", add("h1", 1)), 200)
+            .unwrap();
+        manager.submit_update(other_command("o1", 7), 210).unwrap();
+        let snapshot = live.load();
+        let record = manager
+            .recorded_generation(snapshot.revision)
+            .unwrap()
+            .unwrap();
+        let size = |zone: &str| {
+            let path = std::path::PathBuf::from(format!("zones/{zone}/records.zone"));
+            record
+                .manifest
+                .iter()
+                .find(|entry| entry.path == path)
+                .unwrap()
+                .bytes
+        };
+        let other = zone::ZoneId::new("other-test").unwrap();
+        let other_bound = snapshot
+            .zones
+            .iter()
+            .find(|zone| zone.id() == &other)
+            .unwrap()
+            .text_bound();
+        let total: u64 = record.manifest.iter().map(|entry| entry.bytes).sum();
+        let now =
+            total + (text_bound(&live) - size("example-test")) + (other_bound - size("other-test"));
+        manager.set_room_for_tests(u64::MAX, now + 50);
+        let refused = manager.submit_update(command("u2", add("h2", 2)), 220);
+        assert!(
+            matches!(refused, Err(UpdateFailed::Refused { .. })),
+            "{refused:?}"
+        );
+        let ran = manager.run_one_due_checkpoint(300, std::time::Instant::now(), false);
+        assert!(
+            matches!(&ran, Some((zone, Ok(super::super::Checkpointed::Made(_)))) if *zone == other),
+            "{ran:?}"
+        );
+        manager
+            .submit_update(command("u3", add("h2", 2)), 310)
+            .unwrap();
+        assert!(serves(&live, "h2"));
     }
 
     /// A zone held stopped counts one whole master file in the room of the set, because the zone

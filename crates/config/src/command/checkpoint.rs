@@ -756,6 +756,18 @@ impl ConfigManager {
     /// zone due already keeps the moment it was first noted, which bounds how long it gives way to
     /// updates. A quiet zone whose moment lies ahead is due at `at`.
     pub(super) fn note_due(&self, zone: &zone::ZoneId, place: state::JournalPlace, at: Instant) {
+        self.note_due_for(zone, place, at, Why::Limit);
+    }
+
+    /// Note that zone `zone` is due for a checkpoint because the room of the set is full (ADR-094).
+    /// The tick checkpoints such a zone whatever its limits say, because its checkpoint gives back
+    /// the room past its file. It still gives way to waiting updates as any due zone does.
+    pub(super) fn note_room(&self, zone: &zone::ZoneId, place: state::JournalPlace, at: Instant) {
+        self.note_due_for(zone, place, at, Why::Room);
+    }
+
+    /// [`ConfigManager::note_due`] for `why`. An entry noted for room keeps that kind.
+    fn note_due_for(&self, zone: &zone::ZoneId, place: state::JournalPlace, at: Instant, why: Why) {
         let revision = self.generations.current().ok().flatten();
         let mut checkpoints = self
             .checkpoints
@@ -770,14 +782,13 @@ impl ConfigManager {
             .due
             .get(zone)
             .map_or(at, |due| due.since.min(at));
-        checkpoints.due.insert(
-            zone.clone(),
-            Due {
-                place,
-                since,
-                why: Why::Limit,
-            },
-        );
+        let why = match checkpoints.due.get(zone) {
+            Some(due) if due.why == Why::Room => Why::Room,
+            _ => why,
+        };
+        checkpoints
+            .due
+            .insert(zone.clone(), Due { place, since, why });
     }
 
     /// Note that zone `zone`, which has no update policy, took a change transaction at the moment
@@ -829,7 +840,7 @@ impl ConfigManager {
             return;
         }
         let since = match checkpoints.due.get(zone) {
-            Some(due) if due.why == Why::Limit || due.place == place => return,
+            Some(due) if due.why != Why::Quiet || due.place == place => return,
             Some(due) => due.since.max(ready),
             None => ready,
         };
@@ -1275,6 +1286,12 @@ impl ConfigManager {
                 break (zone, due);
             };
             match self.trigger_reading(&zone, revision, self.has_policy(&zone)) {
+                // The room of the set is full, and this checkpoint gives back the room past the
+                // file of the zone, whatever its limits say. A listed zone takes no checkpoint of
+                // a trigger, as below.
+                Trigger::Below | Trigger::Quiet { .. } if due.why == Why::Room => {
+                    break (zone, due);
+                }
                 Trigger::Listed | Trigger::Below => {
                     self.checkpoints
                         .lock()
@@ -1532,6 +1549,9 @@ pub(super) enum Why {
     /// Quiet: it has no update policy, and its moment is five minutes after its last change. A
     /// newer change moves it.
     Quiet,
+    /// The room of the set is full, and its checkpoint gives back the room past its file
+    /// (ADR-094). It is checkpointed whatever its limits say, and a newer change does not move it.
+    Room,
 }
 
 /// A checkpoint that failed: the place that was noted, when it failed, and the running revision
