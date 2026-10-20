@@ -2791,9 +2791,10 @@ async fn setup(
     let Some(token) = tadoru_core::Presented::parse(presented.expose()) else {
         return Problem::bad_request("that is not a setup token").into_response();
     };
-    if let Err(problem) = state.attempts.allow(&token.id) {
-        return problem.into_response();
-    }
+    let attempt = match state.attempts.allow(&[&token.id]) {
+        Ok(attempt) => attempt,
+        Err(problem) => return problem.into_response(),
+    };
 
     // The name is checked here, before anything is written, so a name this server
     // will not carry does not spend the token.
@@ -2816,7 +2817,6 @@ async fn setup(
     // and have the name they chose become an administrator: the request answered
     // 401 and the role was already in `users.toml`. Found by review, and it was the
     // worst defect in this file.
-    let spent_id = token.id.clone();
     let checked = {
         let auth = std::sync::Arc::clone(&state.auth);
         let id = token.id.clone();
@@ -2833,7 +2833,7 @@ async fn setup(
     match checked {
         Ok(Ok(true)) => {}
         Ok(Ok(false)) => {
-            state.attempts.failed(&spent_id);
+            attempt.failed();
             return refuse_setup().into_response();
         }
         Ok(Err(error)) => {
@@ -2902,6 +2902,7 @@ async fn setup(
                     );
                 }
             }
+            attempt.succeeded();
             let account = set_up.into_account();
             Json(Identity {
                 id: account.id,
@@ -2912,7 +2913,7 @@ async fn setup(
             .into_response()
         }
         Ok(Ok(None)) => {
-            state.attempts.failed(&spent_id);
+            attempt.failed();
             refuse_setup().into_response()
         }
         Ok(Err(refusal)) => refusal.into_problem().into_response(),
@@ -3028,7 +3029,9 @@ async fn log_in(
         Some(local) => format!("uid:{} {name}", local.uid),
         None => format!("unknown {name}"),
     };
-    if let Err(problem) = state.attempts.allow(&guessing) {
+    // A check before the wait, so a stranger past a limit costs no hash, and the reservation
+    // after it, so the logins that wait hold no room of the tries in flight.
+    if let Err(problem) = state.attempts.check(&[&guessing]) {
         return problem.into_response();
     }
 
@@ -3041,6 +3044,10 @@ async fn log_in(
     // caller can start as many logins as they like. Found by review.
     let Some(permit) = waiting_to_hash(&state).await else {
         return busy_hashing().into_response();
+    };
+    let attempt = match state.attempts.allow(&[&guessing]) {
+        Ok(attempt) => attempt,
+        Err(problem) => return problem.into_response(),
     };
     let checked = tokio::task::spawn_blocking(move || {
         let _permit = permit;
@@ -3087,7 +3094,7 @@ async fn log_in(
     };
 
     let Some(account) = account.filter(|account| account.can_log_in()) else {
-        state.attempts.failed(&guessing);
+        attempt.failed();
         return Problem::new(
             StatusCode::UNAUTHORIZED,
             "unauthenticated",
@@ -3096,7 +3103,7 @@ async fn log_in(
         )
         .into_response();
     };
-    state.attempts.succeeded(&guessing);
+    attempt.succeeded();
 
     let (presented, whole) = tadoru_core::Presented::generate();
     let csrf = tadoru_core::Secret::generate(32);
@@ -4117,9 +4124,10 @@ async fn set_password(
         .into_response();
     }
 
-    // Guessing the current password is guessing a password, so an attempt is counted
-    // whether it succeeds or not.
-    if own && let Err(problem) = state.attempts.allow(&caller.id) {
+    // Guessing the current password is guessing a password, so a change of one's own password
+    // reserves an attempt: a wrong current password counts, and a change that lands clears the
+    // count, as a login does. It checks before the wait and reserves after it, as a login does.
+    if own && let Err(problem) = state.attempts.check(&[&caller.id]) {
         return problem.into_response();
     }
 
@@ -4131,6 +4139,14 @@ async fn set_password(
     let now = now_seconds();
     let Some(permit) = waiting_to_hash(&state).await else {
         return busy_hashing().into_response();
+    };
+    let attempt = if own {
+        match state.attempts.allow(&[&caller.id]) {
+            Ok(attempt) => Some(attempt),
+            Err(problem) => return problem.into_response(),
+        }
+    } else {
+        None
     };
     let changed = tokio::task::spawn_blocking(move || {
         let _permit = permit;
@@ -4176,12 +4192,17 @@ async fn set_password(
 
     match changed {
         Ok(Ok(state::Replaced::Applied)) => {
+            if let Some(attempt) = attempt {
+                attempt.succeeded();
+            }
             tracing::info!(by = %caller.name, user = %account.name, "a password was set");
             StatusCode::NO_CONTENT.into_response()
         }
         Ok(Ok(state::Replaced::Missing)) => no_such_account(&account.name).into_response(),
         Ok(Ok(state::Replaced::Moved)) => {
-            state.attempts.failed(&caller.id);
+            if let Some(attempt) = attempt {
+                attempt.failed();
+            }
             not_the_password_being_replaced().into_response()
         }
         Ok(Err(refusal)) => refusal.into_problem().into_response(),

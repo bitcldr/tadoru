@@ -616,6 +616,23 @@ A `Reservation` ends in one of three ways, and each one changes the keys of that
 five, reach the limit of a name (gap S2), and a console that polls with a good session counts
 nothing.
 
+A key that appears twice in one attempt counts once. Pruning never drops a key with an attempt in
+flight, so those keys are capped at half of the map, 2,048. Past the cap, an attempt with a key
+that has no attempt in flight answers 429 with the type `too-many-in-flight`. Without the cap,
+attempts held open filled the map. Then the one entry left to drop was a victim at its limit, and
+its count started again. A full map drops a key below the limit first, then a key at the limit.
+Of each, the key with the fewest failures goes first, and of those the oldest. To flush a victim,
+an attacker must hold every other idle key at as many failures or more. With tries held in flight,
+half of the map is idle, so a flush costs at least 2,048 failures for each failure that it clears.
+A refused attempt drops nothing.
+
+A login and a change of one's own password call `Attempts::check` before they wait for the hashing
+permit, and reserve after it. So the logins that wait hold no room of the tries in flight, and a
+flood of them cannot refuse a good token. A token and a session reserve at once, because
+nothing but a read of the store comes between their reservation and its end. A setup token
+reserves at once too. A wrong one ends after a read of the store, and only the one real token
+waits for the permit with its reservation.
+
 A login checks every key of the login class before it waits for the hashing permit. So a stranger
 past a limit costs no argon2id hash. The hashing permit of `10-auth-tokens.md` is the last bound:
 four hashes at once, each a tenth of a second. A stranger with many `/48`s can still keep it busy.
@@ -983,7 +1000,7 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       directions. It fails for a second method added to a path that is already there. Every 405
       carries `Allow`, and a test holds it on every path, `OPTIONS` included. Every test that
       builds a router names `Door::Socket`. Exit criterion 3 needs it.
-- [ ] `Attempts` with reservations: `allow` over the keys of one attempt, under one lock, and a
+- [x] `Attempts` with reservations: `allow` over the keys of one attempt, under one lock, and a
       `Reservation` that ends in `failed`, `succeeded` or a drop. The keys stay those of today, so
       every caller of `allow`, `failed` and `succeeded` moves to the reservation and nothing else
       changes. A test runs good and bad tries of one token at once and holds the count of the
