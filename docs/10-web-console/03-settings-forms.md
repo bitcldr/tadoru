@@ -1,0 +1,704 @@
+# Settings Forms
+
+
+## What
+
+This file gives a settings form of the console what it needs from the API, for `server.toml` and
+`node.toml`.
+
+- The schema gives each setting its default, its limits, its closed choices, and whether a change
+  of it can wait for a restart. One table in `config` holds those facts, and a test holds the table
+  to the checks of `config`.
+- A `PATCH` takes an array of tables, such as `[[forward]]`, and writes it as `[[forward]]` blocks.
+- A `PATCH` with `null` for a setting puts the setting back to its default.
+- A dry run checks a change the way a save checks it, and changes nothing.
+- The answer of a change, and `GET /api/info`, name the settings that wait for a restart.
+
+## Why
+
+The console draws its forms from a table of its own, copied by hand from the descriptions of the
+server (console ADR-022). A default or a limit that the server changes in its code and not in its
+description reaches no form. The schema gives no default, no maximum and no closed choice. Its only
+minimum is the 0 of an unsigned type (gap C4 of `docs/99-reference/admin-portal-gaps.md`).
+`lame_interval_minutes` starts at 30, and the schema says 0.
+
+`PATCH` refuses an array of tables, so the forwarders form cannot change `[[forward]]` (gap C3). It
+also refuses `null`.
+
+No route puts a setting back to its default (gap C6). Only a `PUT` of the whole file without the key
+does it, and the console edits in forms (console ADR-008).
+
+The command line checks a file before it sends it, and the API does not (gap C5). So a form shows a
+refused value only after "Save changes", and the refusal spends a revision number.
+
+Four changes of `node.toml` wait for a restart. `GET /api/node` then gives the new value while the
+process serves the old one, and nothing says so (gap C7). For `udp_workers` and
+`clock_grace_minutes` no log line says so either.
+
+## Spec
+
+### The keywords of the schema
+
+The OpenAPI document is version 3.1. Its Schema Object is JSON Schema 2020-12
+([OpenAPI 3.1.0](https://spec.openapis.org/oas/v3.1.0) section 4.8.24). This file uses these
+keywords of
+[JSON Schema Validation 2020-12](https://json-schema.org/draft/2020-12/json-schema-validation):
+
+| Keyword     | Section | Means                                                 |
+| ----------- | ------- | ----------------------------------------------------- |
+| `enum`      | 6.1.2   | The value equals one of the values of the list        |
+| `maximum`   | 6.2.2   | The number is at most this                            |
+| `minimum`   | 6.2.4   | The number is at least this                           |
+| `maxLength` | 6.3.1   | The string holds at most this many characters         |
+| `minLength` | 6.3.2   | The string holds at least this many characters        |
+| `pattern`   | 6.3.3   | The string matches this regular expression            |
+| `maxItems`  | 6.4.1   | The array holds at most this many entries             |
+| `minItems`  | 6.4.2   | The array holds at least this many entries            |
+| `default`   | 9.2     | An annotation: the value that applies with no value   |
+
+`default` checks nothing. It tells a reader what the server uses for a key that the file leaves out.
+So it belongs on the schema of a read. In a `PATCH` body, a key that is left out means "leave it
+alone", so the schema of a body has no `default`.
+
+`maxLength` counts characters. A note of `server.toml` is at most 255 bytes, and no standard
+keyword counts bytes. A key that starts with `x-` is a specification extension (OpenAPI 3.1.0
+section 4.9), and a tool that does not know it reads past it. This file adds two: `x-max-bytes`
+and `x-restart`.
+
+### `null` and arrays in a body
+
+[RFC 7396](https://datatracker.ietf.org/doc/html/rfc7396) section 2, JSON Merge Patch, gives two
+rules that this body follows:
+
+- A member with the value `null` removes the member from the target.
+- An array in the patch replaces the array of the target whole. A patch cannot change one entry.
+
+The body is not a merge patch. Its content type stays `application/json`. A key of a table goes by
+its dotted name, such as `zones.default_ttl`, not as a nested object. The two rules above are the
+ones a reader of RFC 7396 expects, so the body keeps them.
+
+## Design
+
+### The rules of a setting
+
+A new module, `crates/config/src/rules.rs`, holds the type of one rule:
+
+```rust
+/// What `config` checks about one setting, for the schema and for the default file.
+pub struct Rule {
+    /// The setting as the file spells it. A key of `[zones]` is `zones.retry`.
+    pub setting: &'static str,
+    /// What a schema keyword can say about it. Empty for an address, for example.
+    pub limits: &'static [Limit],
+    pub applies: Applies,
+    /// The default as TOML text, for a key of one entry of an array of tables alone. A setting of
+    /// the file takes its default from the code, and a test refuses `Some` there.
+    pub default: Option<&'static str>,
+}
+
+pub enum Limit {
+    Range { least: i64, most: i64 },
+    AtLeast(i64),
+    /// The closed words of a setting, such as `forward` and `recurse`.
+    Choices(&'static [&'static str]),
+    /// A string of this many characters, from the least to the most.
+    Length { least: usize, most: usize },
+    /// A string of at most this many bytes.
+    Bytes(usize),
+    /// A string that matches this regular expression, in the syntax of JSON Schema.
+    Pattern(&'static str),
+    /// A list of at least this many entries.
+    LeastItems(usize),
+    /// A list of at most this many entries.
+    MostItems(usize),
+    /// An array of tables, such as `[[forward]]`, of at most this many entries.
+    Tables(usize),
+}
+
+pub enum Applies {
+    AtOnce,
+    /// Some changes of it wait for a restart. The description of the setting says which.
+    SometimesAfterRestart,
+}
+```
+
+Each file has its table, beside the consts that its checks read, so a limit names the const and
+does not copy its number:
+
+- `Server::RULES`, with `Limit::Range { least: Self::RETRIES.0, most: Self::RETRIES.1 }` for
+  `max_retries`, `Limit::MostItems(Self::MAX_ROOT_HINTS)` for `root_hints`, and so on.
+- `zone_defaults::RULES` for `[zones]`, and `Forward::RULES` and `NegativeTrustAnchor::RULES` for
+  the keys of one entry of each array of tables. `note` of both has `Limit::Bytes(MAX_NOTE_BYTES)`.
+- `Node::RULES` for `node.toml`. `listen` has `Limit::LeastItems(1)`, and `name` has `Length`
+  and `Pattern` (`02-session-and-node.md`).
+- `Blocking::RULES` for the settings of `blocking.toml` that have a range, and only those for now.
+  The schema of `blocking.toml` is the work of `05-blocking-and-clients.md`. That file gives every
+  other property of `raw::Blocking` its rule, and adds the table to the test of coverage below.
+
+A `Pattern` is written only where the check is a pattern, such as `name`. An address or a URL keeps
+its rule in its check and its description. A pattern for an IPv6 address with a port is a second
+parser, and it drifts from the first.
+
+`Server::DOCUMENTED_RANGES`, `Node::DOCUMENTED_RANGES` and `Blocking::DOCUMENTED_RANGES` exist today
+for the test of the default files alone, and they hold ranges and nothing else. The test of the
+default files reads the `Range` limits of `Server::RULES`, `zone_defaults::RULES`, `Node::RULES` and
+`Blocking::RULES` instead. It finds a key of `[zones]` by the part after `zones.`, as it finds
+`retry` under `# [zones]` today. It skips every other kind of limit. It also skips the rules of an
+entry of an array of tables, which have no prose line of their own. So there is one list of ranges,
+not two.
+
+Every setting has a rule, with no limit where no keyword applies. A test compares the keys of each
+table with the properties of the schema of its raw type, both ways. It covers `Server::RULES`,
+`zone_defaults::RULES`, `Forward::RULES`, `NegativeTrustAnchor::RULES` and `Node::RULES`.
+`Blocking::RULES` holds ranges alone until feature 05, so the test leaves it out until then. So a
+new setting without a rule fails the build, and a rule of a removed setting fails it too.
+
+The closed choices of today:
+
+| Setting                   | File          | Choices                                   |
+| ------------------------- | ------------- | ----------------------------------------- |
+| `resolution`              | `server.toml` | `forward`, `recurse`                      |
+| `ipv6`                    | `server.toml` | `enabled`, `disabled`, `preferred`        |
+| `qname_minimization`      | `server.toml` | `relaxed`, `strict`, `off`                |
+| `ecs_accept`              | `server.toml` | `off`, `trusted`                          |
+| `dnssec_sha1`             | `server.toml` | `insecure`, `validate`                    |
+| `zones.serial`            | `server.toml` | `increment`, `unixtime`, `date`           |
+| `dnssec` of `[[forward]]` | `server.toml` | `validate`, `insecure`                    |
+| `acme_challenge`          | `node.toml`   | `http-01`, `tls-alpn-01`, `dns-01`        |
+| `log_level`               | `node.toml`   | `error`, `warn`, `info`, `debug`, `trace` |
+| `log_format`              | `node.toml`   | `text`, `json`                            |
+
+`ecs_send` takes `off` or a pair of prefix lengths, and `acme_directory` takes a name or a URL. Both
+are open text, so they have no `Choices`.
+
+Three settings have `Applies::SometimesAfterRestart`:
+
+- `metrics_listen`: the recorder takes one address for the life of the process
+  (`03-config-store-and-api/07-hot-reload.md`).
+- `udp_workers`: an address that is served keeps its worker count.
+- `clock_grace_minutes`: `ClockGate::shorten` only moves the end of the window earlier, so a longer
+  window waits for the next start (`07-dnssec-validation/05-clock-sanity-gate.md`).
+
+`console_listen` and `api_listen` join them where `01-console-listener.md` says that a change of
+them waits for a restart.
+
+Some settings have a bound that another setting moves. `expire` of `[zones]` is at least `refresh`
+plus `retry`. `minimum_ttl` and `prefetch_minimum_ttl` are at most `maximum_ttl`, and
+`upstream_timeout_ms` is at most `resolution_deadline_ms`. A schema keyword cannot say that, so
+their limit is the fixed part alone, and the description says the rest.
+
+### The defaults
+
+The default of a setting of `server.toml` or `node.toml` comes from the code, not from a table. The
+schema takes `raw::Server::from(&Server::default())` as JSON, and each property gets the value of
+its key there as `default`. `raw::Node` and the `zones` object work the same way. A key whose value
+is `null` there gets no `default`, because the value that applies is not one value: `root_hints`
+gives the root servers built into the binary, and `name` of `node.toml` gives the host name
+(`02-session-and-node.md`).
+
+A key of one entry of an array of tables has no `Server::default()` to come from. Each rule of
+`Forward::RULES` and `NegativeTrustAnchor::RULES` carries its `default` as TOML text: `dnssec` is
+`"validate"`, `rebind_protection` is `true`, `probe` is `true`. The test below holds each of them
+to the check.
+
+### The schema
+
+`crates/api` adds a modifier of the document, `SettingRules`, beside `HowToAuthenticate`. It fills
+each property of a component from its rule:
+
+- `Range` gives `minimum` and `maximum`. `AtLeast` gives `minimum`, and replaces the 0 of an
+  unsigned type.
+- `Choices` gives `enum`. Where the property takes `null` too, as each property of a `PATCH` body
+  now does, `enum` holds `null` as well.
+- `Length` gives `minLength` and `maxLength`, `Pattern` gives `pattern`, and `Bytes` gives
+  `x-max-bytes`.
+- `LeastItems` gives `minItems`. `MostItems` and `Tables` give `maxItems`.
+- `SometimesAfterRestart` gives `"x-restart": true`. A setting that always applies at once has no
+  `x-restart`.
+
+It fills two sets of components differently:
+
+| Components                                                         | Limits | `default` |
+| ------------------------------------------------------------------ | ------ | --------- |
+| The reads: `Server`, `ZoneDefaults`, `Node`, `Forward`, `NegativeTrustAnchor` | Yes | Yes |
+| The bodies: `ServerPatch`, `NodePatch`                             | Yes    | No        |
+
+`ServerPatch` exists already, built from the schema of `raw::Server` with the keys of `[zones]` by
+their dotted names. `NodePatch` is new and built the same way from `raw::Node`, and the body of
+`PATCH /api/node` refers to it instead of to `Node`. So `default` sits only where a key that is
+left out means "the default applies". `Server.zones` refers to the component `ZoneDefaults`, so
+`GET /api/server` gets the limits and the defaults of `[zones]` through it.
+
+The modifier changes the document, not the types. The description of each setting stays its doc
+comment, which already states the range in words.
+
+An example of what the document gives, for one property of `Server`:
+
+```json
+"max_retries": {"type": ["integer", "null"], "format": "int32",
+                "minimum": 0, "maximum": 10, "default": 2,
+                "description": "How many times to try another upstream..."}
+```
+
+The utoipa derive gives an `Option<Vec<T>>` and an `Option<u32>` either a type list with `null` or
+a `oneOf`. The modifier finds the node that holds the type of the value in either shape. The test
+of the schema below fails where it writes a keyword to the wrong node.
+
+The answer of a read still fills in each default, and it does not say which values the file
+writes. A form finds a value at its default by comparing it with `default`. It cannot tell a
+default that the file leaves out from the same value written out. That half of gap C6 stays open.
+
+### The settings that wait for a restart
+
+The schema says which settings can wait. The answer of a change says which ones do. The process
+knows what it serves, and `config` knows what a revision asks for, so each half stays where it is.
+
+- `tadoru_core::Serving`: what the process serves that only a restart moves.
+
+  ```rust
+  pub struct Serving {
+      /// The address of the metrics recorder, from its install to the end of the process.
+      pub metrics: Option<SocketAddr>,
+      /// The worker count of each UDP address that is served.
+      pub udp_workers: BTreeMap<SocketAddr, usize>,
+      /// The grace window of the clock gate, which a revision can shorten and never lengthen.
+      pub clock_grace: Duration,
+  }
+  ```
+
+  The binary writes it at the start and after each commit, into
+  `ApiState::serving: Option<Arc<ArcSwap<Serving>>>`. A test that builds the state by hand gives
+  `None`.
+- `config::Node::waits_for_restart(&self, serving: &Serving) -> Vec<&'static str>` is pure. It
+  gives `metrics_listen` where a recorder runs and the revision names another address or none. It
+  gives `udp_workers` where an address that the revision lists is served with another worker
+  count. It gives `clock_grace_minutes` where the window of the revision is longer than the one that
+  runs. A recorder that does not run yet starts at the commit, so turning the endpoint on applies
+  at once.
+- The commit logs a warning for each name that it gives. Today `udp_workers` and
+  `clock_grace_minutes` log nothing.
+- `Applied` gains `waits_for_restart`, the list after the change, absent while empty. Every route
+  that answers `Applied` gives it, the rollback too, because a rollback can move `udp_workers` as
+  well.
+- `GET /api/info` gains the same list for the running revision (`02-session-and-node.md`). That
+  read needs a credential. The open half of `/api/health` holds no new field.
+
+The test of the rules holds `waits_for_restart` to the table. For every setting of `Node::RULES`,
+the test changes the setting in a revision against a `Serving` of the revision before it. Each name
+in the answer must have `SometimesAfterRestart`. Each rule with `SometimesAfterRestart` must give
+its name in one case of the test at least.
+
+### `null`: back to the default
+
+A JSON `null` for a setting in a `PATCH` body takes the setting out of the file, so its default
+applies. This is RFC 7396 section 2.
+
+- `settings_payload` turns `"max_retries": null` into a new payload,
+  `Payload::Unset { path, setting }`, and a value into `Payload::Set` as now. A `null` inside an
+  array is still refused with 400.
+- `Payload::Unset` goes through the command write path like `Set` (ADR-005). It hashes with the tag
+  `unset`, so it is never the same command as a `Set`. Its summary reads "put max_retries back to
+  its default in server.toml". It is a member of a `Batch` like any other change, so one body can
+  set one setting and unset another as one revision.
+- Each `match` of `Payload` gains its arm: `touched_paths`, `apply_payload`, `hash_payload`,
+  `summarize` and the rest. The compiler finds each `match` with no wildcard arm. A `match` with
+  one needs a reading by hand. At c1847881 these `match`es of a payload have a wildcard arm, and
+  the task names each with what it does for an `Unset`:
+
+  | Function                                       | For an `Unset` today | After           |
+  | ---------------------------------------------- | -------------------- | --------------- |
+  | `edited_paths` (`command/hand_edit.rs`)        | No path              | Its path        |
+  | `is_hand_edit` (`command.rs`)                  | `false`              | `true`          |
+  | `keep_name_and_kind` (`api/zone_changes.rs`)   | Let through          | Its key read    |
+  | `holds_zone_update` (`command.rs`)             | `false`              | `false`         |
+  | `deletions_in` (`command.rs`)                  | No deletion          | No deletion     |
+  | The payload `match` of `stage_and_flip`        | The path of the rest | The same        |
+  | The change `match` of `command/thaw.rs`        | Skipped              | Never met       |
+
+  "After" is what a `Set` gives in the same place. A thaw holds whole files, so it never holds an
+  `Unset`.
+  The first two decide the check of a frozen zone and the check of a hand edit.
+  `check_frozen` and `check_hand_edit` read `edited_paths`, not `touched_paths`. Without
+  the change, `null` passes the refusal of a frozen zone and the rule of a dynamic zone. Each
+  becomes a `match` with no wildcard arm, so the next variant meets the compiler.
+- `keep_name_and_kind` reads only `Payload::Set`, and its wildcard arms let any other payload
+  through. `PATCH /api/zones/{id}` builds its payload with `settings_payload`. So with the guard as
+  it is, `{"kind": null}` takes `kind` out of `zone.toml`, and the default kind applies. ADR-087
+  says that the route never changes `name` or `kind`. The guard becomes an exhaustive `match` that
+  reads the key of a `Set` and of an `Unset` alike, and refuses both with 422 `zone-key`.
+- `unset_in_text` in `command.rs` changes the text. The rule of the files is that a setting at its
+  default is a commented line (`config::defaults`), so the change goes back to that form:
+  - A key that the file does not hold leaves the text as it is. With no `Idempotency-Key`, the
+    change spends no revision, the same as a `Set` of the value that runs.
+  - A key whose line the default file documents, such as `# max_retries = 2`, becomes that
+    commented line, in its place. The prose above it stays.
+  - Any other key goes, and the comment lines above it stay where they are.
+  - A key of a table, such as `zones.retry`, follows the same rule inside its table. The header of
+    the table stays, also where the table is then empty.
+  - An array of tables follows the rule of the next section.
+- So an `Unset` of a key of a frozen `zone.toml` is refused as a `Set` of it is, and an `Unset` of
+  a key of a dynamic zone meets the rule of a hand edit as a `Set` does
+  (`09-authoritative-zones/06-freeze-thaw.md`).
+
+### An array of tables
+
+A JSON array of objects for a setting replaces the whole array of tables of that setting. This is
+RFC 7396 section 2 again: an array is replaced whole.
+
+```json
+{"forward": [{"suffix": "home.lan", "to": ["192.168.1.1"]},
+             {"suffix": "1.168.192.in-addr.arpa", "to": ["192.168.1.1"], "dnssec": "insecure"}]}
+```
+
+- `json_as_value` turns an object inside an array into a TOML inline table. Each member of the
+  object is a value as today: a string, a number, a boolean or an array of those. A member that is
+  an object is refused with 400, and so is an array that mixes objects with other values. An object
+  outside an array is still refused: `zones` goes by its dotted keys.
+- An array of objects goes only to a setting that its rule marks `Limit::Tables`. For any other
+  setting, `settings_payload` refuses it with 400, naming the setting, before a revision number is
+  spent. It asks `config::rules::tables_of(file)` for the settings that take one.
+  `PATCH /api/zones/{id}` shares `settings_payload`, and `zone.toml` has no rule of that kind. So
+  `"update.allow": [{...}]` there is refused, rather than written as an inline array that nobody
+  designed.
+- **An array equal to the one of the file changes nothing.** Equal means equal after the check,
+  not equal as text. The check reads one value from many spellings. It reads `10.0.0.1` in `to` as
+  `10.0.0.1:53`. It reads `until` as a TOML date and time with any offset, or as the same text in
+  quotes, and `GET /api/server` answers it in UTC. So a comparison of the raw values rewrites
+  an array that did not change. The write path compares the checked values instead: a new
+  `config::same_tables(file, old_text, new_text, setting) -> bool` reads both texts with the check
+  of the file, `Server::validate` for `server.toml`, and compares the checked entries of that one
+  setting. Where they are equal, `apply_payload` keeps the old text. Where either text is refused,
+  they are not equal, and the change goes on to the refusal of the check. The checked types of an
+  entry, such as the forward and the negative trust anchor of `tadoru_core`, derive `PartialEq`
+  where they do not yet. With no `Idempotency-Key`, an equal array spends no revision. A form that
+  sends the list it read costs nothing and keeps every comment.
+- Otherwise `set_in_text` writes the array as `[[forward]]` blocks. The phase 03 plan was to write
+  `forward = [{ ... }]` inline (`03-config-store-and-api/09-http-api.md`). With that plan, a form
+  turns each `[[forward]]` block that a person wrote into one long line. The default file and the
+  manual teach the blocks, so the blocks stay.
+- The keys of each block come in the order of the rules of its table, such as `suffix`, `to`,
+  `dnssec`, `note` and `rebind_protection`. A JSON object has no order that survives `serde_json`.
+  A block in the order of the manual reads the way a person writes one.
+- A key whose value equals the `default` of its rule is left out of the block, unless the entry at
+  the same place of the old array wrote it. So a form that sends `"dnssec": "validate"` does not add
+  a line to each block.
+- The comment lines above the n-th block of the file stay above the n-th new block, for each place
+  that both arrays have. The comment lines inside a block are lost. An array that becomes empty
+  keeps the comments above its first block. ADR-092 records
+  that cost.
+- An empty array, and `null`, take every block of the setting out of the file. The file then holds
+  no block, and no `forward = []` line.
+- The write path checks the new file as it checks any other (ADR-005): at most 32 entries, the
+  checks of each entry, and the checks across the files. The body can send back a negative trust
+  anchor unchanged. The running revision has that entry, so the rule of a new `until` does not
+  apply to it (`07-dnssec-validation/04-trust-anchors.md`).
+- `If-Match` is what keeps two forms from replacing each other's entries. The console sends it on
+  every save (console ADR-023).
+
+The whole answer of `GET /api/server` does not go back through a `PATCH` unchanged, and this file
+does not promise it. The answer carries `zones` as an object, which the body takes only by dotted
+keys. A `Set` of a value that the file leaves at its default writes the key, which changes the text.
+The console sends the changed settings alone (console ADR-023).
+
+The same code serves the arrays of tables of `blocking.toml` and `clients.toml`, such as
+`[[source]]` and `[[client]]`. Their rules and their routes are the work of
+`05-blocking-and-clients.md`.
+
+### A dry run
+
+`POST /api/server/check` and `POST /api/node/check` check a change the way the write path checks
+it, and record nothing. The promise is "the dry run says what the save says". So the check is not a
+second list of steps beside the save. It is the first half of the save itself.
+
+**The refactor of the save.** `stage_and_flip` splits into three steps:
+
+1. `next_set(&command, current) -> Result<FileSet, CommandError>`: the check of a stale revision,
+   then `next_files` or the file of a checkpoint. A set that does not build meets the check of a
+   frozen zone first, as today. It writes nothing.
+2. `judge(&command, revision, current, &files, now) -> Result<Judged, CommandError>`: the check of a
+   frozen zone, `validate`, the rule of a new negative trust anchor and the check of a hand edit.
+   Then `journal::marks`, and `replay_for_generation`, which runs the rules of the set of the zones.
+   It gives the snapshot, the marks and the replay. It writes nothing, and the replay reads the
+   journals with `ReadFor::Generation`.
+3. The rest: the preflight, the stage, the fsync and the flip, as today.
+
+The save runs step 1, writes what the set changed into the row of its command
+(`04-revision-history.md`), then runs steps 2 and 3. So a refusal in step 2 or 3 keeps the record
+of what the change tried. `ConfigManager::check` runs steps 1 and 2, then the check half of the
+preflight below, and writes nothing.
+
+**The preflight gains a check half, and keeps its hook.** Today the binary hands the manager one
+hook, `Reload::bind_for`. Three callers run it: the save, the recovery of a staged command
+(`ConfigManager::finish`), and the start in `main.rs`, which binds the first revision. Each needs
+every check, and the bind needs what one check builds: the loaded certificate becomes the
+`Certificate` that a `Candidate` of the listeners carries. So the hook does not split into two
+hooks. It splits inside the binary:
+
+- `check_for(&Snapshot) -> Result<Checked, String>` runs every refusal that binds nothing.
+  These are `node_refusals`, with the refusal of `api_listen` and the other refusals of
+  `node.toml`, and `trust.refusal` for the encrypted forwarders. Then `certificates::load`, and the
+  build of the `Certificate` in `Listeners::certificate_for`. It gives `Checked`, which holds that
+  `Certificate`. The check of `outbound_addresses` binds a socket on port 0 and closes it at once,
+  so it holds no port, and it goes here too.
+- `bind_checked(&Snapshot, Checked) -> Result<(), String>` binds the new listeners with the
+  `Certificate` of `Checked`, and refuses nothing else. `Listeners::bind_for` takes that
+  `Certificate` in place of the loaded files that it takes today, so the build of the certificate
+  runs once.
+- `bind_for` stays the hook of `with_preflight`, and becomes `check_for` and then `bind_checked`.
+  So the save, the recovery and the start keep every check, and each runs it once.
+- A new `with_check` hands the manager `check_for` with its `Checked` dropped. Only
+  `ConfigManager::check` calls it.
+
+So the one step that a dry run skips is `bind_checked`: a port in use, or a port that the process
+has no right to. A dry run that binds one holds a port of the machine, and a dry run changes
+nothing. The answer and the manual say so.
+
+**The routes.**
+
+- **Role:** `operator` or `admin`, through `auth::writer_or_socket`. These are configuration
+  routes, and ADR-025 point 1 admits the kernel's word on the configuration routes as a group, so
+  the socket counts here with no new decision. That serves `tadoru config validate` against a
+  running server, which today checks one file alone (gap C5). A session must echo its forgery
+  token. A dry run takes the lock of the write path, and another site must not make the server
+  spend it.
+- **Body:** a JSON object, which is checked as the `PATCH` of the same file builds it. Or the whole
+  file as `text/plain`, which is checked as the `PUT`. The content type picks one. Each takes the
+  refusals of its route: 400 for a body this cannot read, 415 for another content type.
+- **Headers:** `If-Match` as a save reads it, so a stale revision answers 409 `stale-revision`. An
+  `Idempotency-Key` is not read. A dry run records nothing, so a key has nothing to name.
+- **Work:** `ConfigManager::check(&command, now) -> Result<CheckedChange, CommandError>`. It takes
+  the lock of the write path. It runs `next_set`, then `judge` with the number after the running
+  revision, which it does not allocate, and then the hook of `with_check`. It records no row, takes
+  no revision number, binds no listener, stages nothing and writes no file. The route takes a place
+  in `ApiState::writing` first, as a save does, and the 503 `too-many-changes` follows.
+- **Answer 200:** `CheckedChange`. The name `Checked` is taken by a private enum of
+  `routes.rs`.
+
+  ```json
+  {"revision": 41, "unchanged": false, "waits_for_restart": ["udp_workers"]}
+  ```
+
+  `revision` is the revision the change was checked against. `unchanged` is true where the change
+  writes what already runs, the test of `submit_if_changed`. `waits_for_restart` is the list of
+  `Node::waits_for_restart` for the checked revision and the `Serving` of now.
+- **Refusals:** a 422 is the problem of the save, with `file`, `setting` and `line`. So the form
+  shows it under the field, before "Save changes". A dry run says nothing about a change that lands
+  between the check and the save: `If-Match` on the save refuses that.
+- **Timeout:** after `WRITE_TIMEOUT` the answer is 503 `still-checking`: the check did not finish,
+  and it changed nothing. The work ends by itself on its blocking thread.
+
+The OpenAPI entries: `post` on both paths, with the tag `configuration`. The request body has both
+content types: `ServerPatch` or `NodePatch` as JSON, and a string as `text/plain`. The answers are
+the 200 with `CheckedChange`, and the 400, 401, 403, 409, 415, 422, 429, 500 and 503. `PATHS`
+gains both paths.
+
+The routes of `blocking.toml` and `clients.toml` in `05-blocking-and-clients.md` take the same
+`/check` route, through the same `ConfigManager::check`.
+
+### What changes in the OpenAPI document, by route
+
+| Route                      | Change                                                          |
+| -------------------------- | --------------------------------------------------------------- |
+| `GET /api/server`, `/node` | The read components gain the keywords of "The schema" above     |
+| `PATCH /api/server`        | `null` and arrays of objects in `ServerPatch`, with limits      |
+| `PATCH /api/node`          | The body becomes `NodePatch`, with `null` and limits            |
+| Each route with `Applied`  | `waits_for_restart`                                             |
+| `GET /api/info`            | `waits_for_restart`                                             |
+| `POST /api/server/check`   | New                                                             |
+| `POST /api/node/check`     | New                                                             |
+
+`Applied` and the body of `PATCH /api/node` change. So `info.version` of the OpenAPI document
+moves, once for the phase, at the last task of the phase that changes a type.
+
+## Tasks
+
+The exit criterion "The schema gives each setting its default, its limits, its closed choices and
+whether it waits for a restart. A test holds them to the values that `config` checks" needs tasks 1
+to 5.
+
+Each task that adds a route or a field writes `manual/api.md` again in the same commit, with
+`TADORU_WRITE_API_REFERENCE=1 cargo test -p api reference`, or `crates/api/src/reference.rs` fails
+the build. It also updates the manual page that names the route or the setting.
+
+- [ ] `config::rules`, with `Rule`, `Limit` and `Applies`, and `Server::RULES` for the settings of
+      `server.toml`. `Server::DOCUMENTED_RANGES` goes, and the test of the default files reads the
+      rules. The test that holds each rule to `Server::validate`, and the test that each property
+      of `raw::Server` has a rule.
+- [ ] `zone_defaults::RULES`, `Forward::RULES` and `NegativeTrustAnchor::RULES`, with the defaults
+      of the entries, and their tests.
+- [ ] `Node::RULES` and `Blocking::RULES`, with their tests. `Node::DOCUMENTED_RANGES` and
+      `Blocking::DOCUMENTED_RANGES` go.
+- [ ] The modifier `SettingRules` and the component `NodePatch` in `crates/api`: the limits on the
+      reads and the bodies, `default` on the reads alone, and `x-restart`. The test of the document,
+      and `manual/api.md` written again.
+- [ ] `tadoru_core::Serving` and `Node::waits_for_restart`, with the test that holds it to the
+      rules. `clock_grace_minutes` has its rule of a restart from task 3.
+- [ ] The binary writes `Serving` at the start and after each commit, the commit warns for each
+      setting that waits, and `waits_for_restart` goes in `Applied` and in `GET /api/info` (needs
+      task 3 of `02-session-and-node.md`). `manual/configuration.md` says where a restart is named,
+      which closes item 13 of section H of the gaps file.
+- [ ] `Payload::Unset` in `config`: the variant, its hash and its summary, every arm of every
+      `match`, and the seven `match`es of the table above, with no wildcard arm in `edited_paths`
+      and `is_hand_edit`. `unset_in_text` takes the key out and keeps the comment lines above it.
+      Tests through a `Command`: the frozen zone, the dynamic zone, and the batch.
+- [ ] `null` in the API: `settings_payload` turns it into an `Unset`, `keep_name_and_kind` becomes
+      exhaustive and refuses an `Unset` of `name` or `kind`, and `unset_in_text` puts the
+      documented commented line back and handles a key of a table. `manual/api.md` written again,
+      and `manual/configuration.md` and `manual/zones.md` say what `null` does.
+- [ ] Arrays of tables in `PATCH`. Objects in an array go to a `Limit::Tables` setting alone,
+      and an equal array changes nothing. The blocks are `[[name]]`, in the order of the rules, with
+      the keys at their default left out. The comments above each block stay by place. An empty
+      array or `null` takes every block out. This closes the open task of
+      `03-config-store-and-api/09-http-api.md`, which the main agent ticks there with a note on the
+      blocks. ADR-092 is in
+      `docs/00-project/02-decisions.md`, and `05-storage-layout.md` gains its sentence.
+      `manual/configuration.md` and `manual/api.md` say what a `PATCH` does to the comments of an
+      entry.
+- [ ] A fuzz target, `setting_write`, in a new `crates/config/fuzz/` workspace, with its seeds and
+      its `regressions/` folder. Its input is a file text, a setting and a TOML value or none. It
+      calls `config::edit_text(path, text, &payload)`, a public function over `set_in_text` and
+      `unset_in_text` that `apply_payload` calls too, so the target runs the code of the write path.
+      `AGENTS.md` names it in the list of targets, with the crate that owns it.
+- [ ] A fuzz target, `settings_body`, in a new `crates/api/fuzz/` workspace: a JSON body through
+      `settings_payload`, which becomes `pub`. It is a pure function from the headers, the file and
+      the body to a payload or a problem. `config` cannot depend on `api` to reach it.
+      `AGENTS.md` names it.
+- [ ] The three steps of the save in `config`: `next_set` and `judge` out of `stage_and_flip`,
+      and the hook of `with_check`, which nothing calls yet but a test. No answer of a save changes:
+      the tests of the write path pass as they are.
+- [ ] The check half of the preflight in the binary: `check_for`, `Checked` and `bind_checked`,
+      `bind_for` as the two in order, and `with_check` handed in. Tests: a start with `api_listen`
+      set refuses as today, and so does a start with a certificate file that does not read. The
+      recovery of a staged command with that file gives the same unservable state as today. A save
+      calls `check_for` once.
+- [ ] The dry run: `ConfigManager::check`, `CheckedChange`, `POST /api/server/check` and
+      `POST /api/node/check` with the socket, the 503 `still-checking`, `PATHS`, and `manual/api.md`
+      written again. `manual/troubleshooting.md` names `still-checking`, and `manual/cli.md` says
+      that `config validate` asks a running server.
+- [ ] The pinned console uses the schema, `null`, the arrays of tables and the dry run (needs a
+      console release that does). The browser check of `01-console-listener.md` covers it.
+
+## Testing
+
+- **Each range holds at both ends.** For each `Range` limit, a file with the setting at `least` and
+  at `most` passes `Server::validate` or `Node::validate`. `least - 1` and `most + 1` are each
+  refused, and the `ConfigError` names the setting. An end can meet a rule between two settings,
+  such as `refresh` and `expire`, or `minimum_ttl` and `maximum_ttl`. The test then writes the
+  other setting too, from its own list. Break used: change `Self::RETRIES` to `(0, 11)` and the test
+  of the schema fails, then change the check to read `(0, 11)` and the test of the rule fails.
+- **Each floor holds.** For each `AtLeast` limit, `least` passes and `least - 1` is refused.
+- **Each choice is a word the check takes, and no other word passes.** For each `Choices` limit,
+  every word passes, and `no-such-word` is refused with the setting named.
+- **Each length, byte count and pattern holds.** A string at each end of a `Length` passes, and one
+  character more or less is refused. A note of 255 bytes of `é` and `a` passes and one of 256 bytes
+  is refused, though it holds fewer than 255 characters. A string that `Pattern` refuses is
+  refused by the check, and the reverse.
+- **Each list holds its count.** For each `LeastItems`, `MostItems` and `Tables` limit, the test
+  makes that many distinct entries from a sample of its own, and they pass. One past each end is
+  refused.
+- **Each default of a table entry is the default of the check.** An entry with the key at its
+  `default` checks to the same value as an entry without the key.
+- **Each setting has a rule, and each rule a setting.** The keys of each table equal the property
+  names of the schema of its raw type.
+- **The schema says what the rule says.** The test reads `/api/openapi.json` and compares it with
+  values written by hand:
+
+  | Property                             | Holds                                                  |
+  | ------------------------------------ | ------------------------------------------------------ |
+  | `max_retries` of `Server`            | `minimum` 0, `maximum` 10, `default` 2                 |
+  | `max_retries` of `ServerPatch`       | `minimum` 0, `maximum` 10, and no `default`            |
+  | `lame_interval_minutes` of `Server`  | `minimum` 30, `maximum` 1440                           |
+  | `resolution` of `Server`             | `enum` of `forward` and `recurse`, `default` `forward` |
+  | `retry` of `ZoneDefaults`            | `minimum` 0, `maximum` 2147483647, `default` 900       |
+  | `udp_workers` of `Node`              | `x-restart` true                                       |
+  | `listen` of `Node`                   | `minItems` 1, and no `x-restart`                       |
+  | `forward` of `Server`                | `maxItems` 32                                          |
+  | `note` of `Forward`                  | `x-max-bytes` 255                                      |
+  | `root_hints` of `Server`             | No `default`                                           |
+
+- **A restart is named where it is due.** Against a `Serving` with a recorder on
+  `127.0.0.1:9153`: a revision with `metrics_listen = ""` names `metrics_listen`, and one with the
+  same address names nothing. With no recorder, a revision that turns it on names nothing. A
+  revision with another `udp_workers` for a served address names `udp_workers`, and one that only
+  adds an address with that count names nothing. A longer `clock_grace_minutes` names it, and a
+  shorter one names nothing. `Applied` and `GET /api/info` carry the list, and the open answer of
+  `/api/health` does not.
+- **`null` puts the default back, and keeps the prose.** A `server.toml` with `max_retries = 4`
+  under its prose gets `"max_retries": null`. The file then holds `# max_retries = 2` where the
+  line was, the prose above it, and `GET /api/server` answers 2. A second `null` with no key
+  spends no revision.
+- **`null` reaches a key of a table.** `"zones.retry": null` takes the key out of `[zones]` and
+  leaves the header.
+- **`null` in a batch is one revision.** `{"max_retries": 4, "minimum_ttl": null}` makes one
+  revision with both changes, and a refusal of either leaves both undone.
+- **`null` cannot take the name or the kind of a zone.** `{"kind": null}` and `{"name": null}` to
+  `PATCH /api/zones/{id}` each answer 422 `zone-key`, and `zone.toml` stays as it was. Control:
+  `{"zones.retry": null}` is not a key of `zone.toml`, so it gets the refusal of an unknown key, and
+  `{"default_ttl": null}` applies.
+- **A `null` of a frozen zone is refused** with 409 `zone-frozen`, as a `Set` of the same key is.
+- **An unchanged array keeps the file.** A `server.toml` with two `[[forward]]` blocks, comments
+  inside both, and no `dnssec` key, gets a `PATCH` of the two forwards as `GET /api/server` gave
+  them, with `dnssec` and `rebind_protection` filled in. The bytes of the file stay the same, and
+  no revision is spent.
+- **A changed array writes blocks.** Two forwards sent as JSON come back from `GET /api/server` as
+  sent. The file holds two `[[forward]]` blocks with `suffix` first, and no `dnssec` line for an
+  entry at `validate`. Take a file with a comment above each of two blocks. A `PATCH` of two entries
+  keeps both comments, and a `PATCH` of one entry keeps the first comment. An empty array and
+  `null` each leave no block and no `forward =` line.
+- **A bad array is refused with its place.** An entry with an unknown key, an entry with a nested
+  object, and 33 entries are each refused. The first is a 422 that names `forward`, the second a
+  400, the third a 422. An array of objects for `rebind_allow`, and for `update.allow` of a zone,
+  each answer 400, and no revision is spent.
+- **The dry run says what the save says.** The cases are each sent to the check and then to the
+  save, and the two answers match:
+
+  | Case                                                       | Both answer      |
+  | ---------------------------------------------------------- | ---------------- |
+  | A value out of its range                                    | 422, its setting |
+  | A `[[forward]]` at a cut that an update of a zone removed  | 422              |
+  | `api_listen` set where the server refuses it                | 422              |
+  | A certificate file that does not read                       | 422              |
+  | A stale `If-Match`                                          | 409              |
+  | A good change                                               | 200              |
+
+  After the check of the good change, `/api/revisions` has no new row, and the file is the same.
+  The same body as text to the check of a `PUT` gives the same answer. A viewer gets 403, a session
+  without its forgery token gets 403, and the socket with no credential gets 200.
+- **The dry run writes nothing.** The files of the state root, the rows of `control.sqlite` and
+  the journals are the same before and after a check.
+- **The dry run binds nothing.** A check of a `node.toml` with a new listener on a port that the
+  test holds answers 200, and the port stays the test's. The save of the same file answers 422.
+- **The halves of the preflight keep their order.** A preflight whose check half refuses never
+  calls its bind half, in a save and in a check. A save, a recovery and a start each run the check
+  half once.
+- **An equal array is equal after the check.** A file whose `[[forward]]` says `to =
+  ["10.0.0.1"]` gets a `PATCH` with `"to": ["10.0.0.1:53"]`, and its bytes stay. A file whose
+  negative trust anchor writes `until = 2026-10-21T08:00:00+02:00`, unquoted, gets a `PATCH` with
+  `"until": "2026-10-21T06:00:00Z"`, and its bytes stay. Control: `"10.0.0.2"` writes blocks.
+- **`null` meets the rules of a zone.** An `Unset` of a key of a frozen zone answers 409
+  `zone-frozen`. An `Unset` of a key of a dynamic zone meets the refusal of a hand edit. A `Set` of
+  the same key gets the same answer in both cases.
+- **The fuzz targets never panic** in a bounded smoke run of 60 seconds each. For `setting_write`,
+  an answer that is `Ok` reads as TOML, with the setting at the value sent or gone after an
+  `Unset`.
+
+## References
+
+- `02-session-and-node.md` - `name` of `node.toml`, which has no `default` in the schema, and
+  `GET /api/info`.
+- `05-blocking-and-clients.md` - the routes of `blocking.toml` and `clients.toml`, which take the
+  rules, the arrays of tables and the dry run from here.
+- `03-config-store-and-api/02-config-files.md` - the files and their checks.
+- `03-config-store-and-api/04-command-write-path.md` - `Set`, `Batch` and `submit_if_changed`.
+- `03-config-store-and-api/07-hot-reload.md` - the settings that wait for a restart, and the
+  preflight.
+- `03-config-store-and-api/09-http-api.md` - `PATCH`, `PUT` and the open task of arrays of tables.
+- `07-dnssec-validation/05-clock-sanity-gate.md` - the grace window.
+- `09-authoritative-zones/07-zone-types.md` - `PATCH /api/zones/{id}`.
+- `docs/99-reference/admin-portal-gaps.md` - gaps C3, C4, C5, C6 and C7.
+- ADR-005 (the command write path), ADR-013 (generations), ADR-014 (hand edits), ADR-025 (the
+  socket), ADR-087 (the zone routes).
+- The console: `docs/04-server/01-forms.md`, console ADR-016, ADR-022 and ADR-023.
+- [OpenAPI 3.1.0](https://spec.openapis.org/oas/v3.1.0) sections 4.8.24 and 4.9.
+- [JSON Schema Validation 2020-12](https://json-schema.org/draft/2020-12/json-schema-validation).
+- [RFC 7396](https://datatracker.ietf.org/doc/html/rfc7396) section 2 - JSON Merge Patch.
