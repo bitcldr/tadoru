@@ -218,9 +218,13 @@ What is built (`crates/zone/src/policy.rs`, and `policy_of` in `crates/config/sr
   reports happened. An update with an OPT record
   of an unknown version gets BADVERS and never reaches the channel. A service without a channel
   answers NOTIMP.
-- `query_from` of `[zones]` (`08-zone-defaults.md`) decides as the zone section above says: a
-  sender outside it gets the REFUSED of a stranger, with no code and no result of a prerequisite,
-  in `update::zone_verdict`. The row of the query log has `kind` set to `update`. The counters `dns_queries_total`, `dns_responses_total` and `dns_query_duration_seconds` count an
+- `query_from` decides as the zone section above says (`08-zone-defaults.md`): the list of the
+  zone's own `zone.toml`, and else that of `[zones]`. A sender outside it gets the REFUSED of a
+  stranger, with no code and no result of a prerequisite, in `update::zone_verdict`. The address
+  is read canonical: an IPv4 sender that a dual-stack socket gives as an IPv4-mapped IPv6 address,
+  such as `::ffff:192.0.2.1`, is `192.0.2.1`. The question path reads it the same way
+  (`update::in_query_from`), so a sender that a zone refuses questions is never a named sender of
+  its updates. The row of the query log has `kind` set to `update`. The counters `dns_queries_total`, `dns_responses_total` and `dns_query_duration_seconds` count an
   update, and an update that does not read counts in `dns_malformed_packets_total`.
 - RFC 6895 section 3.1 is `partial` in the RFC index from here: `Update::parse` and the policy
   refuse the types that name no record, a question type, OPT and the metadata types. The rest of

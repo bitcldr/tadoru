@@ -110,9 +110,10 @@ the design of each stays in `05-dynamic-updates.md`.
 - [ ] Each command that a sweep and an ACME record make gets an id with a random 128-bit part, as
       an update does, so two of them never share the digest in the journal. (Needs the sweep of
       aging and the ACME records, `09-acme-dns01.md`.)
-- [ ] The `query_from` half: NOTAUTH and code 18 only for a sender that the zone also answers, and
-      the same REFUSED for a frozen zone. (Needs `query_from` from `08-zone-defaults.md` and the
-      freeze state from `06-freeze-thaw.md`.)
+- [x] The `query_from` half: NOTAUTH and code 18 only for a sender that the zone also answers, and
+      the same REFUSED for a frozen zone. Built with `query_from` (f86ea29c). The question path and
+      the update path read the list through one helper with the address canonical, and a frozen
+      zone is held to it by a test of its own.
 - [ ] An API route runs `zone journal remake` and `zone journal cut` beside a running server, as
       ADR-079 plans. It holds the lock of the applier across the decision and the making, and
       `check_after` reads the zones held stopped and the unsettled ones as `replay_for_generation`
