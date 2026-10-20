@@ -27,6 +27,7 @@ pub mod problem;
 pub mod reference;
 pub mod routes;
 pub mod setup;
+pub mod tls;
 pub mod zone_changes;
 pub mod zone_freeze;
 pub mod zones;
