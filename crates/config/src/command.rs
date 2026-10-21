@@ -3886,6 +3886,8 @@ impl ConfigManager {
         // command with a revision first, so a staged one is settled before the marks of the
         // running generation are read. Review found the scan reading the marks before that.
         let mut scan: Option<updates::Scan> = None;
+        // The thaws appended before the scan, where a command without a revision waits.
+        let mut thawed: Vec<zone::ZoneId> = Vec::new();
         for command in unfinished {
             match command.state {
                 CommandState::Staged => match self.finish(&command) {
@@ -3962,7 +3964,16 @@ impl ConfigManager {
                 // start whose scan is complete. Then a transaction in a journal is its commit,
                 // which the design in `09-authoritative-zones/05-dynamic-updates.md` sets out.
                 CommandState::Received if command.revision.is_none() => {
-                    let scan = scan.get_or_insert_with(|| self.scan_journals(&wanted));
+                    let scan = scan.get_or_insert_with(|| {
+                        // The scan counts the marks of the running generation, and the head of
+                        // a thaw generation is its thaw. So a thaw that the last run committed
+                        // and did not append goes into the journal first, or the scan reads the
+                        // journal as lost and the command waits for one more start. Every
+                        // command with a revision came before, so the running generation is
+                        // known.
+                        thawed = self.finish_running_thaws();
+                        self.scan_journals(&wanted)
+                    });
                     let digest = updates::row_digest(&self.control, &command)?;
                     // Where the ledger cannot give the zones of the command, it waits, as a
                     // decision waits on any other failure of the ledger here.
@@ -4071,6 +4082,8 @@ impl ConfigManager {
             }
         }
 
+        recovered.thawed = thawed;
+
         // Whatever the last run left, the config root now follows what is
         // running. A projection interrupted by the crash is finished here, and
         // one that was already finished costs a hash per file.
@@ -4083,8 +4096,12 @@ impl ConfigManager {
             self.prune(revision);
 
             // A thaw that the generation commits goes into the journal before anything reads the
-            // journal, the watcher pass and the replay included (`06-freeze-thaw.md`).
-            recovered.thawed = self.finish_thaws(&generation);
+            // journal, the watcher pass and the replay included (`06-freeze-thaw.md`). Where a
+            // command without a revision waited, the thaws went in before the scan, above. They
+            // are tried again here all the same: a thaw in the journal is left alone, so a second
+            // try changes nothing, and a read of the generation that failed before the scan does
+            // not skip the append. Review found the second try skipped (RON1-01).
+            recovered.thawed.extend(self.finish_thaws(&generation));
 
             // No usable record with a generation running means the record was
             // lost. Every file that is there then looks like somebody's and
