@@ -101,12 +101,170 @@ pub(super) const MIGRATION_9: &str = "
     ) STRICT;
 ";
 
+/// Migration 10: the triggers of `record_changes`.
+///
+/// No method moves the state of a command that has a row in `record_changes`, but through its
+/// result, and a pending row stays until it settles. The triggers hold that, and a test reads them
+/// after the last migration, because a rebuild of a table drops its triggers:
+/// - `record_change_starts_unsettled` refuses an insert of `applied`, `failed` or `unknown`,
+///   because those come after a pending row alone. Its command must be there already, of origin
+///   `api`, with no revision and no generation, at the state and the problem that follow the
+///   result, with exactly one zone in `command_zones` and no place in `journal_places`. A key or a
+///   command that a row holds is refused too, so an `INSERT OR REPLACE` never takes a row away.
+/// - `record_change_settles_once` refuses a change of a row that is settled. A pending row settles
+///   as `applied`, `failed` or `unknown`, at its own place, with its key, its command and its
+///   request as they were. An `applied` row keeps the outcomes and the serial of its pending row,
+///   and needs the place of its command in `journal_places` at its place first, with the highest
+///   sequence of the journal at or past it. A `failed` or an `unknown` row needs no place of its
+///   command there.
+/// - `record_change_pending_stays` refuses a delete of a pending row. A settled row can go, as
+///   the prune and the insert of an expired key take it.
+/// - `record_change_state_follows_result` refuses a change of a command with a row: a state or a
+///   problem that does not follow the result, and any change of its id, its origin, its revision
+///   or its generation. The state follows `received` for `pending`, `activated` for `applied` and
+///   `unchanged`, and `failed` with a problem for the rest. The problem of `unknown` starts with
+///   "the outcome is not known", so the audit does not say that the change failed.
+/// - `record_change_zone_stays_on_insert`, `_on_update` and `_on_delete` refuse a change of
+///   `command_zones` for a command with a row, before or after the change, so it keeps its one
+///   zone.
+/// - `record_change_place_on_insert`, `_on_update` and `_on_delete` hold `journal_places` for a
+///   command with a row. A pending row takes its own place alone, before it settles `applied`.
+///   No other place goes in for it, the place of an `applied` row stays, and no insert takes the
+///   place of a row away by a replace.
+///
+/// ADR-095 names three rules: the state, the settled result, and the insert. These triggers hold
+/// those and more: the command, its zone, its places, and the pending row.
+///
+/// So a settled row is frozen. A settlement that comes again reads the row and compares it, and
+/// a restore closes the window of a row by a delete or by a mark outside the row.
+///
+/// The state follows the result in one direction alone. SQLite cannot check at the commit, so a
+/// transaction that settles a row and commits without the state of its command leaves that command
+/// at `received`. `settle_record_change` writes both in one transaction, and the start finds such
+/// a command and moves it to the state that follows its result (task 2b2 of `07-zone-types.md`).
+pub(super) const MIGRATION_10: &str = "
+    CREATE TRIGGER record_change_starts_unsettled
+      BEFORE INSERT ON record_changes
+      WHEN NEW.result IN ('applied', 'failed', 'unknown')
+        OR EXISTS (SELECT 1 FROM record_changes
+                    WHERE key_id = NEW.key_id OR command = NEW.command)
+        OR NOT EXISTS (
+          SELECT 1 FROM commands
+           WHERE id = NEW.command AND origin = 'api'
+             AND revision IS NULL AND generation IS NULL
+             AND state = CASE NEW.result WHEN 'pending' THEN 'received'
+                                         WHEN 'unchanged' THEN 'activated'
+                                         ELSE 'failed' END
+             AND (state = 'failed') = (problem IS NOT NULL))
+        OR (SELECT count(*) FROM command_zones WHERE command = NEW.command) <> 1
+        OR EXISTS (SELECT 1 FROM journal_places WHERE command = NEW.command)
+    BEGIN
+      SELECT RAISE(ABORT, 'a record change starts pending or settled with no journal');
+    END;
+    CREATE TRIGGER record_change_settles_once
+      BEFORE UPDATE ON record_changes
+      WHEN OLD.result <> 'pending'
+        OR NEW.result NOT IN ('pending', 'applied', 'failed', 'unknown')
+        OR NEW.key_id IS NOT OLD.key_id
+        OR NEW.command IS NOT OLD.command
+        OR NEW.caller IS NOT OLD.caller
+        OR NEW.fingerprint IS NOT OLD.fingerprint
+        OR NEW.precondition IS NOT OLD.precondition
+        OR NEW.revision IS NOT OLD.revision
+        OR NEW.journal IS NOT OLD.journal
+        OR NEW.sequence IS NOT OLD.sequence
+        OR (NEW.result IN ('pending', 'applied')
+            AND (NEW.outcomes IS NOT OLD.outcomes OR NEW.serial IS NOT OLD.serial))
+        OR (NEW.result = 'applied'
+            AND NOT EXISTS (SELECT 1 FROM journal_places
+                             WHERE command = NEW.command AND journal = NEW.journal
+                               AND sequence = NEW.sequence))
+        OR (NEW.result = 'applied'
+            AND NOT EXISTS (SELECT 1 FROM journal_highest
+                             WHERE journal = NEW.journal AND sequence >= NEW.sequence))
+        OR (NEW.result IN ('failed', 'unknown')
+            AND EXISTS (SELECT 1 FROM journal_places WHERE command = NEW.command))
+    BEGIN
+      SELECT RAISE(ABORT, 'a record change settles once, at its own place');
+    END;
+    CREATE TRIGGER record_change_pending_stays
+      BEFORE DELETE ON record_changes
+      WHEN OLD.result = 'pending'
+    BEGIN
+      SELECT RAISE(ABORT, 'a pending record change stays until it settles');
+    END;
+    CREATE TRIGGER record_change_state_follows_result
+      BEFORE UPDATE ON commands
+      WHEN EXISTS (SELECT 1 FROM record_changes WHERE command = OLD.id)
+       AND (NEW.id IS NOT OLD.id
+            OR NEW.origin IS NOT OLD.origin
+            OR NEW.revision IS NOT NULL
+            OR NEW.generation IS NOT NULL
+            OR NOT EXISTS (
+              SELECT 1 FROM record_changes
+               WHERE command = NEW.id
+                 AND NEW.state = CASE result WHEN 'pending' THEN 'received'
+                                             WHEN 'applied' THEN 'activated'
+                                             WHEN 'unchanged' THEN 'activated'
+                                             ELSE 'failed' END
+                 AND (NEW.state = 'failed') = (NEW.problem IS NOT NULL)
+                 AND (result <> 'unknown'
+                      OR substr(NEW.problem, 1, 24) = 'the outcome is not known')))
+    BEGIN
+      SELECT RAISE(ABORT, 'the state of a record change follows its result');
+    END;
+    CREATE TRIGGER record_change_zone_stays_on_insert
+      BEFORE INSERT ON command_zones
+      WHEN EXISTS (SELECT 1 FROM record_changes WHERE command = NEW.command)
+    BEGIN
+      SELECT RAISE(ABORT, 'the zone of a record change stays');
+    END;
+    CREATE TRIGGER record_change_zone_stays_on_update
+      BEFORE UPDATE ON command_zones
+      WHEN EXISTS (SELECT 1 FROM record_changes
+                    WHERE command = OLD.command OR command = NEW.command)
+    BEGIN
+      SELECT RAISE(ABORT, 'the zone of a record change stays');
+    END;
+    CREATE TRIGGER record_change_zone_stays_on_delete
+      BEFORE DELETE ON command_zones
+      WHEN EXISTS (SELECT 1 FROM record_changes WHERE command = OLD.command)
+    BEGIN
+      SELECT RAISE(ABORT, 'the zone of a record change stays');
+    END;
+    CREATE TRIGGER record_change_place_on_insert
+      BEFORE INSERT ON journal_places
+      WHEN (EXISTS (SELECT 1 FROM record_changes WHERE command = NEW.command)
+            AND NOT EXISTS (SELECT 1 FROM record_changes
+                             WHERE command = NEW.command AND result = 'pending'
+                               AND journal = NEW.journal AND sequence = NEW.sequence))
+        OR EXISTS (SELECT 1 FROM journal_places p JOIN record_changes r ON r.command = p.command
+                    WHERE p.journal = NEW.journal AND p.sequence = NEW.sequence)
+    BEGIN
+      SELECT RAISE(ABORT, 'the place of a record change is its own');
+    END;
+    CREATE TRIGGER record_change_place_on_update
+      BEFORE UPDATE ON journal_places
+      WHEN EXISTS (SELECT 1 FROM record_changes
+                    WHERE command = OLD.command OR command = NEW.command)
+    BEGIN
+      SELECT RAISE(ABORT, 'the place of a record change is its own');
+    END;
+    CREATE TRIGGER record_change_place_on_delete
+      BEFORE DELETE ON journal_places
+      WHEN EXISTS (SELECT 1 FROM record_changes WHERE command = OLD.command)
+    BEGIN
+      SELECT RAISE(ABORT, 'the place of a record change is its own');
+    END;
+";
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use rusqlite::Connection;
 
-    use super::super::{Durability, FILE, MIGRATIONS, hex, open};
+    use super::super::{ControlStore, Durability, FILE, MIGRATIONS, hex, open};
+    use tadoru_core::{CommandId, CommandState};
 
     const RESULTS: [&str; 7] = [
         "pending",
@@ -255,8 +413,8 @@ mod tests {
         columns
     }
 
-    /// The ledger as the last migration leaves it, with the foreign keys off, so a row reaches the
-    /// `CHECK`s alone. It writes in one transaction that
+    /// The ledger as the last migration leaves it, with the foreign keys off and the trigger of
+    /// the insert dropped, so a row reaches the `CHECK`s alone. It writes in one transaction that
     /// it never commits, and syncs nothing, because a test writes many rows.
     fn checks_alone() -> (tempfile::TempDir, Connection) {
         let dir = tempfile::tempdir().unwrap();
@@ -265,6 +423,7 @@ mod tests {
             .execute_batch(
                 "PRAGMA foreign_keys = OFF;
                  PRAGMA synchronous = OFF;
+                 DROP TRIGGER IF EXISTS record_change_starts_unsettled;
                  BEGIN;",
             )
             .unwrap();
@@ -451,5 +610,394 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn insert_command(store: &ControlStore, id: &str, state: &str, problem: Option<&str>) {
+        let connection = store.lock_for_tests();
+        connection
+            .execute(
+                "INSERT INTO commands (id, origin, actor, summary, state, problem, received_at)
+                 VALUES (?1, 'api', 'operator', 'a change of records', ?2, ?3, 100)",
+                rusqlite::params![id, state, problem],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO command_zones (command, zone) VALUES (?1, 'example-test')",
+                [id],
+            )
+            .unwrap();
+    }
+
+    fn state_of(store: &ControlStore, id: &str) -> String {
+        store
+            .lock_for_tests()
+            .query_row("SELECT state FROM commands WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .unwrap()
+    }
+
+    /// The message of the trigger that refused `done`.
+    fn raised(done: rusqlite::Result<usize>) -> String {
+        match done {
+            Err(rusqlite::Error::SqliteFailure(failure, Some(message)))
+                if failure.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER =>
+            {
+                message
+            }
+            other => panic!("no trigger refused it: {other:?}"),
+        }
+    }
+
+    const STARTS: &str = "a record change starts pending or settled with no journal";
+    const SETTLES: &str = "a record change settles once, at its own place";
+    const FOLLOWS: &str = "the state of a record change follows its result";
+    const STAYS: &str = "a pending record change stays until it settles";
+    const ZONE: &str = "the zone of a record change stays";
+    const PLACE: &str = "the place of a record change is its own";
+
+    /// An insert is pending or settled with no journal, after its command: of origin `api`, with
+    /// no revision and no generation, at the state that follows the result, with one zone. A key
+    /// or a command that a row holds is refused, so a replace takes no row away.
+    #[test]
+    fn a_record_change_starts_unsettled_after_its_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::open(dir.path()).unwrap();
+        let insert = |octet: u8, result: &str| {
+            store
+                .lock_for_tests()
+                .execute(&row_sql(octet, result, &whole(result)), [])
+        };
+        for (octet, result) in [(1, "applied"), (2, "failed"), (3, "unknown")] {
+            insert_command(&store, &command_of(key(octet)), "failed", Some("x"));
+            assert_eq!(raised(insert(octet, result)), STARTS, "{result}");
+        }
+        // Commands that a row cannot name, each refused by the trigger before the foreign key.
+        let broken = [
+            (
+                4,
+                "pending",
+                "UPDATE commands SET state = 'activated' WHERE id = ?1",
+            ),
+            (
+                5,
+                "refused",
+                "UPDATE commands SET problem = NULL WHERE id = ?1",
+            ),
+            (
+                6,
+                "unchanged",
+                "UPDATE commands SET revision = 1 WHERE id = ?1",
+            ),
+            (
+                7,
+                "unchanged",
+                "UPDATE commands SET generation = x'00' WHERE id = ?1",
+            ),
+            (
+                8,
+                "unchanged",
+                "UPDATE commands SET origin = 'filesystem' WHERE id = ?1",
+            ),
+            (
+                9,
+                "unchanged",
+                "DELETE FROM command_zones WHERE command = ?1",
+            ),
+            (
+                10,
+                "unchanged",
+                "INSERT INTO command_zones VALUES (?1, 'other-test')",
+            ),
+        ];
+        for (octet, result, change) in broken {
+            let id = command_of(key(octet));
+            let (state, problem) = match result {
+                "pending" => ("received", None),
+                "refused" => ("failed", Some("x")),
+                _ => ("activated", None),
+            };
+            insert_command(&store, &id, state, problem);
+            store.lock_for_tests().execute(change, [&id]).unwrap();
+            assert_eq!(raised(insert(octet, result)), STARTS, "{change}");
+        }
+        assert_eq!(raised(insert(11, "pending")), STARTS, "no command");
+        let placed = command_of(key(16));
+        insert_command(&store, &placed, "received", None);
+        store
+            .lock_for_tests()
+            .execute(
+                "INSERT INTO journal_places (command, journal, sequence) VALUES (?1, x'09090909090909090909090909090909', 1)",
+                [&placed],
+            )
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(
+            raised(insert(16, "pending")),
+            STARTS,
+            "a place before the row"
+        );
+        // Each result that starts a row, after its command.
+        for (octet, result, state, problem) in [
+            (12, "pending", "received", None),
+            (13, "unchanged", "activated", None),
+            (14, "not_held", "failed", Some("no zone")),
+            (15, "refused", "failed", Some("lifetime-differs")),
+        ] {
+            insert_command(&store, &command_of(key(octet)), state, problem);
+            insert(octet, result).unwrap_or_else(|error| panic!("{result}: {error}"));
+        }
+        // A replace of a pending row is refused, and the row stays.
+        let replace =
+            row_sql(12, "pending", &whole("pending")).replace("INSERT", "INSERT OR REPLACE");
+        assert_eq!(raised(store.lock_for_tests().execute(&replace, [])), STARTS);
+        let pending: i64 = store
+            .lock_for_tests()
+            .query_row(
+                "SELECT count(*) FROM record_changes WHERE result = 'pending'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(pending, 1);
+    }
+
+    /// The command of a row keeps its id, its origin, no revision, no generation and its one
+    /// zone, and its state moves with its result alone, through every method that moves a state.
+    /// A pending row stays until it settles, once, at its place: `applied` with the place of its
+    /// command there and the highest sequence at or past it, `failed` and `unknown` with none. The
+    /// row takes no place but its own, and the place of `applied` stays. A settled row stays as it
+    /// is, and can go.
+    #[test]
+    fn a_record_change_moves_with_its_result_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::open(dir.path()).unwrap();
+        let pending = command_of(key(1));
+        insert_command(&store, &pending, "received", None);
+        store
+            .lock_for_tests()
+            .execute(&row_sql(1, "pending", &whole("pending")), [])
+            .unwrap();
+        let run = |sql: &str| store.lock_for_tests().execute(sql, [&pending]);
+        let id = CommandId::new(pending.clone()).unwrap();
+        let error = store
+            .set_state(&id, CommandState::Failed, Some("x"), 200)
+            .unwrap_err();
+        assert!(error.to_string().contains(FOLLOWS), "{error}");
+        nothing_moves_a_pending_command(&store, &id);
+        for change in [
+            "UPDATE commands SET revision = 9 WHERE id = ?1",
+            "UPDATE commands SET generation = x'00' WHERE id = ?1",
+            "UPDATE commands SET origin = 'filesystem' WHERE id = ?1",
+            "UPDATE commands SET id = 'other' WHERE id = ?1",
+        ] {
+            assert_eq!(raised(run(change)), FOLLOWS, "{change}");
+        }
+        for change in [
+            "INSERT INTO command_zones VALUES (?1, 'other-test')",
+            "UPDATE command_zones SET zone = 'other-test' WHERE command = ?1",
+            "DELETE FROM command_zones WHERE command = ?1",
+        ] {
+            assert_eq!(raised(run(change)), ZONE, "{change}");
+        }
+        assert_eq!(
+            raised(run("DELETE FROM record_changes WHERE command = ?1")),
+            STAYS
+        );
+
+        // A pending row that moves to a result that does not follow a pending row, away from its
+        // place or its request, or to `applied` with no place of its command at its place.
+        let settle = "status = 200, body = x'7b7d', settled_at = 1";
+        // The highest sequence stands, so the place alone refuses `applied` with no place.
+        let journal = "07".repeat(16);
+        let stands = format!("INSERT INTO journal_highest VALUES (x'{journal}', 3)");
+        store.lock_for_tests().execute(&stands, []).unwrap();
+        for change in [
+            format!(
+                "result = 'unchanged', version = x'{}', {settle}, journal = NULL, sequence = NULL",
+                "05".repeat(16)
+            ),
+            format!("result = 'applied', {settle}, sequence = 4"),
+            format!("result = 'applied', {settle}, outcomes = x'01'"),
+            "caller = 'account-2'".to_string(),
+            "precondition = '*'".to_string(),
+            format!("result = 'applied', {settle}"),
+        ] {
+            let moved = run(&format!(
+                "UPDATE record_changes SET {change} WHERE command = ?1"
+            ));
+            assert_eq!(raised(moved), SETTLES, "{change}");
+        }
+        let gone = "DELETE FROM journal_highest";
+        store.lock_for_tests().execute(gone, []).unwrap();
+        let place = |sequence: u8| {
+            format!(
+                "INSERT INTO journal_places (command, journal, sequence)
+                 VALUES (?1, x'{}', {sequence})",
+                "07".repeat(16)
+            )
+        };
+        assert_eq!(raised(run(&place(4))), PLACE, "another place of the row");
+        let failed = "UPDATE record_changes SET result = 'failed', outcomes = NULL, serial = NULL,
+                        status = 500, body = x'7b7d', settled_at = 1 WHERE command = ?1";
+        let unknown = failed.replace("'failed'", "'unknown'");
+
+        // `unknown` needs its problem to say so. Taken back with no commit.
+        {
+            let mut connection = store.lock_for_tests();
+            let transaction = connection.transaction().unwrap();
+            transaction.execute(&unknown, [&pending]).unwrap();
+            let unsaid = transaction.execute(
+                "UPDATE commands SET state = 'failed', problem = 'the change failed' WHERE id = ?1",
+                [&pending],
+            );
+            assert_eq!(raised(unsaid), FOLLOWS);
+            transaction
+                .execute(
+                    "UPDATE commands SET state = 'failed',
+                       problem = 'the outcome is not known: the sync failed' WHERE id = ?1",
+                    [&pending],
+                )
+                .unwrap();
+        }
+
+        // The row takes its own place. Then `applied` needs the highest sequence of the journal at
+        // or past it, and `failed` and `unknown` are refused, and the place stays.
+        run(&place(3)).unwrap();
+        let applied =
+            format!("UPDATE record_changes SET result = 'applied', {settle} WHERE command = ?1");
+        let highest = |sequence: u8| {
+            format!(
+                "INSERT OR REPLACE INTO journal_highest (journal, sequence)
+                 VALUES (x'{}', {sequence})",
+                "07".repeat(16)
+            )
+        };
+        assert_eq!(raised(run(&applied)), SETTLES, "no highest sequence");
+        store.lock_for_tests().execute(&highest(2), []).unwrap();
+        assert_eq!(raised(run(&applied)), SETTLES, "a highest sequence below");
+        assert_eq!(raised(run(failed)), SETTLES, "a place of a failed row");
+        assert_eq!(raised(run(&unknown)), SETTLES, "a place of an unknown row");
+        let delete = "DELETE FROM journal_places WHERE command = ?1";
+        assert_eq!(raised(run(delete)), PLACE, "the place of a pending row");
+
+        // The witnesses, the settlement and the state, in one transaction.
+        {
+            let mut connection = store.lock_for_tests();
+            let transaction = connection.transaction().unwrap();
+            transaction.execute(&highest(3), []).unwrap();
+            transaction.execute(&applied, [&pending]).unwrap();
+            transaction
+                .execute(
+                    "UPDATE commands SET state = 'activated', finished_at = 200 WHERE id = ?1",
+                    [&pending],
+                )
+                .unwrap();
+            transaction.commit().unwrap();
+        }
+        assert_eq!(state_of(&store, &pending), "activated");
+        for change in [
+            "result = 'failed'",
+            "body = x'00'",
+            "settled_at = 300",
+            "settled_at = 1",
+        ] {
+            let moved = run(&format!(
+                "UPDATE record_changes SET {change} WHERE command = ?1"
+            ));
+            assert_eq!(raised(moved), SETTLES, "{change}");
+        }
+        assert!(
+            store
+                .set_state(&id, CommandState::Failed, Some("x"), 300)
+                .is_err()
+        );
+        assert_eq!(state_of(&store, &pending), "activated");
+
+        // The witness of `applied` stays, and no other command takes its place by a replace.
+        insert_command(&store, "other", "received", None);
+        let other = format!(
+            "INSERT OR REPLACE INTO journal_places (command, journal, sequence)
+             VALUES ('other', x'{}', 3)",
+            "07".repeat(16)
+        );
+        for (change, why) in [
+            (place(5), "another place"),
+            (delete.to_string(), "a delete"),
+            (
+                "UPDATE journal_places SET sequence = 6 WHERE command = ?1".to_string(),
+                "a move",
+            ),
+        ] {
+            assert_eq!(raised(run(&change)), PLACE, "{why}");
+        }
+        assert_eq!(raised(store.lock_for_tests().execute(&other, [])), PLACE);
+        // A zone of another command does not move onto a command with a row.
+        assert_eq!(
+            raised(run(
+                "UPDATE command_zones SET command = ?1 WHERE command = 'other'"
+            )),
+            ZONE
+        );
+        assert_eq!(
+            run("DELETE FROM record_changes WHERE command = ?1").unwrap(),
+            1
+        );
+    }
+
+    /// Every method of the store that moves a state refuses to move a pending command.
+    fn nothing_moves_a_pending_command(store: &ControlStore, id: &CommandId) {
+        assert!(
+            store
+                .set_state(id, CommandState::Activated, None, 200)
+                .is_err()
+        );
+        assert!(store.stage(id, b"generation").is_err());
+        assert!(store.fail_unwritten(id, "x", 200).is_err());
+        assert!(
+            store
+                .finish_in_journals(id, CommandState::Activated, None, 200, &[])
+                .is_err()
+        );
+        assert_eq!(state_of(store, id.as_str()), "received");
+    }
+
+    /// The triggers stand after the last migration, also on a ledger that the migration brought
+    /// forward. A later migration that rebuilds `commands`, `command_zones` or `record_changes`
+    /// drops the triggers of the table, and fails this until it makes them again.
+    #[test]
+    fn the_triggers_stand_after_the_last_migration() {
+        let names = |connection: &Connection| -> Vec<String> {
+            let mut statement = connection
+                .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name")
+                .unwrap();
+            statement
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        let expected = [
+            "acme_removal_settles",
+            "record_change_pending_stays",
+            "record_change_place_on_delete",
+            "record_change_place_on_insert",
+            "record_change_place_on_update",
+            "record_change_settles_once",
+            "record_change_starts_unsettled",
+            "record_change_state_follows_result",
+            "record_change_zone_stays_on_delete",
+            "record_change_zone_stays_on_insert",
+            "record_change_zone_stays_on_update",
+        ];
+        let fresh = tempfile::tempdir().unwrap();
+        let store = ControlStore::open(fresh.path()).unwrap();
+        assert_eq!(names(&store.lock_for_tests()), expected);
+
+        let older = tempfile::tempdir().unwrap();
+        let path = older.path().join(FILE);
+        drop(open(&path, Durability::Flush, &MIGRATIONS[..8]).unwrap());
+        let store = ControlStore::open(older.path()).unwrap();
+        assert_eq!(names(&store.lock_for_tests()), expected);
     }
 }

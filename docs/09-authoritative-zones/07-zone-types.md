@@ -667,8 +667,8 @@ nothing changes. ADR-095 holds
 the whole of the route: the lines, the lifetimes, the key, the stored answer, the recovery, the
 quotas and the bound of its audit.
 
-As built, the stored result is the table `record_changes` of `control.sqlite`, and its `CHECK`s
-hold the rules of ADR-095 Decision 6 in the database:
+As built, the stored result is the table `record_changes` of `control.sqlite`, and its `CHECK`s and
+triggers hold the rules of ADR-095 Decision 6 in the database:
 - The precondition is the field lines of `If-Match` joined with `, `. The route bounds that joined
   value at 1,024 octets, so a request that passes the route fits the row. The value is the visible
   ASCII of the tags, with a space or a tab between them, and a visible octet first and last. The
@@ -677,6 +677,16 @@ hold the rules of ADR-095 Decision 6 in the database:
 - The row keeps no `ETag`. The tag of an answer is the version as a strong tag, so the row cannot
   hold a tag that names another version.
 - No stored answer is a `429` or a `503`, and no text holds a NUL.
+- The command of a row is of origin `api`, with no revision, no generation and one zone, from its
+  insert on.
+- A pending row stays until it settles. `applied` needs the place of its command in
+  `journal_places` first, with the highest sequence of its journal at or past it, and `failed` and
+  `unknown` need none there. A row takes no place but its own, and the place of `applied` stays.
+- A settled row is frozen. A settlement that comes again reads the row and compares, and a restore
+  closes the window of a row by a delete or by a mark outside the row.
+- The state of the command follows the result in one direction alone, because SQLite checks no rule
+  at a commit. So `settle_record_change` writes the result and the state in one transaction, and the
+  start finds a settled row whose command stayed at `received` and moves the command on.
 
 `POST /api/zones` follows the same rule. A primary without a `records.zone` in the request gets one
 with the SOA and the NS set of the defaults (`08-zone-defaults.md`). A static stub needs its NS set
@@ -872,7 +882,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       of every result with every set of its columns that a result can leave empty, against the
       table of Decision 6, and a test of the bounds of each column. Its row in
       `05-storage-layout.md`. Nothing writes it yet.
-- [ ] The record change of ADR-095, task 2a2: `state`: the triggers in migration 10. Tests
+- [x] The record change of ADR-095, task 2a2: `state`: the triggers in migration 10. Tests
       that an insert starts pending or settled with no journal, after its command at the state that
       follows the result, that the state of a command moves with its result alone through every
       method that moves a state, that a pending row settles once at its place, and that the
@@ -885,12 +895,17 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       window.
 - [ ] The record change of ADR-095, task 2b2: `state`: `settle_record_change`, with the witness of
       `applied` in `journal_places` and `journal_highest`, then the result and the answer, then the
-      state of the command. It succeeds where the row holds the same settlement. Tests of each
-      result after a pending row, a place that another command holds, and a second call after a
-      commit.
+      state of the command, in one transaction. It succeeds where the row holds the same
+      settlement, which it reads and compares, because a settled row is frozen. The start finds a
+      settled row whose command stayed at `received`, and moves the command to the state that
+      follows its result. Tests of each result after a pending row, a place that another command
+      holds, a second call after a commit, and the repair at the start.
 - [ ] The record change of ADR-095, task 2c: `state`: the counts of the quotas by time, the prune of
       the window, the bound of the audit and the pinned rows, and the lines of `manual/backup.md`,
-      with the restore that closes the window.
+      with the restore that closes the window. A settled row is frozen and a pending row cannot be
+      deleted, so the prune deletes settled rows alone, and the restore closes a window by a
+      delete or by a mark outside the row, such as the time of the restore, that the window rule
+      compares with the settlement.
 - [ ] The record change of ADR-095, task 3: `zone`: `Edit` and `Zone::edit`, with the off list,
       `set_ttl` and the six steps of the engine. A property test that every order of one request
       gives one change, and that it replays.
@@ -924,6 +939,13 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       with `Retry-After`, and the socket rule. `manual/api.md` and `manual/troubleshooting.md`.
       Needs the checkpoint route `/api/zones/{id}/checkpoint` on main, which the way out of
       `zone-listed` names.
+- [ ] `ZoneView::records_version` gives no version to a zone that the snapshot stops. A zone that
+      `zone.toml` turns off and the start stops for its journal is named `Off` in its state, which
+      hides the stop, and gets the version of its files while the snapshot holds an empty zone in
+      its place. The records and the export answer `503` for a stopped zone before they read the
+      version, but the record change of ADR-095 takes the version as its gate. A test of a zone
+      both off and stopped, and the property test of the version then leaves out stopped zones
+      alone, not off zones.
 - [x] The version of the records names the zone and the nonce of the record of the generation, so a
       version from before a restore never matches the records after it (review of the record
       change, RC1-002). Task 1 of the record change of ADR-095 replaced it. The version names the
