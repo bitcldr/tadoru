@@ -667,6 +667,17 @@ nothing changes. ADR-095 holds
 the whole of the route: the lines, the lifetimes, the key, the stored answer, the recovery, the
 quotas and the bound of its audit.
 
+As built, the stored result is the table `record_changes` of `control.sqlite`, and its `CHECK`s
+hold the rules of ADR-095 Decision 6 in the database:
+- The precondition is the field lines of `If-Match` joined with `, `. The route bounds that joined
+  value at 1,024 octets, so a request that passes the route fits the row. The value is the visible
+  ASCII of the tags, with a space or a tab between them, and a visible octet first and last. The
+  main agent chose this reading of "visible ASCII" in Decision 6 on 2026-10-21, because a list of
+  tags as sent holds the spaces between them.
+- The row keeps no `ETag`. The tag of an answer is the version as a strong tag, so the row cannot
+  hold a tag that names another version.
+- No stored answer is a `429` or a `503`, and no text holds a NUL.
+
 `POST /api/zones` follows the same rule. A primary without a `records.zone` in the request gets one
 with the SOA and the NS set of the defaults (`08-zone-defaults.md`). A static stub needs its NS set
 and its addresses in the request. A learned stub writes `zone.toml` alone, in a `Batch` of one. As
@@ -856,14 +867,27 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       paragraph of the version above, and the as-built text of `tadoru zone records`, say what it
       names. Tests: a change of another zone and a first journal leave it, and a change of the zone
       moves it. A property test holds that two states with one version replay to the same records.
-- [ ] The record change of ADR-095, task 2a: `state`: `record_changes`, its `CHECK`s, its three
-      triggers and its migration, with the witness of each result and the stored answer of at most
-      16 KiB. A test that the triggers stand after the last migration. Its row in
+- [x] The record change of ADR-095, task 2a1: `state`: `record_changes` and its `CHECK`s in
+      migration 9, with the place of each result and the stored answer of at most 16 KiB. A test
+      of every result with every set of its columns that a result can leave empty, against the
+      table of Decision 6, and a test of the bounds of each column. Its row in
       `05-storage-layout.md`. Nothing writes it yet.
-- [ ] The record change of ADR-095, task 2b: `state`: `settle_record_change`, which succeeds where
-      the row holds the same settlement. The inserts with the rows of `commands` and
-      `command_zones`, and the delete of an expired row of the same key. A new draw of a command id
-      that is taken, with an injected collision. The cut of texts at a character boundary.
+- [ ] The record change of ADR-095, task 2a2: `state`: the triggers in migration 10. Tests
+      that an insert starts pending or settled with no journal, after its command at the state that
+      follows the result, that the state of a command moves with its result alone through every
+      method that moves a state, that a pending row settles once at its place, and that the
+      triggers stand after the last migration.
+- [ ] The record change of ADR-095, task 2b1: `state`: the types of a row and of its result, the
+      inserts of a settled row and of a pending row with the rows of `commands` and
+      `command_zones`, and the delete of an expired row of the same key, with its row of `commands`
+      where it was `unchanged`. A new draw of a command id that is taken, with an injected
+      collision. The cut of texts at a character boundary. The read of a row by its key, in the
+      window.
+- [ ] The record change of ADR-095, task 2b2: `state`: `settle_record_change`, with the witness of
+      `applied` in `journal_places` and `journal_highest`, then the result and the answer, then the
+      state of the command. It succeeds where the row holds the same settlement. Tests of each
+      result after a pending row, a place that another command holds, and a second call after a
+      commit.
 - [ ] The record change of ADR-095, task 2c: `state`: the counts of the quotas by time, the prune of
       the window, the bound of the audit and the pinned rows, and the lines of `manual/backup.md`,
       with the restore that closes the window.
