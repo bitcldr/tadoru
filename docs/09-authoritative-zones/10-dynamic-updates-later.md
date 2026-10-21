@@ -121,8 +121,18 @@ the design of each stays in `05-dynamic-updates.md`.
       running server has no point where the ledger, the generations and the journals hold still.
       A backup with the server stopped has one, but its restore needs a trial run that holds off
       every writer of the state root and keeps a way out after the replace.)
-- [ ] Profile `Zones::with_zone` on the set of one million records, and find which check takes the
-      second of an update. A persistent map for `Zone::update` stays a later choice.
+- [x] Profile `Zones::with_zone` on the set of one million records, and find which check takes the
+      second of an update. It was the check of the alias targets, about 1.0 s of 1.04 s: it sorted
+      every owner of each zone and looked up the zone that answers every record, though only the NS
+      of each apex names a target that the check reads (`docs/99-reference/benchmarks.md`, "The
+      checks of `Zones::with_zone`"). A persistent map for `Zone::update` stays a later choice.
+- [x] The check of the alias targets sorts and looks up only the owners that hold an NS, PTR, SRV
+      or MX record, and takes the target of a record of those types before it looks up its owner.
+      `with_zone/1m` went from 1,079 ms to 65.7 ms. `with_zone/1m-ptr`, whose last zone
+      is a reverse zone with a PTR record at every owner, went from 1,180 ms to 235 ms.
+      Tests: among the owners, the refusal names the first by its key where owners with none of
+      those records sort between; the owners come before the cuts; and on random zones, owners
+      with none of those records, added or taken away, change no refusal.
 - [ ] The command applier writes and syncs `STATE_ROOT/zones/<zone-id>/pending.jnl`, beside
       `updates.jnl` and outside the generation, before it activates the generation of a rollback, a
       thaw or a base. The start appends that copy and deletes the file. The recovery at the start

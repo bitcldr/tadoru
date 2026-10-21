@@ -1077,6 +1077,57 @@ build of the zone on the journals measured, and a checkpoint of this zone took a
 A zone of 1,000 records costs 1.9 ms per update in `Zone::update`. The numbers above concern the
 largest zones and sets that this server takes. The numbers of the Raspberry Pi are still open.
 
+## The checks of `Zones::with_zone`, on a set of one million records
+
+Measured 2026-10-20 on commit `7c9e87f4` of `main`, in release mode, on the machine of the sections
+above, while other builds ran on it (a load average of 5 to 13). The set is the one of
+`with_zone/1m` in `crates/zone/benches/update.rs`: ten zones of 100,000 records, and `zone0` after
+`replace`. A scratch copy of `crates/zone` timed each check of `Zones::from_shared_after` and of
+`check_records` around 9 calls of `with_zone`, and split `check_alias_targets` into its sort and its
+loop. No profiler ran, because `perf` is not installed on the machine. The table gives the median
+and the slowest of the 9 calls, in milliseconds.
+
+| Check                                    | Median | Slowest |
+| ---------------------------------------- | ------ | ------- |
+| `with_zone`, the whole call              | 1,042  | 1,117   |
+| `check_alias_targets`, all ten zones     | 999    | 1,077   |
+| Of it: the sort of the owners, a zone    | 79     | 112     |
+| Of it: the loop over the records, a zone | 15     | 42      |
+| `check_chains`                           | 36     | 39      |
+| `spend`, the budget                      | 5.0    | 5.8     |
+| `named`, with the index                  | 0.09   | 0.10    |
+| Every other check                        | < 0.01 | < 0.01  |
+
+The check of the alias targets took 96 percent of `with_zone`. It sorted every owner of each zone
+by its key. It looked up the zone that answers the owner of each of the 1,000,000 records of the
+set, and the zone of each target, 1,000,010 lookups in all. Only 10 records of the set, the NS of
+each apex, are of a type whose target the check reads: NS, PTR, SRV and MX.
+
+Since then, the check sorts and looks up only the owners that hold a record of those types. The
+benchmark gained a second case for the zones where that is no help, `with_zone/1m-ptr`: the same
+set with its last zone replaced by a reverse zone of 100,000 records, a PTR record at the address
+of each host of `zone1`, to that host. Both cases ran three times before the change, on `2f72834b`
+with the new case added, and three times on the code of the commit that records them:
+`cargo bench -p zone --bench update -- with_zone`. Other builds ran on the machine, with a load
+average of 5 to 14. `crates/zone` is the same on `7c9e87f4` and on `2f72834b`, as
+`git diff --stat 7c9e87f4 2f72834b -- crates/zone` shows nothing, and no commit between `2f72834b`
+and that commit changes it. The table gives the median estimate of each run, in milliseconds.
+
+| Case                  | Run 1 | Run 2 | Run 3 | Median |
+| --------------------- | ----- | ----- | ----- | ------ |
+| `with_zone/1m` before | 1,149 | 1,058 | 1,079 | 1,079  |
+| `with_zone/1m` after  | 65.7  | 64.4  | 66.6  | 65.7   |
+| `1m-ptr` before       | 1,180 | 1,080 | 1,259 | 1,180  |
+| `1m-ptr` after        | 236   | 213   | 235   | 235    |
+
+In `1m-ptr`, the reverse zone still sorts its 100,000 owners and looks up each owner and each
+target, and the filter passes over each owner once more. By the difference of the two cases, the
+reverse zone took about 210 ms before the change: 1,180 - 1,079 ms more than a zone of hosts, which
+took about 108 ms. After it, the reverse zone takes about 175 ms of the 235, with the nine zones of
+hosts at about 6.5 ms each. So the extra pass costs less than the spread of these runs, and the
+reverse zone is now most of the cost of `with_zone` on such a set. A list of the owners with such
+a target, kept in each zone when it is built, would take the sort out, and stays a later choice.
+
 ## The replay of a journal: one by one against the fold
 
 Measured 2026-10-20 on commit `3a700e61` (the code of the commit that records it, before it landed), in release mode, on the machine of the sections above: an AMD

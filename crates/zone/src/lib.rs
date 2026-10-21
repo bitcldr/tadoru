@@ -1156,16 +1156,29 @@ fn follow<'a>(name: &Name<'_>, holding: impl Fn(&Name<'_>) -> Option<&'a Zone>) 
 /// SRV or PTR target that owns a CNAME or that a wildcard CNAME covers (RFC 2181 sections 10.2 and
 /// 10.3), and one below a DNAME owner (RFC 6672 section 5.1). A target that `holding` finds no zone
 /// for is not checked, because the server cannot know it while it reads, and neither is a target
-/// below a cut, which holds no data of the zone. The names go in the order of their keys, so a file
-/// names the same refusal every time.
+/// below a cut, which holds no data of the zone. The owners go in the order of their keys, then the
+/// NS sets of the cuts in the order of theirs, so a file names the same refusal every time.
 ///
 /// Every set runs it ([`Zones::new`], [`Zones::with_zone`]), and [`Zone::check_targets`] runs it
 /// with the zone alone.
+///
+/// Only the owners that hold an NS, PTR, SRV or MX record are sorted, and a record takes the zone
+/// that answers its owner only once it is of one of those types. In a zone of hosts, few records
+/// are, and the sort and the lookup of every owner took 96 percent of [`Zones::with_zone`] on a set
+/// of one million records (`docs/99-reference/benchmarks.md`).
 fn check_alias_targets<'a>(
     zone: &'a Zone,
     holding: impl Fn(&Name<'_>) -> Option<&'a Zone>,
 ) -> Result<(), ZoneError> {
-    let mut owners: Vec<(&Vec<u8>, &Held)> = zone.names.iter().collect();
+    let mut owners: Vec<(&Vec<u8>, &Held)> = zone
+        .names
+        .iter()
+        .filter(|(_, held)| {
+            held.records
+                .iter()
+                .any(|record| alias_rule_target(record).is_some())
+        })
+        .collect();
     owners.sort_by(|left, right| left.0.cmp(right.0));
     let mut cuts: Vec<(&Vec<u8>, &Cut)> = zone.cuts.iter().collect();
     cuts.sort_by(|left, right| left.0.cmp(right.0));
@@ -1174,17 +1187,15 @@ fn check_alias_targets<'a>(
         .flat_map(|(_, held)| held.records.iter())
         .chain(cuts.into_iter().flat_map(|(_, cut)| cut.ns.iter()));
     for record in records {
+        let Some(target) = alias_rule_target(record) else {
+            continue;
+        };
         // A deeper zone that answers for the owner answers for this record too, so this zone never
         // serves it.
         // The apex names a zone of the set, which `Zones::new` holds unique.
         if holding(&record.name).is_some_and(|answering| answering.apex != zone.apex) {
             continue;
         }
-        let target = match &record.rdata {
-            RData::Ns(target) | RData::Ptr(target) | RData::Srv { target, .. } => target,
-            RData::Mx { exchange, .. } => exchange,
-            _ => continue,
-        };
         // A null MX and an SRV target of `.` name no host.
         if target.is_root() {
             continue;
@@ -1220,6 +1231,17 @@ fn check_alias_targets<'a>(
         }
     }
     Ok(())
+}
+
+/// The target of `record` that the alias rule of [`check_alias_targets`] checks: the host of an NS,
+/// a PTR or an SRV record, and the exchange of an MX record. Other types that name a host, such as
+/// SVCB, HTTPS and NAPTR, are outside the rule, and give `None`.
+fn alias_rule_target<'r>(record: &'r Record<'static>) -> Option<&'r Name<'static>> {
+    match &record.rdata {
+        RData::Ns(target) | RData::Ptr(target) | RData::Srv { target, .. } => Some(target),
+        RData::Mx { exchange, .. } => Some(exchange),
+        _ => None,
+    }
 }
 
 /// One delegation of this zone: the NS set at the cut, the DS set beside it, and the glue below it.
@@ -5632,6 +5654,206 @@ ns.iot     IN A  192.168.6.2
                 lifted(&[&home, &test], &["example-test"], kind);
             }
         }
+    }
+
+    /// Among the owners of a zone, where owners with no NS, PTR, SRV or MX record sort between the
+    /// owners whose target is an alias, the refusal names the first of them by its key. Each zone is
+    /// read again, so each holds its owners in a map of its own order, and a check that took them in
+    /// that order would name another. The cuts come after the owners, in the next test.
+    #[test]
+    fn the_first_refused_owner_is_the_first_by_its_key() {
+        let mut lines = String::from("example-test example.test\nalias IN CNAME lb.example.net.\n");
+        for n in 0..40 {
+            match n % 2 {
+                0 => lines.push_str(&format!("r{n:02} IN MX 10 alias\n")),
+                _ => lines.push_str(&format!("r{n:02} IN A 192.0.2.{n}\n")),
+            }
+        }
+        for _ in 0..8 {
+            let zone = set_of(&[&lines]).remove(0);
+            let Err(ZoneError::TargetIsAlias { name: owner, .. }) = zone.check_targets() else {
+                panic!("an MX to an alias");
+            };
+            assert_eq!(owner, name("r00.example.test"));
+        }
+    }
+
+    /// The alias rule reads the records of the owners before the NS sets of the cuts, whatever their
+    /// keys: an MX at `z` is refused before the NS of the cut at `a`. The NS set of the apex is a
+    /// record of an owner, and is refused as one, before `zzzzz`: a key is the name in its wire
+    /// form, so the label of four octets, `home`, sorts before one of five. A null MX and an SRV
+    /// target of `.` name no host.
+    #[test]
+    fn the_alias_rule_reads_the_owners_before_the_cuts() {
+        for (lines, owner, rtype) in [
+            (
+                "a IN NS files\nz IN MX 10 files\n",
+                "z.home.arpa",
+                RecordType::MX,
+            ),
+            ("a IN NS files\n", "a.home.arpa", RecordType::NS),
+            (
+                "@ IN NS files\nzzzzz IN MX 10 files\n",
+                "home.arpa",
+                RecordType::NS,
+            ),
+        ] {
+            assert_eq!(
+                refused_alone_and_in_the_set(lines, Vec::new()),
+                ZoneError::TargetIsAlias {
+                    id: id("home-arpa"),
+                    name: name(owner),
+                    rtype,
+                    target: name("files.home.arpa"),
+                },
+                "{lines}"
+            );
+        }
+        let zone = compiled("_x._tcp IN SRV 0 0 0 .\n@ IN MX 0 .\n", Vec::new()).expect("a zone");
+        assert_eq!(zone.check_targets(), Ok(()));
+    }
+
+    /// Owners that hold no NS, PTR, SRV or MX record, and that no target names or sits under,
+    /// never change what the alias rule refuses: not where they are added, and not where they are
+    /// taken away. The zones are random, with and without targets past the NS set of the apex,
+    /// with aliases, a DNAME, a wildcard, a cut, a null MX, and a deeper zone. The owners added
+    /// hold an A, a TXT or a CNAME record, and sort among the other owners.
+    #[test]
+    fn owners_with_no_checked_target_change_no_refusal() {
+        let mut seed: u64 = 0xa11a_5ca7_7a26_e7a1;
+        let mut draw = |bound: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            usize::try_from(seed >> 33).unwrap() % bound
+        };
+        let owners = ["@", "a", "b", "x.a", "w", "d", "sub", "x.in", "m"];
+        let targets = [
+            "a",
+            "b",
+            "x.a",
+            "q.w",
+            "z.d",
+            "x.sub",
+            "c",
+            "x.in",
+            "y.in",
+            "host.example.org.",
+            ".",
+        ];
+        // No target is one of these names, or sits above or below one.
+        let padding = ["aa", "n", "zz", "e.pad"];
+        let soa = "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n\
+                   @ IN NS ns.example.org.\n";
+        let (mut alias, mut below, mut passed, mut bare_passed, mut compared) = (0, 0, 0, 0, 0);
+        for _ in 0..4_000 {
+            // A bare zone names no target past the NS set of its apex.
+            let bare = draw(4) == 0;
+            let mut lines: Vec<String> = Vec::new();
+            for owner in owners {
+                let (first, second) = (targets[draw(targets.len())], targets[draw(targets.len())]);
+                // The cut, the DNAME and the aliases each take their own owner, so most zones
+                // read: data at a cut or beside an alias, and a name below a cut or a DNAME, are
+                // refused before this check.
+                let alone = match (owner, draw(4)) {
+                    ("sub", 0..=1) if !bare => vec![
+                        format!("sub IN NS {first}\n"),
+                        format!("sub IN NS {second}\n"),
+                    ],
+                    ("d", 0) => vec![format!("d IN DNAME {first}\n")],
+                    ("@", _) | ("sub", _) | ("d", _) => Vec::new(),
+                    (_, 0) if draw(2) == 0 => vec![format!("{owner} IN CNAME {first}\n")],
+                    _ => Vec::new(),
+                };
+                if !alone.is_empty() {
+                    lines.extend(alone);
+                    continue;
+                }
+                for n in 0..=draw(3) {
+                    let target = targets[draw(targets.len())];
+                    let line = match draw(if bare { 2 } else { 6 }) {
+                        0 => format!("{owner} IN A 192.0.2.{n}\n"),
+                        1 => format!("{owner} IN TXT \"t{n}\"\n"),
+                        2 => format!("{owner} IN MX {n} {target}\n"),
+                        3 => format!("{owner} IN SRV 0 0 {n} {target}\n"),
+                        4 => format!("{owner} IN PTR {target}\n"),
+                        _ if owner == "@" => format!("@ IN NS {target}\n"),
+                        _ => format!("{owner} IN MX 9{n} {target}\n"),
+                    };
+                    lines.push(line);
+                }
+            }
+            if draw(2) == 0 {
+                let target = targets[draw(targets.len())];
+                lines.push(format!("*.w IN CNAME {target}\n"));
+            }
+            // A record twice in a file is refused, and is no case of this check.
+            let mut seen = std::collections::BTreeSet::new();
+            lines.retain(|line| seen.insert(line.clone()));
+            let mut pads = Vec::new();
+            for n in 0..draw(12) {
+                let owner = format!("{n}{}", padding[draw(padding.len())]);
+                pads.push(match draw(3) {
+                    0 => format!("{owner} IN A 192.0.2.{n}\n"),
+                    1 => format!("{owner} IN TXT \"p{n}\"\n"),
+                    _ => format!("{owner} IN CNAME lb.example.net.\n"),
+                });
+            }
+            let inner = match draw(4) {
+                0 => None,
+                1 => Some("x IN CNAME lb.example.net.\n"),
+                2 => Some("y IN DNAME example.net.\n"),
+                _ => Some("y IN A 192.0.2.9\nx IN MX 10 y.in.example.test.\n"),
+            };
+            let inner = inner.and_then(|inner| {
+                Zone::read(
+                    id("inner"),
+                    name("in.example.test"),
+                    &format!("{soa}{inner}"),
+                )
+                .ok()
+            });
+            // The refusal of the zone of `lines`, in the set with the deeper zone.
+            let refusal = |lines: &[String]| {
+                let outer = Zone::read(
+                    id("example-test"),
+                    name("example.test"),
+                    &format!("{soa}{}", lines.concat()),
+                )
+                .ok()?;
+                let zones: Vec<&Zone> = std::iter::once(&outer).chain(inner.as_ref()).collect();
+                let holding = |target: &Name<'_>| {
+                    zones
+                        .iter()
+                        .copied()
+                        .filter(|zone| target.is_subdomain_of(&zone.apex))
+                        .max_by_key(|zone| zone.apex.label_count())
+                };
+                Some(check_alias_targets(&outer, holding))
+            };
+            let Some(alone) = refusal(&lines) else {
+                continue;
+            };
+            let half = pads.len() / 2;
+            for added in [&pads[..half], &pads[..]] {
+                let padded: Vec<String> = lines.iter().chain(added).cloned().collect();
+                let with = refusal(&padded).expect("a zone that read, with owners added");
+                assert_eq!(with, alone, "{}", padded.concat());
+                compared += 1;
+            }
+            match (alone, bare) {
+                (Err(ZoneError::TargetIsAlias { .. }), _) => alias += 1,
+                (Err(ZoneError::TargetBelowDname { .. }), _) => below += 1,
+                (Err(other), _) => panic!("{other:?}"),
+                (Ok(()), false) => passed += 1,
+                (Ok(()), true) => bare_passed += 1,
+            }
+        }
+        assert!(compared > 6_000, "{compared} pairs compared");
+        assert!(
+            alias > 300 && below > 100 && passed > 300 && bare_passed > 300,
+            "{alias} {below} {passed} {bare_passed}"
+        );
     }
 
     /// A stopped zone keeps the values of its `zone.toml` that win over `[zones]`, as it keeps its
