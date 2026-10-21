@@ -1212,13 +1212,47 @@ fn over_the_socket(runtime: &Path, path: &str) -> (u16, Option<String>, String) 
     (status, tag, body.to_owned())
 }
 
+/// A change of `body` to the API of the server over `api.sock`, by `method` at `path`, written
+/// against the entity tag `against`: the status and the body.
+fn change_over_the_socket(
+    runtime: &Path,
+    method: &str,
+    path: &str,
+    against: &str,
+    body: &str,
+) -> (u16, String) {
+    use std::io::Read as _;
+    let mut stream = std::os::unix::net::UnixStream::connect(runtime.join("api.sock"))
+        .expect("the socket answers");
+    write!(
+        stream,
+        "{method} {path} HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/json\r\n\
+         If-Match: {against}\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .expect("the request goes");
+    let mut answer = String::new();
+    stream
+        .read_to_string(&mut answer)
+        .expect("the answer reads");
+    let (head, body) = answer.split_once("\r\n\r\n").expect("a head and a body");
+    let status = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse().ok())
+        .expect("a status");
+    (status, body.to_owned())
+}
+
 /// A version of the records from before a restore is a conflict after it, where the restore
 /// brings the same revision number back for other records. A restore puts the ledger of the
 /// archive back, so the revision that records it is the one after the last of the archive, a
 /// number that the server gave before to records of the zone that the archive does not hold. The
 /// restore runs in place, over the state root with its later generation. The version names the
 /// record of the revision by its nonce, so the page of a cursor from before is refused rather than
-/// read as the same records (RC1-002, RCN1-01, RV1-003).
+/// read as the same records (RC1-002, RCN1-01, RV1-003). The entity tag of a read names the
+/// record as well, so a change written against a tag from before the restore is the conflict of a
+/// stale tag, and one written against a read after it applies (ADR-099).
 #[test]
 fn a_version_from_before_a_restore_is_a_conflict_after_it() {
     let dir = tempfile::tempdir().expect("a temporary directory");
@@ -1292,6 +1326,30 @@ fn a_version_from_before_a_restore_is_a_conflict_after_it() {
     assert_ne!(
         after, before,
         "the tag from before the restore names its record"
+    );
+    let enable = r#"{"enabled": true}"#;
+    let (status, body) = change_over_the_socket(
+        &runtime,
+        "PATCH",
+        "/api/zones/example-test",
+        before.as_deref().expect("a tag"),
+        enable,
+    );
+    assert_eq!(
+        status, 409,
+        "a change against a tag from before the restore: {body}"
+    );
+    assert!(body.contains("stale-revision"), "{body}");
+    let (status, body) = change_over_the_socket(
+        &runtime,
+        "PATCH",
+        "/api/zones/example-test",
+        after.as_deref().expect("a tag"),
+        enable,
+    );
+    assert_eq!(
+        status, 200,
+        "a change against the tag of a read after the restore: {body}"
     );
     let (status, _, restored) = over_the_socket(&runtime, "/api/zones/example-test/records");
     assert_eq!(status, 200, "{restored}");
