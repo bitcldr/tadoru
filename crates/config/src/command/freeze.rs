@@ -496,6 +496,21 @@ impl ConfigManager {
         zone: &zone::ZoneId,
         except: Option<&CommandId>,
     ) -> Result<Option<String>, CommandError> {
+        Ok(self.waiting_row(zone, except)?.map(|command| {
+            format!(
+                "command {} is {}, and a start settles it first",
+                command.id,
+                command.state.label()
+            )
+        }))
+    }
+
+    /// The row of the unfinished command that [`ConfigManager::waiting_command`] names.
+    pub(super) fn waiting_row(
+        &self,
+        zone: &zone::ZoneId,
+        except: Option<&CommandId>,
+    ) -> Result<Option<state::Recorded>, CommandError> {
         for command in self.control.unfinished()? {
             if except == Some(&command.id) {
                 continue;
@@ -505,11 +520,7 @@ impl ConfigManager {
                 zones.is_empty() || zones.iter().any(|held| held == zone.as_str())
             };
             if command.revision.is_some() || of_zone {
-                return Ok(Some(format!(
-                    "command {} is {}, and a start settles it first",
-                    command.id,
-                    command.state.label()
-                )));
+                return Ok(Some(command));
             }
         }
         Ok(None)

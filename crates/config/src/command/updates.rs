@@ -7069,9 +7069,13 @@ pub(super) mod tests {
         let before = manager.generations.current().unwrap();
         let error = manager
             .checkpoint(&example_test(), by_hand(), 330)
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("a start settles it first"), "{error}");
+            .unwrap_err();
+        assert!(
+            matches!(error, crate::CommandError::Unfinished { .. }),
+            "a typed refusal: {error}"
+        );
+        let error = error.to_string();
+        assert!(error.contains("recovery has not settled it"), "{error}");
         assert_eq!(manager.generations.current().unwrap(), before);
         manager.recover(340).unwrap();
         assert_ne!(manager.generations.current().unwrap(), before, "activated");
@@ -7092,6 +7096,37 @@ pub(super) mod tests {
             .to_string();
         assert!(error.contains("zone.toml"), "{error}");
         assert_eq!(manager.generations.current().unwrap(), Some(revision));
+    }
+
+    /// A checkpoint by hand of a zone whose state a later change or a start settles is a typed
+    /// conflict, never a configuration that does not validate: a zone that this process holds
+    /// stopped, and a frozen zone. Review found both answered as `invalid-configuration`.
+    #[test]
+    fn a_checkpoint_by_hand_names_the_state_of_the_zone_in_its_way() {
+        let (_dir, manager, _live) = serving();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        manager
+            .stopped
+            .lock()
+            .unwrap()
+            .insert(example_test(), Arc::from("a test stops it"));
+        let error = manager
+            .checkpoint(&example_test(), crate::command::tests::by_hand(), 300)
+            .unwrap_err();
+        assert!(
+            matches!(error, crate::CommandError::ZoneState(_)),
+            "{error}"
+        );
+        manager.stopped.lock().unwrap().clear();
+        manager
+            .freeze(&example_test(), id("freeze-1"), operator(), 310)
+            .unwrap();
+        let error = manager
+            .checkpoint(&example_test(), crate::command::tests::by_hand(), 320)
+            .unwrap_err();
+        assert!(matches!(error, crate::CommandError::Frozen(_)), "{error}");
     }
 
     /// A checkpoint is refused for a zone that it cannot bind: one with nothing past its base, one
@@ -7601,7 +7636,7 @@ pub(super) mod tests {
             .checkpoint(&example_test(), crate::command::tests::by_hand(), 300)
             .unwrap_err()
             .to_string();
-        assert!(online.contains("a start settles it first"), "{online}");
+        assert!(online.contains("recovery has not settled it"), "{online}");
         assert!(!online.contains("Start the server once"), "{online}");
         let staged = manager.generations.current().unwrap();
         drop(manager);
