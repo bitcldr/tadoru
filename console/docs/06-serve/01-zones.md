@@ -131,7 +131,8 @@ of ADR-023. `sendKeyed` takes any answer, and its `saved` outcome carries it. It
 only where it gets an `etag`, so the freeze and the thaw send none. `sendGuarded` of the forms and
 the rollback wraps it, and keeps its behavior and its tests.
 
-`settled` gives `failed` for a 409 or a 404 that it does not know. `zoneOutcome(action, outcome, name)`
+`settled` gives `failed` for a 409 or a 404 that it does not know. `zoneOutcome(action, outcome,
+name)`
 in `lib/zones/outcome.ts` then gives what the page shows. `name` is the name of the zone, for the
 toasts:
 
@@ -281,6 +282,36 @@ The menu of the page holds "Turn off" or "Turn on", "Freeze" or "Thaw", and "Rem
   you changed the records and not the serial, turn this on." It sends `thawZone`. The toast says
   "Zone home.arpa thawed as revision 44".
 
+The code is `zoneMenu(zone, role)` in `lib/zones/view.ts`, `lib/zones/change.ts` (`stampZone`,
+`questionKeys`, `pageStep`), `hooks/use-zone-change.ts`, `components/zones/zone-menu.tsx` and
+`components/zones/thaw-dialog.tsx`.
+
+- The read of the page keeps `etag`, with `stampZone`. "Turn off", "Turn on" and "Remove zone" send
+  it in `If-Match`. A read with no tag fails them with the `failed` toast, as the list does.
+  "Freeze" and "Thaw" send a key and no tag.
+- `zoneMenu` gives the items by `enabled` and `state`, in this order: "Turn off" or "Turn on",
+  "Freeze", "Remove zone". A frozen zone gets "Thaw" and the disabled line "Thaw the zone first."
+  in place of
+  the turn and the removal. The server refuses both for a frozen zone. A
+  `viewer` and a stub get no items, so the page shows no menu.
+- "Remove zone" on the page asks like the list and sends the tag of the page. On success it goes
+  back to the
+  list with `router.push`. It does not read the zone again.
+- Each change keeps one pending key for its zone and action (`turnOff` and `turnOn` are two
+  actions). `pageStep(action, outcome, name)` turns `zoneOutcome` into what the page does. A 404
+  gives `gone` (a result of `zoneOutcome`, not a toast), which the page shows as the toast
+  "{{name}} is gone. Another change removed it." and goes back to the list.
+  A 422 of a thaw and an unknown thaw stay in the dialog, the second with the line
+  `zones.thawUnknown`. Every other 422 and unknown outcome shows the `failed` toast.
+- After a landed change the page reads the zone and its records again.
+- One change at a time: `useZoneChange` keeps a `busy` state from the send to the outcome. The
+  menu button is off while a change or a read of the page is in flight, and a click that comes
+  anyway does nothing.
+- On the page, a 409 `zone-frozen` of a turn or a removal shows "Thaw the zone first." and also
+  reads the zone again, because the page is behind the server. The list only shows the toast.
+- A refusal or an unknown outcome in the Thaw dialog moves the focus to the words of the server,
+  as the Add dialog does.
+
 ### A stub zone
 
 A stub zone sends the questions under its name to other servers, and this server knows their
@@ -305,7 +336,8 @@ names. Its page has no records table, no download and no menu. It shows the pane
 An ANAME is a record that puts the addresses of another name at a name. It has no standard, and
 only this server reads it. A zone with ANAME records has `anames` on `GET /api/zones/{id}`. The
 page shows a small table under the header: the owner, the state, "Last looked at" from `checked`,
-and "Last found" from `succeeded`. A time that is absent shows a dash. On a phone each row stacks in two lines, as the records do: the
+and "Last found" from `succeeded`. A time that is absent shows a dash. On a phone each row stacks in
+two lines, as the records do: the
 name and the state, then the two times with small labels. The state is a word and a
 color: pine for `fresh`, ochre for `stale` and `pending`, and crimson for `missing`. A value that
 the console does not know shows as the server gave it, in ochre.
@@ -413,6 +445,7 @@ the zone.
 | `zones.thawDescription`        | The server reads the files of the zone again and serves them.                                                                                         |
 | `zones.serialBump`             | Move the serial forward                                                                                                                               |
 | `zones.serialBumpHelp`         | When you changed the records and not the serial, turn this on.                                                                                        |
+| `zones.thawUnknown`            | The server did not say whether it thawed the zone. Click "Thaw" to ask again. The same request cannot apply twice.                                    |
 | `zones.thawed`                 | Zone {{name}} thawed as revision {{revision}}                                                                                                         |
 | `zones.thawedFirst`            | Another change thawed {{name}} first                                                                                                                  |
 | `zones.noId`                   | Open a zone from the list of zones.                                                                                                                   |
@@ -465,7 +498,7 @@ the zone.
 - [x] Build the page of one zone: the header, the records table with its pages, and "Download zone
       file". Update `manual/zones.md`.
 - [x] Add the stub panel and the ANAME table to the page of one zone. Update `manual/zones.md`.
-- [ ] Add "Turn off", "Turn on", "Freeze" and "Thaw" to the page of one zone. Update
+- [x] Add "Turn off", "Turn on", "Freeze" and "Thaw" to the page of one zone. Update
       `manual/zones.md`.
 - [ ] Check both pages in Chrome against a scratch Tadoru, and write what the check found under
       Testing.
@@ -493,11 +526,18 @@ the zone.
   five fields. `canChangeZone` of each role, of a stub and of a frozen zone.
 - `tests/lib/zones/outcome.test.ts`: each row of the table of outcomes, and `fieldOfZoneProblem`
   of `zone-exists`, and of an `invalid-zone` and a `new-zone`, which show above the fields.
-- `tests/lib/zones/add.test.ts`: Id follows the name until the user edits it. An empty name server and
-  an empty list are left out of the body. A name server outside the zone drops the addresses. The same body of the same zone and action keeps its key, and a different one does not.
+- `tests/lib/zones/add.test.ts`: Id follows the name until the user edits it. An empty name server
+  and
+  an empty list are left out of the body. A name server outside the zone drops the addresses. The
+  same body of the same zone and action keeps its key, and a different one does not.
   A second `sentFor` during flight gives the same key. A known outcome drops the key.
 - `tests/lib/zones/remove.test.ts`: `afterZoneRead` with a tag, with a 404, with another failure and
   with no tag. `rowMenu` is in `view.test.ts`: each role, a stub and a frozen zone.
+- `tests/lib/zones/change.test.ts`: `stampZone` keeps the tag. `questionKeys` of each question.
+  `pageStep` of `gone` (back to the list), of the 409 of another change, of a stale tag and of a
+  frozen zone, which reads again. `pageStep` of a 422 and of an unknown outcome, in a thaw and in
+  the other actions. `zoneMenu` is in
+  `view.test.ts`: each role, a stub, a frozen zone and `enabled`.
 - `tests/lib/zones/paging.test.ts`: the first page, the next page with `from` and `version`, no
   next page without `next`, and a 409 that starts again from the first page.
 - `tests/lib/zones/header.test.ts`: the header of a primary zone, of a stub and of a zone with no

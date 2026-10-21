@@ -49,12 +49,11 @@ test("a frozen zone of a remove or a turn gives the toast to thaw it first", () 
   }
 })
 
-test("a 404 of a remove, a turn, a freeze or a thaw reads again with the toast that the zone is gone", () => {
+test("a 404 of a remove, a turn, a freeze or a thaw gives the gone result with the toast that the zone is gone", () => {
   for (const action of ["remove", "turnOff", "turnOn", "freeze", "thaw"] as const) {
     assert.deepEqual(zoneOutcome(action, failed(problem(404, "zone-not-found")), NAME), {
-      kind: "toast",
+      kind: "gone",
       notice: { kind: "info", phrase: { key: "zones.gone", values: { name: NAME } } },
-      reload: true,
     })
   }
 })

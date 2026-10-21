@@ -22,6 +22,9 @@ export type ZoneResult =
   | { kind: "form"; problem: Problem }
   // The line of a form. The same action sends the same key.
   | { kind: "unknown"; problem: Problem }
+  // No zone has this id: another change removed it. The notice is the toast
+  // "{{name}} is gone". The list reads again, and the page goes back to the list.
+  | { kind: "gone"; notice: Notice }
   // A toast, and a read of the list or of the zone where `reload` is true.
   | { kind: "toast"; notice: Notice; reload: boolean }
   // The list or the zone reads again, and the dialog keeps its values.
@@ -82,7 +85,7 @@ function failed(action: ZoneAction, problem: Problem, name: string): ZoneResult 
     }
   }
   if (problem.status === 404) {
-    return { kind: "toast", notice: { kind: "info", phrase: { key: "zones.gone", values: { name } } }, reload: true }
+    return { kind: "gone", notice: { kind: "info", phrase: { key: "zones.gone", values: { name } } } }
   }
   if (action === "freeze" && problem.status === 409 && problem.type === ZONE_FROZEN) {
     return {

@@ -1222,6 +1222,7 @@
     "thawDescription": "The server reads the files of the zone again and serves them.",
     "serialBump": "Move the serial forward",
     "serialBumpHelp": "When you changed the records and not the serial, turn this on.",
+    "thawUnknown": "The server did not say whether it thawed the zone. Click \"Thaw\" to ask again. The same request cannot apply twice.",
     "thawed": "Zone {{name}} thawed as revision {{revision}}",
     "thawedFirst": "Another change thawed {{name}} first",
     "noId": "Open a zone from the list of zones.",

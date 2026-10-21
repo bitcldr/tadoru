@@ -5,6 +5,7 @@ import type { NewZone } from "../api/zones.ts"
 import type { Pending } from "../settings/draft.ts"
 import { keyFor, pendingAfter } from "../settings/key.ts"
 import type { SentOutcome } from "../settings/save.ts"
+import type { ZoneAction } from "./outcome.ts"
 import { idFromName, needsAddresses } from "./view.ts"
 
 // What the user typed. `idEdited` is true once the user changed Id by hand,
@@ -52,26 +53,29 @@ export function addBody(draft: AddDraft): NewZone {
   }
 }
 
-export type ZoneSlot = "add" | "remove"
-
 // The pending change of each zone and action: its key and body. startPending
 // sets it before the send, and keepPending drops it once the outcome is known
 // (ADR-023). An add has no zone yet, so its slot has an empty id.
 export type ZonePending = ReadonlyMap<string, Pending<unknown>>
 
-function slotOf(action: ZoneSlot, id: string): string {
+function slotOf(action: ZoneAction, id: string): string {
   return `${action}:${id}`
 }
 
 // The change to send: the pending key while the body is the same, else a new
 // key.
-export function sentFor(pending: ZonePending, action: ZoneSlot, id: string, body: unknown): Pending<unknown> {
+export function sentFor(pending: ZonePending, action: ZoneAction, id: string, body: unknown): Pending<unknown> {
   return { key: keyFor(pending.get(slotOf(action, id)) ?? null, body), body }
 }
 
 // The map with `sent` in its slot, set before the send. A second click while
 // the first try is in flight then finds the same key (ADR-023).
-export function startPending(pending: ZonePending, action: ZoneSlot, id: string, sent: Pending<unknown>): ZonePending {
+export function startPending(
+  pending: ZonePending,
+  action: ZoneAction,
+  id: string,
+  sent: Pending<unknown>,
+): ZonePending {
   return new Map(pending).set(slotOf(action, id), sent)
 }
 
@@ -79,7 +83,7 @@ export function startPending(pending: ZonePending, action: ZoneSlot, id: string,
 // keeps `sent`, so the same action sends the same key again.
 export function keepPending(
   pending: ZonePending,
-  action: ZoneSlot,
+  action: ZoneAction,
   id: string,
   sent: Pending<unknown>,
   outcome: SentOutcome<unknown>,

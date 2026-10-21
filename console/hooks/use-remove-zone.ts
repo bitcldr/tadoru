@@ -20,8 +20,8 @@ export type AskedZone = { id: string; name: string; tag: string }
 export function useSavedToast(readAgain: () => void) {
   const { t } = useTranslation()
   const router = useRouter()
-  return (key: string, name: string, revision: number) => {
-    saved(t(key, { name }), {
+  return (key: string, name: string, revision: number, values: Record<string, unknown> = {}) => {
+    saved(t(key, { name, ...values }), {
       label: t("settings.showInHistory"),
       onClick: () => router.push(historyHref(revision)),
     })
@@ -77,6 +77,10 @@ export function useRemoveZone(pendingRef: React.RefObject<ZonePending>, readAgai
       case "toast":
         notify([result.notice], t)
         if (result.reload) readAgain()
+        break
+      case "gone":
+        notify([result.notice], t)
+        readAgain()
         break
       case "reload":
         readAgain()

@@ -3,7 +3,8 @@
 > This page is a first draft. The maintainer has not yet approved the design of the Zones page, so
 > the page and this text are not final.
 
-The Zones page lists the local zones of the server, and adds and removes them. A local zone is a name that the server answers
+The Zones page lists the local zones of the server, and adds and removes them. The page of one zone
+turns it off and on, freezes it and thaws it. A local zone is a name that the server answers
 for itself, such as `home.arpa` for the machines of a house. For each zone, the page shows its kind,
 its state, how many records it holds and its serial. To open the page, click "Zones" in the
 sidebar, under "Serve". Every role reads it.
@@ -97,7 +98,8 @@ reader is "More actions for home.arpa". Click it, then click "Remove zone".
 - A stub zone has no menu.
 - A frozen zone shows the line "Thaw the zone first." in its menu, and no "Remove zone".
 
-The page first reads the zone, so that the question is about the zone you saw. Then it asks "Remove the zone
+The page first reads the zone, so that the question is about the zone you saw. Then it asks "Remove
+the zone
 home.arpa?" The server stops answering for the zone. It deletes the files of the zone and keeps
 its journal. Click "Remove zone" to go on, or "Cancel".
 
@@ -120,12 +122,13 @@ turned off says "9, 1 off." A stopped zone gives no count, so the line has none.
 the page is `/zones/zone/?id=home-arpa`, so you can keep it as a bookmark. The page is not in the
 sidebar, and "Zones" stays marked there while you read it.
 
-The header has two buttons:
+The header has these buttons:
 
 - "Read again" reads the zone and its records from the first page again. The page does not read
   again by itself.
 - "Download zone file" saves the zone as a text file named after the zone, such as `home.arpa.zone`.
   If the server refuses, a toast shows its words.
+- An operator and an admin also see a menu button there. "Change a zone" below describes it.
 
 A stub zone has the header, such as "Stub, learned from its primaries.", and the panel below. It
 has no records and no download.
@@ -149,7 +152,8 @@ those servers. The panel shows:
   - "Due for refresh" in yellow-brown: it is time to ask again, and the servers are still used.
   - "Expired" in red: the last refresh that worked is too old. The server does not use the servers,
     and a name under the stub gets a server failure (SERVFAIL) until a refresh works.
-  - "Not learned yet" in red: no refresh worked yet, so a name under the stub gets a server failure (SERVFAIL).
+  - "Not learned yet" in red: no refresh worked yet, so a name under the stub gets a server
+    failure (SERVFAIL).
   - "Pending" in yellow-brown: the server is changing its settings. Read the zone again.
   - Another word in yellow-brown: a newer server sent a state that this console does not know.
 - "Timers": how long the stub waits to "Refresh" and to "Retry" after a refresh that failed, and how
@@ -199,11 +203,55 @@ and shows the words of the server above the button. Click the button again to as
 ## When the zone does not load
 
 If no zone has the id in the address, the page says "No zone has the id home-arpa." and shows the
-link "Back to zones". If somebody removes the zone while you read it, the same happens. If the address has no id, the page says
+link "Back to zones". If somebody removes the zone while you read it, the same happens. If the
+address has no id, the page says
 "Open a zone from the list of zones." and shows the same link. Another failure shows the words of
 the server and "Try again".
 
+## Change a zone
+
+An operator and an admin see a menu button after "Read again" on the page of a primary zone. Its
+name for a screen reader is "More actions for home.arpa". A viewer and a stub zone have no menu.
+After each change that works, the page reads the zone and its records again. The menu button is
+off while a change or a read is in progress, so you cannot send two changes at once.
+
+- "Turn off" asks "Turn off home.arpa?" The server stops answering for the zone and keeps its
+  records. The names go to the next zone or to the upstream. Click "Turn off" to go on. The page
+  shows the toast "Zone home.arpa turned off" with "Show in History".
+- "Turn on" turns the zone on at once, with no question. The server checks the zone against the
+  other zones first. If it refuses, a toast shows its words. On success, the toast says "Zone
+  home.arpa turned on" with "Show in History".
+- "Freeze" asks "Freeze home.arpa?" The server writes the updates of the zone into its files and
+  takes no update until you thaw it. Use this to edit the files of the zone on the server. The
+  toast says "Zone home.arpa frozen at serial 2026102103".
+- "Thaw" opens a dialog. The server reads the files of the zone again and serves them. The
+  dialog has one box, "Move the serial forward". When you changed the records and not the serial,
+  turn it on. Click "Thaw". The toast says "Zone home.arpa thawed as revision 44" with "Show in
+  History". If the server refuses the files, the dialog stays open and the focus moves to the
+  words. It shows the words of the server, which name the file and the line. The zone stays
+  frozen. Fix the file and click "Thaw" again.
+- "Remove zone" asks the same question as the list. After the removal, the page goes back to the
+  list.
+
+A frozen zone shows "Thaw" and the disabled line "Thaw the zone first." It has no "Turn off",
+"Turn on" or "Remove zone". The server refuses them for a frozen zone.
+
+Somebody else can change the zone at the same time. Then the page says so and reads the zone again:
+
+- If the zone froze after the page read it, "Turn off", "Turn on" and "Remove zone" show "Thaw the
+  zone first." and the page reads the zone again.
+- If the zone changed after the page read it, a turn or a removal closes the question. The page
+  reads the zone again. Look at the zone, then try again.
+- "Another change froze home.arpa first" and "Another change thawed home.arpa first" say that the
+  zone was already in the state you asked for.
+- If somebody removed the zone, the page shows "home.arpa is gone. Another change removed it." and
+  goes back to the list.
+
+If the server does not say whether a change worked, a toast shows the words of the server. Click
+the same item again to send the same request. It cannot apply twice. The Thaw dialog says so in
+its own lines and stays open.
+
 ## What the page cannot do yet
 
-The page does not turn a zone off, freeze it or thaw it yet. The breadcrumb at the top reads
-"Serve / Zones", and it does not name the zone. Later versions of the console add these.
+The breadcrumb at the top reads "Serve / Zones", and it does not name the zone. Later versions of
+the console add this.

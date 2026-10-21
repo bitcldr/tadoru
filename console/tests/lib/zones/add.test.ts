@@ -70,3 +70,24 @@ test("a second send while the first is in flight keeps the key", () => {
 })
 
 const PROBLEM = { type: "about:blank", title: "x", status: 0 }
+
+test("turn off and turn on of one zone keep separate keys", () => {
+  const off = sentFor(new Map(), "turnOff", "home-arpa", { enabled: false })
+  const pending = startPending(new Map(), "turnOff", "home-arpa", off)
+  assert.equal(sentFor(pending, "turnOff", "home-arpa", { enabled: false }).key, off.key)
+  assert.notEqual(sentFor(pending, "turnOn", "home-arpa", { enabled: true }).key, off.key)
+})
+
+test("a new tag after an unknown outcome gives a new key for the same page action", () => {
+  const first = sentFor(new Map(), "turnOff", "home-arpa", { enabled: false, tag: '"1"' })
+  const pending = startPending(new Map(), "turnOff", "home-arpa", first)
+  assert.equal(sentFor(pending, "turnOff", "home-arpa", { enabled: false, tag: '"1"' }).key, first.key)
+  assert.notEqual(sentFor(pending, "turnOff", "home-arpa", { enabled: false, tag: '"2"' }).key, first.key)
+})
+
+test("a thaw keeps its key for the same checkbox and takes a new one for the other", () => {
+  const first = sentFor(new Map(), "thaw", "home-arpa", { serialBump: false })
+  const pending = startPending(new Map(), "thaw", "home-arpa", first)
+  assert.equal(sentFor(pending, "thaw", "home-arpa", { serialBump: false }).key, first.key)
+  assert.notEqual(sentFor(pending, "thaw", "home-arpa", { serialBump: true }).key, first.key)
+})

@@ -3,25 +3,31 @@
 import { RiDownloadLine, RiRefreshLine } from "@remixicon/react"
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
-import { useCallback, useMemo, useState } from "react"
+import { useCallback, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
+import { Ask } from "@/components/feedback/ask"
 import { Failure, Loading, StaleProblem } from "@/components/feedback/states"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { AnameTable } from "@/components/zones/aname-table"
 import { RecordsTable } from "@/components/zones/records-table"
 import { StubPanel } from "@/components/zones/stub-panel"
+import { ThawDialog } from "@/components/zones/thaw-dialog"
+import { ZoneMenu } from "@/components/zones/zone-menu"
+import { useSession } from "@/contexts/session"
 import { useRead } from "@/hooks/use-read"
+import { useZoneChange } from "@/hooks/use-zone-change"
 import { useZoneRecords } from "@/hooks/use-zone-records"
 import { exportZone, readZone } from "@/lib/api/zones"
 import { failed } from "@/lib/feedback/toast"
-import { stampRead } from "@/lib/polling/panel"
 import { textOf } from "@/lib/phrase"
+import type { ZonePending } from "@/lib/zones/add"
+import { questionKeys, stampZone } from "@/lib/zones/change"
 import { zoneFileName } from "@/lib/zones/download"
 import { zoneHeader } from "@/lib/zones/header"
 import { loadMoreCount } from "@/lib/zones/paging"
 import { anameLines, stubPanel } from "@/lib/zones/stub"
-import { zoneGone, zoneIdOf } from "@/lib/zones/view"
+import { withoutFinalDot, zoneGone, zoneIdOf, zoneMenu } from "@/lib/zones/view"
 
 // The page of one zone: its header, its records page by page, and "Download
 // zone file". The id comes from ?id=, because the export has no dynamic
@@ -37,11 +43,27 @@ export function ZonePage() {
 
 function ZoneBody({ id }: { id: string }) {
   const { t, i18n } = useTranslation()
-  const read = useCallback(async (signal: AbortSignal) => stampRead(await readZone(id, signal)), [id])
+  const read = useCallback(async (signal: AbortSignal) => stampZone(await readZone(id, signal)), [id])
   const { panel, reading, readAgain } = useRead(read)
   // "Read again" reads the records from the first page too.
   const [round, setRound] = useState(0)
   const zone = panel.data
+  const role = useSession()?.identity.role ?? null
+  // The pending change of each action: after an unknown outcome, the same
+  // action sends the same key (ADR-023).
+  const pending = useRef<ZonePending>(new Map())
+  // A landed change reads the zone and its records again.
+  const reload = () => {
+    setRound((count) => count + 1)
+    readAgain()
+  }
+  const change = useZoneChange({
+    id,
+    name: withoutFinalDot(zone?.data.name ?? id),
+    tag: zone?.etag,
+    pendingRef: pending,
+    reload,
+  })
   const header = useMemo(
     () => (zone ? zoneHeader(zone.data, zone.at, i18n.language, t) : null),
     [zone, i18n.language, t],
@@ -62,6 +84,8 @@ function ZoneBody({ id }: { id: string }) {
   }
 
   const stub = zone.data.kind === "stub"
+  const menu = zoneMenu(zone.data, role)
+  const keys = questionKeys(change.asked ?? "turnOff")
   const { stub: stubRow, anames } = zone.data
   return (
     <Shell>
@@ -75,18 +99,18 @@ function ZoneBody({ id }: { id: string }) {
         </div>
         <div className="flex gap-2">
           {stub ? null : <Download id={id} name={zone.data.name} />}
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={reading}
-            onClick={() => {
-              setRound((count) => count + 1)
-              readAgain()
-            }}
-          >
+          <Button variant="outline" size="sm" disabled={reading} onClick={reload}>
             <RiRefreshLine aria-hidden="true" data-icon="inline-start" />
             {t("zones.readAgain")}
           </Button>
+          <ZoneMenu
+            items={menu}
+            disabled={change.busy || reading}
+            name={header.name}
+            onAsk={change.ask}
+            onTurnOn={change.turnOn}
+            onThaw={() => change.thaw.setOpen(true)}
+          />
         </div>
       </header>
       {header.reason ? <p className="text-muted-foreground text-sm">{header.reason}</p> : null}
@@ -94,6 +118,27 @@ function ZoneBody({ id }: { id: string }) {
       {stub && stubRow ? <StubPanel panel={stubPanel(stubRow, i18n.language)} /> : null}
       {anames && anames.length > 0 ? <AnameTable lines={anameLines(anames, zone.data.name)} /> : null}
       {stub ? null : <Records key={round} id={id} apex={zone.data.name} />}
+      {menu.length > 0 ? (
+        <>
+          <Ask
+            open={change.open}
+            onOpenChange={change.setOpen}
+            question={t(keys.title, { name: header.name })}
+            description={t(keys.description, { name: header.name })}
+            action={t(keys.action)}
+            onConfirm={change.confirm}
+          />
+          <ThawDialog
+            open={change.thaw.open}
+            onOpenChange={change.thaw.setOpen}
+            name={header.name}
+            busy={change.busy}
+            problem={change.thaw.problem}
+            unknown={change.thaw.unknown}
+            onThaw={change.thaw.submit}
+          />
+        </>
+      ) : null}
     </Shell>
   )
 }

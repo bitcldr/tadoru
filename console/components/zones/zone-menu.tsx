@@ -1,0 +1,80 @@
+"use client"
+
+import { RiMoreLine } from "@remixicon/react"
+import { useTranslation } from "react-i18next"
+
+import { Button } from "@/components/ui/button"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import type { Question } from "@/lib/zones/change"
+import type { ZoneMenuItem } from "@/lib/zones/view"
+
+type ZoneMenuProps = {
+  items: ZoneMenuItem[]
+  // True while a change or a read is in flight.
+  disabled: boolean
+  name: string
+  onAsk: (question: Question) => void
+  onTurnOn: () => void
+  onThaw: () => void
+}
+
+// The menu of the page of one zone. The items come from zoneMenu. A frozen
+// zone shows "Thaw the zone first." as a disabled item in place of the turn
+// and the removal.
+export function ZoneMenu({ items, disabled, name, onAsk, onTurnOn, onThaw }: ZoneMenuProps) {
+  const { t } = useTranslation()
+  if (items.length === 0) return null
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <Button variant="outline" size="icon-sm" disabled={disabled} aria-label={t("zones.rowActions", { name })} />
+        }
+      >
+        <RiMoreLine aria-hidden />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-auto">
+        {items.map((item) => {
+          switch (item) {
+            case "turnOff":
+              return (
+                <DropdownMenuItem key={item} onClick={() => onAsk("turnOff")}>
+                  {t("zones.turnOff")}
+                </DropdownMenuItem>
+              )
+            case "turnOn":
+              return (
+                <DropdownMenuItem key={item} onClick={onTurnOn}>
+                  {t("zones.turnOn")}
+                </DropdownMenuItem>
+              )
+            case "freeze":
+              return (
+                <DropdownMenuItem key={item} onClick={() => onAsk("freeze")}>
+                  {t("zones.freeze")}
+                </DropdownMenuItem>
+              )
+            case "thaw":
+              return (
+                <DropdownMenuItem key={item} onClick={onThaw}>
+                  {t("zones.thaw")}
+                </DropdownMenuItem>
+              )
+            case "remove":
+              return (
+                <DropdownMenuItem key={item} variant="destructive" onClick={() => onAsk("remove")}>
+                  {t("zones.remove")}
+                </DropdownMenuItem>
+              )
+            case "thawFirst":
+              return (
+                <DropdownMenuItem key={item} disabled>
+                  {t("zones.thawFirst")}
+                </DropdownMenuItem>
+              )
+          }
+        })}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}

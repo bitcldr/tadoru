@@ -17,7 +17,7 @@ export type AfterZoneRead =
 export function afterZoneRead(result: Result<ZoneRow>, name: string): AfterZoneRead {
   if (result.ok) {
     if (result.etag !== undefined) return { kind: "ask", tag: result.etag }
-    return toastOf(consoleProblem(BAD_BODY_PROBLEM_TYPE, "The answer has no tag."))
+    return toastOf(noTagProblem())
   }
   if (result.problem.status === 404) {
     return {
@@ -27,6 +27,11 @@ export function afterZoneRead(result: Result<ZoneRow>, name: string): AfterZoneR
     }
   }
   return toastOf(result.problem)
+}
+
+// The failure of a change that needs the tag of a read, when the answer had none.
+export function noTagProblem(): Problem {
+  return consoleProblem(BAD_BODY_PROBLEM_TYPE, "The answer has no tag.")
 }
 
 function toastOf(problem: Problem): AfterZoneRead {

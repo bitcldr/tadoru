@@ -212,6 +212,19 @@ export function rowMenu(row: Pick<ZoneRow, "kind" | "state">, role: Role | null)
   return canChangeZone(row, role) ? "remove" : "thawFirst"
 }
 
+// One item of the menu of the page of a zone, in the order it shows.
+export type ZoneMenuItem = "turnOff" | "turnOn" | "freeze" | "thaw" | "remove" | "thawFirst"
+
+// What the menu of the page offers. A stub and a viewer get none. A zone that
+// is not frozen gets "Turn off" or "Turn on", "Freeze", and "Remove zone". A
+// frozen zone gets "Thaw", and the line "Thaw the zone first." in place of the
+// turn and the removal, which the server refuses for a frozen zone.
+export function zoneMenu(zone: Pick<ZoneRow, "kind" | "state" | "enabled">, role: Role | null): ZoneMenuItem[] {
+  if (role === null || !canWrite(role) || zone.kind !== "primary") return []
+  if (!canChangeZone(zone, role)) return ["thaw", "thawFirst"]
+  return [zone.enabled ? "turnOff" : "turnOn", "freeze", "remove"]
+}
+
 // The address of the page of one zone. The export has no dynamic route
 // segments, so the id goes in the query (ADR-001).
 export function zoneHref(id: string): string {
