@@ -1,7 +1,10 @@
 # Console and remote API
 
-`api_listen` serves the management API over TLS, so a script on another host can call it with an API token. The socket
-in the runtime directory keeps serving as before. This release does not serve the web console yet.
+`console_listen` serves the web console and the management API on one address, over TLS. `api_listen` serves the API
+alone, so a script on another host can call it with an API token. The socket in the runtime directory keeps serving as
+before. Only a binary built with the console holds the web console.
+[Build and test from source](building.md#build-with-the-web-console) says how to build one. Such a build needs the
+first release of the console that this server takes, and the repository does not name one yet.
 
 ## Turn on `api_listen`
 
@@ -94,8 +97,8 @@ and `POST /api/session`.
 | The bodies in flight, together     | 503 `busy`, after a wait of 5 seconds                                    |
 | The failed attempts of one address | 429, with the seconds to wait                                            |
 
-A door is one address of `api_listen`. A client is the whole IPv4 address, or the first 64 bits of an IPv6 address. [Failed attempts](accounts.md#failed-attempts)
-gives the limits of failed logins and of bad tokens.
+A door is one address of `api_listen` or of `console_listen`. A client is the whole IPv4 address, or the first 64 bits
+of an IPv6 address. [Failed attempts](accounts.md#failed-attempts) gives the limits of failed logins and of bad tokens.
 
 No answer carries an `Access-Control-` header, and `OPTIONS` answers 405. So a page of another site cannot read an
 answer. No answer carries `Strict-Transport-Security`, so a plain HTTP service on another port of the same host name
@@ -133,5 +136,55 @@ line with the client address and the name. No line carries a password, a token o
 
 ## The web console
 
-`console_listen` will serve the web console and the API on one address, port 8443 by default. This release refuses an
-address in it, and the message says so. Leave it empty.
+The web console is a set of web pages inside the binary. It runs in a browser, and it calls the API on the address that
+served it. Turn it on with `console_listen` in `node.toml`. An address without a port takes port 8443:
+
+```toml
+console_listen = ["192.168.1.2:8443"]
+tls_certificate_file = "/etc/letsencrypt/live/dns.example.net/fullchain.pem"
+tls_private_key_file = "/etc/letsencrypt/live/dns.example.net/privkey.pem"
+```
+
+Then open `https://dns.example.net:8443/` in a browser, and log in with an account. [Accounts](accounts.md) says how to
+make the first administrator.
+
+`console_listen` follows the rules of `api_listen`. It uses the same certificate, the server refuses the same lists for
+it, it has the same limits, and a revision changes it with no restart. Under `/api`, it answers as `api_listen` does.
+Every other path is a page or a file of the console. An address and port cannot be in both lists.
+
+A binary built without the console refuses a revision that names an address in `console_listen`. It says that this
+build holds no console, so build it with the console or use `api_listen`.
+
+Give the console a host name that no other web service shares. A browser sends the session cookie to every HTTPS service
+on that host name, whatever the port. So a page of another service on the same name, such as a router page on port 443,
+gets the cookie of the console.
+
+### The console behind a reverse proxy
+
+The proxy connects to `console_listen` over TLS, and the browser connects to the proxy. Put the address of the proxy in
+`api_trust`, as for `api_listen`. Each failed login then counts under the client that the proxy names, and not under
+the proxy. [Behind a reverse proxy](#behind-a-reverse-proxy) says how the server reads `api_client_header`.
+
+Each page of the console goes out with a `Content-Security-Policy` header. It lists the hash of each script that the
+pages carry, so it can be longer than 4 KiB. nginx keeps the headers of an answer in one buffer of 4 KiB on most
+machines, and it refuses a longer header with 502. A `location` of the console for nginx:
+
+```nginx
+location / {
+    proxy_pass https://192.168.1.2:8443;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_buffer_size 16k;
+    proxy_buffers 4 16k;
+}
+```
+
+- `proxy_set_header X-Forwarded-For` adds the address of the client at the end of the header, which is the address that
+  the server reads. Without it, nginx passes on unchanged a header that the caller sent. So a caller can choose the
+  address that its failed logins count under. A call to `/api` that comes with no such header gets 400
+  `proxy-header`, while the pages still load.
+- `proxy_buffer_size` holds the headers of an answer. Change it together with `proxy_buffers`. With a larger
+  `proxy_buffer_size` alone, `nginx -t` refuses the configuration on most machines, because the buffers that it
+  derives no longer fit.
+
+The proxy must pass every header of the answer as it is. A proxy that removes or changes `Content-Security-Policy`
+lets a page run scripts that the console did not ship.

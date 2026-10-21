@@ -2406,6 +2406,7 @@ dependencies = [
  "acme",
  "api",
  "arc-swap",
+ "base64 0.22.1",
  "blocklist",
  "blocklist-sources",
  "bytes",

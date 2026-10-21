@@ -281,8 +281,9 @@ that.
 
 `api_listen` in `node.toml` is off by default. The preflight refused a generation
 that set it (`07-hot-reload.md`), until the door carried TLS. Phase 10 lifted that refusal
-(`10-web-console/01-console-listener.md`), and the same preflight now refuses an address of
-`console_listen` until the server serves the console. An operator who turns it on reads the refusal
+(`10-web-console/01-console-listener.md`). A build with the `console` feature serves the console on
+`console_listen`, and in a build without it the same preflight refuses an address of
+`console_listen`. An operator who turns it on reads the refusal
 as they apply the change. The other place to put this check is
 the startup path alone. Then the change applies, and the server fails to start
 months later. The startup path goes through the same preflight, so both refuse.

@@ -267,9 +267,11 @@ The plan had `router(Door::Console)` serve the files itself. `router` keeps one 
 three doors instead, and the router that holds the files wraps it. So the files sit outside every
 layer of the API router: no answer header of the API reaches a console file, and no guard runs on
 a console path. A console path reads no credential and no body, so it needs neither. A proxy header
-changes nothing on it either, because a console path counts no failed attempt. The binary passes
-`Files::embedded()` in the task that serves `console_listen`. Until then, a door of
-`console_listen` serves `router(Door::Console)` alone.
+changes nothing on it either, because a console path counts no failed attempt. In a build with the
+feature, the accept loop of `api::tcp` builds `api::console::router(state, Files::embedded())` for
+a door of `console_listen`, and `router(state, door)` for every other door. So the choice is one
+`cfg` in `api`, and the binary names no console type. In a build without the feature, the binary
+refuses every address of `console_listen`, so no door of it is bound.
 
 ### TLS on the doors
 
@@ -1523,13 +1525,18 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       policy of this file. Its contract check takes the number that the server sends at that time.
       The pin names that release before `console_listen` serves any console. Exit criterion 1 needs
       it.
-- [ ] The binary serves `console_listen`, and `node_refusals` refuses it in a build without the
+- [x] The binary serves `console_listen`, and `node_refusals` refuses it in a build without the
       feature. A test of a build with the feature reads each inline script of each embedded page.
       It holds that the hash of each one is in the policy. That test checks the file of the
-      console. `manual/console.md` gains the console, the certificate, the proxy, `api_trust`,
-      the buffer of nginx, and the advice to give the console a host name that no other web
-      service shares, because a cookie is not isolated by port. `manual/building.md` says how to
-      build with the feature. Exit criteria 1 and 2 need it. (#324, #328)
+      console. It is `tadoru/tests/console.rs`. A script with `src` and a data block, such as
+      `type="application/json"`, need no hash, because the browser runs neither from its text.
+      An inline style needs its hash in `style-src` too. The test is a smoke check of the real
+      export, not an HTML parser. It can miss a script that a browser runs in unusual markup, and
+      the live check below is the guard. `manual/console.md` gains the console, the certificate,
+      the proxy, `api_trust`, the buffer of nginx, and the advice to give the console a host name
+      that no other web service shares, because a cookie is not isolated by port.
+      `manual/building.md` says how to build with the feature. Exit criteria 1 and 2 need it.
+      (#324, #328)
 - [ ] The image build runs `scripts/fetch-console.sh` and builds with the feature, in the
       Dockerfile, `packaging.yml` and `nightly-images.yml`. A CI job runs the script and the tests
       that need the embedded files. A test of `packaging/` holds that the Dockerfile reads

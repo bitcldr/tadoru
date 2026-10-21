@@ -116,6 +116,17 @@ pub fn bind(address: SocketAddr) -> io::Result<Bound> {
     Ok(Bound { listener })
 }
 
+/// The router of `door`. With the feature `console`, a door of `console_listen` serves the files
+/// of the embedded console beside the API (`10-web-console/01-console-listener.md`, "The doors in
+/// code"). Without it, the binary refuses `console_listen`, and every door serves the API alone.
+fn router(state: ApiState, door: Door) -> axum::Router {
+    #[cfg(feature = "console")]
+    if door == Door::Console {
+        return crate::console::router(state, console_files::Files::embedded());
+    }
+    crate::router(state, door)
+}
+
 /// Answer on `bound` as `door`, with the TLS of `tls`, until `stop` resolves. A peer for which
 /// `exempt` holds has no cap of its own. A connection that was exempt asks `exempt` again for each
 /// request, so a revision that takes the peer out of `api_trust` closes it (`Exempt`).
@@ -142,7 +153,7 @@ pub async fn serve_with(
 ) -> io::Result<()> {
     let exempt: Exempt = Arc::new(exempt);
     let listener = tokio::net::TcpListener::from_std(bound.listener)?;
-    let app = crate::router(state, door);
+    let app = router(state, door);
     let places = Arc::new(tokio::sync::Semaphore::new(limits.connections));
     let peers = Peers::new(limits.per_peer);
     let (closing, closed) = tokio::sync::watch::channel(false);
