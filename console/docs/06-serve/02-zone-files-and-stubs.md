@@ -423,11 +423,12 @@ These keys are new. The keys of `01-zones.md` stay as they are. Kind reuses `zon
 
 ## Tasks
 
-- [ ] Add the Kind bar and a stub that learns its servers to the Add dialog: Source and Primaries.
+- [x] Add the Kind bar and a stub that learns its servers to the Add dialog: Source and Primaries.
       Extend `AddDraft` and `addBody`, and add the aliases `NewStubServer` and `NewZoneKind`, with
       their tests. Add the words, and extend `tests/lib/zones/words.test.ts` to this table. Update
       `manual/zones.md`.
-- [ ] Add the rows of the servers of a static stub. Write `insideZone`, `oneLabel`, `serversBody`
+- [ ] Turn Source into the choice of two sources: task 1 shows it as text, with one source.
+      Add the rows of the servers of a static stub. Write `insideZone`, `oneLabel`, `serversBody`
       and `missingAddress`, with their tests. Update `manual/zones.md`.
 - [ ] Write the `text` option of `request`, and `importZone` and `replaceRecords` in
       `lib/api/zones.ts`, with their tests.

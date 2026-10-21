@@ -67,18 +67,38 @@ such as home.arpa."
 
 ## Add a zone
 
-An operator and an admin click "Add zone". A dialog opens with these fields:
+An operator and an admin click "Add zone". A dialog opens with a "Kind" bar of two parts,
+"Primary" and "Stub". It starts on "Primary". Use the arrow keys to change the part. Then fill in
+the fields of the kind that you chose. A field that the chosen kind hides keeps what you typed, but
+the dialog does not send it.
+
+These fields are for both kinds:
 
 - "Name": the name of the zone, such as `home.arpa`. The server checks it.
 - "Id": the name of the folder of the zone on the server. It fills in as you type the name. For
   `home.arpa` it is `home-arpa`. You can change it. If you edit the id, the name stops filling
   it. If the name of the zone changes later, the id stays the same.
+
+These fields are for a primary zone:
+
 - "Name server": the name of the main name server of the zone. Leave it empty to use the name
   server of the DNS settings.
 - "Addresses of the name server": one address on each line, 16 at most. If "Name server" is empty
   or inside the zone, this field shows. An example is `ns.home.arpa` in `home.arpa`. A name server
   inside the zone needs its addresses on the server. A name server outside the zone needs none, so
   leave the field empty.
+
+These fields are for a stub zone:
+
+- "Source": how the stub finds its servers. Today the only choice is "Learned from its primaries".
+  This server then asks the primaries for the servers of the zone, and asks again at each refresh.
+- "Primaries": the addresses of the servers that the stub asks. Write one address on each line, such
+  as `192.168.1.2` or `192.168.1.2:5353`. An address with no port uses port 53. Write one to eight.
+  The server checks the addresses.
+
+A new stub tests its answers with DNSSEC, and it refuses answers with private addresses, such as
+`10.0.0.53`. The dialog cannot change that yet. To change it, edit `rebind_protection` and `dnssec`
+in the `zone.toml` of the zone on the server.
 
 Click "Add zone" in the dialog. The page then shows the toast "Zone home.arpa added" with "Show in
 History", closes the dialog and reads the list again.

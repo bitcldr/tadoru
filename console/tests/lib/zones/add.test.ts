@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import type { NewZoneKind } from "../../../lib/api/zones.ts"
 import { test } from "node:test"
 
 import {
@@ -12,6 +13,9 @@ import {
   withName,
   type ZonePending,
 } from "../../../lib/zones/add.ts"
+
+// The kind of a stub, typed by the alias of the API.
+const STUB: NewZoneKind = "stub"
 
 test("the id follows the name until the user edits it", () => {
   const typed = withName(EMPTY_ADD, "Home.arpa.")
@@ -43,6 +47,47 @@ test("the body carries the trimmed addresses where the dialog asks for them", ()
 test("the body drops addresses when the name server is outside the zone", () => {
   const draft = { ...withName(EMPTY_ADD, "home.arpa"), nameServer: "ns.example.com", addresses: "192.168.1.2" }
   assert.deepEqual(addBody(draft), { name: "home.arpa", id: "home-arpa", name_server: "ns.example.com" })
+})
+
+test("a learned stub sends its kind and its primaries, and nothing of a primary", () => {
+  const draft = {
+    ...withName(EMPTY_ADD, "corp.example"),
+    kind: STUB,
+    primaries: " 10.0.0.53\n\n10.0.0.54:5353 ",
+    nameServer: "ns.corp.example",
+    addresses: "10.0.0.1",
+  }
+  assert.deepEqual(addBody(draft), {
+    name: "corp.example",
+    id: "corp-example",
+    kind: "stub",
+    primaries: ["10.0.0.53", "10.0.0.54:5353"],
+  })
+})
+
+test("a stub with no primary sends an empty list, so the server refuses it", () => {
+  const draft = { ...withName(EMPTY_ADD, "corp.example"), kind: STUB }
+  assert.deepEqual(addBody(draft).primaries, [])
+})
+
+test("a primary keeps no kind and hides the primaries that were typed", () => {
+  const draft = { ...withName(EMPTY_ADD, "home.arpa"), primaries: "10.0.0.53" }
+  assert.deepEqual(addBody(draft), { name: "home.arpa", id: "home-arpa" })
+})
+
+test("the text of the hidden fields stays when the kind changes back", () => {
+  const typed = { ...withName(EMPTY_ADD, "home.arpa"), nameServer: "ns.home.arpa", addresses: "192.168.1.2" }
+  const back = { ...typed, kind: STUB, primaries: "10.0.0.53" }
+  assert.equal(addBody({ ...back, kind: "primary" }).name_server, "ns.home.arpa")
+  assert.deepEqual(addBody({ ...back, kind: "primary" }).addresses, ["192.168.1.2"])
+})
+
+test("a change of kind gives a new key", () => {
+  const primary = withName(EMPTY_ADD, "home.arpa")
+  const first = sentFor(new Map(), "add", "", addBody(primary))
+  const pending = startPending(new Map(), "add", "", first)
+  assert.equal(sentFor(pending, "add", "", addBody(primary)).key, first.key)
+  assert.notEqual(sentFor(pending, "add", "", addBody({ ...primary, kind: "stub" })).key, first.key)
 })
 
 test("the same body of the same zone and action keeps its key, and a new body gets a new one", () => {

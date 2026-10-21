@@ -1,7 +1,7 @@
 // The rules of the Add dialog and of the keys of the zone changes. The design
 // is in docs/06-serve/01-zones.md, under "Add a zone". The component keeps
 // the text that the user typed, and these functions turn it into the body.
-import type { NewZone } from "../api/zones.ts"
+import type { NewZone, NewZoneKind } from "../api/zones.ts"
 import type { Pending } from "../settings/draft.ts"
 import { keyFor, pendingAfter } from "../settings/key.ts"
 import type { SentOutcome } from "../settings/save.ts"
@@ -11,14 +11,25 @@ import { idFromName, needsAddresses } from "./view.ts"
 // What the user typed. `idEdited` is true once the user changed Id by hand,
 // and then the name no longer fills it.
 export type AddDraft = {
+  kind: NewZoneKind
   name: string
   id: string
   idEdited: boolean
   nameServer: string
   addresses: string
+  // The primaries of a stub that learns its servers, one address on each line.
+  primaries: string
 }
 
-export const EMPTY_ADD: AddDraft = { name: "", id: "", idEdited: false, nameServer: "", addresses: "" }
+export const EMPTY_ADD: AddDraft = {
+  kind: "primary",
+  name: "",
+  id: "",
+  idEdited: false,
+  nameServer: "",
+  addresses: "",
+  primaries: "",
+}
 
 // The draft after the user typed a name: Id follows until the user edits it.
 export function withName(draft: AddDraft, name: string): AddDraft {
@@ -38,16 +49,21 @@ export function lines(text: string): string[] {
     .filter((line) => line !== "")
 }
 
-// The body of the add. A name server left empty is left out, and so is a list
-// of addresses that is empty or that the dialog does not show. The server
-// checks the rest, the count of addresses too.
+// The body of the add. A choice keeps the text of the fields that it hides,
+// but the body holds only the fields that show. A primary has no `kind`, as
+// before. A stub sends its primaries as they are, so the server refuses an
+// empty list or one over eight. A name server left empty is left out of a
+// primary, and so is a list of addresses that is empty or that the dialog does
+// not show. The server checks the rest.
 export function addBody(draft: AddDraft): NewZone {
   const name = draft.name.trim()
+  const id = draft.id.trim()
+  if (draft.kind === "stub") return { name, id, kind: "stub", primaries: lines(draft.primaries) }
   const nameServer = draft.nameServer.trim()
   const addresses = needsAddresses(name, nameServer) ? lines(draft.addresses) : []
   return {
     name,
-    id: draft.id.trim(),
+    id,
     ...(nameServer === "" ? {} : { name_server: nameServer }),
     ...(addresses.length === 0 ? {} : { addresses }),
   }

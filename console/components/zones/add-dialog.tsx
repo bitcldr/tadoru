@@ -9,6 +9,8 @@ import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { Textarea } from "@/components/ui/textarea"
+import { KindBar } from "@/components/zones/kind-bar"
+import { StubSource } from "@/components/zones/stub-source"
 import type { Problem } from "@/lib/api/problem"
 import { addZone } from "@/lib/api/zones"
 import { sendKeyed } from "@/lib/settings/save"
@@ -37,15 +39,19 @@ type AddZoneProps = {
   signal: () => AbortSignal
 }
 
-// "Add zone": the name, the id, the name server and, where the server needs
-// them, its addresses. The form lives inside the dialog, so closing it drops
-// what the user typed. An unknown outcome keeps the dialog and the key.
+// "Add zone": the kind, the name, the id and, for a primary, the name server
+// and, where the server needs them, its addresses. A stub takes its
+// primaries. The form lives inside the dialog, so closing it drops what the
+// user typed. An unknown outcome keeps the dialog and the key.
 export function AddZoneDialog({ open, onOpenChange, ...rest }: AddZoneProps) {
   const { t } = useTranslation()
   const [busy, setBusy] = useState(false)
   return (
     <Dialog open={open} onOpenChange={(next) => (busy ? undefined : onOpenChange(next))}>
-      <DialogContent showCloseButton={false} className="sm:max-w-md">
+      <DialogContent
+        showCloseButton={false}
+        className="max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)] sm:max-w-lg"
+      >
         <DialogHeader>
           <DialogTitle>{t("zones.addTitle")}</DialogTitle>
         </DialogHeader>
@@ -118,55 +124,64 @@ function AddZoneForm({ busy, setBusy, onClose, pendingRef, onAdded, signal }: Fo
   }
 
   return (
-    <form onSubmit={(event) => void onSubmit(event)} className="flex flex-col gap-4">
-      <ProblemLines problem={problem} id={PROBLEM_ID} />
-      {unknown ? (
-        <p role="alert" className="text-crimson text-sm font-medium">
-          {t("zones.addUnknown")}
-        </p>
-      ) : null}
-      <fieldset disabled={busy} className="flex flex-col gap-4">
-        <TextField
-          label="zones.name"
-          value={draft.name}
-          onChange={(name) => setDraft(withName(draft, name))}
-          autoComplete="off"
-          required
-        />
-        <TextField
-          label="zones.id"
-          help="zones.idHelp"
-          value={draft.id}
-          onChange={(id) => setDraft(withId(draft, id))}
-          autoComplete="off"
-          required
-          error={idError}
-          inputRef={idRef}
-        />
-        <TextField
-          label="zones.nameServer"
-          help="zones.nameServerHelp"
-          value={draft.nameServer}
-          onChange={(nameServer) => setDraft({ ...draft, nameServer })}
-          autoComplete="off"
-        />
-        {needsAddresses(draft.name, draft.nameServer) ? (
-          <Field>
-            <FieldLabel htmlFor={addressesId}>{t("zones.addresses")}</FieldLabel>
-            <Textarea
-              id={addressesId}
-              value={draft.addresses}
-              onChange={(event) => setDraft({ ...draft, addresses: event.target.value })}
-              rows={3}
-              spellCheck={false}
-              autoComplete="off"
-              className="font-mono"
-              aria-describedby={`${addressesId}-help`}
-            />
-            <FieldDescription id={`${addressesId}-help`}>{t("zones.addressesHelp")}</FieldDescription>
-          </Field>
+    <form onSubmit={(event) => void onSubmit(event)} className="flex min-h-0 flex-col gap-4">
+      <div className="-mx-1 flex min-h-0 flex-col gap-4 overflow-y-auto px-1 py-1">
+        <ProblemLines problem={problem} id={PROBLEM_ID} />
+        {unknown ? (
+          <p role="alert" className="text-crimson text-sm font-medium">
+            {t("zones.addUnknown")}
+          </p>
         ) : null}
-      </fieldset>
+        <fieldset disabled={busy} className="flex flex-col gap-4">
+          <KindBar value={draft.kind} onChange={(kind) => setDraft({ ...draft, kind })} />
+          <TextField
+            label="zones.name"
+            value={draft.name}
+            onChange={(name) => setDraft(withName(draft, name))}
+            autoComplete="off"
+            required
+          />
+          <TextField
+            label="zones.id"
+            help="zones.idHelp"
+            value={draft.id}
+            onChange={(id) => setDraft(withId(draft, id))}
+            autoComplete="off"
+            required
+            error={idError}
+            inputRef={idRef}
+          />
+          {draft.kind === "stub" ? (
+            <StubSource primaries={draft.primaries} onPrimaries={(primaries) => setDraft({ ...draft, primaries })} />
+          ) : (
+            <>
+              <TextField
+                label="zones.nameServer"
+                help="zones.nameServerHelp"
+                value={draft.nameServer}
+                onChange={(nameServer) => setDraft({ ...draft, nameServer })}
+                autoComplete="off"
+              />
+              {needsAddresses(draft.name, draft.nameServer) ? (
+                <Field>
+                  <FieldLabel htmlFor={addressesId}>{t("zones.addresses")}</FieldLabel>
+                  <Textarea
+                    id={addressesId}
+                    value={draft.addresses}
+                    onChange={(event) => setDraft({ ...draft, addresses: event.target.value })}
+                    rows={3}
+                    spellCheck={false}
+                    autoComplete="off"
+                    className="font-mono"
+                    aria-describedby={`${addressesId}-help`}
+                  />
+                  <FieldDescription id={`${addressesId}-help`}>{t("zones.addressesHelp")}</FieldDescription>
+                </Field>
+              ) : null}
+            </>
+          )}
+        </fieldset>
+      </div>
       <DialogFooter>
         <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
           {t("feedback.cancel")}
