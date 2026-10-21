@@ -500,7 +500,7 @@ the zone.
 - [x] Add the stub panel and the ANAME table to the page of one zone. Update `manual/zones.md`.
 - [x] Add "Turn off", "Turn on", "Freeze" and "Thaw" to the page of one zone. Update
       `manual/zones.md`.
-- [ ] Check both pages in Chrome against a scratch Tadoru, and write what the check found under
+- [x] Check both pages in Chrome against a scratch Tadoru, and write what the check found under
       Testing.
 
 ## Testing
@@ -553,3 +553,21 @@ the zone.
   with and without "Move the serial forward". Load a zone of more than 1000 records, and change it
   from a second tab while the pages load. A `viewer` with no "Add zone" and no menu. Both pages at
   360 px and wide, in both themes, and with the keyboard only.
+- Task 8 checked both pages in headless Chrome against a scratch Tadoru of server contract 2, with
+  the content security policy of the build:
+  - An admin added `printers.lan`, and the id filled as `printers-lan`. An id in use put the words
+    of the server under Id and moved the focus there. A removal asked first and gave "Show in
+    History". A frozen zone showed "Thaw the zone first." as a disabled item.
+  - Turn off, Turn on, Freeze and Thaw each changed the header and gave their toast. A thaw of a
+    zone with a broken file kept the dialog open with "line is not a record type". The menu was
+    disabled while a change was in flight.
+  - A zone of 2503 records loaded in three pages, and the virtual table drew 31 rows at a time.
+    Before the last page, the button said "Load the next 1000 records" for 503 records, because
+    it counts by the page before.
+  - A `viewer` saw no "Add zone", no row menu and no zone menu.
+  - With the keyboard only, Tab reached each control of both pages in order, each with a focus
+    ring, and the records box took the focus to scroll.
+  - Both pages showed no sideways scroll at 1280 px and 360 px, in both themes. "Download zone
+    file" saved `home.arpa.zone`.
+  - An import of a changed zone file between two pages made the next page restart, with "The
+    records changed while they loaded. They are read again from the start."
