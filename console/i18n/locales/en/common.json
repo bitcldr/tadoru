@@ -1249,7 +1249,20 @@
         "unlearned": "Not learned yet",
         "pending": "Pending",
         "other": "{{state}}"
-      }
+      },
+      "listed": "Servers that you list",
+      "learnedHelp": "This server asks the primaries for the servers of the zone, and asks again at each refresh.",
+      "listedHelp": "This server keeps the servers in the files of the zone. The page of the zone then says \"{{word}}\".",
+      "defaults": "A new stub tests its answers with DNSSEC, and refuses answers with private addresses, such as 10.0.0.53. The console cannot change that yet. Change rebind_protection and dnssec in its zone.toml on the server.",
+      "primariesHelp": "One address on each line, such as 192.168.1.2 or 192.168.1.2:5353. One to eight.",
+      "server": "Server {{number}}",
+      "serverHelp": "The full name, such as dc1.corp.example.",
+      "serverAddresses": "Addresses",
+      "addressesHelp": "The server is inside the zone, so this server needs its addresses. One on each line, eight at most.",
+      "needsAddress": "{{name}} is inside the zone, so it needs an address.",
+      "oneLabel": "{{name}} is a name of its own, outside the zone. For a server inside the zone, write {{inside}}.",
+      "addServer": "Add a server",
+      "removeServer": "Remove server {{number}}"
     },
     "aname": {
       "title": "ANAME records",
@@ -1264,6 +1277,28 @@
         "pending": "Pending",
         "other": "{{state}}"
       }
-    }
+    },
+    "fromDefaults": "Start with an SOA and an NS record",
+    "fromFile": "From a zone file",
+    "file": {
+      "label": "Zone file",
+      "choose": "Choose a file",
+      "chosen": "{{file}}, {{size}}",
+      "help": "A master file with every record of the zone, the SOA and NS records too. 16 MiB at most.",
+      "needed": "Choose a zone file.",
+      "tooLarge": "{{file}} is {{size}}. The server takes a zone file of 16 MiB at most.",
+      "notText": "{{file}} is not UTF-8 text. Save it as UTF-8, then choose it again.",
+      "unread": "The browser cannot read {{file}}. Choose it again.",
+      "refused": "{{file}}: {{detail}}"
+    },
+    "replace": "Replace records from a file",
+    "updatesOnServer": "Takes updates: replace its records on the server.",
+    "replaceTitle": "Replace the records of {{name}}?",
+    "replaceDescription": "The server deletes every record of {{name}}, and serves the records of the file in their place. A record that the file does not hold is gone, also a record that is off. The serial comes from the file.",
+    "replaceCopy": "Download the zone file first to keep a copy.",
+    "replaceAction": "Replace records",
+    "replaced": "Records of {{name}} replaced",
+    "replaceStale": "{{name}} changed after the page read it. Look at its records, then click \"Replace records\" again.",
+    "replaceUnknown": "The server did not say whether it replaced the records. Click \"Replace records\" to ask again. The same request cannot apply twice."
   }
 }

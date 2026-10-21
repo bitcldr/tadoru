@@ -1,5 +1,5 @@
-// Holds the words of the Zones pages to the table "Words on the screen" of
-// docs/06-serve/01-zones.md. Each key of the table has its text in
+// Holds the words of the Zones pages to the tables "Words on the screen" of
+// docs/06-serve/01-zones.md and 02-zone-files-and-stubs.md. Each key of the table has its text in
 // common.json, and each key that the helpers of lib/zones/ can give has a
 // text.
 import assert from "node:assert/strict"
@@ -13,6 +13,7 @@ import { zoneRows } from "../../../lib/zones/view.ts"
 import { english, wordsTable } from "../../helpers.ts"
 
 const FEATURE = "docs/06-serve/01-zones.md"
+const FILES_FEATURE = "docs/06-serve/02-zone-files-and-stubs.md"
 
 const NOW = Date.UTC(2026, 9, 21, 12, 0, 0)
 
@@ -24,8 +25,23 @@ test("each key of the table has the text of the table", () => {
   }
 })
 
+test("each key of the table of zone files and stubs has the text of the table", () => {
+  const rows = wordsTable(FILES_FEATURE)
+  assert.ok(rows.length >= 30, `the table gave only ${rows.length} rows`)
+  for (const [key, text] of rows) {
+    assert.equal(english(key), text, key)
+  }
+})
+
+test("no key is in both tables", () => {
+  const first = new Set(wordsTable(FEATURE).map(([key]) => key))
+  for (const [key] of wordsTable(FILES_FEATURE)) {
+    assert.ok(!first.has(key), key)
+  }
+})
+
 test("no key of the table is both a text and the parent of other keys", () => {
-  const keys = wordsTable(FEATURE).map(([key]) => key)
+  const keys = [...wordsTable(FEATURE), ...wordsTable(FILES_FEATURE)].map(([key]) => key)
   for (const key of keys) {
     assert.ok(!keys.some((other) => other.startsWith(`${key}.`)), key)
   }
@@ -37,6 +53,8 @@ test("the page and the table use the keys of the table", () => {
     "components/zones/page.tsx",
     "components/zones/table.tsx",
     "components/zones/add-dialog.tsx",
+    "components/zones/kind-bar.tsx",
+    "components/zones/stub-source.tsx",
     "components/zones/row-menu.tsx",
     "components/zones/zone-page.tsx",
     "components/zones/records-table.tsx",
@@ -117,6 +135,9 @@ test("the page and the table use the keys of the table", () => {
     "zones.aname.state",
     "zones.aname.checked",
     "zones.aname.succeeded",
+    "zones.stub.learnedHelp",
+    "zones.stub.defaults",
+    "zones.stub.primariesHelp",
   ]
   for (const key of used) {
     assert.ok(source.includes(`"${key}"`), `the page does not use ${key}`)

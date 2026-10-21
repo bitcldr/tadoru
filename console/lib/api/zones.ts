@@ -9,6 +9,8 @@ import type { Applied, Guard, KeyGuard } from "./settings.ts"
 
 export type ZoneRow = components["schemas"]["ZoneRow"]
 export type NewZone = components["schemas"]["NewZone"]
+export type NewStubServer = components["schemas"]["NewStubServer"]
+export type NewZoneKind = components["schemas"]["NewZoneKind"]
 export type RecordsPage = components["schemas"]["RecordsPage"]
 export type RecordLine = components["schemas"]["RecordLine"]
 export type Frozen = components["schemas"]["Frozen"]
