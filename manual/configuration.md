@@ -27,7 +27,7 @@ because every setting in it is about this machine's own network.
 | `listen`             | `["127.0.0.1:5300"]` | Addresses          | Where to answer DNS, on UDP and TCP for every entry            |
 | `metrics_listen`     | `"127.0.0.1:9153"`   | One address        | Where Prometheus reads, or an empty string for off             |
 | `console_listen`     | `[]`                 | Addresses          | Where to serve the web console and the API, over TLS. Refused today |
-| `api_listen`         | `[]`                 | Addresses          | Where to serve the API alone, over TLS. Refused today          |
+| `api_listen`         | `[]`                 | Addresses          | Where to serve the API alone, over TLS                         |
 | `api_trust`          | `[]`                 | Up to 16 entries   | Reverse proxies whose client header the two lists believe      |
 | `api_client_header`  | `"X-Forwarded-For"`  | A header name      | Where a proxy of `api_trust` names the client                  |
 | `udp_workers`        | `0`                  | 0 to 256           | UDP workers, each with its own socket. Zero means one per core |
@@ -66,9 +66,10 @@ The management API always answers on its socket in the runtime directory. `conso
 the API on one address, and `api_listen` serves the API alone, for a script on another host. Both
 are empty by default, and an empty list binds no port.
 
-This release refuses an address in either list, and the refusal says why. The doors and the
-console arrive with phase 10. An address in `api_listen` is refused, because a token over plain
-HTTP is one any machine on the path can read and reuse.
+An address in `api_listen` serves the API over TLS 1.3. A caller there gets none of the trust that
+the socket gives its owner, so every route that needs an account wants a token or a session.
+[Console and remote API](console.md) shows how to turn it on and call it. This release refuses an
+address in `console_listen`, because it does not serve the console yet.
 
 An entry of either list follows the rules of `listen`. A port left out defaults to 8443 for
 `console_listen` and to 8453 for `api_listen`. A wildcard address is refused too, so you name the
@@ -83,6 +84,12 @@ quotes still reads, as an empty list or a list of one.
 addresses and subnets, up to 16. A list that holds every address of a family, such as
 `0.0.0.0/0`, is refused, because any machine could then choose the address that its failed logins
 count under.
+
+The doors count failed logins per address. Behind a proxy that is not in `api_trust`, every user
+has the address of the proxy, so one stranger behind it can lock out every user. With the proxy in
+`api_trust`, each request counts under the last address of `api_client_header`, which is the
+address that the proxy saw. A proxy in `api_trust` that sends no such address gets 400. A header
+from any other peer changes nothing. A change to either setting counts from the next request.
 
 ### DNS over TLS
 

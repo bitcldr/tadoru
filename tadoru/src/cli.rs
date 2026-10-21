@@ -5992,7 +5992,7 @@ const RESTORE_WAY_OUT: &str = "Stop the process that holds it, which is usually 
 ///
 /// The preflight here runs `crate::node_refusals` and binds nothing. This command line has no
 /// listeners, and the server it stands in for is stopped, so there is nothing to bind. What it must
-/// still refuse is a revision this node cannot start on: an `api_listen` address, or a `[[forward]]`
+/// still refuse is a revision this node cannot start on: a `console_listen` address, or a `[[forward]]`
 /// pointing at one of this machine's own listeners
 /// (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
 ///

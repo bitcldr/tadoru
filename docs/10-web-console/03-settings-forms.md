@@ -436,7 +436,7 @@ every check, and the bind needs what one check builds: the loaded certificate be
 hooks. It splits inside the binary:
 
 - `check_for(&Snapshot) -> Result<Checked, String>` runs every refusal that binds nothing.
-  These are `node_refusals`, with the refusal of `api_listen` and the other refusals of
+  These are `node_refusals`, with the refusal of `console_listen` and the other refusals of
   `node.toml`, and `trust.refusal` for the encrypted forwarders. Then `certificates::load`, and the
   build of the `Certificate` in `Listeners::certificate_for`. It gives `Checked`, which holds that
   `Certificate`. The check of `outbound_addresses` binds a socket on port 0 and closes it at once,
@@ -568,7 +568,7 @@ the build. It also updates the manual page that names the route or the setting.
       and the hook of `with_check`, which nothing calls yet but a test. No answer of a save changes:
       the tests of the write path pass as they are.
 - [ ] The check half of the preflight in the binary: `check_for`, `Checked` and `bind_checked`,
-      `bind_for` as the two in order, and `with_check` handed in. Tests: a start with `api_listen`
+      `bind_for` as the two in order, and `with_check` handed in. Tests: a start with `console_listen`
       set refuses as today, and so does a start with a certificate file that does not read. The
       recovery of a staged command with that file gives the same unservable state as today. A save
       calls `check_for` once.
@@ -657,7 +657,7 @@ the build. It also updates the manual page that names the route or the setting.
   | ---------------------------------------------------------- | ---------------- |
   | A value out of its range                                    | 422, its setting |
   | A `[[forward]]` at a cut that an update of a zone removed  | 422              |
-  | `api_listen` set where the server refuses it                | 422              |
+  | `console_listen` set where the server refuses it            | 422              |
   | A certificate file that does not read                       | 422              |
   | A stale `If-Match`                                          | 409              |
   | A good change                                               | 200              |

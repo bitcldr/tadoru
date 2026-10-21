@@ -185,6 +185,11 @@ fn the_unit_names_no_root_on_the_command_line() {
 /// An address of `quic_listen` or `http3_listen` is not one of the four. A QUIC endpoint serves
 /// every connection on its one UDP socket, so it costs one descriptor, whatever its connections
 /// (`03-doq.md`). The test counts four of them on top, at one descriptor each.
+///
+/// An address of `api_listen` or `console_listen` is a door of the API, and not one of the four
+/// either. A door has its own cap of connections, `api::tcp::CONNECTIONS`, and its listening
+/// socket. The test counts two doors on top, one of each list, at that weight
+/// (`10-web-console/01-console-listener.md`).
 #[test]
 fn the_unit_allows_a_descriptor_for_every_socket() {
     /// Listeners the limit has to cover, of `listen`, `tls_listen`, `https_listen`, `http_listen`
@@ -210,11 +215,16 @@ fn the_unit_allows_a_descriptor_for_every_socket() {
     assert!(tls <= plain, "a TLS address costs more than a plain one");
     // QUIC addresses, at one socket each: quinn keeps one UDP socket per endpoint.
     const QUIC_LISTENERS: usize = 4;
-    let sockets = LISTENERS * plain + QUIC_LISTENERS + resolver::client::DEFAULT_MAX_SOCKETS;
+    // Doors of the API, one of `api_listen` and one of `console_listen`: the connections and
+    // the listening socket.
+    const DOORS: usize = 2;
+    let door = api::tcp::CONNECTIONS + 1;
+    let sockets =
+        LISTENERS * plain + QUIC_LISTENERS + DOORS * door + resolver::client::DEFAULT_MAX_SOCKETS;
     assert!(
         allowed > sockets,
-        "LimitNOFILE is {allowed}, and {LISTENERS} listeners, {QUIC_LISTENERS} QUIC addresses and \
-         the outbound sockets need {sockets}"
+        "LimitNOFILE is {allowed}, and {LISTENERS} listeners, {QUIC_LISTENERS} QUIC addresses, \
+         {DOORS} doors of the API and the outbound sockets need {sockets}"
     );
 }
 

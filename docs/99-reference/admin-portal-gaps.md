@@ -14,7 +14,9 @@ work can move the line numbers. The row C2 and the phase 09 row of section G rea
 
 A later decision changes what this file says about access. ADR-086 put the TLS listener of the
 API in phase 10, the web console, so A2 is planned there now and not in phase 08. Phase 10 also
-plans the other gaps that the console waits for, and its `00-phase.md` names them by issue.
+plans the other gaps that the console waits for, and its `00-phase.md` names them by issue. Since
+2026-10-20, `api_listen` serves the API over TLS (`10-web-console/01-console-listener.md`), so A1,
+A2, A5, S2 and S3 are closed on that path.
 
 ## How to read this file
 
