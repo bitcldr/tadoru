@@ -64,11 +64,32 @@ const BOUNDED: &str = "coalesce(octet_length(r.command), 0) <= 73
 /// The rules of migration 10 between a row and the tables beside it that stay true once the row
 /// is written: its command, of origin `api` with no revision and no generation, its one zone, and
 /// its places: `applied` exactly its own place with the highest sequence at or past it, `pending`
-/// none but its own, and every other result none. The state of the command is not among them,
-/// because a settlement can commit before it.
+/// none but its own, and every other result none.
+///
+/// The state and the problem of the command follow its result, as the trigger of migration 10
+/// has them: `received` with no problem for `pending`, `activated` with none for `applied` and
+/// `unchanged`, and `failed` with a problem for the rest, the problem of `unknown` after "the
+/// outcome is not known". A row of `applied`, `failed` or `unknown` can have its command at
+/// `received` with no problem too, because a settlement that broke the order commits it so, and
+/// the repair moves it on. A result that writes no journal settles its command in the transaction
+/// of its row, so it is never at `received`. A problem is text of 4,096 octets at most, as the
+/// store cuts it. Every other state, problem or pairing is unreadable.
 const RELATED: &str = "EXISTS (SELECT 1 FROM commands c
                   WHERE c.id = r.command AND c.origin = 'api'
-                    AND c.revision IS NULL AND c.generation IS NULL)
+                    AND c.revision IS NULL AND c.generation IS NULL
+                    AND typeof(c.problem) IN ('null', 'text')
+                    AND coalesce(octet_length(c.problem), 0) <= 4096
+                    AND CASE c.state
+                          WHEN 'received' THEN c.problem IS NULL
+                            AND r.result IN ('pending', 'applied', 'failed', 'unknown')
+                          WHEN 'activated' THEN c.problem IS NULL
+                            AND r.result IN ('applied', 'unchanged')
+                          WHEN 'failed' THEN c.problem IS NOT NULL
+                            AND r.result IN ('not_held', 'refused', 'failed', 'unknown')
+                            AND (r.result <> 'unknown'
+                                 OR substr(c.problem, 1, 24) = 'the outcome is not known')
+                          ELSE 0
+                        END)
     AND (SELECT count(*) FROM command_zones z WHERE z.command = r.command) = 1
     AND CASE r.result
           WHEN 'applied' THEN
@@ -84,6 +105,9 @@ const RELATED: &str = "EXISTS (SELECT 1 FROM commands c
                            AND (p.journal IS NOT r.journal OR p.sequence IS NOT r.sequence))
           ELSE NOT EXISTS (SELECT 1 FROM journal_places p WHERE p.command = r.command)
         END";
+
+// The bound of a problem in `RELATED`.
+const _: () = assert!(super::super::MAX_TEXT == 4096);
 
 /// Which columns past the request `result` needs (`y`), refuses (`n`) or takes or leaves (`o`), in
 /// the order `settled_at`, `journal`, `sequence`, `outcomes`, `serial`, `version`, `rule`,
@@ -720,7 +744,7 @@ mod tests {
             unchanged | caller | 'a' || char(0) | a caller
             unchanged | precondition | '\"a\"' || char(10) | a precondition
             unchanged | fingerprint | B31 | a fingerprint
-            unchanged | result | 'other' | a result that this build
+            unchanged | result | 'other' | a command, a zone or a witness
             failed | journal | B15 | a broken place
             failed | sequence | -1 | a broken place
         ";
@@ -744,7 +768,13 @@ mod tests {
         insert_command(&store, &command_of(key(99)), "activated", None);
         for (index, (result, column, value, problem)) in cases.into_iter().enumerate() {
             let octet = u8::try_from(index + 1).unwrap();
-            insert_command(&store, &command_of(key(octet)), "activated", None);
+            // The command at the state that follows the result, so the case breaks its own rule.
+            let (state, reason) = match result {
+                "unknown" => ("failed", Some("the outcome is not known: a test")),
+                "refused" | "not_held" | "failed" => ("failed", Some("a test")),
+                _ => ("activated", None),
+            };
+            insert_command(&store, &command_of(key(octet)), state, reason);
             let mut columns = whole(result);
             columns.push((column, value.clone()));
             let sql = row_sql(octet, result, &columns);

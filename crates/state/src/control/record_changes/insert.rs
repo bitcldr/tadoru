@@ -138,7 +138,9 @@ impl ControlStore {
     /// A row of the key that answers at `now` ([`answers_at`]) writes nothing and comes back as
     /// [`RecordStarted::Held`], and `start` is not called. A row of the key past its window goes
     /// in the same transaction, whether or not it reads, with its row of `commands` where it was
-    /// `unchanged`. A refusal keeps its command as audit, and so does a zone not held. An id that
+    /// `unchanged`, but for a row of `applied`, `failed` or `unknown` whose command stayed at
+    /// `received`: the repair of the next start finds it by its key, so it stays, and the start is
+    /// [`StoreError::RecoveryOwed`]. A refusal keeps its command as audit, and so does a zone not held. An id that
     /// `commands` holds is drawn again, three times at most, and then the start is
     /// [`StoreError::IdsTaken`].
     pub fn start_record_change(
@@ -202,6 +204,23 @@ impl ControlStore {
                 let held = stored_between(&transaction, &request.key, now, &mut || {})?;
                 let held = held.ok_or_else(|| broken("a row that answers and does not read"))?;
                 return Ok(RecordStarted::Held(Box::new(held)));
+            }
+            // A row of `applied`, `failed` or `unknown` whose command stayed at `received` waits
+            // for the repair of the next start, which finds it by its key, so it stays.
+            let owed: bool = transaction
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM record_changes r JOIN commands c
+                                     ON c.id = CASE WHEN octet_length(r.command) <= 73
+                                                     AND octet_length(r.result) <= 9
+                                                     AND r.result IN ('applied', 'failed', 'unknown')
+                                                    THEN r.command END
+                                     WHERE r.key_id = ?1 AND c.state = 'received')",
+                    [key.as_slice()],
+                    |row| row.get(0),
+                )
+                .map_err(failed)?;
+            if owed {
+                return Err(StoreError::RecoveryOwed { key: hex(&key) });
             }
             // The command of an `unchanged` row goes with it. It is read only where it is within
             // its bound, so no value of a damaged row past its window is read. A command past its
