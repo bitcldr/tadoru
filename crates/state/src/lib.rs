@@ -39,9 +39,10 @@ pub use control::{
 };
 pub use control::{
     AnswerBody, Excerpt, MAX_ANSWER, MAX_EXCERPT, MAX_RECORD_LINES, ProblemStatus,
-    RECORD_CHANGE_WINDOW, RecordChange, RecordKey, RecordList, RecordOutcome, RecordOutcomes,
-    RecordPlace, RecordRefusal, RecordRequest, RecordResult, RecordSettled, RecordSettlement,
-    RecordStart, RecordStarted, RecordsVersion, RefusedLine, SettledRecordChange,
+    RECORD_CHANGE_WINDOW, RecordChange, RecordClass, RecordKey, RecordLimits, RecordList,
+    RecordOutcome, RecordOutcomes, RecordOverQuota, RecordPlace, RecordQuota, RecordRefusal,
+    RecordRequest, RecordResult, RecordSettled, RecordSettlement, RecordStart, RecordStarted,
+    RecordsVersion, RefusedLine, SettledRecordChange,
 };
 pub use error::StoreError;
 pub use open::DATABASE_MODE;

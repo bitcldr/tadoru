@@ -766,6 +766,27 @@ triggers hold the rules of ADR-095 Decision 6 in the database:
   had, 1 to the current one, and the flag of the shared quotas to an integer 0 or 1. A row that
   breaks either is unreadable while it would answer, so a damaged row in its window is never
   taken for a row of an earlier era and replaced.
+- The quotas count settled rows of the current era in the window, inside the transaction of the
+  start, after its builder runs. A journal row is `applied`, `failed` or `unknown`, and a quiet row
+  `unchanged`, `not_held` or `refused`. A pending row counts against nothing. A journal start
+  counts against the journal quota of its caller, and against those of its zone and of the server
+  where it counts against the shared quotas. A quiet start counts against the quiet quota of its
+  caller alone. A row of a caller of the socket or of an account with the role `admin` does not
+  count against the shared quotas. The start sets that in its row from config, and it never
+  changes. The rows of migration 10 count. A flag that is not the integer 0 counts, so a damaged
+  flag, a real 0.0 or a NULL included, counts against more quotas, not fewer. Each limit is at
+  least 1.
+- A start past a quota is `OverQuota`, with nothing written, the delete of an expired row of its
+  key rolled back too. It names the quota whose release is latest, and the seconds until the
+  oldest counted row of that quota leaves the window, as Decision 10 has it, or none where that
+  window has no end that the ledger can hold. Where a limit was lowered past the count, a retry
+  at that time can be past the quota again, and gets a new time. The count takes a row where
+  `answers_at` does, so the window in SQL is the window of the read.
+- Decision 5 counts the quotas before `made_journal`, but the start needs the place of a journal
+  change, so config makes the journal before the start. So `over_record_quota` counts the quotas
+  as the start would, in a read that writes nothing, and config runs it before `made_journal`. A
+  change past a quota then makes no journal. The count inside the start stays the authority,
+  because another start can go in between.
 - The ledger keeps no watermark of the clock. A clock that steps back makes a row answer longer,
   and one that steps forward makes it expire sooner. A change is a desired-state edit, so a repeat
   that applies again lands the same state.
@@ -1021,7 +1042,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       the era and the flag held by the read. The as-built text says that no clock watermark is
       kept, because a change is a desired-state edit. Tests of the era, of the triggers, of a
       damaged era and flag, and of migration 10 to 11 with its rows kept.
-- [ ] The record change of ADR-095, task 2c1b: `state`: the quotas by time inside the start, with
+- [x] The record change of ADR-095, task 2c1b: `state`: the quotas by time inside the start, with
       `OverQuota` of the latest release and nothing written, the indexes of the counts in
       migration 11, and a read-only check of the quotas that config runs before `made_journal`.
       The window in SQL equal to `answers_at`, rows of an earlier era not counted, and a flag
@@ -1055,9 +1076,10 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       the outcomes by list. Tests: a rename, another `If-Match`, a stored
       `version-moved` after the version comes back, a stored answer of 1,000 lines byte for byte.
 - [ ] The record change of ADR-095, task 6: `config`: the planner and the engine under the lock, the
-      room and the checks across files, `made_journal`, the rows of the change, the append and the
-      settlement. A record change moves the serial by the scheme of the zone
-      (`08-zone-defaults.md`).
+      room and the checks across files, `over_record_quota` before `made_journal`, the rows of the
+      change, the append and the settlement. A record change moves the serial by the scheme of the
+      zone (`08-zone-defaults.md`). A test that a change past a quota on a zone with no journal
+      leaves no journal and no new version.
 - [ ] The record change of ADR-095, task 7a: `config`: the try of an owed result in every writer of
       a journal, right after the lock, and the generation that goes on with the zone held. Tests: a
       second change waits, and a rollback runs while one zone owes a result.
