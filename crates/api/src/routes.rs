@@ -93,7 +93,11 @@ pub fn router() -> Router<ApiState> {
                 .layer(axum::extract::DefaultBodyLimit::max(crate::IMPORT_BODY)),
         )
         .route("/zones/{id}/freeze", post(crate::zone_freeze::freeze))
-        .route("/zones/{id}/thaw", post(crate::zone_freeze::thaw));
+        .route("/zones/{id}/thaw", post(crate::zone_freeze::thaw))
+        .route(
+            "/zones/{id}/checkpoint",
+            post(crate::zone_checkpoint::checkpoint),
+        );
     // A probe that answers the door of its request, so a test of the real router can see it.
     #[cfg(test)]
     let router = router.route("/door", get(tests::the_door));
@@ -134,6 +138,7 @@ pub const PATHS: &[&str] = &[
     "/api/zones/{id}/import",
     "/api/zones/{id}/freeze",
     "/api/zones/{id}/thaw",
+    "/api/zones/{id}/checkpoint",
 ];
 
 /// Whether the server is answering, and what it is answering with.
@@ -5521,6 +5526,7 @@ pub(crate) fn now_seconds() -> i64 {
         crate::zones::export,
         crate::zone_freeze::freeze,
         crate::zone_freeze::thaw,
+        crate::zone_checkpoint::checkpoint,
     ),
     components(schemas(
         config::raw::Server,
@@ -5574,6 +5580,7 @@ pub(crate) fn now_seconds() -> i64 {
         crate::zone_freeze::Frozen,
         crate::zone_freeze::Thawed,
         crate::zone_freeze::ThawAsked,
+        crate::zone_checkpoint::Checkpointed,
         crate::zones::ZoneKind,
         crate::zones::ZoneEdits,
         crate::zones::StubRow,

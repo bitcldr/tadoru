@@ -976,6 +976,50 @@ curl -s -X PATCH --unix-socket $S -H "$A" \
 }
 ```
 
+### POST /api/zones/{id}/checkpoint
+
+Checkpoint a zone: write the updates of its journal into `records.zone`, as a revision of its
+own. A zone that the configuration lists as unmarked is bound to its files again, where its
+journal is whole.
+
+Role: `operator` or `admin`, or the server's own uid or root on the socket.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `id` | string | yes | The id of the zone, the name of its directory under `zones/` |
+| header | `idempotency-key` | string | no | Names this checkpoint, so sending it again answers with what the ledger holds for it, a refusal included, rather than checkpointing again |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`Checkpointed`](#schema-checkpointed) as `application/json` | The zone is at its files: this request made the revision, or the running revision had it there already. A repeat with the key of the first try gets the revision of that try |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, the request has a body, it sends `If-Match`, which this route does not take, or a key that does not read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id, or the id is that of a stub zone |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | The state of the zone is in the way, and a later change or the next start settles it: it is frozen and its files wait for its thaw (`zone-frozen`), it is stopped or its last update did not settle (`zone-state`), or a command waits for the next start (`unfinished`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`) |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | The zone takes no checkpoint, and the problem says why and what to do: it has no journal, its journal ends in a torn append, is damaged or belongs to another zone, or it serves its files and is not listed |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the checkpoint failed, or reading the credential failed |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, too many changes wait, the server is stopping, or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again. Or the checkpoint did not settle inside the write timeout (`still-writing`): the answer names its command, and a repeat with the same key answers what it did. Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+
+```bash
+curl -s -X POST --unix-socket $S -H "$A" \
+  http://localhost/api/zones/{id}/checkpoint
+```
+
+```json
+{
+  "command": "api:checkpoint:home-arpa:1789137404.000000001.0",
+  "result": "made",
+  "revision": 14,
+  "text": "kept",
+  "zone": "home-arpa"
+}
+```
+
 ### GET /api/zones/{id}/export
 
 The zone at its head as a master file.
@@ -2315,6 +2359,20 @@ What to change about an account. Anything left out is left alone.
 | `display` | string | no | The name to show, at most 128 characters and no control characters. An empty string clears it. |
 | `name` | string | no | A new name: lower case letters, digits, and `-` `_` `.`, at most 64 characters. The tokens and the sessions stay, because they hang off the identifier rather than the name. |
 | `role` | string | no | A new role: `admin`, `operator` or `viewer`. |
+
+<a id="schema-checkpointed"></a>
+
+### Checkpointed
+
+What a checkpoint answers.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `command` | string | no | The command of the checkpoint, where it made one. |
+| `result` | string | yes | `made`, where the command of this request wrote a revision, or `already`, where the running revision has the zone at its files and nothing was written. |
+| `revision` | integer | yes | The revision that holds the zone at its files: the one the command made, or the one that runs. |
+| `text` | string | no | `kept`, where the new `records.zone` kept the comments and the layout of the file, or `export`, where it is the export of the zone, which has no comments. Absent where nothing was made, or where a repeat of a key answers from the ledger, which does not keep it. |
+| `zone` | string | yes | The id of the zone. |
 
 <a id="schema-clientgroup"></a>
 

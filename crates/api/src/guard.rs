@@ -231,7 +231,7 @@ pub struct Route {
 const SETTINGS_BODY: usize = 1024 * 1024;
 
 /// The most body of a small change, such as a login or a refresh.
-const SMALL_BODY: usize = 16 * 1024;
+pub(crate) const SMALL_BODY: usize = 16 * 1024;
 
 /// The most body of the import of a zone: one master file (ADR-150).
 const IMPORT_BODY: usize = crate::IMPORT_BODY;
@@ -390,6 +390,13 @@ pub const ROUTES: &[Route] = &[
     change(
         Method::POST,
         "/api/zones/{id}/thaw",
+        Needs::Operator,
+        true,
+        SMALL_BODY,
+    ),
+    change(
+        Method::POST,
+        "/api/zones/{id}/checkpoint",
         Needs::Operator,
         true,
         SMALL_BODY,
