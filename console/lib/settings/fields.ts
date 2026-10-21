@@ -239,10 +239,15 @@ export const FIELDS: readonly Field[] = [
     list("clock_grace_names"),
     text("clock_synchronized_file"),
   ]),
-  // The server refuses every address in api_listen until its API has TLS.
+  // The console reads the listeners of the API and of the console, and does
+  // not change them: a wrong address there cuts the console off. The server
+  // refuses every address in console_listen until it serves the console.
   ...section("node", "diskAndApi", [
     whole("cache_snapshot_minutes", { least: 0, most: 1440, fallback: 15 }, "minutes"),
-    { ...text("api_listen"), readOnly: true },
+    { ...list("console_listen"), readOnly: true },
+    { ...list("api_listen"), readOnly: true },
+    list("api_trust"),
+    text("api_client_header", "X-Forwarded-For"),
   ]),
 ]
 

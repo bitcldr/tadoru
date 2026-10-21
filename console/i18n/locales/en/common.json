@@ -603,9 +603,21 @@
         "label": "Cache save interval",
         "help": "How often the server writes the cache of answers to disk, so that a restart starts with a full cache. 0 turns this off and deletes the file."
       },
+      "console_listen": {
+        "label": "Console address",
+        "help": "Where the server serves this console and the management API over TLS, on one address. You can only read this setting. The server refuses every address here until it serves the console."
+      },
       "api_listen": {
         "label": "API address",
-        "help": "Where the management API listens on the network. You can only read this setting. The server refuses every address here until its API has TLS, so the API uses only its socket."
+        "help": "Where the management API alone listens over TLS, for a script on another computer. You can only read this setting here, because a wrong address can cut the console off."
+      },
+      "api_trust": {
+        "label": "Trusted API proxies",
+        "help": "The reverse proxies whose client header the console address and the API address believe, one address or subnet on each line. Up to 16, and empty by default."
+      },
+      "api_client_header": {
+        "label": "API client header",
+        "help": "The header in which a trusted API proxy names the client."
       }
     }
   },

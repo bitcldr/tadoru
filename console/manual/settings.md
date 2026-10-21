@@ -307,13 +307,14 @@ The sections hold these settings:
 - "Logging and metrics": how much the server logs, how it writes each line, and where Prometheus
   reads the metrics.
 - "Clock": how the server behaves after a start, while it does not trust the clock of the machine.
-- "Disk and API": how often the server writes its cache to disk, and the address of the API.
+- "Disk and API": how often the server writes its cache to disk, the addresses of the console and
+  of the API, and the proxies in front of them.
 
 "Ports not to send from" takes one entry on each line. Write a number for one port, such as 5353,
 or a range, such as 8000-8100.
 
-You can only read "API address" here. The server refuses every address in this setting until its
-API has TLS. So the API uses only its socket on the server.
+You can only read "Console address" and "API address" here, because a wrong address can cut the
+console off. The server refuses every address in "Console address" until it serves the console.
 
 ### The settings that apply after a restart
 

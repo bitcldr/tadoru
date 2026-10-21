@@ -45,7 +45,7 @@ test("no key of the tables is both a text and the parent of other keys", () => {
   }
 })
 
-const COUNTS: Record<SettingsFile, number> = { server: 54, node: 40 }
+const COUNTS: Record<SettingsFile, number> = { server: 54, node: 43 }
 
 for (const file of ["server", "node"] as const) {
   test(`each section of ${file}.toml has a name`, () => {

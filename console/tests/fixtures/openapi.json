@@ -41,16 +41,20 @@
               }
             }
           },
+          "400": {
+            "description": "On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
           "401": {
-            "description": "No credentials, or none this server knows",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "403": {
-            "description": "A role that is not allowed to read this",
+            "description": "A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "429": {
-            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait",
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "500": {
@@ -101,19 +105,27 @@
             }
           },
           "400": {
-            "description": "The body is not JSON, or not an object",
+            "description": "The body is not JSON, or not an object. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "401": {
-            "description": "No credentials, or none this server knows",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "403": {
-            "description": "A role that is not allowed to change who exists, or a session cookie without its forgery token",
+            "description": "A role that is not allowed to change who exists, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "409": {
             "description": "That name is taken",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "422": {
@@ -121,11 +133,15 @@
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "429": {
-            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait",
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "500": {
             "description": "Reading or writing the store failed",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "503": {
+            "description": "The bodies in flight filled their budget for 5 seconds (`busy`).",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           }
         }
@@ -165,16 +181,20 @@
               }
             }
           },
+          "400": {
+            "description": "On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
           "401": {
-            "description": "No credentials, or none this server knows",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "403": {
-            "description": "A role that is not allowed to read this",
+            "description": "A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "429": {
-            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait",
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "500": {
@@ -209,28 +229,44 @@
         ],
         "responses": {
           "204": { "description": "The account, its tokens and its sessions are gone" },
+          "400": {
+            "description": "On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
           "401": {
-            "description": "No credentials, or none this server knows",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "403": {
-            "description": "A role that is not allowed to change who exists, or a session cookie without its forgery token",
+            "description": "A role that is not allowed to change who exists, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "404": {
             "description": "No account with that identifier",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
           "409": {
             "description": "The last administrator who can log in",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
           "429": {
-            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait",
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "500": {
             "description": "Reading or writing the store failed",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "503": {
+            "description": "The bodies in flight filled their budget for 5 seconds (`busy`).",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           }
         }
@@ -285,23 +321,31 @@
             }
           },
           "400": {
-            "description": "The body is not JSON, or not an object",
+            "description": "The body is not JSON, or not an object. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "401": {
-            "description": "No credentials, or none this server knows",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "403": {
-            "description": "A role that is not allowed to change who exists, or a session cookie without its forgery token",
+            "description": "A role that is not allowed to change who exists, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "404": {
             "description": "No account with that identifier",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
           "409": {
             "description": "The new name is taken, or this is the last administrator",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "422": {
@@ -309,11 +353,15 @@
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "429": {
-            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait",
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "500": {
             "description": "Reading or writing the store failed",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "503": {
+            "description": "The bodies in flight filled their budget for 5 seconds (`busy`).",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           }
         }
@@ -354,19 +402,27 @@
         "responses": {
           "204": { "description": "The password is changed and that account's sessions are over" },
           "400": {
-            "description": "A body this cannot read",
+            "description": "A body this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "401": {
-            "description": "No credentials, or the current password is wrong",
+            "description": "No credentials, or the current password is wrong. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "403": {
-            "description": "Somebody else's password, without the role for it, or a session cookie without its forgery token",
+            "description": "Somebody else's password, without the role for it, or a session cookie without its forgery token. A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "404": {
             "description": "No account with that identifier",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "415": {
@@ -378,7 +434,7 @@
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "429": {
-            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait",
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "500": {
@@ -386,7 +442,7 @@
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "503": {
-            "description": "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time",
+            "description": "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           }
         }
@@ -434,9 +490,17 @@
               }
             }
           },
+          "400": {
+            "description": "On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
           "401": {
-            "description": "No credentials, or credentials this server does not accept",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+            "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "503": {
             "description": "Nothing keeps the lists current, so there is nothing to report",
@@ -475,32 +539,44 @@
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "400": {
-            "description": "No checksum, or text that is not one",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+            "description": "No checksum, or text that is not one. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "401": {
-            "description": "No credentials, or credentials this server does not accept",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+            "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "403": {
-            "description": "A caller whose role does not include this",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+            "description": "A caller whose role does not include this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "404": {
             "description": "The running configuration names no such source",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
           "409": {
             "description": "A pass is running, nothing was refused, the refused body is another one, or the configuration moved",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "500": {
             "description": "The pass ended without an answer",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "503": {
-            "description": "Nothing keeps the lists current, so there is nothing to accept",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+            "description": "Nothing keeps the lists current, so there is nothing to accept. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           }
         }
       }
@@ -529,29 +605,45 @@
             "description": "The pass is taking longer than this request waits, and carries on",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
+          "400": {
+            "description": "On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
           "401": {
-            "description": "No credentials, or credentials this server does not accept",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+            "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "403": {
-            "description": "A caller whose role does not include this",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+            "description": "A caller whose role does not include this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "404": {
             "description": "The running configuration names no such source",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
           "409": {
             "description": "A pass is already running, or the configuration moved while it ran",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "500": {
             "description": "The pass ended without an answer",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "503": {
-            "description": "Nothing keeps the lists current, so there is nothing to refresh",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+            "description": "Nothing keeps the lists current, so there is nothing to refresh. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           }
         }
       }
@@ -572,8 +664,16 @@
               }
             }
           },
+          "400": {
+            "description": "On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
           "401": {
-            "description": "No credentials, or credentials this server does not accept",
+            "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           }
         }
@@ -604,15 +704,23 @@
             }
           },
           "400": {
-            "description": "No body, or a body that is not JSON",
+            "description": "No body, or a body that is not JSON. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "401": {
-            "description": "No credentials, or credentials this server does not accept",
+            "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "403": {
-            "description": "A caller whose role does not include this",
+            "description": "A caller whose role does not include this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "415": {
@@ -621,6 +729,14 @@
           },
           "422": {
             "description": "A field missing, a field this body does not take, `seconds` outside 1 to 86400, or `seconds` together with `disabled: false`",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "503": {
+            "description": "The bodies in flight filled their budget for 5 seconds (`busy`).",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           }
         }
@@ -664,15 +780,15 @@
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CacheView" } } }
           },
           "400": {
-            "description": "`name` is not a name, `after` is not a label, or `limit` is outside 1 to 1000",
+            "description": "`name` is not a name, `after` is not a label, or `limit` is outside 1 to 1000. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "401": {
-            "description": "No credentials, or credentials this server does not accept",
+            "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "429": {
-            "description": "Another browse is running. The answer carries `Retry-After: 1`",
+            "description": "Another browse is running. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "503": {
@@ -709,15 +825,23 @@
             }
           },
           "400": {
-            "description": "No body, or a body that is not JSON",
+            "description": "No body, or a body that is not JSON. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "401": {
-            "description": "No credentials, or credentials this server does not accept",
+            "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "403": {
-            "description": "A caller whose role does not include this",
+            "description": "A caller whose role does not include this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "415": {
@@ -729,7 +853,7 @@
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "429": {
-            "description": "Another flush is running. The answer carries `Retry-After: 1`",
+            "description": "Another flush is running. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "500": {
@@ -737,7 +861,7 @@
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "503": {
-            "description": "Nothing answers cache requests, or the flush outlasted the wait and its outcome is unknown",
+            "description": "Nothing answers cache requests, or the flush outlasted the wait and its outcome is unknown. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           }
         }
@@ -789,12 +913,16 @@
               }
             }
           },
+          "400": {
+            "description": "On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
           "401": {
-            "description": "No credentials, or none this server knows",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "429": {
-            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait",
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           }
         }
@@ -804,14 +932,16 @@
       "get": {
         "tags": ["health"],
         "summary": "Liveness, and what is running.",
-        "description": "Open: no credentials, because a monitoring system has to be able to ask whether the\nserver is up.",
+        "description": "Open: no credentials, because a monitoring system has to be able to ask whether the\nserver is up. On a TCP door, a caller with no credential gets `Liveness` alone, and the\nwhole report needs a credential of any role. A credential that proves nobody is 401 there,\nand a dead session cookie is cleared, so a monitor with a revoked token fails loudly. The\nsocket answers the whole report to every caller (`10-web-console/01-console-listener.md`).",
         "operationId": "health",
         "responses": {
           "200": {
-            "description": "The server is answering",
+            "description": "The server is answering: the whole report, or `Liveness` alone on a TCP door with no credential",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/Health" },
+                "schema": {
+                  "anyOf": [{ "$ref": "#/components/schemas/Health" }, { "$ref": "#/components/schemas/Liveness" }]
+                },
                 "example": {
                   "blocking": {
                     "empty": [
@@ -867,6 +997,18 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "401": {
+            "description": "On a TCP door, a credential that proves no caller. A dead session cookie is cleared with `Max-Age=0`",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "429": {
+            "description": "On a TCP door, too many failed attempts with this credential, or too many attempts at once",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           }
         },
         "security": []
@@ -910,7 +1052,7 @@
                     "fe80::/10",
                     "fc00::/7"
                   ],
-                  "api_listen": "",
+                  "api_listen": [],
                   "listen": ["127.0.0.1:5300"],
                   "metrics_listen": "127.0.0.1:9153",
                   "udp_workers": 0
@@ -918,8 +1060,12 @@
               }
             }
           },
+          "400": {
+            "description": "On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
           "401": {
-            "description": "No credentials, or none this server knows",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "404": {
@@ -927,7 +1073,7 @@
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "429": {
-            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait",
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "500": {
@@ -985,19 +1131,27 @@
             }
           },
           "400": {
-            "description": "A body or a header this cannot read",
+            "description": "A body or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "401": {
-            "description": "No credentials, or none this server knows",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "403": {
-            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token",
+            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "409": {
             "description": "A revision that moved, a change already refused, or a key that names a change of the records of a zone",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 1 MiB (`body-too-large`).",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "422": {
@@ -1005,7 +1159,7 @@
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "429": {
-            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait",
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "500": {
@@ -1013,7 +1167,7 @@
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "503": {
-            "description": "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back",
+            "description": "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           }
         }
@@ -1064,19 +1218,27 @@
             }
           },
           "400": {
-            "description": "A body or a header this cannot read",
+            "description": "A body or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "401": {
-            "description": "No credentials, or none this server knows",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "403": {
-            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token",
+            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "409": {
             "description": "A revision that moved, a change already refused, or a key that names a change of the records of a zone",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 1 MiB (`body-too-large`).",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "415": {
@@ -1088,7 +1250,7 @@
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "429": {
-            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait",
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "500": {
@@ -1096,7 +1258,7 @@
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "503": {
-            "description": "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back",
+            "description": "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           }
         }
@@ -1112,6 +1274,10 @@
           "200": {
             "description": "The OpenAPI document, as OpenAPI 3.1",
             "content": { "application/json": { "schema": {} } }
+          },
+          "400": {
+            "description": "On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           }
         },
         "security": []
@@ -1185,15 +1351,15 @@
             }
           },
           "400": {
-            "description": "A range or a client this cannot read",
+            "description": "A range or a client this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "401": {
-            "description": "No credentials, or none this server knows",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "429": {
-            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait",
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "500": {
@@ -1242,19 +1408,27 @@
             }
           },
           "400": {
-            "description": "A column this build does not know",
+            "description": "A column this build does not know. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "401": {
-            "description": "No credentials, or none this server knows",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "403": {
-            "description": "A role that is not allowed to change anything, or a session cookie without its forgery token",
+            "description": "A role that is not allowed to change anything, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "429": {
-            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait",
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "500": {
@@ -1262,7 +1436,7 @@
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "503": {
-            "description": "The query log is not running",
+            "description": "The query log is not running. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           }
         }
@@ -1294,12 +1468,16 @@
               }
             }
           },
+          "400": {
+            "description": "On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
           "401": {
-            "description": "No credentials, or none this server knows",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "429": {
-            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait",
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "500": {
@@ -1356,16 +1534,28 @@
               }
             }
           },
+          "400": {
+            "description": "On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
           "401": {
-            "description": "No credentials, or none this server knows",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "403": {
-            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token",
+            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "409": {
-            "description": "A revision that moved, a change already refused, or a key that names a change of the records of a zone",
+            "description": "A revision that moved, a change already refused, a key that names a change of the records of a zone, or a rollback that changes the files of a frozen zone (`zone-frozen`). A request with a key that was refused goes again with a new key, or with none",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "422": {
@@ -1373,7 +1563,7 @@
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "429": {
-            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait",
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "500": {
@@ -1381,7 +1571,7 @@
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "503": {
-            "description": "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back",
+            "description": "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           }
         }
@@ -1437,8 +1627,12 @@
               }
             }
           },
+          "400": {
+            "description": "On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
           "401": {
-            "description": "No credentials, or none this server knows",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "404": {
@@ -1446,7 +1640,7 @@
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "429": {
-            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait",
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "500": {
@@ -1504,19 +1698,27 @@
             }
           },
           "400": {
-            "description": "A body or a header this cannot read",
+            "description": "A body or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "401": {
-            "description": "No credentials, or none this server knows",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "403": {
-            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token",
+            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "409": {
             "description": "A revision that moved, a change already refused, or a key that names a change of the records of a zone",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 1 MiB (`body-too-large`).",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "422": {
@@ -1524,7 +1726,7 @@
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "429": {
-            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait",
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "500": {
@@ -1532,7 +1734,7 @@
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "503": {
-            "description": "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back",
+            "description": "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           }
         }
@@ -1586,19 +1788,27 @@
             }
           },
           "400": {
-            "description": "A body or a header this cannot read",
+            "description": "A body or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "401": {
-            "description": "No credentials, or none this server knows",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "403": {
-            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token",
+            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "409": {
             "description": "A revision that moved, a change already refused, or a key that names a change of the records of a zone",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 1 MiB (`body-too-large`).",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "415": {
@@ -1610,7 +1820,7 @@
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "429": {
-            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait",
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "500": {
@@ -1618,7 +1828,7 @@
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "503": {
-            "description": "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back",
+            "description": "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           }
         }
@@ -1655,11 +1865,19 @@
             }
           },
           "400": {
-            "description": "A body this cannot read",
+            "description": "A body this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "401": {
             "description": "Those are not credentials this server knows",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "415": {
@@ -1675,7 +1893,7 @@
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "503": {
-            "description": "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time",
+            "description": "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           }
         },
@@ -1705,23 +1923,35 @@
         "responses": {
           "204": { "description": "The session is over" },
           "400": {
-            "description": "A bearer token was sent, and this route ends a cookie's session",
+            "description": "A bearer token was sent, and this route ends a cookie's session. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "401": {
-            "description": "No session to end",
+            "description": "No session to end. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "403": {
-            "description": "The session's forgery token is missing or wrong",
+            "description": "The session's forgery token is missing or wrong: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "429": {
-            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait",
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "500": {
             "description": "Ending the session failed",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "503": {
+            "description": "The bodies in flight filled their budget for 5 seconds (`busy`).",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           }
         },
@@ -1758,15 +1988,23 @@
             }
           },
           "400": {
-            "description": "A body this cannot read",
+            "description": "A body this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "401": {
             "description": "Not the setup token, or it is spent",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
           "409": {
             "description": "An account with that name already exists",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "415": {
@@ -1786,7 +2024,7 @@
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "503": {
-            "description": "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time",
+            "description": "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           }
         },
@@ -1839,15 +2077,15 @@
             }
           },
           "400": {
-            "description": "A range this cannot read",
+            "description": "A range this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "401": {
-            "description": "No credentials, or none this server knows",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "429": {
-            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait",
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "500": {
@@ -1915,15 +2153,15 @@
             }
           },
           "400": {
-            "description": "A kind or a range this cannot read",
+            "description": "A kind or a range this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "401": {
-            "description": "No credentials, or none this server knows",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "429": {
-            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait",
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "500": {
@@ -1960,12 +2198,16 @@
               }
             }
           },
+          "400": {
+            "description": "On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
           "401": {
-            "description": "No credentials, or none this server knows",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "429": {
-            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait",
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "500": {
@@ -2010,12 +2252,24 @@
               }
             }
           },
+          "400": {
+            "description": "On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
           "401": {
-            "description": "No credentials, or none this server knows",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "403": {
-            "description": "A role that is not allowed to change anything, or a session cookie without its forgery token",
+            "description": "A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "422": {
@@ -2023,11 +2277,15 @@
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "429": {
-            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait",
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "500": {
             "description": "Writing the token failed",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "503": {
+            "description": "The bodies in flight filled their budget for 5 seconds (`busy`).",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           }
         }
@@ -2058,24 +2316,788 @@
         ],
         "responses": {
           "204": { "description": "It is gone" },
+          "400": {
+            "description": "On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
           "401": {
-            "description": "No credentials, or none this server knows",
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "403": {
-            "description": "Somebody else's token, or a session cookie without its forgery token",
+            "description": "Somebody else's token, or a session cookie without its forgery token. A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "404": {
             "description": "There is no such token",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
           "429": {
-            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait",
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           },
           "500": {
             "description": "Reading or writing the store failed",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "503": {
+            "description": "The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          }
+        }
+      }
+    },
+    "/api/zones": {
+      "get": {
+        "tags": ["zones"],
+        "summary": "The zones of an operator, by id.",
+        "description": "Role: any role, or the server's own uid or root on the socket.",
+        "operationId": "list",
+        "responses": {
+          "200": {
+            "description": "Each zone of an operator that the running revision holds, by id. A zone that the server holds itself, such as `localhost`, is not listed",
+            "headers": {
+              "etag": { "schema": { "type": "string" }, "description": "The revision this answer is from" }
+            },
+            "content": {
+              "application/json": {
+                "schema": { "type": "array", "items": { "$ref": "#/components/schemas/ZoneRow" } },
+                "example": [
+                  {
+                    "enabled": true,
+                    "id": "example-net",
+                    "kind": "primary",
+                    "name": "example.net.",
+                    "records": 12,
+                    "records_off": 1,
+                    "serial": 2026101801,
+                    "state": "dynamic"
+                  },
+                  {
+                    "enabled": true,
+                    "frozen_since": 1789137404,
+                    "id": "lab-test",
+                    "kind": "primary",
+                    "name": "lab.test.",
+                    "records": 3,
+                    "records_off": 0,
+                    "serial": 7,
+                    "state": "frozen"
+                  }
+                ]
+              }
+            }
+          },
+          "400": {
+            "description": "On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "503": {
+            "description": "The read of the zones did not finish",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          }
+        }
+      },
+      "post": {
+        "tags": ["zones"],
+        "summary": "Make a primary zone: its `zone.toml` and a `records.zone` of the defaults, with the SOA, the\nNS set of one name server and the addresses of that server where it is inside the zone, in one\nrevision.",
+        "description": "Role: `operator` or `admin`, or the server's own uid or root on the socket.",
+        "operationId": "create",
+        "parameters": [
+          {
+            "name": "if-match",
+            "in": "header",
+            "description": "The revision you read, as an entity tag. A change written against an older one is refused with 409",
+            "required": false,
+            "schema": { "type": ["string", "null"] }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "description": "Names this change, so sending it again answers with the first outcome rather than applying it twice",
+            "required": false,
+            "schema": { "type": ["string", "null"] }
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "description": "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token",
+            "required": false,
+            "schema": { "type": ["string", "null"] }
+          }
+        ],
+        "requestBody": {
+          "description": "The zone to make. A key this route does not know is refused",
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/NewZone" },
+              "example": {
+                "addresses": ["192.168.1.2"],
+                "id": "home-arpa",
+                "name": "home.arpa",
+                "name_server": "ns.home.arpa"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Made, with the revision it became. A repeat of a request with its key gets this answer of its first try",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Applied" },
+                "example": { "command": "api:9f31c0a7de54b18e2b7ac641", "revision": 7 }
+              }
+            }
+          },
+          "400": {
+            "description": "A body that is not JSON, or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "403": {
+            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "409": {
+            "description": "A zone of this id exists (`zone-exists`), a revision that moved, or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "415": {
+            "description": "The body is not `application/json`",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "422": {
+            "description": "The body names no zone this server can make (`invalid-zone`), the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "500": {
+            "description": "Recording the change failed, or reading the credential failed",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "503": {
+            "description": "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          }
+        }
+      }
+    },
+    "/api/zones/{id}": {
+      "get": {
+        "tags": ["zones"],
+        "summary": "One zone of an operator.",
+        "description": "Role: any role, or the server's own uid or root on the socket.",
+        "operationId": "one",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The id of the zone, the name of its directory under `zones/`",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands",
+            "headers": {
+              "cache-control": {
+                "schema": { "type": "string" },
+                "description": "`no-store`, because the states move with no new revision"
+              },
+              "etag": {
+                "schema": { "type": "string" },
+                "description": "The revision this answer is from, which `If-Match` of `PATCH` and `DELETE` takes. The stub state and the ANAME states move with no new revision"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ZoneRow" },
+                "example": {
+                  "enabled": true,
+                  "id": "corp-example",
+                  "kind": "stub",
+                  "name": "corp.example.",
+                  "state": "static",
+                  "stub": {
+                    "primaries": ["10.0.0.53:53"],
+                    "refreshed": 1789137404,
+                    "servers": [{ "addresses": ["10.0.0.53"], "name": "dc1.corp.example." }],
+                    "source": "learned",
+                    "state": "fresh",
+                    "timers": { "expire": 604800, "refresh": 3600, "retry": 600 }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The id is not the id of a zone: lower-case letters, digits and hyphens, 40 at most. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "404": {
+            "description": "The running revision holds no zone of an operator with this id",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "503": {
+            "description": "The read of the zones did not finish",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          }
+        }
+      },
+      "delete": {
+        "tags": ["zones"],
+        "summary": "Delete a zone: its `zone.toml`, its `records.zone` and every other file of its directory, in\none revision. Its journal stays in the state root, as for a zone deleted by hand.",
+        "description": "Role: `operator` or `admin`, or the server's own uid or root on the socket.",
+        "operationId": "delete",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The id of the zone, the name of its directory under `zones/`",
+            "required": true,
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "if-match",
+            "in": "header",
+            "description": "The revision you read, as an entity tag. A change written against an older one is refused with 409",
+            "required": false,
+            "schema": { "type": ["string", "null"] }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "description": "Names this change, so sending it again answers with the first outcome rather than applying it twice",
+            "required": false,
+            "schema": { "type": ["string", "null"] }
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "description": "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token",
+            "required": false,
+            "schema": { "type": ["string", "null"] }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deleted, with the revision it became. A repeat of a request with its key gets this answer of its first try",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Applied" },
+                "example": { "command": "api:9f31c0a7de54b18e2b7ac641", "revision": 7 }
+              }
+            }
+          },
+          "400": {
+            "description": "The id is not the id of a zone, or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "403": {
+            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "404": {
+            "description": "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "409": {
+            "description": "The zone is frozen (`zone-frozen`): thaw it first. Or a revision that moved, or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "422": {
+            "description": "The configuration without the zone would not be valid",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "500": {
+            "description": "Recording the change failed, reading the credential failed, or the files of the zone could not be listed, in which case nothing was submitted",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "503": {
+            "description": "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          }
+        }
+      },
+      "patch": {
+        "tags": ["zones"],
+        "summary": "Change settings of the `zone.toml` of a zone, one at a time. Anything left out is left alone.",
+        "description": "Role: `operator` or `admin`, or the server's own uid or root on the socket.",
+        "operationId": "patch",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The id of the zone, the name of its directory under `zones/`",
+            "required": true,
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "if-match",
+            "in": "header",
+            "description": "The revision you read, as an entity tag. A change written against an older one is refused with 409",
+            "required": false,
+            "schema": { "type": ["string", "null"] }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "description": "Names this change, so sending it again answers with the first outcome rather than applying it twice",
+            "required": false,
+            "schema": { "type": ["string", "null"] }
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "description": "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token",
+            "required": false,
+            "schema": { "type": ["string", "null"] }
+          }
+        ],
+        "requestBody": {
+          "description": "The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name. `name` and `kind`, however the key spells them, are refused: a zone with another apex or kind is another zone, so delete it and make it again",
+          "content": {
+            "application/json": { "schema": { "type": "object" }, "example": { "default_ttl": 600, "enabled": false } }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Applied, with the revision it became. A repeat of a request with its key gets this answer of its first try",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Applied" },
+                "example": { "command": "api:9f31c0a7de54b18e2b7ac641", "revision": 7 }
+              }
+            }
+          },
+          "400": {
+            "description": "The id is not the id of a zone, a body that is not a JSON object of settings, or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "403": {
+            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "404": {
+            "description": "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "409": {
+            "description": "The zone is frozen (`zone-frozen`): edit the files in the configuration root, then thaw it. Or a revision that moved, or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 1 MiB (`body-too-large`).",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "415": {
+            "description": "The body is not `application/json`",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "422": {
+            "description": "`name` or `kind` (`zone-key`), a key that does not read as a key of TOML (`unreadable-key`), or a setting the server cannot use",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "500": {
+            "description": "Recording the change failed, or reading the credential failed",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "503": {
+            "description": "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          }
+        }
+      }
+    },
+    "/api/zones/{id}/export": {
+      "get": {
+        "tags": ["zones"],
+        "summary": "The zone at its head as a master file.",
+        "description": "The text is the one that BIND and Knot read, with every record turned off as its `;off` line.\nANAME lines are the exception: only this server reads them, and another server refuses them.\n\nRole: any role, or the server's own uid or root on the socket.",
+        "operationId": "export",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The id of the zone, the name of its directory under `zones/`",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The zone as master file text, with every update applied. It reads back into the same zone",
+            "headers": {
+              "etag": {
+                "schema": { "type": "string" },
+                "description": "The version of the records the text holds, opaque, which only the cursor of the pages reads"
+              }
+            },
+            "content": { "text/dns": { "schema": { "type": "string" } } }
+          },
+          "400": {
+            "description": "The id is not the id of a zone. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "404": {
+            "description": "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "503": {
+            "description": "The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          }
+        }
+      }
+    },
+    "/api/zones/{id}/freeze": {
+      "post": {
+        "tags": ["zones"],
+        "summary": "Freeze a zone: write the updates of its journal into `records.zone`, and take no change that\ndoes not come from its files until the thaw. Edit the files in the configuration root, then\nthaw.",
+        "description": "Role: `operator` or `admin`, or the server's own uid or root on the socket.",
+        "operationId": "freeze",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The id of the zone, the name of its directory under `zones/`",
+            "required": true,
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "description": "Names this freeze, so sending it again answers with the first outcome, a refusal included, rather than freezing again",
+            "required": false,
+            "schema": { "type": ["string", "null"] }
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "description": "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token",
+            "required": false,
+            "schema": { "type": ["string", "null"] }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Frozen. The zone answers queries as before and takes no update until its thaw. A repeat with the key of the first try gets this again",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Frozen" },
+                "example": { "serial": 2026101901, "since": 1789137404, "zone": "home-arpa" }
+              }
+            }
+          },
+          "400": {
+            "description": "The id is not the id of a zone, the request sends `If-Match`, which this route does not take, or a key that does not read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "403": {
+            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "404": {
+            "description": "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "409": {
+            "description": "The zone is frozen already (`zone-frozen`): a retry without a key of a freeze whose answer was lost gets this, so the freeze can have landed. Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "422": {
+            "description": "The zone takes no freeze now, and the problem says why: it is stopped, its last update did not settle, a command waits for the next start",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "500": {
+            "description": "Recording the freeze failed, or reading the credential failed",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "503": {
+            "description": "The zones are not published yet or do not read, other changes landed each time this one was checked, too many changes wait, the freeze did not settle inside the write timeout, or the server is stopping. Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          }
+        }
+      }
+    },
+    "/api/zones/{id}/records": {
+      "get": {
+        "tags": ["zones"],
+        "summary": "The records of a zone at its head, in pages.",
+        "description": "Role: any role, or the server's own uid or root on the socket.",
+        "operationId": "records",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The id of the zone, the name of its directory under `zones/`",
+            "required": true,
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Where the page starts: `next` of the page before. Left out, the first page. A page after\nthe first names the `version` of the page before too.",
+            "required": false,
+            "schema": { "type": "integer", "minimum": 0 },
+            "example": 1000
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "How many records at most. A thousand by default, which is also the most one page carries.",
+            "required": false,
+            "schema": { "type": "integer", "minimum": 0 },
+            "example": 100
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "description": "The version of the page before, so this page comes from the same records. A version that\nmoved since is a 409, and the reader starts again from the first page. Left out, the page\nis of the records as they stand, which only the first page can be.",
+            "required": false,
+            "schema": { "type": "string" },
+            "example": "5f0c6a8d21e94b7a8c3f1d2e4b6a9c0d"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of the records the zone serves and the records it turns off, with every update applied",
+            "headers": {
+              "etag": {
+                "schema": { "type": "string" },
+                "description": "The version of the records, opaque, which only the cursor of the pages reads"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/RecordsPage" },
+                "example": {
+                  "next": 2,
+                  "records": [
+                    { "off": false, "record": "example.net. 3600 IN NS ns.example.net." },
+                    { "off": true, "record": "www.example.net. 300 IN A 192.0.2.9" }
+                  ],
+                  "version": "5f0c6a8d21e94b7a8c3f1d2e4b6a9c0d",
+                  "zone": "example-net"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The id is not the id of a zone, the page asks for no record, or a page after the first names no version. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "404": {
+            "description": "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "409": {
+            "description": "The page names a version that moved, so it cannot come from the same records as the page before",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "503": {
+            "description": "The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          }
+        }
+      }
+    },
+    "/api/zones/{id}/thaw": {
+      "post": {
+        "tags": ["zones"],
+        "summary": "Thaw a zone: read its files from the configuration root, check them, and serve them as a new\nrevision. Where the records changed, the serial of the file must pass the serial of the freeze,\nor the body asks for `serial_bump`.",
+        "description": "Role: `operator` or `admin`, or the server's own uid or root on the socket.",
+        "operationId": "thaw",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The id of the zone, the name of its directory under `zones/`",
+            "required": true,
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "description": "Names this thaw, so sending it again answers with the first outcome, a refusal included, rather than thawing again",
+            "required": false,
+            "schema": { "type": ["string", "null"] }
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "description": "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token",
+            "required": false,
+            "schema": { "type": ["string", "null"] }
+          }
+        ],
+        "requestBody": {
+          "description": "Optional. `serial_bump` moves the serial of the edited file by the scheme of the zone first",
+          "content": {
+            "application/json": {
+              "schema": { "oneOf": [{ "type": "null" }, { "$ref": "#/components/schemas/ThawAsked" }] },
+              "example": { "serial_bump": true }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Thawed. The files of the zone serve, and it takes updates again. A repeat with the key of the first try gets this again",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Thawed" },
+                "example": { "command": "api:thaw:home-arpa:1789137404.000000001", "revision": 12, "zone": "home-arpa" }
+              }
+            }
+          },
+          "400": {
+            "description": "The id is not the id of a zone, a body that is not JSON, the request sends `If-Match`, which this route does not take, or a key that does not read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "403": {
+            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "404": {
+            "description": "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "409": {
+            "description": "The zone is not frozen (`zone-not-frozen`): a retry without a key of a thaw whose answer was lost gets this, so the thaw can have landed. Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "415": {
+            "description": "A body that is not `application/json`",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "422": {
+            "description": "A body with a key this route does not take (`unreadable-body`), files of the zone that do not make a zone that can serve, or a serial that did not pass the serial of the freeze. The zone stays frozen, and the problem names the file and the line",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "500": {
+            "description": "Recording the thaw failed, reading the credential failed, or the revision of the thaw runs and its journal did not take the thaw (`thaw-unfinished`): the zone does not serve until the next start writes it",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "503": {
+            "description": "The zones are not published yet or do not read, other changes landed each time this one was checked, too many changes wait, the thaw did not settle inside the write timeout, or the server is stopping. Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
             "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
           }
         }
@@ -2159,6 +3181,38 @@
           }
         }
       },
+      "AnameRow": {
+        "type": "object",
+        "description": "One ANAME owner of a zone, and where its set stands (`09-authoritative-zones/03-aname.md`).",
+        "required": ["owner", "state"],
+        "properties": {
+          "checked": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the sample that gives `state` was taken, in seconds since 1970. Absent where no\nsample holds the owner yet.",
+            "minimum": 0
+          },
+          "owner": {
+            "type": "string",
+            "description": "The owner, with its final dot. A wildcard owner is written as one."
+          },
+          "state": {
+            "$ref": "#/components/schemas/AnameState",
+            "description": "Where its set stood at the last sample of the flattening task, which runs at each revision\nand every ten seconds, as `dns_aname_sets` counts it."
+          },
+          "succeeded": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When a lookup last wrote its set, in seconds since 1970, since the server started or the\nANAME records of the owner changed. Absent before the first.",
+            "minimum": 0
+          }
+        }
+      },
+      "AnameState": {
+        "type": "string",
+        "description": "Where the set of an ANAME owner stands.",
+        "enum": ["fresh", "stale", "missing", "pending"]
+      },
       "AnchorsHealth": {
         "type": "object",
         "description": "The root keys this server trusts, and the refresh that keeps them current (RFC 5011).\n\nThe server asks the root for its keys about once a day, and takes a new key only after it has\nseen the key for 30 days.",
@@ -2210,10 +3264,14 @@
         "required": ["names", "older", "bytes"],
         "properties": {
           "bytes": { "type": "integer", "minimum": 0 },
-          "names": { "type": "integer", "description": "Names of the configuration running now.", "minimum": 0 },
+          "names": {
+            "type": "integer",
+            "description": "Owner names of the configuration running now, in the shared part and in the part of each\nstub zone at its trust epoch, each once.",
+            "minimum": 0
+          },
           "older": {
             "type": "integer",
-            "description": "Names of an older configuration, which no query reaches. They stay until eviction or their\ntime to live removes them.",
+            "description": "Owner names of another part, each once: an older configuration, or an older trust epoch of\na stub zone, which moves where the stub gets a new chain of trust. No query reaches them.\nThey stay until eviction or their time to live removes them.",
             "minimum": 0
           }
         }
@@ -2296,11 +3354,15 @@
           },
           "soa": {
             "type": ["string", "null"],
-            "description": "The SOA the denial came with, as one master file line. Only for `no-records`."
+            "description": "The SOA the denial came with, as one master file line. Only for `no-records` and `no-name`."
           },
           "stale": {
             "type": "boolean",
             "description": "Past its time to live, and kept to answer while the upstreams do not."
+          },
+          "stub": {
+            "type": ["string", "null"],
+            "description": "The apex of the stub zone whose part of the cache holds this value, which a query of this\ntype reads. At the apex of a stub, a DS value is in the part of the route above it. Absent\nfor the shared part, and where `store_names` is off."
           },
           "ttl": {
             "type": "integer",
@@ -2344,7 +3406,7 @@
               { "type": "null" },
               {
                 "$ref": "#/components/schemas/CutEntry",
-                "description": "The zone cut at this exact name. Absent where the server forwards, which holds no cuts."
+                "description": "The zone cut at this exact name, from the walk of its route: the walk of its stub zone, or\nthe walk from the root. Absent where neither holds one, as where the server forwards and no\nstub routes the name."
               }
             ]
           },
@@ -2366,6 +3428,10 @@
           "names_hidden": {
             "type": "boolean",
             "description": "`true` where `store_names` is off. Then `below` lists nothing, so the answer names no name\nthe caller did not send."
+          },
+          "stub": {
+            "type": ["string", "null"],
+            "description": "The apex of the stub zone whose part of the cache holds the name, where a stub routes it.\nThe entries, the denial above and the cut are then those that the walk of the stub stored,\nwhich a query of the name reads. Absent for the shared part, and where `store_names` is off,\nbecause it is a name the caller did not send."
           },
           "tailored": { "type": "array", "items": { "$ref": "#/components/schemas/TailoredEntry" } },
           "totals": { "$ref": "#/components/schemas/CacheTotals" }
@@ -2564,11 +3630,15 @@
       },
       "CutEntry": {
         "type": "object",
-        "description": "The servers of the zone cut at the name, as the recursive mode holds them.",
+        "description": "The servers of the zone cut at the name, as the walk of its route holds them: the walk from the\nroot, or the walk of its stub.",
         "required": ["ttl", "failing", "servers"],
         "properties": {
           "failing": { "type": "boolean", "description": "Whether every server of the zone is failing now." },
-          "servers": { "type": "array", "items": { "$ref": "#/components/schemas/CutServer" } },
+          "servers": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/CutServer" },
+            "description": "The servers. Empty where `store_names` is off, because their names are names the caller\ndid not send."
+          },
           "ttl": {
             "type": "integer",
             "format": "int32",
@@ -2585,9 +3655,16 @@
       },
       "CutTotals": {
         "type": "object",
-        "description": "How much the store of zone cuts holds.",
+        "description": "How much the stores of zone cuts hold: the store of the walk from the root and that of the walk\nof each stub zone.",
         "required": ["cuts", "bytes"],
-        "properties": { "bytes": { "type": "integer", "minimum": 0 }, "cuts": { "type": "integer", "minimum": 0 } }
+        "properties": {
+          "bytes": { "type": "integer", "minimum": 0 },
+          "cuts": {
+            "type": "integer",
+            "description": "The names of the cuts, each once, though several stores hold it.",
+            "minimum": 0
+          }
+        }
       },
       "DiscoveryAnswered": {
         "type": "object",
@@ -2715,7 +3792,7 @@
       "EntryKind": {
         "type": "string",
         "description": "What a value of one type is.",
-        "enum": ["records", "no-records", "failed"]
+        "enum": ["records", "no-records", "failed", "no-name"]
       },
       "Failure": {
         "type": "object",
@@ -2801,6 +3878,26 @@
         },
         "additionalProperties": false
       },
+      "Frozen": {
+        "type": "object",
+        "description": "What a freeze answers.",
+        "required": ["zone", "serial", "since"],
+        "properties": {
+          "serial": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The serial of the zone at the freeze, which the edited file must pass where its records\nchange.",
+            "minimum": 0
+          },
+          "since": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the freeze was made, in seconds since 1970.",
+            "minimum": 0
+          },
+          "zone": { "type": "string", "description": "The id of the zone." }
+        }
+      },
       "Health": {
         "type": "object",
         "description": "Whether the server is answering, and what it is answering with.",
@@ -2884,7 +3981,7 @@
           "zones": {
             "type": "array",
             "items": { "$ref": "#/components/schemas/ZoneHealth" },
-            "description": "Each zone that takes no dynamic update as its journal says, with the reason, and each zone\nturned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every\nname in it, a zone at its files answers from its files, and the answers of an unsettled zone\ncan hold an update that did not finish. None of them takes a dynamic update. Absent where\nevery zone takes updates."
+            "description": "Each zone that takes no dynamic update as its journal says, with the reason, and each zone\nturned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every\nname in it, a zone at its files answers from its files, and the answers of an unsettled zone\ncan hold an update that did not finish. A frozen zone answers as before until its thaw, and\ncarries a note where it has been frozen for more than a day. None of them takes a dynamic\nupdate. Absent where every zone takes updates."
           }
         }
       },
@@ -3002,6 +4099,17 @@
           }
         }
       },
+      "Liveness": {
+        "type": "object",
+        "description": "The open answer of `/api/health` on a TCP door, to a caller with no credential.",
+        "required": ["live"],
+        "properties": {
+          "live": {
+            "type": "boolean",
+            "description": "Always `true`: a server that cannot answer this does not answer at all."
+          }
+        }
+      },
       "Login": {
         "type": "object",
         "description": "What a login is asked for.",
@@ -3111,13 +4219,38 @@
           }
         }
       },
+      "NewZone": {
+        "type": "object",
+        "description": "A new primary zone, whose `records.zone` comes from `[zones]` of `server.toml`.",
+        "required": ["id", "name"],
+        "properties": {
+          "addresses": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "The addresses of the name server, where it is inside the zone, and only then. Sixteen at\nmost.",
+            "example": ["192.168.1.2"]
+          },
+          "id": {
+            "type": "string",
+            "description": "The id of the zone, the name of its directory under `zones/`: lower-case letters, digits\nand hyphens, 40 at most.",
+            "example": "home-arpa"
+          },
+          "name": { "type": "string", "description": "The apex of the zone.", "example": "home.arpa" },
+          "name_server": {
+            "type": ["string", "null"],
+            "description": "The name server of the NS set. Left out, `zones.name_server` of `server.toml`.",
+            "example": "ns.home.arpa"
+          }
+        },
+        "additionalProperties": false
+      },
       "Node": {
         "type": "object",
         "description": "`node.toml`: what this machine does.",
         "properties": {
           "acme_challenge": {
             "type": ["string", "null"],
-            "description": "How the authority checks that the names are yours. `\"http-01\"` asks on port 80 of\n`acme_http_listen`, and `\"tls-alpn-01\"` asks on the TLS listeners. `\"dns-01\"` asks for a TXT\nrecord in a zone of this server. The default is `\"http-01\"`. This release refuses\n`\"dns-01\"` as a revision is put in force, because it does not write the record yet."
+            "description": "How the authority checks that the names are yours. `\"http-01\"` asks on port 80 of\n`acme_http_listen`, and `\"tls-alpn-01\"` asks on the TLS listeners. `\"dns-01\"` asks for a TXT\nrecord in a zone of this server, which the server writes and removes. The default is\n`\"http-01\"`."
           },
           "acme_contact": {
             "type": ["array", "null"],
@@ -3156,9 +4289,19 @@
             "items": { "type": "string" },
             "description": "Which clients this server resolves for. An address or a subnet per entry, and a query\nfrom anywhere else is answered REFUSED. The default is loopback and the private ranges.\nAn empty list resolves for nobody, which is a server that answers its own zones alone."
           },
-          "api_listen": {
+          "api_client_header": {
             "type": ["string", "null"],
-            "description": "Where the management API listens on the network. Refused today, whatever it\nsays: the API keeps to its socket until the transports carry TLS (ADR-018)."
+            "description": "The header a proxy of `api_trust` names the client in. The default is\n`\"X-Forwarded-For\"`."
+          },
+          "api_listen": {
+            "type": ["array", "null"],
+            "items": { "type": "string" },
+            "description": "Where to serve the management API alone, over TLS, for a script on another host. An address\nwith a port after it, or without one to default to 8453. The rules of `console_listen`\napply: a non-empty list needs a certificate source, and a wildcard address is refused. Each\naddress serves TLS 1.3 alone. A caller there gets none of the trust that the socket gives\nits owner (ADR-018, ADR-087). Empty by default. The file also takes one address as a string,\nand `\"\"` as an empty list."
+          },
+          "api_trust": {
+            "type": ["array", "null"],
+            "items": { "type": "string" },
+            "description": "The reverse proxies whose client header `console_listen` and `api_listen` believe. An\naddress or a subnet per entry, up to 16, and empty by default. Entries that together hold\nevery address of a family, such as `0.0.0.0/0`, are refused."
           },
           "cache_snapshot_minutes": {
             "type": ["integer", "null"],
@@ -3180,6 +4323,11 @@
           "clock_synchronized_file": {
             "type": ["string", "null"],
             "description": "The file whose presence says a time client set the clock since this machine booted. An\nabsolute path, or an empty string where there is none. The default is the file\nsystemd-timesyncd writes on Linux, and an empty string elsewhere."
+          },
+          "console_listen": {
+            "type": ["array", "null"],
+            "items": { "type": "string" },
+            "description": "Where to serve the web console and the management API, over TLS, on one origin. An address\nwith a port after it, or without one to default to 8443. The rules of `listen` apply, and\nan address and port of another TCP listener cannot also be here. Empty by default. A\nnon-empty list needs `tls_certificate_file` and `tls_private_key_file`, or `acme_names`.\nRefused today, whatever it says, until this server serves the console."
           },
           "ecs_trust": {
             "type": ["array", "null"],
@@ -3502,6 +4650,43 @@
             "description": "How many queries that name or client accounted for in the range.",
             "minimum": 0
           }
+        }
+      },
+      "RecordLine": {
+        "type": "object",
+        "description": "One record of a zone, as a line of the master file.",
+        "required": ["record", "off"],
+        "properties": {
+          "off": {
+            "type": "boolean",
+            "description": "Whether an `;off` line turns the record off, so the zone keeps it and serves nothing of it."
+          },
+          "record": {
+            "type": "string",
+            "description": "The record: owner, lifetime, class, type and data, with every name absolute. The data is in\nthe text form where the reader of a zone file takes it, and in the generic form of RFC 3597\notherwise, so the line reads back into the same record."
+          }
+        }
+      },
+      "RecordsPage": {
+        "type": "object",
+        "description": "One page of the records of a zone at its head, with the version they belong to.",
+        "required": ["zone", "version", "records"],
+        "properties": {
+          "next": {
+            "type": "integer",
+            "description": "Where the next page starts, as `from`. Absent on the last page.",
+            "minimum": 0
+          },
+          "records": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/RecordLine" },
+            "description": "The records of the page, in the order of the zone: owner, type, then the text."
+          },
+          "version": {
+            "type": "string",
+            "description": "The version of the records, opaque to a client. Only the cursor of the pages reads it: a\npage after the first names it, so the page comes from the same records. It promises\nnothing else, and a new revision moves it though the records stay. The entity tag carries\nthe same value, and no route takes it as a condition."
+          },
+          "zone": { "type": "string", "description": "The id of the zone." }
         }
       },
       "Redact": {
@@ -4329,7 +5514,7 @@
           "bytes": { "type": "integer", "minimum": 0 },
           "older": {
             "type": "integer",
-            "description": "Zones of an older configuration, which no lookup reaches. They stay until the bound of the\nstore removes them.",
+            "description": "Zones of an older configuration, or of an older trust epoch of a stub zone, which no lookup\nreaches. They stay until the bound of the store removes them.",
             "minimum": 0
           },
           "zones": {
@@ -4353,6 +5538,91 @@
             "type": ["integer", "null"],
             "format": "int64",
             "description": "How many rows still carry it. Absent for a count that failed.\nAbsent is not zero. A column nobody can count is still a column with\nsomething in it.",
+            "minimum": 0
+          }
+        }
+      },
+      "StubKind": {
+        "type": "string",
+        "description": "Where the servers of a stub zone come from.",
+        "enum": ["static", "learned"]
+      },
+      "StubRow": {
+        "type": "object",
+        "description": "The servers of a stub zone, and where its last refresh stands.",
+        "required": ["source", "servers"],
+        "properties": {
+          "learned_from": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "The primaries that the servers below were learned from. They differ from `primaries` for a\nmoment after a revision changes them, until the refresh task forgets the old servers.\nEmpty where `refreshed` is absent."
+          },
+          "primaries": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "The primaries that a learned stub asks, as `zone.toml` names them. Empty for a static\nstub."
+          },
+          "refreshed": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the last refresh that worked was, in seconds since 1970. Absent before the first, and\nfor a static stub.",
+            "minimum": 0
+          },
+          "servers": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/StubServerRow" },
+            "description": "The servers that the walk starts at: the NS set and the addresses. Empty for a learned\nstub before its first refresh, for a stub whose route is not in force, and for a stub that\nis off."
+          },
+          "source": { "$ref": "#/components/schemas/StubKind", "description": "Where the servers come from." },
+          "state": {
+            "$ref": "#/components/schemas/StubState",
+            "description": "Where the last refresh of the route in force stands now, read from the clock at each\nrequest, or `pending` for a stub whose route is not in force yet. Absent for a static stub\nwhose route is in force, and for a stub that `zone.toml` turns off, which has no route and\nno refresh."
+          },
+          "timers": {
+            "$ref": "#/components/schemas/StubTimersRow",
+            "description": "The timers of the last refresh, from the SOA of the primary, held to their bounds. Absent\nwhere `refreshed` is."
+          }
+        }
+      },
+      "StubServerRow": {
+        "type": "object",
+        "description": "One server of a stub zone.",
+        "required": ["name", "addresses"],
+        "properties": {
+          "addresses": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Its addresses where the stub holds them. Empty for a server outside the zone, whose\naddresses come from the ordinary path."
+          },
+          "name": { "type": "string", "description": "The name of the server, with its final dot." }
+        }
+      },
+      "StubState": {
+        "type": "string",
+        "description": "Where the last refresh of a learned stub stands at one time.",
+        "enum": ["fresh", "due", "expired", "unlearned", "pending"]
+      },
+      "StubTimersRow": {
+        "type": "object",
+        "description": "The timers of the last refresh of a learned stub, in seconds.",
+        "required": ["refresh", "retry", "expire"],
+        "properties": {
+          "expire": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How long the servers stay usable without a refresh that works.",
+            "minimum": 0
+          },
+          "refresh": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How long the servers are good before the server asks a primary again.",
+            "minimum": 0
+          },
+          "retry": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How long it waits after a refresh that failed.",
             "minimum": 0
           }
         }
@@ -4382,6 +5652,32 @@
             "description": "The records and the names, not the tables that hold them.",
             "minimum": 0
           }
+        }
+      },
+      "ThawAsked": {
+        "type": "object",
+        "description": "What a thaw asks. The body is optional: no body is a thaw at the serial of the files.",
+        "properties": {
+          "serial_bump": {
+            "type": "boolean",
+            "description": "Move the serial of the edited file by the scheme of the zone first, where the records\nchanged and the serial did not pass the serial of the freeze."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Thawed": {
+        "type": "object",
+        "description": "What a thaw answers.",
+        "required": ["zone", "revision", "command"],
+        "properties": {
+          "command": { "type": "string", "description": "The command of the thaw." },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The revision that the thaw made, with the files of the zone in it.",
+            "minimum": 0
+          },
+          "zone": { "type": "string", "description": "The id of the zone." }
         }
       },
       "TokenRow": {
@@ -4456,17 +5752,86 @@
         "description": "What DNSSEC says of a value. `unchecked` where validation is off, and the four states of RFC\n4035 otherwise. `secure`: a chain of signed keys runs to the value. `insecure`: no chain can.\n`bogus`: a chain has to, and it is broken. `indeterminate`: the server cannot decide now.",
         "enum": ["unchecked", "secure", "insecure", "bogus", "indeterminate"]
       },
+      "ZoneEdits": {
+        "type": "string",
+        "description": "How the records of a zone change.",
+        "enum": ["dynamic", "frozen", "static"]
+      },
       "ZoneHealth": {
         "type": "object",
         "description": "A zone that takes no dynamic update as its journal says, or a zone that `zone.toml` turns off.",
         "required": ["zone", "state", "reason"],
         "properties": {
+          "note": {
+            "type": ["string", "null"],
+            "description": "What to look at, for a zone frozen for more than a day: a freeze that was forgotten refuses\nevery dynamic update of the zone, such as those of a DHCP server, with no other sign. A zone\nin another state that is frozen too carries it in that entry. The time of the freeze is on\n`GET /api/zones`, which needs a credential, as `frozen_since`."
+          },
           "reason": { "type": "string", "description": "Why, in plain words." },
           "state": {
-            "$ref": "#/components/schemas/ZoneState",
-            "description": "What the zone answers, and why it takes no update: its journal, or `zone.toml` that turns it\noff."
+            "$ref": "#/components/schemas/ZoneHealthState",
+            "description": "What the zone answers, and why it takes no update: its journal, `zone.toml` that turns it\noff, or a freeze."
           },
           "zone": { "type": "string", "description": "The id of the zone, the name of its directory under `zones/`." }
+        }
+      },
+      "ZoneHealthState": {
+        "type": "string",
+        "description": "What a zone of the health report answers, and why it takes no update: the states that\n`serving` of a zone row gives, and a freeze. It is a type of its own, because `serving` never\nsays `frozen`: a zone row says that in its `state`.",
+        "enum": ["off", "stopped", "at_files", "unsettled", "frozen"]
+      },
+      "ZoneKind": { "type": "string", "description": "What kind of zone it is.", "enum": ["primary", "stub"] },
+      "ZoneRow": {
+        "type": "object",
+        "description": "One zone of an operator, as the server runs it.",
+        "required": ["id", "name", "kind", "enabled", "state"],
+        "properties": {
+          "anames": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/AnameRow" },
+            "description": "Each ANAME owner of the zone, in the canonical order of its names, with where its set\nstands. Present for a zone with ANAME records on `GET /api/zones/{id}` alone."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether `zone.toml` turns the zone on. A zone turned off answers no name."
+          },
+          "frozen_since": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "When the freeze was made, in seconds since 1970. Present for a frozen zone alone.",
+            "minimum": 0
+          },
+          "id": { "type": "string", "description": "The id of the zone, the name of its directory under `zones/`." },
+          "kind": { "$ref": "#/components/schemas/ZoneKind", "description": "What kind of zone it is." },
+          "name": { "type": "string", "description": "The apex of the zone, with its final dot." },
+          "reason": {
+            "type": ["string", "null"],
+            "description": "Why the zone is not served as usual, in plain words. Present with `serving` alone."
+          },
+          "records": {
+            "type": "integer",
+            "description": "How many records the zone holds: the records that it serves, or for a zone turned off the\nrecords that it serves once it is turned on. Absent for a zone stopped for its journal,\nbecause the server keeps the name of such a zone alone until a start replays it.",
+            "minimum": 0
+          },
+          "records_off": {
+            "type": "integer",
+            "description": "How many records `;off` lines turn off, counted as `records` is, and absent where it is.",
+            "minimum": 0
+          },
+          "serial": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The serial of the SOA record of the zone. Absent for a stub zone, which serves no SOA of\nits own.",
+            "minimum": 0
+          },
+          "serving": {
+            "$ref": "#/components/schemas/ZoneState",
+            "description": "What the zone answers where it is not served as usual: turned off, stopped for its\njournal, at its files, or unsettled. Absent where the zone answers from its records and\ntakes the changes that its state says."
+          },
+          "state": { "$ref": "#/components/schemas/ZoneEdits", "description": "How the records of the zone change." },
+          "stub": {
+            "$ref": "#/components/schemas/StubRow",
+            "description": "Where the servers of a stub zone come from, and where its last refresh stands. Present for\na stub zone on `GET /api/zones/{id}` alone, so the list stays small."
+          }
         }
       },
       "ZoneState": {
