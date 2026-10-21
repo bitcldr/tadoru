@@ -1,6 +1,6 @@
 //! The routes that change the zones of an operator (`09-authoritative-zones/07-zone-types.md`):
 //! the creation of a primary zone from the defaults or of a stub zone, a change of its
-//! `zone.toml`, and the deletion of a zone.
+//! `zone.toml`, and the deletion of a zone or of a stub zone.
 //!
 //! Each one is a command of the configuration, through the write path of every other file
 //! (`03-config-store-and-api/04-command-write-path.md`): `If-Match` as the revision,
@@ -513,7 +513,9 @@ pub(crate) async fn repeated(
 }
 
 /// Delete a zone: its `zone.toml`, its `records.zone` and every other file of its directory, in
-/// one revision. Its journal stays in the state root, as for a zone deleted by hand.
+/// one revision. Its journal stays in the state root, as for a zone deleted by hand. A stub zone
+/// is deleted the same way: its `zone.toml`, and its `records.zone` where it is a static stub. The
+/// `stub.zone` of a learned stub goes as it goes when a stub leaves the configuration.
 ///
 /// Role: `operator` or `admin`, or the server's own uid or root on the socket.
 #[utoipa::path(
@@ -531,7 +533,7 @@ pub(crate) async fn repeated(
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, or a header this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
-        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve"),
+        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator and no stub zone with this id"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is frozen (`zone-frozen`): thaw it first. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The configuration without the zone would not be valid"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
@@ -569,9 +571,9 @@ pub async fn delete(
             return unpublished();
         };
         let base = view.snapshot.revision;
-        // Only a zone of an operator: a stub, or a zone of this server, is a 404, and nothing
+        // A zone of an operator or a stub zone. A zone of this server is a 404, and nothing
         // reaches the applier for it but the refusal of a key.
-        if !operator_zone(&view.snapshot, &id) {
+        if !operator_zone(&view.snapshot, &id) && !stub_zone(&view.snapshot, &id) {
             let missing = crate::zones::no_zone(&view.snapshot, &id);
             let step = crate::routes::refuse_keyed(
                 &state, &headers, &identity, &caller, missing, base, deadline,
@@ -627,6 +629,11 @@ pub async fn delete(
         }
     }
     crate::routes::moving().into_response()
+}
+
+/// Whether `snapshot` holds `id` as a stub zone.
+fn stub_zone(snapshot: &config::Snapshot, id: &zone::ZoneId) -> bool {
+    snapshot.stubs.iter().any(|stub| stub.id() == id)
 }
 
 /// Whether `snapshot` holds `id` as a zone of an operator.
@@ -2001,24 +2008,153 @@ mod tests {
             .any(|stub| stub.id().as_str() == "lab")
     }
 
-    /// A stub is no zone of an operator: its deletion is a 404 with a key or without one, no change
-    /// reaches the applier, and the stub stays. Review found a keyed deletion that
-    /// deleted the stub.
+    /// A static stub is deleted in one revision: its `zone.toml` and its `records.zone` go, and the
+    /// live snapshot holds no stub of its id. Its key sent again answers the first deletion, and a
+    /// deletion with no key after it is a 404, because the id names nothing now.
     #[tokio::test]
-    async fn a_stub_is_not_deleted() {
+    async fn a_static_stub_is_deleted_with_its_files() {
         let (_dir, router, manager) = four_zones_as(Role::Operator);
         with_stub(&manager);
         assert!(holds_stub(&manager));
-        let rows = || manager.audit(0, 1000).unwrap().len();
-        let recorded = rows();
+        assert!(files_of(&manager, "lab").1.is_some());
+        let before = manager.generations().current().unwrap().unwrap();
+        let keyed = [("idempotency-key", "drop-lab")];
+        let (status, _, first) = call(&router, send("DELETE", "/api/zones/lab", &keyed, "")).await;
+        assert_eq!(status, StatusCode::OK, "{first}");
+        let applied: serde_json::Value = serde_json::from_str(&first).unwrap();
+        assert_eq!(applied["revision"], before + 1);
+        assert!(!holds_stub(&manager));
+        assert_eq!(files_of(&manager, "lab"), (None, None));
+        let (status, _, again) = call(&router, send("DELETE", "/api/zones/lab", &keyed, "")).await;
+        assert_eq!(status, StatusCode::OK, "{again}");
+        let again: serde_json::Value = serde_json::from_str(&again).unwrap();
+        assert_eq!(again["command"], applied["command"]);
+        assert_eq!(manager.generations().current().unwrap(), Some(before + 1));
+        let (status, _, gone) = call(&router, send("DELETE", "/api/zones/lab", &[], "")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{gone}");
+        assert!(gone.contains("no zone lab"), "{gone}");
+    }
+
+    /// A learned stub is deleted in one revision with its `zone.toml`, its one file, and the live
+    /// snapshot holds no stub of its id. Its `stub.zone` in the state root is the task of the
+    /// learned stubs, which deletes it when the stub leaves the revision
+    /// (`a_stub_that_changes_forgets_its_servers` in the binary).
+    #[tokio::test]
+    async fn a_learned_stub_is_deleted_with_its_file() {
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        let body =
+            r#"{"id": "corp", "name": "corp.example", "kind": "stub", "primaries": ["10.0.0.53"]}"#;
+        let (status, _, answer) = call(&router, post(body, &[])).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert!(files_of(&manager, "corp").0.is_some());
+        let made = manager.generations().current().unwrap().unwrap();
+        let (status, _, answer) = call(&router, send("DELETE", "/api/zones/corp", &[], "")).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(manager.generations().current().unwrap(), Some(made + 1));
+        assert_eq!(files_of(&manager, "corp"), (None, None));
+        let snapshot = manager.live().unwrap().snapshot();
+        assert!(
+            !snapshot
+                .stubs
+                .iter()
+                .any(|stub| stub.id().as_str() == "corp")
+        );
+    }
+
+    /// A viewer may not delete a stub, and a caller with no credential meets 401, with a key or
+    /// without one. Neither writes a file, a revision or a row of the ledger, and the stub stays.
+    #[tokio::test]
+    async fn a_stub_deletion_needs_a_writer_and_a_refusal_writes_nothing() {
+        let (_dir, viewer, manager) = four_zones_as(Role::Viewer);
+        with_stub(&manager);
+        let before = manager.generations().current().unwrap();
+        let rows = manager.audit(0, 1000).unwrap().len();
         for headers in [&[][..], &[("idempotency-key", "drop-lab")][..]] {
-            let (status, _, body) =
-                call(&router, send("DELETE", "/api/zones/lab", headers, "")).await;
-            assert_eq!(status, StatusCode::NOT_FOUND, "{headers:?}: {body}");
+            let (status, _, answer) =
+                call(&viewer, send("DELETE", "/api/zones/lab", headers, "")).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{headers:?}: {answer}");
+            let mut anonymous = Request::builder().method("DELETE").uri("/api/zones/lab");
+            for (name, value) in headers {
+                anonymous = anonymous.header(*name, *value);
+            }
+            let (status, _, answer) = call(&viewer, anonymous.body(Body::empty()).unwrap()).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{headers:?}: {answer}");
         }
-        // The refusal of the key alone is recorded, and no change reaches the applier.
-        assert_eq!(rows(), recorded + 1);
         assert!(holds_stub(&manager));
+        assert!(files_of(&manager, "lab").1.is_some());
+        assert_eq!(manager.generations().current().unwrap(), before);
+        assert_eq!(manager.audit(0, 1000).unwrap().len(), rows);
+    }
+
+    /// The key of a deletion answers its first deletion when the id names a zone of another kind
+    /// now: a primary deleted and made again as a stub, and a stub deleted and made again as a
+    /// primary. The repeat gives the first command and revision, and the new zone keeps every file
+    /// (SD1-004).
+    #[tokio::test]
+    async fn a_repeat_of_a_deletion_keeps_a_zone_of_another_kind() {
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        with_defaults(&manager, "increment");
+        for (id, first, then) in [
+            (
+                "static-zone",
+                None,
+                r#"{"id": "static-zone", "name": "static.test", "kind": "stub", "primaries": ["192.0.2.9"]}"#,
+            ),
+            (
+                "corp",
+                Some(
+                    r#"{"id": "corp", "name": "corp.example", "kind": "stub", "primaries": ["10.0.0.53"]}"#,
+                ),
+                r#"{"id": "corp", "name": "corp.example"}"#,
+            ),
+        ] {
+            if let Some(first) = first {
+                let (status, _, answer) = call(&router, post(first, &[])).await;
+                assert_eq!(status, StatusCode::OK, "{answer}");
+            }
+            let key = format!("drop-{id}");
+            let keyed = [("idempotency-key", key.as_str())];
+            let path = format!("/api/zones/{id}");
+            let (status, _, deleted) = call(&router, send("DELETE", &path, &keyed, "")).await;
+            assert_eq!(status, StatusCode::OK, "{deleted}");
+            let (status, _, answer) = call(&router, post(then, &[])).await;
+            assert_eq!(status, StatusCode::OK, "{answer}");
+            let made = manager.generations().current().unwrap();
+            let files = files_of(&manager, id);
+            assert!(files.0.is_some(), "{id}");
+            let (status, _, again) = call(&router, send("DELETE", &path, &keyed, "")).await;
+            assert_eq!(status, StatusCode::OK, "{again}");
+            let deleted: serde_json::Value = serde_json::from_str(&deleted).unwrap();
+            let again: serde_json::Value = serde_json::from_str(&again).unwrap();
+            assert_eq!(again, deleted, "{id}");
+            assert_eq!(manager.generations().current().unwrap(), made, "{id}");
+            assert_eq!(files_of(&manager, id), files, "{id}");
+        }
+    }
+
+    /// The kernel's word on the socket deletes a stub, as it deletes a zone, under ADR-087, as
+    /// ADR-152 says for the deletion of a stub, and the ledger records the uid of the peer. On a
+    /// TCP door the same request is a 401 that writes nothing.
+    #[tokio::test]
+    async fn the_socket_deletes_a_stub_and_a_tcp_door_does_not() {
+        let (_dir, state, manager) = crate::zones::tests::four_zones_state(Role::Viewer);
+        with_stub(&manager);
+        let tcp = crate::testing::router(state, crate::Door::Api);
+        let before = manager.generations().current().unwrap();
+        let (status, _, answer) =
+            call(&tcp, from_socket("DELETE", "/api/zones/lab", &[], "")).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{answer}");
+        assert_eq!(manager.generations().current().unwrap(), before);
+        assert!(holds_stub(&manager));
+
+        let (_dir, router, manager) = four_zones_as(Role::Viewer);
+        with_stub(&manager);
+        let (status, _, answer) =
+            call(&router, from_socket("DELETE", "/api/zones/lab", &[], "")).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert!(!holds_stub(&manager));
+        let actor = manager.audit(0, 1).unwrap()[0].origin.to_string();
+        assert!(actor.contains("uid:998"), "{actor}");
     }
 
     /// A deletion is one command whatever files its zone holds: a zone with an `$INCLUDE` file is
@@ -2370,13 +2506,12 @@ mod tests {
         ));
     }
 
-    /// Replace the primary `static-zone` with a static stub of the same id, as another writer can
-    /// between the check of a route and its submit.
+    /// Replace the primary `static-zone` with a learned stub of the same id, as another writer can
+    /// between the check of a route and its submit. The stub holds `zone.toml` alone, so a list of
+    /// the files of the primary is not the list of the stub: a deletion that submitted the list it
+    /// checked would ask for a `records.zone` that is gone (SD1-003, SDN1-01).
     fn turn_into_a_stub(manager: &config::ConfigManager) {
-        let file = |name: &str, content: &str| config::Payload::ReplaceFile {
-            path: std::path::PathBuf::from(format!("zones/static-zone/{name}")),
-            content: content.into(),
-        };
+        let path = |name: &str| std::path::PathBuf::from(format!("zones/static-zone/{name}"));
         manager
             .submit(
                 config::Command {
@@ -2384,11 +2519,15 @@ mod tests {
                     origin: tadoru_core::ChangeOrigin::Filesystem,
                     revision: None,
                     payload: config::Payload::Batch(vec![
-                        file("zone.toml", "name = \"static.test\"\nkind = \"stub\"\n"),
-                        file(
-                            "records.zone",
-                            "static.test. 300 IN NS ns.static.test.\nns.static.test. 300 IN A 192.0.2.9\n",
-                        ),
+                        config::Payload::ReplaceFile {
+                            path: path("zone.toml"),
+                            content: "name = \"static.test\"\nkind = \"stub\"\n\
+                                      primaries = [\"192.0.2.9\"]\n"
+                                .into(),
+                        },
+                        config::Payload::DeleteFile {
+                            path: path("records.zone"),
+                        },
                     ]),
                 },
                 280,
@@ -2405,9 +2544,11 @@ mod tests {
     }
 
     /// A route that checked a primary against a revision that another writer moved, so that the
-    /// zone is now a stub, checks again rather than submitting what it checked: a deletion and a
-    /// change answer 404, and the stub stays as it is. Review found the stub deleted or changed
-    /// by a check made before it.
+    /// zone is now a learned stub, checks again rather than submitting what it checked. A change
+    /// answers 404, and the stub stays as it is. A deletion, which takes a stub too, deletes the
+    /// stub by the files of the revision that runs, `zone.toml` alone. A deletion that submitted
+    /// the list it checked, with no revision under it, would ask for the `records.zone` of the
+    /// primary and fail. Review found the stub deleted or changed by a check made before it.
     #[tokio::test]
     async fn a_change_that_lands_after_the_check_is_checked_again() {
         for (method, body) in [("DELETE", ""), ("PATCH", r#"{"enabled": false}"#)] {
@@ -2420,6 +2561,17 @@ mod tests {
             let json = [("content-type", "application/json")];
             let (status, _, answer) =
                 call(&router, send(method, "/api/zones/static-zone", &json, body)).await;
+            if method == "DELETE" {
+                assert_eq!(status, StatusCode::OK, "{answer}");
+                assert!(!stub_of_static(&manager));
+                assert_eq!(files_of(&manager, "static-zone"), (None, None));
+                let applied: serde_json::Value = serde_json::from_str(&answer).unwrap();
+                assert_eq!(
+                    manager.generations().current().unwrap(),
+                    applied["revision"].as_u64()
+                );
+                continue;
+            }
             assert_eq!(status, StatusCode::NOT_FOUND, "{method}: {answer}");
             assert!(stub_of_static(&manager), "{method}");
             assert_eq!(
@@ -2438,9 +2590,11 @@ mod tests {
     }
 
     /// A request that names the newest revision in `If-Match` is still held to the view that its
-    /// route checked: with `Live` at the revision that turned the primary into a stub and the view
-    /// of the zones a revision behind, a deletion and a change that name the newest revision check
-    /// again and answer 404, and the stub stays. Review found `If-Match` dropping the base.
+    /// route checked: with `Live` at the revision that turned the primary into a learned stub and
+    /// the view of the zones a revision behind, a change that names the newest revision checks
+    /// again and answers 404, and the stub stays. A deletion that names it checks again too, and
+    /// deletes the stub by the files of the revision that runs. Review found `If-Match` dropping
+    /// the base.
     #[tokio::test]
     async fn if_match_does_not_skip_the_revision_of_the_check() {
         for (method, body) in [("DELETE", ""), ("PATCH", r#"{"enabled": false}"#)] {
@@ -2459,6 +2613,12 @@ mod tests {
                 send(method, "/api/zones/static-zone", &headers, body),
             )
             .await;
+            if method == "DELETE" {
+                assert_eq!(status, StatusCode::OK, "{answer}");
+                assert!(!stub_of_static(&manager));
+                assert_eq!(files_of(&manager, "static-zone"), (None, None));
+                continue;
+            }
             assert_eq!(status, StatusCode::NOT_FOUND, "{method}: {answer}");
             assert!(stub_of_static(&manager), "{method}");
             assert_eq!(

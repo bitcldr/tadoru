@@ -822,12 +822,12 @@ A stub and a `[[forward]]` for one name are refused, and so is a stub at the nam
 yours, or inside one at a name that is no cut. A stub at a cut of your zone, or below it, is served.
 A dynamic update that deletes such a cut is refused, and a cut that an update added holds a stub
 as a cut in the file does.
-`tadoru zone list` shows a stub with the kind `stub`, and no serial or count of records. The other
-commands of `tadoru zone` act on primary zones alone. `records`, and `export` with the server
-running, answer that the id is a stub zone, which holds no records. With the server stopped,
-`export` answers that the revision holds no zone of that id. `enable` and `disable` refuse a stub
-with where it is changed: the files of its directory under `zones/`. A refusal of `create` or
-`delete` says that the id can name a stub zone. [When something is refused](troubleshooting.md) has the messages.
+`tadoru zone list` shows a stub with the kind `stub`, and no serial or count of records.
+`tadoru zone delete` deletes a stub as it deletes a zone. The other commands of `tadoru zone` act on
+primary zones alone. `records`, and `export` with the server running, answer that the id is a stub
+zone, which holds no records. With the server stopped, `export` answers that the revision holds no
+zone of that id. `enable` and `disable` refuse a stub with where it is changed: the files of its
+directory under `zones/`. A refusal of `create` says that the id can name a stub zone. [When something is refused](troubleshooting.md) has the messages.
 
 ## A stub zone that learns its servers
 
@@ -866,8 +866,10 @@ no `addresses`, not even an empty list, because they are for a primary. Each nam
 absolute, so a server `dc1` is the name `dc1.` and not a server inside the zone: write
 `dc1.corp.example`. A name is in ASCII, and a label outside ASCII is written as its A-label, which
 starts with `xn--`. The route writes each name in its presentation form, in the case of the
-request. Over the socket, the server's own uid and root make a stub with no account, as they make a
-primary. On a TCP door, an account with the role `operator` or `admin` is needed. `tadoru zone
+request. `DELETE /api/zones/{id}` deletes a stub in one revision: its `zone.toml`, and its
+`records.zone` where it is a static stub. The `stub.zone` of a learned stub then goes, as it goes
+when a stub leaves the configuration. Over the socket, the server's own uid and root make and
+delete a stub with no account, as they make and delete a primary. On a TCP door, an account with the role `operator` or `admin` is needed. `tadoru zone
 create` makes primary zones alone. [The API](api.md) has the request, and
 [When something is refused](troubleshooting.md) has its refusals.
 

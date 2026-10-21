@@ -497,14 +497,14 @@ fn the_zone_commands_work_while_the_server_runs() {
     .expect("records.zone of the stub can be written");
     let (server, _listen) = started(&dir, &runtime);
 
-    // A stub zone: the list names it with its kind where the server lists stubs, and each change
-    // refuses its id and says that the id can name a stub.
+    // A stub zone: the list names it with its kind where the server lists stubs, a create or a
+    // disable refuses its id and says that the id can name a stub, and a delete deletes it, as the
+    // maintainer decided on 2026-10-21.
     let (ok, said) = zone_cli(&dir, &runtime, &["list"]);
     assert!(ok, "the list: {said}");
     let corp = listed(&said, "corp-stub");
     assert!(corp.is_empty() || corp.contains(" stub "), "{said}");
     for args in [
-        &["delete", "corp-stub"][..],
         &[
             "create",
             "corp-stub",
@@ -512,13 +512,18 @@ fn the_zone_commands_work_while_the_server_runs() {
             "corp.example",
             "--name-server",
             "ns.corp.example",
-        ],
+        ][..],
         &["disable", "corp-stub"],
     ] {
         let (ok, said) = zone_cli(&dir, &runtime, args);
         assert!(!ok, "{args:?} of a stub: {said}");
         assert!(said.contains("stub zone"), "{args:?}: {said}");
     }
+    let (ok, said) = zone_cli(&dir, &runtime, &["delete", "corp-stub"]);
+    assert!(ok, "a delete of a stub: {said}");
+    let (ok, said) = zone_cli(&dir, &runtime, &["list"]);
+    assert!(ok, "the list: {said}");
+    assert!(listed(&said, "corp-stub").is_empty(), "{said}");
 
     let (ok, said) = zone_cli(&dir, &runtime, &["list"]);
     assert!(ok, "the list: {said}");
