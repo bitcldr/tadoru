@@ -196,6 +196,39 @@ const DATABASES: &[(&str, bool)] = &[
     (crate::telemetry::FILE, false),
 ];
 
+#[cfg(test)]
+thread_local! {
+    /// What a test runs in `write` after the copy of the databases, on its own thread.
+    static AFTER_DATABASES: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Refuse an archive whose directory is in the state root. A file renamed into place there can
+/// take the name of a file that the server holds, such as `prune.lock`, whose lock holds its inode
+/// and not its name (ADR-151). Review found a backup to `prune.lock` replacing the lock it held.
+fn outside(state_root: &Path, archive: &Path) -> Result<(), StoreError> {
+    let parent = match archive.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let (Ok(root), Ok(directory)) = (state_root.canonicalize(), parent.canonicalize()) else {
+        // A directory that does not resolve fails at the write, with its own reason.
+        return Ok(());
+    };
+    if directory.starts_with(&root) {
+        return Err(StoreError::failed(
+            "writing the backup",
+            &Message(format!(
+                "{} is in the state root {}, which holds the files that the server runs on. \
+                 Write the archive somewhere else",
+                archive.display(),
+                state_root.display()
+            )),
+        ));
+    }
+    Ok(())
+}
+
 /// Write one archive.
 ///
 /// The order is the whole design. Each database goes through SQLite's backup
@@ -203,6 +236,22 @@ const DATABASES: &[(&str, bool)] = &[
 /// database; the generation directory and the configuration files are copied as
 /// they are, with the caller holding the write path still.
 pub fn write(what: &What, archive: &Path) -> Result<Backed, StoreError> {
+    outside(&what.state_root, archive)?;
+    // The lock of the prune, shared, from before the copy of `control.sqlite` to after the last
+    // copy into the staging directory (ADR-151). A prune that holds it finishes first, and a
+    // restore that holds it keeps this waiting. The archive carries no journal today, so the hold
+    // only orders a backup against the prune. It is for the backup task of
+    // `10-dynamic-updates-later.md`, which copies the journals after `control.sqlite`, so that
+    // no prune raises a base between the two. Beside a running server the server made the file at
+    // its start, and a file that is missing is refused. With the lock of the state root no prune
+    // runs, so a missing file needs no hold.
+    let prune = match crate::prune_lock::PruneLock::share(&what.state_root)? {
+        Some(held) => Some(held),
+        None => match what.carry {
+            Carry::Everything => None,
+            Carry::These(_) => return Err(crate::prune_lock::missing(&what.state_root)),
+        },
+    };
     let staging = tempfile::tempdir()
         .map_err(|error| StoreError::failed("making a place to stage the backup", &error))?;
 
@@ -221,6 +270,12 @@ pub fn write(what: &What, archive: &Path) -> Result<Backed, StoreError> {
         online_backup(&source, &copy)?;
         files.push((PathBuf::from(name), copy));
     }
+    #[cfg(test)]
+    AFTER_DATABASES.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().take() {
+            hook();
+        }
+    });
 
     // The generation store, which is what the server runs, and the pointer to the
     // one that is current. Copied into the staging directory first, and the checksum
@@ -368,6 +423,9 @@ pub fn write(what: &What, archive: &Path) -> Result<Backed, StoreError> {
         });
         encrypted_auth = true;
     }
+
+    // Every copy is in the staging directory, so the prune can go on while this seals and packs.
+    drop(prune);
 
     // The checksums, over what is in the archive rather than over the original, so
     // a reader can check the archive without a key.
@@ -1682,6 +1740,26 @@ fn directories_in(directory: &Path) -> Result<Vec<PathBuf>, StoreError> {
 fn check_path(path: &Path) -> Result<(), StoreError> {
     use std::path::Component;
 
+    // The locks of the node: their holders hold an inode, and a file put back over one is another
+    // lock (ADR-151). No archive that this writes holds them.
+    let plain: PathBuf = path
+        .components()
+        .filter(|part| !matches!(part, Component::CurDir))
+        .collect();
+    if [crate::prune_lock::FILE, crate::owner::FILE]
+        .iter()
+        .any(|lock| plain == Path::new(lock))
+    {
+        return Err(StoreError::failed(
+            "checking the archive",
+            &Message(format!(
+                "{} is a lock of the node that the archive came from, which no archive holds, \
+                 so this archive is not one to unpack",
+                path.display()
+            )),
+        ));
+    }
+
     if path.as_os_str().is_empty() {
         return Err(StoreError::failed(
             "checking the archive",
@@ -2168,6 +2246,8 @@ mod tests {
         // A real database, with a row in it.
         let store = crate::ControlStore::open(&state_root).unwrap();
         drop(store);
+        // The lock of the prune, which the server makes at its start.
+        crate::prune_lock::PruneLock::make(&state_root).unwrap();
 
         let what = What {
             carry: Carry::Everything,
@@ -3641,5 +3721,117 @@ mod tests {
             .expect("the credentials are in the archive");
         assert!(!entry.encrypted);
         assert!(backed.manifest.encryption.is_none());
+    }
+
+    /// A backup holds the lock of the prune while it copies: it waits for a prune that holds the
+    /// lock, a prune that tries it after the copy of the databases gets nothing, and the lock is
+    /// free once the backup is done (ADR-151). Review found a test that passed with a hold let go
+    /// at once.
+    #[test]
+    fn a_backup_holds_the_lock_of_the_prune_while_it_copies() {
+        let (dir, mut what) = a_server();
+        what.carry = Carry::These(Vec::new());
+        let archive = dir.path().join("backup.tar.gz");
+        let prune = crate::prune_lock::PruneLock::try_take(&what.state_root)
+            .unwrap()
+            .expect("free");
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let backing = {
+            let what = what.clone();
+            let archive = archive.clone();
+            std::thread::spawn(move || {
+                let root = what.state_root.clone();
+                let (seen, told) = std::sync::mpsc::channel();
+                AFTER_DATABASES.with(|hook| {
+                    *hook.borrow_mut() = Some(Box::new(move || {
+                        let busy = crate::prune_lock::PruneLock::try_take(&root)
+                            .unwrap()
+                            .is_none();
+                        seen.send(busy).unwrap();
+                    }));
+                });
+                let backed = write(&what, &archive);
+                sender.send(()).unwrap();
+                (backed, told.try_recv().ok())
+            })
+        };
+        // A backup of this root takes well under a second, so two seconds of no answer is a
+        // backup that waits.
+        assert!(
+            receiver
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .is_err(),
+            "the backup did not wait for the prune"
+        );
+        drop(prune);
+        receiver
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("the backup ran once the prune let the lock go");
+        let (backed, busy) = backing.join().unwrap();
+        backed.unwrap();
+        assert_eq!(
+            busy,
+            Some(true),
+            "the prune took the lock while the backup copied"
+        );
+        assert!(
+            crate::prune_lock::PruneLock::try_take(&what.state_root)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    /// Beside a running server, a backup refuses where the lock file is missing, because the
+    /// server made it at its start. With the lock of the state root no prune runs, so a missing
+    /// file needs no hold.
+    #[test]
+    fn a_missing_lock_of_the_prune_is_refused_beside_a_server_alone() {
+        let (dir, mut what) = a_server();
+        std::fs::remove_file(what.state_root.join(crate::prune_lock::FILE)).unwrap();
+        write(&what, &dir.path().join("offline.tar.gz")).unwrap();
+        what.carry = Carry::These(Vec::new());
+        let refused = write(&what, &dir.path().join("online.tar.gz")).expect_err("missing");
+        assert!(refused.to_string().contains("is missing"), "{refused}");
+        assert!(!what.state_root.join(crate::prune_lock::FILE).exists());
+    }
+
+    /// No archive is written into the state root, where its rename could take the name of a lock
+    /// that a process holds, and no archive unpacks a lock of the node, at any spelling of its
+    /// name. Review found both ways to replace `prune.lock` (ADR-151).
+    #[test]
+    fn no_archive_replaces_a_lock_of_the_node() {
+        let (dir, what) = a_server();
+        let lock = what.state_root.join(crate::prune_lock::FILE);
+        let inode =
+            |path: &Path| std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(path).unwrap());
+        let before = inode(&lock);
+        for inside in [
+            lock.clone(),
+            what.state_root.join("generations/backup.tar.gz"),
+        ] {
+            let refused = write(&what, &inside).expect_err("inside the state root");
+            assert!(
+                refused.to_string().contains("in the state root"),
+                "{refused}"
+            );
+        }
+        assert_eq!(inode(&lock), before);
+
+        let archive = dir.path().join("backup.tar.gz");
+        let backed = write(&what, &archive).unwrap();
+        for name in ["prune.lock", "./prune.lock", "owner.sqlite"] {
+            let mut manifest = backed.manifest.clone();
+            let mut planted = manifest.entries[0].clone();
+            planted.path = PathBuf::from(name);
+            manifest.entries.push(planted);
+            let crafted = dir.path().join("crafted.tar.gz");
+            rewrite_with(&archive, &crafted, &manifest);
+            let error =
+                stage(&crafted, "0.1.0", what.passphrase.as_ref()).expect_err("a lock of the node");
+            assert!(
+                error.to_string().contains("lock of the node"),
+                "{name}: {error}"
+            );
+        }
     }
 }

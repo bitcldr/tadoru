@@ -57,6 +57,15 @@ the revision and says to run the backup again.
 Both archives restore, and both give a server that starts. The difference is how far back
 a rollback can reach afterwards.
 
+A backup beside a running server holds `prune.lock` in the state root while it copies. That
+lock keeps the prune of a journal out of the copy. Where the server prunes a journal
+at that moment, the backup waits for the prune to end. The server makes the file at its start,
+so a backup beside a running server refuses where the file is missing. A backup with the server
+stopped needs no such lock. The archive is written outside the state root, and a path inside it
+is refused. The backup reads that path once, at its start. Run it as the user of the server, as
+the restore: it does not guard against another writer that swaps a link into the path of the
+archive while it runs.
+
 ## What is in the archive, and what is not
 
 A database goes in through SQLite's own backup interface rather than as a file copy. A copy

@@ -63,14 +63,19 @@ the design of each stays in `05-dynamic-updates.md`.
       test `a_rollback_leaves_a_frozen_zone_frozen` holds both: the zone stays frozen and its
       journal keeps its bytes after a refused rollback and after one that passes. When the rows of
       a rollback land, that test holds them to this rule.
-- [ ] The prune of the journal behind the kept revisions (ADR-151), 1 of 4: the ledger and the
+- [x] The prune of the journal behind the kept revisions (ADR-151), 1 of 4: the ledger and the
       lock, in `crates/state`. `ControlStore::record_pruned_base` raises the base and the checksum
-      of a journal in place, and refuses a lower base and a journal not in place.
-      `ControlStore::record_replacement` takes, for a cut, a file base at or above the base of the
-      row, and raises the row to it in the same transaction. The state root gets `prune.lock`,
-      opened with no link followed and made where it is missing, and in no archive. A live backup
-      holds it shared from before its copy of `control.sqlite` to after its last journal.
-      `05-storage-layout.md` gets its row.
+      of a journal in place, and refuses a lower base, a journal not in place and a journal that
+      another replaces. The caller proves the pair by reading the header of the current file
+      again under the lock of the applier. `ControlStore::record_replacement` takes, for a cut, a
+      file base at or above the base of the row, where that row was in place, and raises the row
+      to it in the same transaction. The server makes `prune.lock` at its start with mode 0644,
+      opened with no link followed and in no archive. A live backup holds it shared from before
+      its copy of `control.sqlite` to after its last copy into staging, and refuses where it is
+      missing. No archive is written into the state root, and a restore refuses an archive that
+      names a lock of the node. `05-storage-layout.md`, `manual/backup.md` and
+      `manual/troubleshooting.md` say so. The archive carries no journal yet, so the hold serves
+      the backup task below.
 - [ ] The prune, 2 of 4: the choice of the new base and the skip rules (ADR-151 points 1 to 3). B'
       is the lowest floor of the chain of the journal under each kept revision, as `chain()` gives
       it, and the lowest base mark that counts. The kept revisions are the directories on the disk
@@ -141,7 +146,8 @@ the design of each stays in `05-dynamic-updates.md`.
       as `dns_config_running_revision` (option (b) of the audit).
 - [ ] The backup copies `control.sqlite`, then the generation, then the journals, and a start sends a
       journal that ends short of its marks to the path of a lost journal. A note in
-      `03-config-store-and-api/14-backup-restore.md`.
+      `03-config-store-and-api/14-backup-restore.md`. The backup already holds `prune.lock`
+      shared while it copies (ADR-151), so the copies of the journals go inside that hold.
       (Needs a design of its own: three drafts of an ADR were refused in review. A backup beside a
       running server has no point where the ledger, the generations and the journals hold still.
       A backup with the server stopped has one, but its restore needs a trial run that holds off

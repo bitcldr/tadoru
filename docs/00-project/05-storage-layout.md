@@ -107,6 +107,7 @@ unencrypted.
 | Path                             | Holds                                                             | Same on every node                          | If it goes                                                    | Secret |
 | -------------------------------- | ----------------------------------------------------------------- | ------------------------------------------- | ------------------------------------------------------------- | ------ |
 | `owner.sqlite`                   | The lock that says which process owns this root                   | No                                          | Nothing. It holds no data                                     | No     |
+| `prune.lock`                     | The lock that keeps the prune of a journal out of a backup and a restore (ADR-151). The server makes it at its start | No | Nothing while nothing holds it, and the next start makes it again. Deleted while a process holds it, a new file under the name is another lock | No |
 | `control.sqlite`                 | Revisions, the command log, audit metadata. The record of each generation is in the row of its command: its manifest, the marks of each journal, each thaw it commits, with the digest of the text of `records.zone` that a `--serial-bump` replaced, and a nonce of 16 random bytes that names the record for the version of the records of a zone. A command of a dynamic update or of ACME stays while the journal holds its transaction. The add of an ACME record stays until a removal of it settles (ADR-082). Any other command stays, the row of a journal command included | No | The history goes, and a restore is the way back               | No     |
 | `auth.sqlite`                    | The accounts: name, role, verifier, API tokens, and the sessions  | The accounts, not the sessions              | Nobody can log in, and a start writes a setup token           | Yes    |
 | `setup-token`                    | The one-time token that makes the first administrator (ADR-008)   | No                                          | A start writes another while nobody can log in                | Yes    |
@@ -158,6 +159,13 @@ Rules:
   system releases it however the process ends. It is here rather than in the
   runtime directory because the state root is what it guards, and `--data-dir`
   moves this and leaves the runtime directory alone.
+- `prune.lock` is an empty file whose `flock` keeps the prune of a journal out of a live
+  backup and a restore (ADR-151). A backup holds it shared while it copies, a restore exclusive,
+  and the prune tries it exclusive with no wait. The kernel lets it go when the process ends. The
+  server makes it at its start, as its own user, with mode 0644, and no other process makes it.
+  A lock holds an inode and not a name, so each open follows no link, no archive holds it, a
+  backup writes no archive into the state root, and a restore keeps it in place. Delete it only
+  with no server, backup or restore running.
 - The lock is only as good as the filesystem's locking, so the state root belongs
   on local storage. A network filesystem can break both this and SQLite's own
   locking, and the databases here are not safe on one either.

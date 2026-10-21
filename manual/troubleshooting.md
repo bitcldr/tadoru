@@ -1294,6 +1294,23 @@ delegation there. No change of this build commits such a set. A generation that 
 fewer checks wrote can hold one. The message names the setting. Edit the file in the config root,
 then start again. The start takes the edit as a new revision before it serves.
 
+## The lock of the prune of a journal
+
+`prune.lock` in the state root keeps the prune of a journal out of a backup and a restore. The
+server makes it at its start, as its own user, with mode 0644. These refusals name it:
+
+| The refusal says                                                | What to change                                                                                                      |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `prune.lock: is missing`                                        | Start the server again, which makes it. Do not make it by hand                                                      |
+| `prune.lock: is a link, and the lock of the prune follows none` | Remove the link with the server stopped, and start the server, which makes the file                                 |
+| `prune.lock: is not a regular file`                             | Remove what is there with the server stopped, and start the server                                                  |
+| `prune.lock: Permission denied`                                 | Stop the server and every backup, and remove the empty file. Start the server as its own user, which makes it again |
+| `is in the state root`                                          | Write the archive of a backup somewhere outside the state root                                                      |
+| `is a lock of the node that the archive came from`              | The archive is not one that `tadoru backup` wrote. Use one that it wrote                                            |
+
+Delete `prune.lock` only with no server, backup or restore running. A process that holds the
+lock holds that file, and a new file under the name is another lock.
+
 ## A restore that did not finish
 
 A start refuses a state root where a restore began and stopped. What is on disk is part

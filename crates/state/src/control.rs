@@ -1153,8 +1153,12 @@ impl ControlStore {
     /// The ledger refuses a link out of a journal that already has one, and a link into a journal
     /// that it recorded before. It refuses a link between journals of two zones, and a link of a
     /// journal to itself or to the id of zeros. A remake keeps no frame, so a remake with a base or
-    /// a checksum is refused. A cut keeps the header base of the journal it replaces, so a cut with
-    /// another base or checksum, or a point below its base, is refused.
+    /// a checksum is refused. A cut keeps the header base of the file of the journal it replaces,
+    /// which is at or above the base that the ledger records for that journal (ADR-151). So a cut
+    /// below the recorded base, one at that base with another checksum, and a point below its base
+    /// are refused. A cut above it is of a file that a prune raised, with a crash before the
+    /// ledger took the new base, and it raises the row of the journal it replaces to its base in
+    /// the same transaction.
     ///
     /// Where the journal replaced has a row that names no zone, the row takes `zone`. The writer
     /// reads the zone of such a journal from the header of its file first, and refuses a link
@@ -1282,25 +1286,47 @@ impl ControlStore {
                     hex(&from)
                 )));
             }
-            let replaced: Option<(Option<String>, i64, Vec<u8>)> = transaction
+            let replaced: Option<(Option<String>, i64, Vec<u8>, bool)> = transaction
                 .query_row(
-                    "SELECT zone, base, base_checksum FROM journals WHERE journal = ?1",
+                    "SELECT zone, base, base_checksum, in_place FROM journals WHERE journal = ?1",
                     params![from.as_slice()],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                 )
                 .optional()
                 .map_err(|error| StoreError::failed("reading a journal", &error))?;
-            if let Some((_, from_base, from_checksum)) = &replaced {
-                let kept = i64::try_from(base).ok() == Some(*from_base)
-                    && from_checksum.as_slice() == base_checksum.as_slice();
-                if !remake && !kept {
-                    return Err(StoreError::refused(&format!(
-                        "a cut keeps the header base of journal {}",
-                        hex(&from)
-                    )));
+            if let Some((_, from_base, from_checksum, from_in_place)) = &replaced
+                && !remake
+            {
+                match raised(*from_base, from_checksum, base, base_checksum) {
+                    Raised::Same => {}
+                    // A prune raises the base of a journal in place alone, so a higher base of
+                    // one that never was in place is no file a prune wrote. Found by review.
+                    Raised::Up(_) if !from_in_place => {
+                        return Err(StoreError::refused(&format!(
+                            "a cut keeps the header base of journal {}, and a prune raised no \
+                             base of it, because it was never in place",
+                            hex(&from)
+                        )));
+                    }
+                    Raised::Up(base) => {
+                        transaction
+                            .execute(
+                                "UPDATE journals SET base = ?2, base_checksum = ?3
+                                 WHERE journal = ?1",
+                                params![from.as_slice(), base, base_checksum.as_slice()],
+                            )
+                            .map_err(|error| StoreError::failed("raising a base", &error))?;
+                    }
+                    Raised::Refused => {
+                        return Err(StoreError::refused(&format!(
+                            "a cut keeps the header base of journal {}, at or above the base \
+                             that the ledger records for it",
+                            hex(&from)
+                        )));
+                    }
                 }
             }
-            match replaced.map(|(zone, _, _)| zone) {
+            match replaced.map(|(zone, _, _, _)| zone) {
                 Some(Some(other)) if other != zone => {
                     return Err(StoreError::refused(&format!(
                         "a journal of zone {zone} cannot replace a journal of zone {other}"
@@ -1406,6 +1432,83 @@ impl ControlStore {
             })
         })
         .transpose()
+    }
+
+    /// Record `base` and `base_checksum` as the header base of `journal`, which a prune raised in
+    /// its file (ADR-151). The file comes first, so the ledger records a base at or below the file
+    /// at every step.
+    ///
+    /// The ledger refuses a journal that it does not record, or does not record in place, a journal
+    /// that another replaces, a base below the one it records, and the base it records with
+    /// another checksum, which is damage. The base it records, with its checksum, again is no
+    /// change, as for a start that records the base of a file it read.
+    ///
+    /// The ledger cannot read the file, so it cannot tell a pair that the file holds from one it
+    /// does not, such as a base past its end. The caller proves the pair: it reads the header of
+    /// the current file again under the lock of the applier, and records what that header holds.
+    /// Review found that a replaced journal, which stays in place, took a base too.
+    pub fn record_pruned_base(
+        &self,
+        journal: [u8; 16],
+        base: u64,
+        base_checksum: [u8; 32],
+    ) -> Result<(), StoreError> {
+        let mut connection = self.lock();
+        let transaction = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
+        let recorded: Option<(i64, Vec<u8>, bool)> = transaction
+            .query_row(
+                "SELECT base, base_checksum, in_place FROM journals WHERE journal = ?1",
+                params![journal.as_slice()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(|error| StoreError::failed("reading a journal", &error))?;
+        let Some((recorded, checksum, in_place)) = recorded else {
+            return Err(StoreError::refused(&format!(
+                "journal {} is not recorded",
+                hex(&journal)
+            )));
+        };
+        if !in_place {
+            return Err(StoreError::refused(&format!(
+                "journal {} is not recorded in place, so no prune reads it",
+                hex(&journal)
+            )));
+        }
+        let replaced: bool = transaction
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM journal_links WHERE replaces = ?1)",
+                params![journal.as_slice()],
+                |row| row.get(0),
+            )
+            .map_err(|error| StoreError::failed("reading the links of a journal", &error))?;
+        if replaced {
+            return Err(StoreError::refused(&format!(
+                "journal {} is replaced, so it is no current journal for a prune",
+                hex(&journal)
+            )));
+        }
+        match raised(recorded, &checksum, base, base_checksum) {
+            Raised::Same => Ok(()),
+            Raised::Refused => Err(StoreError::refused(&format!(
+                "journal {} has base {recorded} in the ledger, and a prune moves a base up alone, \
+                 to a sequence with its own checksum",
+                hex(&journal)
+            ))),
+            Raised::Up(base) => {
+                transaction
+                    .execute(
+                        "UPDATE journals SET base = ?2, base_checksum = ?3 WHERE journal = ?1",
+                        params![journal.as_slice(), base, base_checksum.as_slice()],
+                    )
+                    .map_err(|error| StoreError::failed("recording a pruned base", &error))?;
+                transaction
+                    .commit()
+                    .map_err(|error| StoreError::failed("recording a pruned base", &error))
+            }
+        }
     }
 
     /// Record that the file of `journal` was put in place: the applier syncs it, then records it.
@@ -1704,6 +1807,31 @@ struct RawJournal {
 
 fn hex(octets: &[u8]) -> String {
     octets.iter().map(|octet| format!("{octet:02x}")).collect()
+}
+
+/// How a header base of a file stands to the base that the ledger records for its journal
+/// (ADR-151, point 5).
+enum Raised {
+    /// The same base, with the same checksum.
+    Same,
+    /// A higher base, as the database column holds it.
+    Up(i64),
+    /// A lower base, the same base with another checksum, or a base past what the ledger holds.
+    Refused,
+}
+
+/// How `base` and `checksum`, of a file, stand to `recorded` and `recorded_checksum`, of the
+/// ledger. A base never moves back, and one sequence has one checksum.
+fn raised(recorded: i64, recorded_checksum: &[u8], base: u64, checksum: [u8; 32]) -> Raised {
+    let Ok(base) = i64::try_from(base) else {
+        return Raised::Refused;
+    };
+    match base.cmp(&recorded) {
+        std::cmp::Ordering::Less => Raised::Refused,
+        std::cmp::Ordering::Equal if recorded_checksum == checksum.as_slice() => Raised::Same,
+        std::cmp::Ordering::Equal => Raised::Refused,
+        std::cmp::Ordering::Greater => Raised::Up(base),
+    }
 }
 
 /// Insert a journal that is not in place. An id that `journals` holds is refused. So is an id that
@@ -3828,6 +3956,98 @@ mod tests {
         assert_eq!(store.first_revision([4; 16]).unwrap(), Some(3));
     }
 
+    /// A prune raises the base of a journal in place, up alone: the ledger takes a higher base,
+    /// and the same base with its checksum again as no change. It refuses a lower base, the same
+    /// base with another checksum, a journal not in place and a journal it does not record, and
+    /// each refusal writes nothing (ADR-151).
+    #[test]
+    fn a_pruned_base_moves_up_alone() {
+        let (_dir, store) = store();
+        store
+            .record_journal([1; 16], "a-test", 3, [3; 32], 1)
+            .unwrap();
+        let refused = |result: Result<(), StoreError>| {
+            assert!(
+                matches!(result, Err(StoreError::Refused { .. })),
+                "{result:?}"
+            );
+        };
+        refused(store.record_pruned_base([1; 16], 7, [7; 32]));
+        store.record_in_place([1; 16]).unwrap();
+        store.record_pruned_base([1; 16], 7, [7; 32]).unwrap();
+        store.record_pruned_base([1; 16], 7, [7; 32]).unwrap();
+        let before = journal_tables(&store);
+        refused(store.record_pruned_base([1; 16], 5, [5; 32]));
+        refused(store.record_pruned_base([1; 16], 7, [8; 32]));
+        refused(store.record_pruned_base([2; 16], 9, [9; 32]));
+        refused(store.record_pruned_base([1; 16], u64::MAX, [9; 32]));
+        assert_eq!(journal_tables(&store), before);
+        let row = store.journal([1; 16]).unwrap().unwrap();
+        assert_eq!((row.base, row.base_checksum), (7, [7; 32]));
+
+        // A journal that a cut replaced stays in place, and takes no base.
+        let cut = Replacement::Cut {
+            from: [1; 16],
+            at: 9,
+        };
+        store
+            .record_replacement([3; 16], "a-test", 7, [7; 32], 2, cut)
+            .unwrap();
+        let before = journal_tables(&store);
+        refused(store.record_pruned_base([1; 16], 8, [8; 32]));
+        assert_eq!(journal_tables(&store), before);
+    }
+
+    /// A cut of a file whose base a prune raised, where a crash came before the ledger took it,
+    /// keeps the base of the file. The ledger raises the row of the journal it replaces to that
+    /// base in the same transaction. A cut below the base that the ledger records, and one above
+    /// the base of a journal that was never in place, are refused, with nothing written
+    /// (ADR-151).
+    #[test]
+    fn a_cut_takes_the_base_of_a_pruned_file() {
+        let (_dir, store) = store();
+        store
+            .record_journal([1; 16], "a-test", 3, [3; 32], 1)
+            .unwrap();
+        store.record_in_place([1; 16]).unwrap();
+        let cut = Replacement::Cut {
+            from: [1; 16],
+            at: 9,
+        };
+        store
+            .record_replacement([2; 16], "a-test", 7, [7; 32], 2, cut)
+            .unwrap();
+        for journal in [[1; 16], [2; 16]] {
+            let row = store.journal(journal).unwrap().unwrap();
+            assert_eq!((row.base, row.base_checksum), (7, [7; 32]));
+        }
+
+        store
+            .record_journal([4; 16], "b-test", 5, [5; 32], 1)
+            .unwrap();
+        let before = journal_tables(&store);
+        let below = Replacement::Cut {
+            from: [4; 16],
+            at: 9,
+        };
+        let result = store.record_replacement([5; 16], "b-test", 4, [4; 32], 2, below);
+        assert!(
+            matches!(result, Err(StoreError::Refused { .. })),
+            "{result:?}"
+        );
+        // A higher base of a journal that was never in place is no file that a prune wrote.
+        let unplaced = Replacement::Cut {
+            from: [4; 16],
+            at: 9,
+        };
+        let result = store.record_replacement([5; 16], "b-test", 6, [6; 32], 2, unplaced);
+        assert!(
+            matches!(result, Err(StoreError::Refused { .. })),
+            "{result:?}"
+        );
+        assert_eq!(journal_tables(&store), before);
+    }
+
     /// The zones of the journals come once each, and a row from before migration 5 gives none.
     #[test]
     fn the_zones_of_the_journals_leave_out_a_row_with_no_zone() {
@@ -3889,12 +4109,12 @@ mod tests {
             [0; 32],
             Replacement::Remake { from: None },
         ));
-        // A cut that does not keep the base of the journal it replaces, or cuts below it.
-        refused(record(3, "a-test", 1, [0; 32], cut([2; 16], 4)));
+        // A cut that keeps the base of the journal it replaces with another checksum, or cuts
+        // below its own base. A base below the recorded one is in the test of the pruned base.
         refused(record(3, "a-test", 0, [1; 32], cut([2; 16], 4)));
         refused(record(3, "a-test", 5, [0; 32], cut([7; 16], 4)));
         // Refusals that name the journal from before migration 5 leave it with no zone.
-        refused(record(3, "a-test", 1, [0; 32], cut([9; 16], 4)));
+        refused(record(3, "a-test", 0, [1; 32], cut([9; 16], 4)));
         refused(record(3, "a-test", 0, [1; 32], remake([9; 16])));
         refused(record(1, "a-test", 0, [0; 32], remake([9; 16])));
         // Values outside the ledger.
@@ -3975,10 +4195,22 @@ mod tests {
         assert_eq!(journal_tables(&store), before);
     }
 
+    /// Record `journal` in place where `place` says so and the ledger holds it, and say whether the
+    /// ledger holds it.
+    fn seed_in_place(store: &ControlStore, journal: [u8; 16], place: bool) -> bool {
+        let held = store.journal(journal).unwrap().is_some();
+        if held && place {
+            store.record_in_place(journal).unwrap();
+        }
+        held
+    }
+
     /// A random walk of records and links over many ids and two zones. After every step, a link
     /// goes from an older journal to a newer one of the same zone, at most one link leaves a
-    /// journal, a remake keeps no point and no base, and a refused step was a refusal of the
-    /// ledger that changed nothing.
+    /// journal, a remake keeps no point, and a refused step was a refusal of the ledger that
+    /// changed nothing. A cut keeps at least the base of the journal it replaces. A prune raises
+    /// the base of any journal in place that nothing replaces, a remake too (ADR-151), so the walk
+    /// holds no rule of the base of a remake.
     #[test]
     fn links_keep_their_rules_over_any_order_of_writes() {
         let (_dir, store) = store();
@@ -3997,7 +4229,7 @@ mod tests {
             id
         };
         let mut recorded: Vec<[u8; 16]> = Vec::new();
-        for _ in 0..1_500 {
+        for _ in 0..2_000 {
             let journal = id(next(1_000));
             let from = match recorded.len() {
                 0 => id(next(1_000)),
@@ -4010,8 +4242,18 @@ mod tests {
             } else {
                 (0, [0; 32])
             };
+            let step = next(5);
+            // A prune of a journal recorded before, placed or not, replaced or not. The place is
+            // set before the ledger is read, so the checks below see the prune alone.
+            let pruned = step == 4 && seed_in_place(&store, from, next(2) == 0);
             let before = journal_tables(&store);
-            let result = match next(4) {
+            let result = match step {
+                4 if pruned => {
+                    let raised = 1 + next(3);
+                    let checksum = [u8::try_from(raised).unwrap(); 32];
+                    store.record_pruned_base(from, raised, checksum)
+                }
+                4 => Err(StoreError::refused(&"no journal to prune")),
                 0 => store.record_journal(journal, zone, base, checksum, 1),
                 1 => {
                     let cut = Replacement::Cut { from, at: next(3) };
@@ -4027,6 +4269,7 @@ mod tests {
                 }
             };
             match result {
+                Ok(()) if step == 4 => {}
                 Ok(()) => recorded.push(journal),
                 Err(StoreError::Refused { .. }) => {
                     assert_eq!(
@@ -4048,11 +4291,14 @@ mod tests {
                      + (SELECT COUNT(*) FROM journal_links l
                           JOIN journals a ON a.journal = l.journal
                           WHERE a.remake <> l.remake OR (l.remake = 1 AND l.point <> 0))
-                     + (SELECT COUNT(*) FROM journals WHERE remake = 1
-                          AND (base <> 0 OR base_checksum <> zeroblob(32)))
                      + (SELECT COUNT(*) FROM (SELECT replaces FROM journal_links
                           GROUP BY replaces HAVING COUNT(*) > 1))
-                     + (SELECT COUNT(*) FROM journal_links WHERE journal = replaces)",
+                     + (SELECT COUNT(*) FROM journal_links WHERE journal = replaces)
+                     + (SELECT COUNT(*) FROM journal_links l
+                          JOIN journals a ON a.journal = l.journal
+                          JOIN journals b ON b.journal = l.replaces
+                          WHERE l.remake = 0 AND (a.base < b.base OR (a.base = b.base
+                            AND a.base_checksum <> b.base_checksum)))",
                     [],
                     |row| row.get(0),
                 )
