@@ -167,7 +167,7 @@ pub struct Node {
     /// with a port after it, or without one to default to 8443. The rules of `listen` apply, and
     /// an address and port of another TCP listener cannot also be here. Empty by default. A
     /// non-empty list needs `tls_certificate_file` and `tls_private_key_file`, or `acme_names`.
-    /// Refused today, whatever it says, until this server serves the console.
+    /// A binary built without the console refuses a non-empty list.
     pub console_listen: Option<Vec<String>>,
     /// Where to serve the management API alone, over TLS, for a script on another host. An address
     /// with a port after it, or without one to default to 8453. The rules of `console_listen`

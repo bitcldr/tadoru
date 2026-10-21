@@ -95,6 +95,11 @@ impl Files {
         &EMBEDDED
     }
 
+    /// Every file of the table, sorted by path.
+    pub fn files(&self) -> &'static [File] {
+        self.files
+    }
+
     /// The value of `Content-Security-Policy` for a console file.
     pub fn policy(&self) -> &'static str {
         self.policy

@@ -9,7 +9,10 @@ use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::Response;
-use console_files::{File, Files, Lookup};
+use console_files::{File, Lookup};
+
+/// The table of console files, so the binary can name the one it embeds.
+pub use console_files::Files;
 
 use crate::{ApiState, Door};
 

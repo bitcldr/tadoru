@@ -48,8 +48,8 @@ enum Kind {
     Acme,
     /// A door of `api_listen`.
     Api,
-    /// A door of `console_listen`, which serves the router of the API until the console files
-    /// arrive (`10-web-console/01-console-listener.md`).
+    /// A door of `console_listen`, which serves the console files beside the API in a build with
+    /// the feature `console` (`10-web-console/01-console-listener.md`).
     Console,
 }
 
@@ -3886,9 +3886,23 @@ pub(crate) mod tests {
     async fn read_server(
         address: SocketAddr,
     ) -> Option<(http::StatusCode, rustls::pki_types::CertificateDer<'static>)> {
+        read_path(address, "/api/server")
+            .await
+            .map(|(answer, leaf)| (answer.status(), leaf))
+    }
+
+    /// The head of the answer of a door at `address` to a GET of `path` with a token, and the
+    /// leaf that the door showed.
+    async fn read_path(
+        address: SocketAddr,
+        path: &str,
+    ) -> Option<(
+        http::Response<hyper::body::Incoming>,
+        rustls::pki_types::CertificateDer<'static>,
+    )> {
         let stream = door_connection(address).await?;
         let leaf = stream.get_ref().1.peer_certificates()?.first()?.clone();
-        let request = http::Request::get("/api/server")
+        let request = http::Request::get(path)
             .header("host", "dns.example.test")
             .header("authorization", format!("Bearer {TOKEN}"))
             .body(http_body_util::Empty::<bytes::Bytes>::new())
@@ -3905,7 +3919,7 @@ pub(crate) mod tests {
             .await
             .ok()
             .flatten()?;
-        Some((answer.status(), leaf))
+        Some((answer, leaf))
     }
 
     /// A door of `api_listen` that a commit bound before the API existed serves once it does: a
@@ -4077,7 +4091,8 @@ pub(crate) mod tests {
     }
 
     /// A door of `console_listen` serves the API with a token, keeps serving across a revision that
-    /// keeps it, and stops when a revision drops it from the list.
+    /// keeps it, and stops when a revision drops it from the list. In a build with the feature
+    /// `console`, it serves the console files on the other paths.
     #[tokio::test]
     async fn a_door_of_the_console_serves_and_stops_with_its_list() {
         let (listeners, _stopping) = Listeners::new(
@@ -4104,6 +4119,19 @@ pub(crate) mod tests {
                 "revision {revision}"
             );
         }
+        // A path outside `/api` is a console file in a build with the feature, which goes out with
+        // the policy of the console, and the 404 of the API in a build without it.
+        let (answer, _) = read_path(door, "/").await.unwrap();
+        #[cfg(feature = "console")]
+        {
+            assert_eq!(answer.status(), http::StatusCode::OK);
+            assert_eq!(
+                answer.headers()["content-security-policy"],
+                api::console::Files::embedded().policy()
+            );
+        }
+        #[cfg(not(feature = "console"))]
+        assert_eq!(answer.status(), http::StatusCode::NOT_FOUND);
 
         let dropped = serving_doors(3, plain, &[], &[], (&chain, &key));
         listeners.bind_for(&dropped, loaded(&dropped)).unwrap();

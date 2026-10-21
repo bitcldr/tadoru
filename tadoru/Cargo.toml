@@ -84,6 +84,8 @@ webpki.workspace = true
 workspace = true
 
 [dev-dependencies]
+# The hash of an inline script of the console, as the policy names it (`tests/console.rs`).
+base64.workspace = true
 # A record of the `log` crate, for the test that the bridge to `tracing` is installed.
 log.workspace = true
 tempfile.workspace = true

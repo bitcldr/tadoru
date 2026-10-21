@@ -1870,10 +1870,11 @@ fn cache_policy(settings: &config::Server) -> (TtlLimits, cache::StaleLimits, us
 /// served a moment later.
 /// The refusals that belong to this node rather than to a generation.
 ///
-/// Each reads a node-local setting. An address of `console_listen` is refused, until this server
-/// serves the console (`10-web-console/01-console-listener.md`). A build without the feature
-/// `console` refuses it for good, because it holds no console file. An address of `api_listen` passes,
-/// because its door carries TLS, and validation already asks it for a certificate source (ADR-018).
+/// Each reads a node-local setting. A build without the feature `console` refuses an address of
+/// `console_listen`, because it holds no console file (`10-web-console/01-console-listener.md`). A
+/// build with it serves the console there. An address of `api_listen` passes, and so does one of
+/// `console_listen` in a build with the feature, because its door carries TLS, and validation
+/// already asks it for a certificate source (ADR-018).
 /// And a `[[forward]]` whose destination is one of this
 /// machine's own listeners is refused, because a query for that suffix would come back here and
 /// wait for itself (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
@@ -1896,6 +1897,7 @@ pub(crate) fn node_refusals(
     node: &config::Node,
     zones: &zone::Zones,
 ) -> Result<(), String> {
+    #[cfg(not(feature = "console"))]
     if let Some(address) = node.console_listen().first() {
         return Err(api::refuse_console_not_served(*address));
     }
@@ -2702,29 +2704,23 @@ mod tests {
             assert!(!node.api_listen().is_empty(), "{api}");
             assert!(node_refusals(root, &server, &node, &none).is_ok(), "{api}");
         }
-        // An address of console_listen is still refused, until this server serves the console. A
-        // build without the feature holds no console, and says what to build.
+        // A build without the feature holds no console, refuses an address of console_listen and
+        // says what to build. A build with it serves the console there.
         let (node, server) = checked(
             "listen = [\"127.0.0.1:5300\"]\nconsole_listen = [\"127.0.0.1:8443\"]\ntls_certificate_file = \"/etc/tadoru/tls/chain.pem\"\ntls_private_key_file = \"/etc/tadoru/tls/key.pem\"\n",
             "# nothing\n",
         );
-        let refusal = node_refusals(root, &server, &node, &none).expect_err("console_listen");
-        assert!(
-            refusal.contains("console_listen names 127.0.0.1:8443"),
-            "{refusal}"
-        );
         #[cfg(not(feature = "console"))]
-        assert!(
-            refusal.ends_with(
-                "this build holds no console. Build with the console feature, or use api_listen"
-            ),
-            "{refusal}"
-        );
+        {
+            let refusal = node_refusals(root, &server, &node, &none).expect_err("console_listen");
+            assert_eq!(
+                refusal,
+                "console_listen names 127.0.0.1:8443, and this build holds no console. Build with \
+                 the console feature, or use api_listen"
+            );
+        }
         #[cfg(feature = "console")]
-        assert!(
-            refusal.contains("does not serve the console yet"),
-            "{refusal}"
-        );
+        assert!(node_refusals(root, &server, &node, &none).is_ok());
 
         // A list of load balancers passes, because every DNS listener reads their header.
         let (node, server) = checked("proxy_protocol_from = [\"192.168.1.2\"]\n", "# nothing\n");
@@ -3705,13 +3701,14 @@ mod tests {
             .expect("the same files at 0600 pass");
     }
 
-    /// A generation asking for the console on a network address is refused by the preflight, and
-    /// the refusal names the setting to change. The whole point is that the operator learns at
-    /// apply time rather than at the next restart, so the check has to be in the write path and
-    /// not only in `main`. The same generation with the API alone on that network, over TLS, is
-    /// bound, so the refusal is about the console and not about every door.
+    /// In a build without the feature `console`, a generation asking for the console on a network
+    /// address is refused by the preflight, and the refusal says what to build. The whole point is
+    /// that the operator learns at apply time rather than at the next restart, so the check has to
+    /// be in the write path and not only in `main`. A build with the feature binds it. The same
+    /// generation with the API alone on that network, over TLS, is bound in both, so the refusal
+    /// is about the console and not about every door.
     #[test]
-    fn a_generation_that_puts_the_console_on_the_network_is_refused() {
+    fn a_generation_that_puts_the_console_on_the_network_needs_the_feature() {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
@@ -3759,18 +3756,22 @@ mod tests {
         };
 
         let asked = snapshot(2, "console_listen");
-        let refusal = reload
-            .bind_for(&asked)
-            .expect_err("the console on a network address is refused");
-        assert!(refusal.contains("console_listen"), "{refusal}");
         #[cfg(not(feature = "console"))]
-        assert!(
-            refusal.contains("Build with the console feature, or use api_listen"),
-            "{refusal}"
-        );
+        {
+            let refusal = reload
+                .bind_for(&asked)
+                .expect_err("the console on a network address is refused");
+            assert!(refusal.contains("console_listen"), "{refusal}");
+            assert!(
+                refusal.contains("Build with the console feature, or use api_listen"),
+                "{refusal}"
+            );
+            assert_eq!(reload.listeners.serving(), 0, "it bound something anyway");
+        }
         #[cfg(feature = "console")]
-        assert!(refusal.contains("console_listen = []"), "{refusal}");
-        assert_eq!(reload.listeners.serving(), 0, "it bound something anyway");
+        reload
+            .bind_for(&asked)
+            .expect("the console is bound, with its certificate");
 
         reload
             .bind_for(&snapshot(3, "api_listen"))

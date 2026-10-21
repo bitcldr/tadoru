@@ -26,7 +26,7 @@ because every setting in it is about this machine's own network.
 | -------------------- | -------------------- | ------------------ | -------------------------------------------------------------- |
 | `listen`             | `["127.0.0.1:5300"]` | Addresses          | Where to answer DNS, on UDP and TCP for every entry            |
 | `metrics_listen`     | `"127.0.0.1:9153"`   | One address        | Where Prometheus reads, or an empty string for off             |
-| `console_listen`     | `[]`                 | Addresses          | Where to serve the web console and the API, over TLS. Refused today |
+| `console_listen`     | `[]`                 | Addresses          | Where to serve the web console and the API, over TLS. Needs a build with the console |
 | `api_listen`         | `[]`                 | Addresses          | Where to serve the API alone, over TLS                         |
 | `api_trust`          | `[]`                 | Up to 16 entries   | Reverse proxies whose client header the two lists believe      |
 | `api_client_header`  | `"X-Forwarded-For"`  | A header name      | Where a proxy of `api_trust` names the client                  |
@@ -68,8 +68,9 @@ are empty by default, and an empty list binds no port.
 
 An address in `api_listen` serves the API over TLS 1.3. A caller there gets none of the trust that
 the socket gives its owner, so every route that needs an account wants a token or a session.
-[Console and remote API](console.md) shows how to turn it on and call it. This release refuses an
-address in `console_listen`, because it does not serve the console yet.
+[Console and remote API](console.md) shows how to turn it on and call it. An address in
+`console_listen` serves the web console and the API, with the same rules. Only a binary built with the console serves
+it, and any other build refuses an address there.
 
 An entry of either list follows the rules of `listen`. A port left out defaults to 8443 for
 `console_listen` and to 8453 for `api_listen`. A wildcard address is refused too, so you name the

@@ -349,8 +349,8 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 #: acme_names.
 #:
 #: The socket in the runtime directory is always served, and it is how the
-#: command-line interface reaches this server. This release refuses an address
-#: here, because it does not serve the console yet.
+#: command-line interface reaches this server. A binary built without the
+#: console refuses an address here.
 
 # console_listen = []
 
