@@ -113,7 +113,7 @@ impl Delegated {
 
 /// What another store of this server says about the observed address.
 ///
-/// Empty in phase 04, and it is the door phase 14 comes through with a MAC
+/// Empty in phase 04, and it is the door phase 15 comes through with a MAC
 /// address from the lease table. Nobody claimed it in the request, and this
 /// server looked it up, so it is neither observed nor delegated. A lookup also
 /// goes stale, and a lease that ended an hour ago says nothing about the machine

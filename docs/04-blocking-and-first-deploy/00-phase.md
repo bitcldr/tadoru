@@ -49,7 +49,7 @@ benchmark baseline.
    temporary disable with an auto re-enable timer.
 5. `05-client-identity.md` - the logical client identity model (ADR-015, ADR-033):
    selectors by IP address, subnet, and the address a query arrived on now; observed,
-   delegated and derived evidence kept as separate fields so MAC addresses (phase 14),
+   delegated and derived evidence kept as separate fields so MAC addresses (phase 15),
    trusted EDNS Client Subnet (phase 05), and PROXY protocol identity (phase 08) can
    extend it without a rewrite.
 6. `06-client-groups.md` - clients map to groups; lists, rules, and blocking settings
@@ -75,7 +75,7 @@ benchmark baseline.
     phase 05 (external review finding): a box on the LAN should be safe on day one.
 12. `12-reverse-forwarding.md` - conditional forwarding of a domain suffix and the
     private reverse zones to the router, so LAN hostnames resolve before Tadoru runs
-    DHCP in phase 14. **Stretch:** may slip to phase 05.
+    DHCP in phase 15. **Stretch:** may slip to phase 05.
 13. `13-packaging-basics.md` - Dockerfile (multi-arch amd64 and arm64), systemd unit,
     `CAP_NET_BIND_SERVICE` rather than privilege dropping, an `tadoru health` command for a
     container health check, and a draft installer that verifies a checksum rather than a piped
@@ -90,12 +90,12 @@ This phase absorbed several findings from the gap analysis against a common bloc
 The exit criteria above are fixed. If time runs long, these are the designated
 spillovers, in order: reverse forwarding (12), regex rule modifiers beyond plain
 patterns (07), and group selectors beyond IP and subnet (05, since MAC selectors need
-phase 14 anyway).
+phase 15 anyway).
 
 ## Key design notes
 
 - This is the first deployment milestone, so crash-safety, packaging, and privilege
-  dropping belong here, not in phase 17.
+  dropping belong here, not in phase 18.
 - Every blocking decision is explainable: group, list, rule, and CNAME chain are
   recorded in the query log written in phase 03.
 - Local-zone-lite is the seed of the phase 09 zone engine. Its lookup semantics must

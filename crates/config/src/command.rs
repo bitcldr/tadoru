@@ -1791,7 +1791,7 @@ impl ConfigManager {
     /// Each zone of `checked` with no update policy whose records differ from those of the
     /// generation `parent` that runs while its serial is not ahead of the serial there by RFC 1982,
     /// with the serial before and after. A secondary transfers a zone only where the serial is
-    /// ahead, so it keeps the old records. Phase 11 makes it a refusal for a zone that a secondary
+    /// ahead, so it keeps the old records. Phase 12 makes it a refusal for a zone that a secondary
     /// transfers. A zone that `unchanged` reads as unchanged, a zone new to this revision and a
     /// zone of the parent that does not read are passed over, and so is every zone where no
     /// parent is recorded. Only the files of each zone that can warn are read from the parent.

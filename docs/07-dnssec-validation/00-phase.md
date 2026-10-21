@@ -38,7 +38,7 @@ Data) bit is honest. This completes the resolver started in phase 05.
    against a wrong time. Tadoru never sets the system clock and never runs an
    embedded time client for this purpose - external review rejected that on privilege
    and unauthenticated-time grounds. Integration with chrony or systemd-timesyncd is
-   documented instead, and DHCP option 42 (NTP servers) is handled in phase 14.
+   documented instead, and DHCP option 42 (NTP servers) is handled in phase 15.
 6. `06-extended-dns-errors.md` - RFC 8914: tell clients why validation failed. The same
    path returns code 33 for a name under a negative trust anchor (RFC 7646), which
    [draft-farrokhi-dnsop-ede-nta](https://datatracker.ietf.org/doc/html/draft-farrokhi-dnsop-ede-nta)

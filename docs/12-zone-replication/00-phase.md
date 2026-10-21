@@ -1,6 +1,6 @@
-# Phase 11: Zone Replication
+# Phase 12: Zone Replication
 
-Milestone: [11 Zone replication](https://github.com/bitcldr/tadoru/milestone/10). Its checklist is tracked in [#139](https://github.com/bitcldr/tadoru/issues/139).
+Milestone: [12 Zone replication](https://github.com/bitcldr/tadoru/milestone/10). Its checklist is tracked in [#139](https://github.com/bitcldr/tadoru/issues/139).
 
 ## Goal
 

@@ -50,7 +50,7 @@ answers a question with the AA bit from it.
 
 ```toml
 name = "corp.example"
-kind = "stub"            # "primary" or "stub". "secondary" is refused until phase 11
+kind = "stub"            # "primary" or "stub". "secondary" is refused until phase 12
 enabled = true           # false: the zone is checked and not served
 
 # For a stub, one of the two:
@@ -62,7 +62,7 @@ rebind_protection = true # as in [[forward]]
 ```
 
 The keys of other files follow in their own features: `[update]` in `05-dynamic-updates.md`,
-`query_from` in `08-zone-defaults.md`, transfers in phase 11, signing in phase 12. `config` refuses a
+`query_from` in `08-zone-defaults.md`, transfers in phase 12, signing in phase 13. `config` refuses a
 key that it does not know, as it does today.
 
 ### Primary
@@ -689,7 +689,7 @@ says that the id can name a stub.
 ## Tasks
 
 - [x] `kind`, `enabled` and the stub keys in `zone.toml`, read and checked by `config`. `secondary`
-      refused with a message that names phase 11's feature, without the number.
+      refused with a message that names phase 12's feature, without the number.
 - [x] A zone that is off: checked, not served, and its names routed to the next class.
 - [x] The `;off` line in the reader, the list of records turned off, and the rules they do not
       satisfy.

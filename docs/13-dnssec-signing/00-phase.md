@@ -1,6 +1,6 @@
-# Phase 12: DNSSEC Signing
+# Phase 13: DNSSEC Signing
 
-Milestone: [12 DNSSEC signing](https://github.com/bitcldr/tadoru/milestone/11). Its checklist is tracked in [#140](https://github.com/bitcldr/tadoru/issues/140).
+Milestone: [13 DNSSEC signing](https://github.com/bitcldr/tadoru/milestone/11). Its checklist is tracked in [#140](https://github.com/bitcldr/tadoru/issues/140).
 
 ## Goal
 
@@ -47,7 +47,7 @@ Zones hosted on Tadoru are signed and validate publicly.
 - Private keys live in `STATE_ROOT/secrets/dnssec/<zone-id>/` with mode 0600, never in
   a config file (ADR-012). In a cluster they replicate only through explicit secret
   commands, not as part of an ordinary config generation. Key material handling is
-  documented in the secrets plan (phase 15).
+  documented in the secrets plan (phase 16).
 - A zone that holds an ANAME is not signed (ADR-068). Its flattened set changes on a timer of its
   own, and each change needs a new signature. This phase can lift the refusal with a design of its
   own.

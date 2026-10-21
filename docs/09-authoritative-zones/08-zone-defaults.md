@@ -93,7 +93,7 @@ query_from = ["0.0.0.0/0", "::/0"]
 | `name_server` | none                 | No value is right for every network. See below                    |
 | `responsible` | `hostmaster`         | RFC 2142 section 7                                               |
 | `soa_ttl`     | 3600                 | The lifetime of the SOA record itself                            |
-| `refresh`     | 3600                 | NOTIFY of phase 11 carries a change at once. This is the fallback |
+| `refresh`     | 3600                 | NOTIFY of phase 12 carries a change at once. This is the fallback |
 | `retry`       | 900                  | A quarter of the refresh                                          |
 | `expire`      | 1209600 (two weeks)  | The low end of RFC 1912 section 2.2                               |
 | `minimum`     | 300                  | A name that a DHCP server adds later is not hidden for an hour    |
@@ -187,7 +187,7 @@ What is built (`crates/zone/src/serial.rs`):
   day count is an `i64`, so a time of any `u64` of seconds reads as its own day.
 - `is_ahead` is the comparison of RFC 1982 section 3.2, and a distance of exactly 2^31 is not ahead.
   It is the third such comparison in the workspace, beside `SerialTime` of `resolver` and the spans
-  of `cache`. A serial type in `dns-proto` that all three share waits for phase 11, where the
+  of `cache`. A serial type in `dns-proto` that all three share waits for phase 12, where the
   transfer of a zone compares serials too.
 - The property test checks the edges of the space and a million pairs of a seeded generator, because
   every old serial times every time is too many to check one by one. Each pair also tries a time
@@ -243,7 +243,7 @@ The warnings go to the log before the generation is active, so a crash past the 
 serial never refuses a rollback, because a rollback is the way out of a bad revision. This is case
 A. A zone that the running revision does not hold, such as one deleted since, keeps the serial of
 the revision put back. It is case B, with a zone whose apex changed, a journal that a cut or a
-remake replaced, and every zone after a restore. Case B is parked until phase 11, where zone
+remake replaced, and every zone after a restore. Case B is parked until phase 12, where zone
 transfers are designed. No secondary follows a serial before then.
 
 ### `query_from`
@@ -347,7 +347,7 @@ The RFC index lists these rows as `partial`, and this section is their owner for
 - [RFC 1982](https://datatracker.ietf.org/doc/html/rfc1982): the addition of section 3.1 and the
   comparison of section 3.2, for the three schemes and for the update. Both are built, in
   `zone::serial`. A distance of exactly 2^31 is not ahead, where section 3.2 leaves it undefined.
-  The resolver and the cache keep comparisons of their own, and phase 11 uses the same rules for a
+  The resolver and the cache keep comparisons of their own, and phase 12 uses the same rules for a
   transfer.
 - [RFC 1912](https://datatracker.ietf.org/doc/html/rfc1912): only the values of the SOA in section
   2.2, as the defaults of the table. The rest of the RFC is advice on the content of a zone, which
@@ -387,7 +387,7 @@ The RFC index lists these rows as `partial`, and this section is their owner for
 - [ ] Case B: the serial of a zone that a rollback brings back after the running revision deleted
       it, of a zone whose apex changed under its id or whose journal a cut or a remake replaced, and
       of every zone after a restore, ahead of the highest serial that it served. Parked
-      until phase 11, where zone transfers are designed: no secondary follows a serial before then.
+      until phase 12, where zone transfers are designed: no secondary follows a serial before then.
 - [x] The text of a new zone from the defaults, the SOA and the NS set, with its refusals: no name
       server, and a `name_server` inside the new zone without its address in the request. BIND
       refuses to load a primary zone whose in-zone server has no address.

@@ -69,7 +69,7 @@ impl<'a> TypeBitmap<'a> {
         })
     }
 
-    /// The bitmap of these types, with no trailing zero octets. Phase 12 writes with it.
+    /// The bitmap of these types, with no trailing zero octets. Phase 13 writes with it.
     pub fn from_types(types: &[RecordType]) -> TypeBitmap<'static> {
         let mut values: Vec<u16> = types.iter().map(|rtype| rtype.value()).collect();
         values.sort_unstable();

@@ -1,6 +1,6 @@
-# Phase 13: Clustering
+# Phase 14: Clustering
 
-Milestone: [13 Clustering](https://github.com/bitcldr/tadoru/milestone/12). Its checklist is tracked in [#141](https://github.com/bitcldr/tadoru/issues/141).
+Milestone: [14 Clustering](https://github.com/bitcldr/tadoru/milestone/12). Its checklist is tracked in [#141](https://github.com/bitcldr/tadoru/issues/141).
 
 ## Goal
 
@@ -76,4 +76,4 @@ caches, fast purge propagation.
 
 - Everything here rides the generation and command machinery built in phase 03; if
   that design is right, this phase is plumbing, not surgery.
-- Raft replaces the primary/secondary replication behind the same trait in phase 17.
+- Raft replaces the primary/secondary replication behind the same trait in phase 18.
