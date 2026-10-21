@@ -278,11 +278,15 @@ const MIGRATIONS: &[Migration] = &[
             ALTER TABLE acme_records ADD COLUMN value TEXT;
         ",
     },
-    // The stored result of each change of records through the API (ADR-095, Decision 6).
-    // `record_changes` says what each column holds.
+    // The stored result of each change of records through the API (ADR-095, Decision 6), and
+    // then its triggers. `record_changes` says what each column and trigger holds.
     Migration {
         version: 9,
         statements: record_changes::MIGRATION_9,
+    },
+    Migration {
+        version: 10,
+        statements: record_changes::MIGRATION_10,
     },
 ];
 
