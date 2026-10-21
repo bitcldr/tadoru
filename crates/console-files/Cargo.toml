@@ -3,7 +3,7 @@ name = "console-files"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Reads the pin of one web console release, checks each of its files against it, and writes the content security policy. The library is pure: it opens no file and reads no socket. With the feature `embed`, its build script checks the unpacked console and puts its files into the build."
+description = "Reads the pin of one web console release, checks each of its files against it, and writes the content security policy. It holds the table of the embedded files, and says which file the path of a request names. The library is pure: it opens no file and reads no socket. With the feature `embed`, its build script checks the unpacked console and puts its files into the build."
 
 # Rule: pure, and depends on nothing in the workspace (`docs/00-project/01-architecture.md`).
 # `build.rs` takes `src/check.rs` and `src/walk.rs` with `#[path]`, so the build and the tests run
