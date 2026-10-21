@@ -24,7 +24,7 @@ plain bytes.
 | `crates/server`            | The transport adapters: UDP, TCP, DNS over TLS, DNS over HTTPS and DNS over QUIC         |
 | `crates/acme`              | The certificate client: orders, challenges and renewal                                   |
 | `crates/console-files`     | The pinned web console: the checks, the types, the policy, the file a path names. Pure   |
-| `crates/api`               | The management API. It turns requests into commands and writes nothing itself            |
+| `crates/api`               | The management API, and the console files with its feature. It writes nothing itself     |
 | `tadoru`                   | The binary. It wires the crates together, runs, and carries the command line             |
 
 A pure crate does no input or output. It takes values in and gives values back.

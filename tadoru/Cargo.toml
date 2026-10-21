@@ -9,6 +9,11 @@ description = "The Tadoru DNS and DHCP server. Reads the configuration, wires th
 # judged against.
 build = "build.rs"
 
+[features]
+# The web console inside the binary, served on `console_listen`. Off by default
+# (`10-web-console/01-console-listener.md`).
+console = ["api/console"]
+
 [[bin]]
 name = "tadoru"
 path = "src/main.rs"

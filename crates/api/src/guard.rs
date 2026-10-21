@@ -544,7 +544,8 @@ fn admit(state: &crate::ApiState, request: &axum::extract::Request) -> Result<()
     }
 }
 
-/// The budget of the bodies in flight of the open routes, and of the console paths.
+/// The budget of the bodies in flight of the open routes. A console path reads no body, so it
+/// takes nothing from it.
 pub const OPEN_BUDGET: usize = 4 * 1024 * 1024;
 
 /// The budget of the bodies in flight of the protected routes, after the role check.

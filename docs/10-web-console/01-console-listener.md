@@ -255,11 +255,21 @@ The three routers share every route:
 - `router(Door::Socket)` is the router of today, with the guards and the answer headers below.
 - `router(Door::Api)` adds the `Remote` layer. A path outside `/api` answers 404 with a problem
   document, as today.
-- `router(Door::Console)` is the router of `Door::Api` for `/api` and every path under it. Every
-  other path goes to the console files.
+- `api::console::router(state, files)` is the router of a door of `console_listen`. It sends `/api`
+  and every path under it to `router(Door::Console)`, which is the router of `Door::Api` with the
+  other door in its requests. Every other path goes to the console files of `files`, a
+  `&'static console_files::Files`. It exists only with the feature `console`, and in the tests of
+  `api`, which build a table by hand.
 
 So a path under `/api` answers the same on `console_listen` as on `api_listen`. Two kinds of path
 are under `/api`: `/api` itself, and a path that starts with `/api/`. `/apix` is a console path.
+The plan had `router(Door::Console)` serve the files itself. `router` keeps one signature for the
+three doors instead, and the router that holds the files wraps it. So the files sit outside every
+layer of the API router: no answer header of the API reaches a console file, and no guard runs on
+a console path. A console path reads no credential and no body, so it needs neither. A proxy header
+changes nothing on it either, because a console path counts no failed attempt. The binary passes
+`Files::embedded()` in the task that serves `console_listen`. Until then, a door of
+`console_listen` serves `router(Door::Console)` alone.
 
 ### TLS on the doors
 
@@ -335,7 +345,7 @@ The open routes:
 | `/api/openapi.json` | GET, HEAD | none          | The schema document                          |
 | `/api/setup`        | POST      | 16 KiB        | The body carries the setup token             |
 | `/api/session`      | POST      | 16 KiB        | The body carries the name and the password   |
-| Outside `/api`      | GET, HEAD | 16 KiB        | The console files, on `console_listen` alone |
+| Outside `/api`      | GET, HEAD | none          | The console files, on `console_listen` alone |
 
 The reads. Each one takes `GET` and `HEAD` and reads no body:
 
@@ -539,7 +549,7 @@ and an unknown path keep their 405 and 404.
    unread. A declared `Content-Length` past the limit of the row answers 413 at once. The layer,
    `guard::body`, reads every other body itself, one part at a time, into one buffer. Each part
    takes its bytes from a budget of bodies in flight before the layer keeps it. The open routes
-   and the console paths share a budget of 4 MiB. The protected routes share one of 28 MiB,
+   share a budget of 4 MiB. A console path reads no body, so it takes nothing from it. The protected routes share one of 28 MiB,
    after the role check. A part that cannot take its bytes within 5 seconds answers 503 `busy`.
    A body past the limit of the row answers 413. A body that is not whole 10 seconds after the
    head, the waits for room included, answers 408 and gives its bytes back. Otherwise the handler
@@ -1087,6 +1097,37 @@ A `HEAD` answer carries the headers and the `Content-Length` of the `GET` answer
 `Range` header is ignored, so the answer is always the whole file. The server serves each file as
 it is. It rewrites no byte, it adds no prefix and it compresses nothing.
 
+What `api::console` decides beyond the table:
+
+- **The method comes first.** Any method but `GET` and `HEAD` answers 405 on every console path,
+  one that does not decode included.
+- **`If-None-Match` uses the weak comparison** (RFC 9110 section 13.1.2). It is `*`, or a list of
+  tags over one or more fields, with a comma between two tags. A tag matches where its opaque tag
+  is the one of the file, with `W/` or without. An opaque tag is a quoted string of the bytes of
+  `etagc` (RFC 9110 section 8.8.3), so it holds no space. A member that does not parse, or that
+  another tag follows with no comma, ends the list, and names nothing. It counts only on
+  an answer that would be 200, so a 404 ignores it (RFC 9110 section 13.2.1). The page fallback
+  carries the tag of `index.html`, so it can answer 304 too.
+- **A 304** carries the `ETag`, the `Cache-Control` and the other headers of the 200 that it stands
+  for. It has no body, no `Content-Type` and no `Content-Length`. RFC 9110 section 8.6 lets a 304
+  leave the length out. The plan sent the length of the 200, and review found that the HTTP/1
+  encoder of hyper drops it while HTTP/2 keeps it.
+- **`Cache-Control`** is `immutable` only for a file of `/_next/static/` that the path names. The
+  404, the page fallback, the 308, the 400 and the 405 are `no-cache`, because none of them is
+  a file with a digest in its name.
+- **The 308** builds its `Location` from the path of the request as it was sent, so each valid
+  escape stays as the client wrote it. Every other byte that is not a `pchar` of RFC 3986, nor a
+  `/`, nor a `?` in the query, goes out as its escape: raw UTF-8, which `http` lets a path hold, a
+  `{` of the query, or a `%` with no two hexadecimal digits after it. So the value is a URI
+  reference, and it can hold no CR or LF. The
+  lookup refused every path that starts with `//` or holds `\`, so the value is a path on this
+  origin and never a URL of another host.
+- **The 400 and the 405** have a short body of plain text. A browser reads a console path and shows
+  text, and the problem documents are the API's. Each one carries the headers of a console file.
+- **Every console answer** carries the headers of "What an answer carries", the 308, the 400 and
+  the 405 included. Where the policy of `Files` is not a header value, the answer carries the
+  policy of the API, which runs no script, rather than no policy.
+
 ### The content security policy
 
 Every console file goes out with one policy, which the build writes as a constant:
@@ -1275,6 +1316,8 @@ means a proxy that somebody set up wrong. No line carries a password, a token or
   `no-cache` and `max-age` on the console files. The server holds no cache.
 - [RFC 8246](https://datatracker.ietf.org/doc/html/rfc8246): `immutable` on the files under
   `/_next/static/`.
+- [RFC 3986](https://datatracker.ietf.org/doc/html/rfc3986): the bytes of a path and a query, which
+  the `Location` of a 308 escapes to. The server parses no URI of its own.
 - [RFC 6265](https://datatracker.ietf.org/doc/html/rfc6265): `Secure`, `HttpOnly`, `Path` and
   `Max-Age` on the session cookie, and the read of its pair in the `Cookie` header. Phase 03 wrote
   the cookie and its reader. `SameSite` comes from its draft successor.
@@ -1466,12 +1509,14 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       `AddSlash` or `Refused`. It never returns `AddSlash` for a path that ends in `/`. A test holds
       each row of "Serving a console file" with a table built by hand, and `%28dashboard%29` to the
       file of `(dashboard)`. Exit criteria 1 and 2 need it.
-- [ ] The console door: `api::console`, `router(Door::Console)` and the features `console` of
+- [x] The console door: `api::console`, `router(Door::Console)` and the features `console` of
       `api` and of the binary. A test holds each row of "Serving a console file" through the
       router: the status, the body and the headers. The headers of an API answer, which
       `answer_headers` puts on every answer of the API router, stay off the console files, which
       carry their own. A test of a build without the feature holds the refusal of
-      `console_listen`. Exit criteria 1 and 2 need it.
+      `console_listen`, with the message of "The console files in the binary". A build with the
+      feature keeps the message of the first task, which says that the release does not serve the
+      console yet, until the task that serves it. Exit criteria 1 and 2 need it.
 - [ ] The first pin of a compatible console, the first `console.toml`, which
       `scripts/fetch-console.sh --pin` writes (needs a release of `tadoru-console`). The console
       release reads `api_listen` as a string or as a list, and its `scripts/serve-csp.ts` sends the

@@ -22,6 +22,8 @@
 
 pub mod auth;
 pub mod cache;
+#[cfg(any(feature = "console", test))]
+pub mod console;
 mod entity_tag;
 pub mod guard;
 pub mod problem;
@@ -726,8 +728,21 @@ fn inode(_path: &std::path::Path) -> Option<u64> {
 }
 
 /// Refuse an address of `console_listen` while this server serves no console
-/// (`10-web-console/01-console-listener.md`). The listener and the console files come in later
-/// tasks, and until then this says so and names the setting to change.
+/// (`10-web-console/01-console-listener.md`). A build without the feature `console` holds no
+/// console file, and says so.
+#[cfg(not(feature = "console"))]
+pub fn refuse_console_not_served(address: std::net::SocketAddr) -> String {
+    format!(
+        "console_listen names {address}, and this build holds no console. Build with the console \
+         feature, or use api_listen"
+    )
+}
+
+/// Refuse an address of `console_listen` while this server serves no console
+/// (`10-web-console/01-console-listener.md`). A build with the feature holds the files, and the
+/// binary serves them on `console_listen` in a later task. Until then this says so and names the
+/// setting to change.
+#[cfg(feature = "console")]
 pub fn refuse_console_not_served(address: std::net::SocketAddr) -> String {
     format!(
         "console_listen names {address}, and this release does not serve the console yet. Set \
@@ -743,7 +758,16 @@ pub(crate) mod testing {
     /// that carries none, as the accept loop of the door gives one. A test of a missing peer builds
     /// the router itself.
     pub(crate) fn router(state: ApiState, door: Door) -> axum::Router {
-        async fn with_peer(mut request: axum::extract::Request) -> axum::extract::Request {
+        let router = crate::router(state, door);
+        match door {
+            Door::Socket => router,
+            Door::Api | Door::Console => with_peer(router),
+        }
+    }
+
+    /// `router` with a TCP peer of `192.0.2.9` in every request that carries none.
+    pub(crate) fn with_peer(router: axum::Router) -> axum::Router {
+        async fn insert_peer(mut request: axum::extract::Request) -> axum::extract::Request {
             if request.extensions().get::<crate::tcp::TcpPeer>().is_none() {
                 request
                     .extensions_mut()
@@ -754,11 +778,7 @@ pub(crate) mod testing {
             }
             request
         }
-        let router = crate::router(state, door);
-        match door {
-            Door::Socket => router,
-            Door::Api | Door::Console => router.layer(axum::middleware::map_request(with_peer)),
-        }
+        router.layer(axum::middleware::map_request(insert_peer))
     }
 
     use tadoru_core::Secret;
