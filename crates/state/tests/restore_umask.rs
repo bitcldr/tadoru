@@ -6,14 +6,16 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use state::backup::{Carry, PinnedRoot, What, put_in_place, stage, write};
+use state::backup::{
+    Carry, PinnedRoot, What, mark_allows, mark_unfinished, put_in_place, stage, unfinished, write,
+};
 
 fn mode(path: &Path) -> u32 {
     std::fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
 
-/// Under each umask, the directories that a restore makes and the files that it writes get the
-/// modes of the storage layout. The umask `0777` takes even the bits of the owner away, so a
+/// Under each umask, the mark, the directories that a restore makes and the files that it writes get
+/// the modes of the storage layout, and a retry reads the mark. The umask `0777` takes even the bits of the owner away, so a
 /// directory that is opened before its mode is set cannot be opened.
 #[test]
 fn a_restore_under_a_narrow_umask_gives_the_modes_of_the_layout() {
@@ -41,11 +43,22 @@ fn a_restore_under_a_narrow_umask_gives_the_modes_of_the_layout() {
         let staged = stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
         let pinned = PinnedRoot::open(&root).unwrap();
 
+        // The mark, the files, and then a stop: a retry of the same archive reads the mark that
+        // the run before left (RWC2-002).
         let before = rustix::process::umask(rustix::fs::Mode::from_raw_mode(narrow));
-        let placed = put_in_place(&staged, &pinned);
+        let marked = mark_unfinished(&pinned, Path::new("backup.tar.gz"), &staged.manifest);
+        let placed = marked.and_then(|()| put_in_place(&staged, &pinned));
+        let retried = mark_allows(&pinned, &staged.manifest);
         rustix::process::umask(before);
 
         placed.unwrap_or_else(|error| panic!("umask {narrow:o}: {error}"));
+        retried.unwrap_or_else(|error| panic!("umask {narrow:o}, the retry: {error}"));
+        assert!(unfinished(&root), "umask {narrow:o}: the mark went");
+        assert_eq!(
+            mode(&root.join(state::backup::UNFINISHED)),
+            0o600,
+            "umask {narrow:o}"
+        );
         for (path, expected) in [
             ("generations", 0o750),
             ("generations/1", 0o750),

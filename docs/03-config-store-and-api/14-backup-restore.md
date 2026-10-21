@@ -179,8 +179,9 @@ finds it, before the mark goes.
 
 The restore runs as the user of the server, with the server stopped, as `tadoru zone export` does.
 Run as root, it refuses a state root that another user owns, before it makes a root or takes the
-lock, because the files it writes would be root's. It writes the restored files through the handle
-of the state root too, with no link followed and the mode of the layout set on each open file.
+lock, because the files it writes would be root's. It writes its mark, the restored files, and
+the removal of its mark through the handle of the state root too, with no link followed and the
+mode of the layout set on each open file.
 Each directory on the way to a file gets the mode of the layout before it is opened, so a narrow
 umask or a run that stopped after a `mkdir` leaves no directory that the next run cannot open. It
 does not guard against another writer in the state root or its parent while it runs. That writer
@@ -425,8 +426,9 @@ Review was right that the layout and the first version of this file disagreed.
 - [x] A restore that runs as root refuses a state root that another user owns, before it makes a
       root or takes the lock, because the files it writes would be root's (decided by the
       maintainer on 2026-10-20, RW1-003, RWC2-001).
-- [ ] Write, read and clear the mark of a restore relative to the state root it opened, so the mark
-      and the files it guards are always in one directory (RWN1-01).
+- [x] Write, read and clear the mark of a restore relative to the state root it opened, with the
+      mode of the layout whatever the umask, so the mark and the files it guards are always in one
+      directory and a retry reads it (RWN1-01, RWC2-002).
 - [x] Say what will be replaced, and require `--yes`.
 - [x] Mark the state root while a restore is replacing files, and refuse a start
       that finds the mark. A mixture of two installations starts and looks like a

@@ -1318,8 +1318,8 @@ mark. The way out is the same: remove the entry, and run the same archive again,
 the job.
 
 A restore opens the state root once, right after it takes the lock, and follows no link there.
-It removes and writes the restored files through that directory. It writes its mark and opens the
-databases by the path. A state root that is a link is refused with `is a link or no directory,
+It writes its mark, removes and writes the restored files, and clears its mark through that
+directory. It reads the frozen zones and opens the databases by the path. A state root that is a link is refused with `is a link or no directory,
 and a restore follows no link`: name the directory itself with `--data-dir`. A state root that is
 moved or replaced while the restore runs stops it with `is no longer the state root that the
 restore opened`. Put the directory that the restore opened back where it was, and run the same
