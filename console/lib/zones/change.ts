@@ -1,0 +1,77 @@
+// What the page of one zone does with a change: the words of each question,
+// the step after an outcome, and the read that keeps the tag. The design is in
+// docs/06-serve/01-zones.md, under "Turn off, freeze, thaw". The component
+// calls `t`, so this file gives keys of common.json.
+import type { Result } from "../api/client.ts"
+import type { Problem } from "../api/problem.ts"
+import type { ZoneRow } from "../api/zones.ts"
+import type { Notice } from "../feedback/toast.ts"
+import type { SentOutcome } from "../settings/save.ts"
+import { type ZoneAction, zoneOutcome } from "./outcome.ts"
+
+// The zone with the time of its read and the tag of its revision. A change
+// of the zone sends the tag in If-Match, and the tag is undefined where the
+// answer has none.
+export type ReadZone = { data: ZoneRow; at: number; etag: string | undefined }
+
+export function stampZone(
+  result: Result<ZoneRow>,
+  now: () => number = Date.now,
+): { ok: true; data: ReadZone } | { ok: false; problem: Problem } {
+  if (!result.ok) return result
+  return { ok: true, data: { data: result.data, at: now(), etag: result.etag } }
+}
+
+// The changes that ask first, and the keys of their question.
+export type Question = "turnOff" | "freeze" | "remove"
+
+export function questionKeys(question: Question): { title: string; description: string; action: string } {
+  switch (question) {
+    case "turnOff":
+      return { title: "zones.turnOffTitle", description: "zones.turnOffDescription", action: "zones.turnOff" }
+    case "freeze":
+      return { title: "zones.freezeTitle", description: "zones.freezeDescription", action: "zones.freeze" }
+    case "remove":
+      return { title: "zones.removeTitle", description: "zones.removeDescription", action: "zones.remove" }
+  }
+}
+
+export type PageStep =
+  // The change landed, or the page closed: the page has nothing more to show.
+  | { kind: "none" }
+  // The zone and its records read again.
+  | { kind: "reload" }
+  // A toast. `leave` is true where the zone is gone, and the page goes back to
+  // the list. Otherwise the zone reads again where `reload` is true.
+  | { kind: "toast"; notice: Notice; reload: boolean; leave: boolean }
+  // The words of the server in the Thaw dialog. `unknown` keeps the key.
+  | { kind: "dialog"; problem: Problem; unknown: boolean }
+  // The `failed` toast with the words of the server.
+  | { kind: "failed"; problem: Problem }
+
+// What the page of one zone shows for an outcome that did not land.
+export function pageStep(action: ZoneAction, outcome: SentOutcome<unknown>, name: string): PageStep {
+  const result = zoneOutcome(action, outcome, name)
+  switch (result.kind) {
+    case "saved":
+    case "aborted":
+      return { kind: "none" }
+    case "reload":
+      return { kind: "reload" }
+    case "gone":
+      return { kind: "toast", notice: result.notice, reload: false, leave: true }
+    case "toast": {
+      // "Thaw the zone first." means the page is behind the server: the zone
+      // froze after the page read it, so the page reads the zone again.
+      const frozen = result.notice.kind === "failedPhrase" && result.notice.phrase.key === "zones.thawFirst"
+      return { kind: "toast", notice: result.notice, reload: result.reload || frozen, leave: false }
+    }
+    case "form":
+    case "unknown":
+      return action === "thaw"
+        ? { kind: "dialog", problem: result.problem, unknown: result.kind === "unknown" }
+        : { kind: "failed", problem: result.problem }
+    case "field":
+      return { kind: "failed", problem: result.problem }
+  }
+}

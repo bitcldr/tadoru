@@ -6,6 +6,7 @@ import { DAY_MS, HOUR_MS } from "../../../lib/hours.ts"
 import {
   canChangeZone,
   rowMenu,
+  zoneMenu,
   forgottenFreeze,
   idFromName,
   needsAddresses,
@@ -306,4 +307,24 @@ test("the menu of a row follows the role, the kind and the freeze", () => {
   assert.equal(rowMenu(stub, "admin"), "none")
   assert.equal(rowMenu(frozen, "admin"), "thawFirst")
   assert.equal(rowMenu(frozen, "viewer"), "none")
+})
+
+test("zoneMenu offers turn, freeze and remove to a writer on a live primary zone", () => {
+  const on = { kind: "primary", state: "dynamic", enabled: true } as const
+  const off = { ...on, enabled: false } as const
+  assert.deepEqual(zoneMenu(on, "operator"), ["turnOff", "freeze", "remove"])
+  assert.deepEqual(zoneMenu(off, "admin"), ["turnOn", "freeze", "remove"])
+})
+
+test("zoneMenu of a frozen zone offers thaw and the line to thaw first", () => {
+  const frozen = { kind: "primary", state: "frozen", enabled: true } as const
+  assert.deepEqual(zoneMenu(frozen, "operator"), ["thaw", "thawFirst"])
+})
+
+test("zoneMenu is empty for a viewer, no role and a stub", () => {
+  const live = { kind: "primary", state: "static", enabled: true } as const
+  assert.deepEqual(zoneMenu(live, "viewer"), [])
+  assert.deepEqual(zoneMenu(live, null), [])
+  assert.deepEqual(zoneMenu({ kind: "stub", state: "static", enabled: true }, "admin"), [])
+  assert.deepEqual(zoneMenu({ kind: "stub", state: "frozen", enabled: true }, "admin"), [])
 })
