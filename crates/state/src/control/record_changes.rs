@@ -9,10 +9,15 @@
 mod era;
 mod insert;
 mod kinds;
+#[cfg(test)]
+mod quotas;
 mod settle;
 mod stored;
 
-pub use insert::{RecordRequest, RecordStart, RecordStarted};
+pub use insert::{
+    RecordClass, RecordLimits, RecordOverQuota, RecordQuota, RecordRequest, RecordStart,
+    RecordStarted,
+};
 pub use settle::{RecordSettlement, SettledRecordChange};
 
 pub use kinds::{

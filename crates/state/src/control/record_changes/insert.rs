@@ -1,12 +1,15 @@
 //! The start of a row of `record_changes`, with its command and its zone (ADR-095, Decision 6).
 
+use std::num::NonZeroU64;
+
 use rusqlite::{OptionalExtension as _, params};
 use tadoru_core::{ChangeOrigin, CommandId, CommandState};
 
 use super::super::{ControlStore, MAX_TEXT, hex, truncated};
 use super::kinds::{
-    AnswerBody, ProblemStatus, RecordChange, RecordKey, RecordOutcomes, RecordPlace, RecordRefusal,
-    RecordResult, RecordSettled, RecordsVersion, answers_at, is_caller, is_precondition,
+    AnswerBody, ProblemStatus, RECORD_CHANGE_WINDOW, RecordChange, RecordKey, RecordOutcomes,
+    RecordPlace, RecordRefusal, RecordResult, RecordSettled, RecordsVersion, answers_at, is_caller,
+    is_precondition,
 };
 use super::stored::stored_between;
 use crate::error::StoreError;
@@ -110,6 +113,47 @@ impl RecordStart {
 /// How many command ids a start draws, the first and three more, before it gives up.
 const DRAWS: usize = 4;
 
+/// The quotas of record changes in the window, which config sets (ADR-095 Decision 10). Each is
+/// at least 1, so a start past a quota always has a counted row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecordLimits {
+    /// The journal rows of one caller.
+    pub caller_journal: NonZeroU64,
+    /// The quiet rows of one caller.
+    pub caller_quiet: NonZeroU64,
+    /// The journal rows of one zone that count against the shared quotas.
+    pub zone_journal: NonZeroU64,
+    /// The journal rows of the server that count against the shared quotas.
+    pub server_journal: NonZeroU64,
+}
+
+/// A quota of [`RecordLimits`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordQuota {
+    CallerJournal,
+    CallerQuiet,
+    ZoneJournal,
+    ServerJournal,
+}
+
+/// The class of a row for its quotas. A journal row is `applied`, `failed` or `unknown`, and it
+/// starts pending. A quiet row is `unchanged`, `not_held` or `refused`. A pending row counts
+/// against nothing until it settles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordClass {
+    Journal,
+    Quiet,
+}
+
+/// A quota that a start would pass, and the seconds until its oldest counted row leaves the
+/// window, or `None` where that window has no end that the ledger can hold. Where several quotas
+/// are past, it is the one whose release is latest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecordOverQuota {
+    pub quota: RecordQuota,
+    pub retry_after: Option<u64>,
+}
+
 /// What [`ControlStore::start_record_change`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecordStarted {
@@ -118,6 +162,8 @@ pub enum RecordStarted {
     /// The key has a row that answers now, in its window or pending, so nothing is written. The
     /// route answers it as a repeat.
     Held(Box<RecordChange>),
+    /// The start would pass a quota, so nothing is written.
+    OverQuota(RecordOverQuota),
 }
 
 impl ControlStore {
@@ -142,6 +188,10 @@ impl ControlStore {
     /// The row goes in at the current era (migration 11), with `counts_shared_quotas` of the
     /// request.
     ///
+    /// After `start`, the start counts the quotas of `limits` in its transaction, which is the
+    /// authority on them, and a start past one is [`RecordStarted::OverQuota`], with nothing
+    /// written, the delete of an expired row of its key rolled back too.
+    ///
     /// A row of the key of the current era that answers at `now` ([`answers_at`]) writes nothing
     /// and comes back as [`RecordStarted::Held`], and `start` is not called. A pending row of an
     /// earlier era stays, and the start is [`StoreError::RecoveryOwed`], because the recovery of
@@ -157,10 +207,36 @@ impl ControlStore {
     pub fn start_record_change(
         &self,
         request: &RecordRequest<'_>,
+        limits: &RecordLimits,
         now: i64,
         start: impl FnOnce(&CommandId) -> RecordStart,
     ) -> Result<RecordStarted, StoreError> {
-        self.start_record_change_drawing(request, now, &mut rand::random, start)
+        self.start_record_change_drawing(request, limits, now, &mut rand::random, start)
+    }
+
+    /// The quota of `limits` that a start of `request` of `class` at `now` would pass, as the
+    /// start would count it, in a read that writes nothing. Config runs it before it makes a
+    /// journal for the change, so a change past a quota makes none (ADR-095 Decision 5, step 12
+    /// before step 13). The count inside the start stays the authority, because another start
+    /// can go in between.
+    pub fn over_record_quota(
+        &self,
+        request: &RecordRequest<'_>,
+        class: RecordClass,
+        limits: &RecordLimits,
+        now: i64,
+    ) -> Result<Option<RecordOverQuota>, StoreError> {
+        let failed = |error: rusqlite::Error| StoreError::failed("counting record changes", &error);
+        let mut connection = self.lock();
+        let transaction = connection.transaction().map_err(failed)?;
+        let era: i64 = transaction
+            .query_row(
+                "SELECT era FROM record_change_era WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(failed)?;
+        over_quota(&transaction, request, limits, era, class, now).map_err(failed)
     }
 
     /// [`ControlStore::start_record_change`] with the random octets of the command id from
@@ -168,6 +244,7 @@ impl ControlStore {
     fn start_record_change_drawing(
         &self,
         request: &RecordRequest<'_>,
+        limits: &RecordLimits,
         now: i64,
         draw: &mut dyn FnMut() -> [u8; 16],
         start: impl FnOnce(&CommandId) -> RecordStart,
@@ -305,6 +382,15 @@ impl ControlStore {
         }
         let id = free.ok_or(StoreError::IdsTaken { draws: DRAWS })?;
         let (result, problem) = start(&id).split(now).map_err(refused)?;
+        let class = match result {
+            RecordResult::Pending { .. } => RecordClass::Journal,
+            RecordResult::Settled { .. } => RecordClass::Quiet,
+        };
+        if let Some(over) =
+            over_quota(&transaction, request, limits, era, class, now).map_err(failed)?
+        {
+            return Ok(RecordStarted::OverQuota(over));
+        }
         let columns = Columns::of(&result)?;
         let state = match (&result, &problem) {
             (RecordResult::Pending { .. }, _) => CommandState::Received,
@@ -373,6 +459,97 @@ impl ControlStore {
         transaction.commit().map_err(failed)?;
         Ok(RecordStarted::New(id))
     }
+}
+
+/// The journal rows of a caller in an era since a time, and the oldest of them. Each count names
+/// its index, so the plan does not turn on what SQLite guesses of a table it has no statistics of.
+pub(super) const CALLER_JOURNAL: &str = "SELECT count(*), min(settled_at)
+     FROM record_changes INDEXED BY record_changes_caller
+     WHERE caller = ?1 AND era = ?2 AND settled_at IS NOT NULL AND settled_at >= ?3
+       AND result IN ('applied', 'failed', 'unknown')";
+
+/// The quiet rows of a caller in an era since a time, and the oldest of them.
+pub(super) const CALLER_QUIET: &str = "SELECT count(*), min(settled_at)
+     FROM record_changes INDEXED BY record_changes_caller
+     WHERE caller = ?1 AND era = ?2 AND settled_at IS NOT NULL AND settled_at >= ?3
+       AND result IN ('unchanged', 'not_held', 'refused')";
+
+/// The journal rows of a zone that count against the shared quotas, in an era since a time.
+pub(super) const ZONE_JOURNAL: &str = "SELECT count(*), min(r.settled_at)
+     FROM record_changes r INDEXED BY record_changes_shared
+     JOIN command_zones z ON z.command = r.command
+     WHERE z.zone = ?1 AND r.era = ?2
+       AND NOT (typeof(r.counts_shared_quotas) = 'integer' AND r.counts_shared_quotas = 0)
+       AND r.result IN ('applied', 'failed', 'unknown')
+       AND r.settled_at IS NOT NULL AND r.settled_at >= ?3";
+
+/// The journal rows of the server that count against the shared quotas, in an era since a time.
+pub(super) const SERVER_JOURNAL: &str = "SELECT count(*), min(settled_at)
+     FROM record_changes INDEXED BY record_changes_shared
+     WHERE era = ?1
+       AND NOT (typeof(counts_shared_quotas) = 'integer' AND counts_shared_quotas = 0)
+       AND result IN ('applied', 'failed', 'unknown')
+       AND settled_at IS NOT NULL AND settled_at >= ?2";
+
+/// The quota of `limits` that a start of `request` of `class` in `era` at `now` would pass, if
+/// any: a journal start against the journal quota of its caller and, where it counts against the
+/// shared quotas, of its zone and of the server; a quiet start against the quiet quota of its
+/// caller alone. Of several, the one released latest.
+fn over_quota(
+    connection: &rusqlite::Connection,
+    request: &RecordRequest<'_>,
+    limits: &RecordLimits,
+    era: i64,
+    class: RecordClass,
+    now: i64,
+) -> rusqlite::Result<Option<RecordOverQuota>> {
+    // The first time of settlement that still answers at `now`, by `answers_at`.
+    let first = now
+        .checked_sub(RECORD_CHANGE_WINDOW - 1)
+        .unwrap_or(i64::MIN);
+    let count = |sql: &str, parameters: &[&dyn rusqlite::ToSql]| {
+        connection.query_row(sql, parameters, |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?))
+        })
+    };
+    let mut over: Vec<RecordOverQuota> = Vec::new();
+    // A limit is at least 1, so a quota past it has a counted row, and its oldest is there.
+    let mut check = |quota, limit: NonZeroU64, (rows, oldest): (i64, Option<i64>)| {
+        if u64::try_from(rows).unwrap_or(0) >= limit.get() {
+            let retry_after = oldest.and_then(|settled| release(settled, now));
+            over.push(RecordOverQuota { quota, retry_after });
+        }
+    };
+    match class {
+        RecordClass::Journal => {
+            let caller = count(CALLER_JOURNAL, &[&request.caller, &era, &first])?;
+            check(RecordQuota::CallerJournal, limits.caller_journal, caller);
+            if request.counts_shared_quotas {
+                let zone = count(ZONE_JOURNAL, &[&request.zone, &era, &first])?;
+                check(RecordQuota::ZoneJournal, limits.zone_journal, zone);
+                let server = count(SERVER_JOURNAL, &[&era, &first])?;
+                check(RecordQuota::ServerJournal, limits.server_journal, server);
+            }
+        }
+        RecordClass::Quiet => {
+            let caller = count(CALLER_QUIET, &[&request.caller, &era, &first])?;
+            check(RecordQuota::CallerQuiet, limits.caller_quiet, caller);
+        }
+    }
+    // The latest release: none, a window with no end that the ledger holds, is the latest.
+    Ok(over
+        .into_iter()
+        .max_by_key(|over| over.retry_after.map_or(u128::MAX, u128::from)))
+}
+
+/// The seconds from `now` until a row settled at `settled` leaves the window, at least 1, or
+/// `None` where the end of its window passes the largest time that the ledger holds.
+fn release(settled: i64, now: i64) -> Option<u64> {
+    let end = i128::from(settled) + i128::from(RECORD_CHANGE_WINDOW);
+    if end > i128::from(i64::MAX) {
+        return None;
+    }
+    Some(u64::try_from((end - i128::from(now)).max(1)).unwrap_or(u64::MAX))
 }
 
 /// The columns of the result of a row, as the table holds them.
@@ -479,6 +656,14 @@ mod tests {
     use super::{RecordRequest, RecordStart, RecordStarted};
     use crate::error::StoreError;
 
+    /// Limits that no test of this module reaches.
+    const WIDE: super::super::insert::RecordLimits = super::super::insert::RecordLimits {
+        caller_journal: std::num::NonZeroU64::MAX,
+        caller_quiet: std::num::NonZeroU64::MAX,
+        zone_journal: std::num::NonZeroU64::MAX,
+        server_journal: std::num::NonZeroU64::MAX,
+    };
+
     /// A request of the key of `octet`, with an `If-Match`.
     fn request(octet: u8) -> RecordRequest<'static> {
         RecordRequest {
@@ -547,7 +732,7 @@ mod tests {
     fn new_id(started: RecordStarted) -> CommandId {
         match started {
             RecordStarted::New(id) => id,
-            RecordStarted::Held(row) => panic!("a row of the key is held: {row:?}"),
+            other => panic!("the start wrote nothing: {other:?}"),
         }
     }
 
@@ -630,7 +815,7 @@ mod tests {
         for (octet, build, state, problem) in cases {
             let request = request(octet);
             let mut built = None;
-            let started = store.start_record_change(&request, 100, |id| {
+            let started = store.start_record_change(&request, &WIDE, 100, |id| {
                 let start = build(id);
                 built = Some(start.clone());
                 start
@@ -684,7 +869,8 @@ mod tests {
             summary: &summary,
             ..request(1)
         };
-        let started = store.start_record_change(&cut, 100, |id| refused(id, &excerpt, &problem));
+        let started =
+            store.start_record_change(&cut, &WIDE, 100, |id| refused(id, &excerpt, &problem));
         let id = new_id(started.unwrap());
         let (_, problem, _, actor, summary, ..) = command_row(&store, id.as_str()).unwrap();
         assert_eq!(problem.unwrap(), "p".repeat(MAX_TEXT - 1));
@@ -721,7 +907,7 @@ mod tests {
             },
         ];
         for request in broken {
-            let refused = store.start_record_change(&request, 100, unchanged);
+            let refused = store.start_record_change(&request, &WIDE, 100, unchanged);
             assert!(
                 matches!(refused, Err(StoreError::Refused { .. })),
                 "{refused:?}"
@@ -743,7 +929,7 @@ mod tests {
         type Build<'a> = &'a dyn Fn(&CommandId) -> RecordStart;
         let starts: [Build<'_>; 2] = [&|_| in_effect(), &acting];
         for start in starts {
-            let refused = store.start_record_change(&request(2), 100, start);
+            let refused = store.start_record_change(&request(2), &WIDE, 100, start);
             assert!(
                 matches!(refused, Err(StoreError::Refused { .. })),
                 "{refused:?}"
@@ -771,10 +957,14 @@ mod tests {
         ];
         for (octet, build, kept) in builds {
             let request = request(octet);
-            let first = new_id(store.start_record_change(&request, 100, build).unwrap());
+            let first = new_id(
+                store
+                    .start_record_change(&request, &WIDE, 100, build)
+                    .unwrap(),
+            );
             let before = counts(&store);
             let mut called = false;
-            let held = store.start_record_change(&request, end - 1, |_| {
+            let held = store.start_record_change(&request, &WIDE, end - 1, |_| {
                 called = true;
                 pending()
             });
@@ -786,7 +976,7 @@ mod tests {
             assert_eq!(counts(&store), before, "a held key writes nothing");
             let second = new_id(
                 store
-                    .start_record_change(&request, end, |_| pending())
+                    .start_record_change(&request, &WIDE, end, |_| pending())
                     .unwrap(),
             );
             assert_ne!(second, first);
@@ -801,11 +991,11 @@ mod tests {
         let pending_request = request(4);
         let first = new_id(
             store
-                .start_record_change(&pending_request, 100, |_| pending())
+                .start_record_change(&pending_request, &WIDE, 100, |_| pending())
                 .unwrap(),
         );
         let later = 100 + 10 * RECORD_CHANGE_WINDOW;
-        let held = store.start_record_change(&pending_request, later, unchanged);
+        let held = store.start_record_change(&pending_request, &WIDE, later, unchanged);
         assert!(matches!(held, Ok(RecordStarted::Held(row)) if row.command() == &first));
 
         // At the end of the range of the time: a window that ends at the largest time is past
@@ -817,10 +1007,10 @@ mod tests {
             let request = request(octet);
             new_id(
                 store
-                    .start_record_change(&request, settled, unchanged)
+                    .start_record_change(&request, &WIDE, settled, unchanged)
                     .unwrap(),
             );
-            let again = store.start_record_change(&request, i64::MAX, unchanged);
+            let again = store.start_record_change(&request, &WIDE, i64::MAX, unchanged);
             assert_eq!(
                 matches!(again, Ok(RecordStarted::Held(_))),
                 answers,
@@ -831,11 +1021,15 @@ mod tests {
         // A row that does not read: a status that its result does not have, and a result that is
         // not UTF-8.
         let broken = request(7);
-        new_id(store.start_record_change(&broken, 100, unchanged).unwrap());
+        new_id(
+            store
+                .start_record_change(&broken, &WIDE, 100, unchanged)
+                .unwrap(),
+        );
         let unreadable = request(8);
         new_id(
             store
-                .start_record_change(&unreadable, 100, unchanged)
+                .start_record_change(&unreadable, &WIDE, 100, unchanged)
                 .unwrap(),
         );
         store
@@ -850,12 +1044,12 @@ mod tests {
             ))
             .unwrap();
         for request in [broken, unreadable] {
-            let unread = store.start_record_change(&request, end - 1, |_| pending());
+            let unread = store.start_record_change(&request, &WIDE, end - 1, |_| pending());
             assert!(
                 matches!(unread, Err(StoreError::Unreadable { .. })),
                 "{unread:?}"
             );
-            let replaced = store.start_record_change(&request, end, |_| pending());
+            let replaced = store.start_record_change(&request, &WIDE, end, |_| pending());
             assert!(
                 matches!(replaced, Ok(RecordStarted::New(_))),
                 "{replaced:?}"
@@ -884,7 +1078,7 @@ mod tests {
         take(&request.key.command([0xaa; 16]).unwrap());
         let mut draws = [[0xaa; 16], [0xbb; 16]].into_iter();
         let mut draw = || draws.next().unwrap();
-        let started = store.start_record_change_drawing(&request, 100, &mut draw, unchanged);
+        let started = store.start_record_change_drawing(&request, &WIDE, 100, &mut draw, unchanged);
         let id = new_id(started.unwrap());
         let drawn = request.key.command([0xbb; 16]).unwrap();
         assert_eq!(id, drawn);
@@ -904,7 +1098,7 @@ mod tests {
         take(&request.key.command([0xcc; 16]).unwrap());
         let before = counts(&store);
         let mut same = || [0xcc; 16];
-        let refused = store.start_record_change_drawing(&request, 100, &mut same, unchanged);
+        let refused = store.start_record_change_drawing(&request, &WIDE, 100, &mut same, unchanged);
         assert!(
             matches!(refused, Err(StoreError::IdsTaken { draws: 4 })),
             "{refused:?}"
@@ -970,15 +1164,15 @@ mod tests {
             let (first, second) = (&first, &second);
             let (first_id, held) = std::thread::scope(|scope| {
                 let writer = scope.spawn(move || {
-                    first.start_record_change(&request, 100, |id| {
+                    first.start_record_change(&request, &WIDE, 100, |id| {
                         inside.send(()).unwrap();
                         released.recv().unwrap();
                         unchanged(id)
                     })
                 });
                 waiting.recv().unwrap();
-                let reader =
-                    scope.spawn(move || second.start_record_change(&request, 100, |_| pending()));
+                let reader = scope
+                    .spawn(move || second.start_record_change(&request, &WIDE, 100, |_| pending()));
                 while !BUSY_REACHED.load(Ordering::SeqCst) && !reader.is_finished() {
                     std::thread::yield_now();
                 }
@@ -1077,7 +1271,7 @@ mod tests {
         }
         let end = 1 + RECORD_CHANGE_WINDOW;
         for (octet, command, _) in &written {
-            let replaced = store.start_record_change(&request(*octet), end, |_| pending());
+            let replaced = store.start_record_change(&request(*octet), &WIDE, end, |_| pending());
             assert!(
                 matches!(replaced, Ok(RecordStarted::New(_))),
                 "{replaced:?}"
