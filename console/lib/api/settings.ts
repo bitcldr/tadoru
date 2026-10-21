@@ -25,6 +25,10 @@ export type SettingsBody = Record<string, SettingValue>
 // its command, so a resend never applies twice.
 export type Guard = { ifMatch: string; idempotencyKey: string; signal?: AbortSignal }
 
+// The guard of a change that takes a key and no If-Match, such as the freeze
+// and the thaw of a zone: the server refuses If-Match there with 400.
+export type KeyGuard = { idempotencyKey: string; signal?: AbortSignal }
+
 export function readServerSettings(
   signal?: AbortSignal,
   send?: typeof fetch,

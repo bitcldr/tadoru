@@ -4,7 +4,7 @@
 // answers with the first outcome (ADR-016, ADR-023).
 
 import type { Pending } from "./draft.ts"
-import type { SaveOutcome } from "./save.ts"
+import type { SaveOutcome, SentOutcome } from "./save.ts"
 import { sameValue } from "./values.ts"
 
 // Fills the bytes with random values. crypto.getRandomValues by default.
@@ -30,7 +30,10 @@ export function keyFor<Body>(pending: Pending<Body> | null, body: Body, random?:
 // The pending save after an outcome. After saved, refused or conflict the
 // outcome is known, so the next save takes a new key. After unknown, failed
 // or aborted the pending save stays, with its key.
-export function pendingAfter<Body>(outcome: SaveOutcome, pending: Pending<Body> | null): Pending<Body> | null {
+export function pendingAfter<Body>(
+  outcome: SaveOutcome | SentOutcome<unknown>,
+  pending: Pending<Body> | null,
+): Pending<Body> | null {
   switch (outcome.kind) {
     case "saved":
     case "refused":

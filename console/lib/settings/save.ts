@@ -1,12 +1,13 @@
-// The guarded send of a settings form and of a rollback: one try, and two
-// resends with the same key and body while the outcome is not known. The
-// server hashes the key with the body, so a resend never applies the change
-// twice. The design is in docs/04-server/01-forms.md, under "When the server
-// refuses" (ADR-023), and the rollback uses it too (ADR-026).
+// The guarded send of a settings form, of a rollback and of a change of a
+// zone: one try, and two resends with the same key and body while the outcome
+// is not known. The server hashes the key with the body, so a resend never
+// applies the change twice. The design is in docs/04-server/01-forms.md, under
+// "When the server refuses" (ADR-023), and the rollback uses it too (ADR-026).
+// The zones pages send their changes with sendKeyed (06-serve/01-zones.md).
 
 import type { Result } from "../api/client.ts"
 import { NETWORK_PROBLEM_TYPE, type Problem } from "../api/problem.ts"
-import type { Applied, Guard } from "../api/settings.ts"
+import type { Applied, Guard, KeyGuard } from "../api/settings.ts"
 
 export type StillStored = NonNullable<Applied["still_stored"]>[number]
 
@@ -14,8 +15,13 @@ export type StillStored = NonNullable<Applied["still_stored"]>[number]
 // stillStored, because the server keeps no list for a replay. A refused
 // replay (already-refused) holds the first refusal in its detail, so the form
 // shows it above the fields, and never under the field of its setting.
-export type SaveOutcome =
-  | { kind: "saved"; revision: number; stillStored: StillStored[] }
+export type SaveOutcome = { kind: "saved"; revision: number; stillStored: StillStored[] } | Unsaved
+
+// The outcome of sendKeyed: the answer of the server, or the same outcomes
+// as a save that did not land.
+export type SentOutcome<T> = { kind: "saved"; answer: T } | Unsaved
+
+type Unsaved =
   | { kind: "refused"; problem: Problem; replay: boolean }
   | { kind: "conflict"; problem: Problem }
   | { kind: "unknown"; problem: Problem }
@@ -56,6 +62,32 @@ export async function sendGuarded(
   key: string,
   options: SaveOptions = {},
 ): Promise<SaveOutcome> {
+  const outcome = await sendKeyed(change, etag, key, options)
+  if (outcome.kind !== "saved") return outcome
+  const { revision, still_stored } = outcome.answer
+  return { kind: "saved", revision, stillStored: still_stored ?? [] }
+}
+
+// sendGuarded for any answer. With an etag, each try sends it in If-Match.
+// Without one, the change takes a KeyGuard and sends no If-Match.
+export function sendKeyed<T>(
+  change: (guard: Guard) => Promise<Result<T>>,
+  etag: string,
+  key: string,
+  options?: SaveOptions,
+): Promise<SentOutcome<T>>
+export function sendKeyed<T>(
+  change: (guard: KeyGuard) => Promise<Result<T>>,
+  etag: undefined,
+  key: string,
+  options?: SaveOptions,
+): Promise<SentOutcome<T>>
+export async function sendKeyed<T>(
+  change: (guard: Guard) => Promise<Result<T>>,
+  etag: string | undefined,
+  key: string,
+  options: SaveOptions = {},
+): Promise<SentOutcome<T>> {
   const { signal: page, wait = delay, deadline = (ms) => AbortSignal.timeout(ms) } = options
   for (let attempt = 0; ; attempt += 1) {
     if (attempt > 0) await wait(RESEND_WAIT_MS, page)
@@ -63,13 +95,15 @@ export async function sendGuarded(
     if (page?.aborted) return { kind: "aborted" }
     const limit = deadline(TRY_DEADLINE_MS)
     const signal = page === undefined ? limit : AbortSignal.any([page, limit])
-    const result = await change({ ifMatch: etag, idempotencyKey: key, signal })
+    // The overloads tie a missing etag to a change that takes a KeyGuard, so
+    // that change never reads ifMatch.
+    const guard =
+      etag === undefined ? ({ idempotencyKey: key, signal } as Guard) : { ifMatch: etag, idempotencyKey: key, signal }
+    const result = await change(guard)
     // request turns any abort into the network problem, so the signal of the
     // page tells a closed page from a deadline.
     if (page?.aborted) return { kind: "aborted" }
-    if (result.ok) {
-      return { kind: "saved", revision: result.data.revision, stillStored: result.data.still_stored ?? [] }
-    }
+    if (result.ok) return { kind: "saved", answer: result.data }
     const outcome = settled(result.problem)
     if (outcome !== null) return outcome
     if (attempt === RESENDS) return { kind: "unknown", problem: result.problem }
@@ -78,7 +112,7 @@ export async function sendGuarded(
 
 // The outcome of a problem, or null when the outcome is still unknown and
 // the sequence sends again.
-function settled(problem: Problem): SaveOutcome | null {
+function settled(problem: Problem): Unsaved | null {
   if (problem.type === NETWORK_PROBLEM_TYPE) return null
   if (problem.status === 503 && problem.type === STILL_WRITING) return null
   if (problem.status === 422) return { kind: "refused", problem, replay: false }
