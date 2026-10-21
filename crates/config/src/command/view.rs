@@ -44,9 +44,42 @@ pub struct ZoneView {
     /// What the states were built from, or `None` where a writer panicked under the lock. The
     /// next writer then builds the view again, whatever changed.
     built: Option<Built>,
-    /// What names the record of the revision of the snapshot, which the version of the records of
-    /// each zone names ([`ZoneView::records_version`]). `None` where the record does not read.
+    /// What names the record of the revision of the snapshot (ADR-099). `None` where the record
+    /// does not read.
     identity: Option<[u8; 32]>,
+    /// What the version of the records of each zone with a head `At` names of the head
+    /// ([`ZoneView::records_version`]).
+    heads: BTreeMap<zone::ZoneId, VersionHead>,
+}
+
+/// What the version of the records of a zone names of a head `At` (ADR-095 Decision 7): the
+/// zone at its files, where the snapshot serves them, or the journal that it serves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VersionHead {
+    /// The snapshot serves the files of the zone, though this process holds a head of its
+    /// journal: the revision lists the zone with no anchor, the head is of an older revision, or
+    /// the files hold the head, as after a checkpoint or a thaw. A start then finds no transaction
+    /// to replay, so the version after it is the same. A reason at the files that a writer of
+    /// this process notes, such as a missing journal, is none of these: the snapshot still serves
+    /// the zone that the head names.
+    Files,
+    /// The journal up to `place`, after `base`: the base of the marks of the revision where they
+    /// name the journal, else the base in its header. `history` is the digest of the journal up to
+    /// `place`.
+    Journal {
+        place: JournalPlace,
+        base: u64,
+        history: [u8; 32],
+    },
+}
+
+/// The inputs of the version of the records of one zone in the record of a revision: the files of
+/// its directory with their digests, in the order of the paths, and the journal and the base that
+/// the marks name.
+#[derive(Debug, Clone, Default)]
+struct Inputs {
+    files: Vec<(std::path::PathBuf, [u8; 32])>,
+    marked: Option<([u8; 16], u64)>,
 }
 
 /// The zones at their files that one read of the record of `revision` gave.
@@ -60,6 +93,8 @@ struct Listed {
     zones: Arc<AtFiles>,
     /// What names the record of `revision` ([`crate::ConfigGeneration::identity`]).
     identity: [u8; 32],
+    /// The inputs of the version of the records of each zone in the record of `revision`.
+    inputs: Arc<BTreeMap<zone::ZoneId, Inputs>>,
 }
 
 /// The counts of changes that a view was built from.
@@ -67,6 +102,42 @@ struct Listed {
 struct Built {
     heads: u64,
     at_files: u64,
+}
+
+/// The inputs of the version of the records of each zone in `record`: the files under `zones/` by
+/// the directory of their zone, and the marks of each zone.
+fn inputs_of(record: &crate::ConfigGeneration) -> BTreeMap<zone::ZoneId, Inputs> {
+    let mut inputs: BTreeMap<zone::ZoneId, Inputs> = BTreeMap::new();
+    for entry in &record.manifest {
+        let mut parts = entry.path.components();
+        let (Some(first), Some(dir)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        if first.as_os_str() != crate::zones::DIR {
+            continue;
+        }
+        let Some(id) = dir
+            .as_os_str()
+            .to_str()
+            .and_then(|name| zone::ZoneId::new(name).ok())
+        else {
+            continue;
+        };
+        inputs
+            .entry(id)
+            .or_default()
+            .files
+            .push((entry.path.clone(), entry.digest));
+    }
+    for marks in &record.journals {
+        if let Ok(id) = zone::ZoneId::new(&marks.zone) {
+            inputs.entry(id).or_default().marked = Some((marks.base.journal, marks.base.sequence));
+        }
+    }
+    for zone in inputs.values_mut() {
+        zone.files.sort();
+    }
+    inputs
 }
 
 /// What a view says after a writer that panicked under the lock.
@@ -88,34 +159,53 @@ impl ZoneView {
         self.identity
     }
 
-    /// A version of the records of zone `id` in this view, opaque to a client, or `None` where
-    /// the records that the zone serves are not known: the states do not read, or an append or a
-    /// publish did not finish. Only the cursor of the pages of records reads it, to tell that a
-    /// later page comes from the same records. A new revision moves it, though the records stay.
+    /// The version of the inputs of the records of zone `id` in this view (ADR-095 Decision 7),
+    /// opaque to a client, or `None` where the records that the zone serves are not known: the
+    /// states do not read, an append or a publish did not finish, or the view lacks an input.
     ///
-    /// It names the zone, the record of the revision by its nonce, and the place in the journal
-    /// that the records follow. A restore rolls the count of revisions back, so a revision number
-    /// can come again for other files. Its record then has another nonce, so a version from
-    /// before the restore never matches the records after it. Two zones of one revision have two
-    /// versions. Review found both: the version was the revision and the head alone.
+    /// It names what the records of the zone are made from, and nothing else: the zone, each file
+    /// of its directory in the running revision with the digest of the manifest, and the head. The
+    /// head is the zone at its files wherever the snapshot serves them, or the journal, the base,
+    /// the place and the digest of the journal up to the place. So two equal versions of one zone
+    /// name the same records, across a restart, a rollback and a restore, and a change of another
+    /// zone or of another file moves no version. An edit of the directory that changes no record
+    /// moves it too. It reads no file.
     pub fn records_version(&self, id: &zone::ZoneId) -> Option<String> {
-        let identity = self.identity?;
         let status = self.zones.as_ref().ok()?.get(id)?;
+        let head = match status.head {
+            ZoneHead::Files => VersionHead::Files,
+            ZoneHead::At(place) => match self.heads.get(id)? {
+                VersionHead::Journal { place: at, .. } if *at != place => return None,
+                head => *head,
+            },
+            ZoneHead::Unsettled => return None,
+        };
+        let files = &self.listed.as_ref()?.inputs.get(id)?.files;
+        let field = |hasher: &mut sha2::Sha256, bytes: &[u8]| {
+            hasher.update(u64::try_from(bytes.len()).unwrap_or(u64::MAX).to_le_bytes());
+            hasher.update(bytes);
+        };
         let mut hasher = sha2::Sha256::new();
-        hasher.update(b"tadoru/records-version/2");
-        hasher.update(identity);
-        hasher.update(self.snapshot.revision.to_le_bytes());
-        let name = id.as_str().as_bytes();
-        hasher.update(u64::try_from(name.len()).unwrap_or(u64::MAX).to_le_bytes());
-        hasher.update(name);
-        match status.head {
-            ZoneHead::Files => hasher.update([0]),
-            ZoneHead::At(place) => {
+        hasher.update(b"tadoru/records-version/3");
+        field(&mut hasher, id.as_str().as_bytes());
+        hasher.update(u64::try_from(files.len()).unwrap_or(u64::MAX).to_le_bytes());
+        for (path, digest) in files {
+            field(&mut hasher, path.as_os_str().as_encoded_bytes());
+            hasher.update(digest);
+        }
+        match head {
+            VersionHead::Files => hasher.update([0]),
+            VersionHead::Journal {
+                place,
+                base,
+                history,
+            } => {
                 hasher.update([1]);
                 hasher.update(place.journal);
+                hasher.update(base.to_le_bytes());
                 hasher.update(place.sequence.to_le_bytes());
+                hasher.update(history);
             }
-            ZoneHead::Unsettled => return None,
         }
         let digest: [u8; 32] = hasher.finalize().into();
         Some(
@@ -172,6 +262,7 @@ impl ConfigManager {
             listed: last.listed.clone(),
             built: None,
             identity: None,
+            heads: BTreeMap::new(),
         })));
     }
 
@@ -214,26 +305,34 @@ impl ConfigManager {
             .map(|listed| self.statuses(&snapshot, &listed.zones))
             .map_err(Arc::clone);
         let identity = listed.as_ref().ok().map(|listed| listed.identity);
+        let heads = match &listed {
+            Ok(listed) => self.version_heads(snapshot.revision, listed),
+            Err(_) => BTreeMap::new(),
+        };
         self.view.store(Some(Arc::new(ZoneView {
             snapshot,
             zones,
             listed: listed.ok(),
             built: Some(built),
             identity,
+            heads,
         })));
     }
 
     /// The zones that the record of `revision` lists at their files, or why it does not read.
     fn read_listed(&self, revision: u64, at_files: u64) -> Result<Listed, Arc<str>> {
-        let read = self
-            .listed_at_files(revision, true)
-            .and_then(|zones| Ok(zones.zip(self.recorded_identity(revision)?)));
+        let read = self.listed_at_files(revision, true).and_then(|zones| {
+            let identity = self.recorded_identity(revision)?;
+            let record = self.recorded_generation(revision)?;
+            Ok(zones.zip(identity).zip(record))
+        });
         match read {
-            Ok(Some((zones, identity))) => Ok(Listed {
+            Ok(Some(((zones, identity), record))) => Ok(Listed {
                 revision,
                 at_files,
                 zones: Arc::new(zones),
                 identity,
+                inputs: Arc::new(inputs_of(&record)),
             }),
             Ok(None) => Err(Arc::from(format!(
                 "revision {revision} has no record that reads, so the state of its zones is not \
@@ -243,6 +342,51 @@ impl ConfigManager {
                 "the record of revision {revision} does not read: {error}"
             ))),
         }
+    }
+
+    /// What the version of the records of each zone with a head `At` names of it, under the
+    /// running revision `revision` and the record `listed` of it. The zone is at its files where
+    /// the snapshot serves them: listed with no anchor, with a head of an older revision, or with
+    /// the marks of the revision at the head. A zone that the start serves at its files has no
+    /// head `At`, and a reason at the files that a writer notes moves no snapshot. Otherwise
+    /// the base is the base of the marks where they name the journal of the head. Where they do
+    /// not, as for a journal that `made_journal` made under this revision, it is the base in the
+    /// header that the head keeps, which the next generation marks. So that generation moves no
+    /// version. It reads no file.
+    fn version_heads(&self, revision: u64, listed: &Listed) -> BTreeMap<zone::ZoneId, VersionHead> {
+        let heads = self.heads.lock().unwrap_or_else(PoisonError::into_inner);
+        heads
+            .iter()
+            .filter_map(|(id, head)| {
+                let Head::At {
+                    place,
+                    history,
+                    revision: at,
+                    header_base,
+                } = *head
+                else {
+                    return None;
+                };
+                let marked = listed
+                    .inputs
+                    .get(id)
+                    .and_then(|inputs| inputs.marked)
+                    .filter(|(journal, _)| *journal == place.journal)
+                    .map(|(_, base)| base);
+                let files = at < revision
+                    || listed.zones.iter().any(|(listed, _)| listed == id)
+                    || marked == Some(place.sequence);
+                let head = match files {
+                    true => VersionHead::Files,
+                    false => VersionHead::Journal {
+                        place,
+                        base: marked.unwrap_or(header_base),
+                        history,
+                    },
+                };
+                Some((id.clone(), head))
+            })
+            .collect()
     }
 
     /// The state of each zone of an operator in `snapshot`, by id, with `listed` as the zones at
@@ -285,18 +429,22 @@ impl ConfigManager {
 
 impl ZoneView {
     /// A view of `snapshot` with `zones`, for the tests of a reader: a zone that is unsettled or
-    /// stopped, or states that do not read. The next writer builds the view again.
+    /// stopped, or states that do not read. The inputs of the versions of the records are those of
+    /// `inputs_of`, so a zone has a version only where that view gives it its inputs. With no
+    /// view, no zone has a version. The next writer builds the view again.
     #[cfg(any(test, feature = "test-support"))]
     pub fn for_tests(
         snapshot: Arc<crate::live::Snapshot>,
         zones: Result<BTreeMap<zone::ZoneId, ZoneStatus>, Arc<str>>,
+        inputs_of: Option<&ZoneView>,
     ) -> Self {
         Self {
             snapshot,
             zones,
-            listed: None,
+            listed: inputs_of.and_then(|view| view.listed.clone()),
             built: None,
             identity: Some([0; 32]),
+            heads: inputs_of.map(|view| view.heads.clone()).unwrap_or_default(),
         }
     }
 }
@@ -423,46 +571,150 @@ mod tests {
         assert!(view.records_version(&example_test()).is_some());
     }
 
-    /// The version of the records names the record of the revision: the same view of the same
-    /// record gives the same version, a record of the same revision with another nonce, as after
-    /// a restore that brings the revision number back, gives another, and a record of an older
-    /// build with no nonce gives one of its own, the same at each view. A zone that the view does
-    /// not hold has none (RC1-002, RCN1-01).
+    /// The version of the records of `example-test` in a view built again now.
+    fn version_now(manager: &ConfigManager) -> String {
+        manager.view.store(None);
+        manager.publish_view();
+        manager
+            .zone_view()
+            .unwrap()
+            .records_version(&example_test())
+            .expect("a version")
+    }
+
+    /// The records of `example-test` that the live snapshot serves, as text.
+    fn served_text(manager: &ConfigManager) -> String {
+        let snapshot = manager.live().unwrap().snapshot();
+        let zone = snapshot
+            .zones
+            .iter()
+            .find(|zone| zone.origin() == Origin::Operator && zone.id() == &example_test())
+            .unwrap();
+        zone.export()
+    }
+
+    /// The version names what the records of a zone are made from (ADR-095 Decision 7). The same
+    /// view gives the same version. A record of the same revision with another nonce, as after a
+    /// restore that brings the revision number back, gives the same version where the files and
+    /// the journal are the same. A zone that the view does not hold has none.
     #[test]
-    fn the_version_names_the_record_of_its_revision() {
+    fn the_version_names_the_inputs_of_the_zone() {
         let (_dir, manager) = serving();
         let revision = manager.generations.current().unwrap().unwrap();
-        let version = |manager: &ConfigManager| {
-            manager.view.store(None);
-            manager.publish_view();
-            manager
-                .zone_view()
-                .unwrap()
-                .records_version(&example_test())
-                .expect("a version")
-        };
-        let first = version(&manager);
-        assert_eq!(version(&manager), first, "the same record");
+        let first = version_now(&manager);
+        assert_eq!(version_now(&manager), first, "the same inputs");
         let mut record = manager.recorded_generation(revision).unwrap().unwrap();
         record.nonce = Some([0x5a; 16]);
         set_record(&manager, revision, Some(record.to_bytes().unwrap()));
-        let other = version(&manager);
-        assert_ne!(other, first, "another nonce under the same revision");
-        record.nonce = None;
-        set_record(&manager, revision, Some(record.to_bytes().unwrap()));
-        let older = version(&manager);
-        assert_ne!(older, first);
-        assert_ne!(older, other);
         assert_eq!(
-            version(&manager),
-            older,
-            "a record of an older build, read again"
+            version_now(&manager),
+            first,
+            "another nonce, the same records"
         );
         let view = manager.zone_view().unwrap();
         assert_eq!(
             view.records_version(&zone::ZoneId::new("no-such-zone").unwrap()),
             None
         );
+    }
+
+    /// The version moves with a change of its zone alone. A revision that changes another file,
+    /// and an update and a checkpoint of another zone, leave it. An update of the zone, an edit of
+    /// a file of its directory, and a checkpoint of the zone move it. A first journal that an
+    /// update makes under a revision, and the next revision that marks it, leave it as the update
+    /// left it. Two states with one version serve the same records.
+    #[test]
+    fn the_version_moves_with_a_change_of_its_zone_alone() {
+        let (_dir, manager) = serving();
+        crate::command::updates::tests::add_room_zone(&manager);
+        let mut seen: Vec<(String, String)> = Vec::new();
+        let mut note = |manager: &ConfigManager| {
+            let version = version_now(manager);
+            seen.push((version.clone(), served_text(manager)));
+            version
+        };
+        let start = note(&manager);
+        manager.submit(set_retries("r1", "4"), 200).unwrap();
+        assert_eq!(note(&manager), start, "another file");
+        manager
+            .submit_update(crate::command::updates::tests::other_command("o1", 1), 210)
+            .unwrap();
+        assert_eq!(note(&manager), start, "an update of another zone");
+        manager
+            .checkpoint(
+                &zone::ZoneId::new("other-test").unwrap(),
+                crate::command::tests::by_hand(),
+                220,
+            )
+            .unwrap();
+        assert_eq!(note(&manager), start, "a checkpoint of another zone");
+
+        manager
+            .submit_update(command("u1", add("h1", 1)), 230)
+            .unwrap();
+        let updated = note(&manager);
+        assert_ne!(updated, start, "an update of the zone");
+        // The first journal of the zone is not in the marks of the running revision. The next
+        // revision marks it at the base of its header, and the version stays.
+        manager.submit(set_retries("r2", "5"), 240).unwrap();
+        assert_eq!(
+            note(&manager),
+            updated,
+            "the revision that marks the first journal"
+        );
+        manager
+            .checkpoint(&example_test(), crate::command::tests::by_hand(), 250)
+            .unwrap();
+        let checkpointed = note(&manager);
+        assert_ne!(checkpointed, updated, "a checkpoint of the zone");
+        manager
+            .submit(
+                Command {
+                    id: id("meta"),
+                    origin: ChangeOrigin::Filesystem,
+                    revision: None,
+                    payload: Payload::ReplaceFile {
+                        path: std::path::PathBuf::from("zones/example-test/zone.toml"),
+                        content: format!("{ZONE_META}# a comment\n"),
+                    },
+                },
+                260,
+            )
+            .unwrap();
+        assert_ne!(
+            note(&manager),
+            checkpointed,
+            "an edit of a file of its directory"
+        );
+
+        for (version, text) in &seen {
+            for (other, other_text) in &seen {
+                if version == other {
+                    assert_eq!(text, other_text, "one version, one set of records");
+                }
+            }
+        }
+    }
+
+    /// A view for the tests gives a version only with the inputs of a view, and a head that the
+    /// inputs do not hold gives none.
+    #[test]
+    fn a_view_for_tests_gives_a_version_with_its_inputs_alone() {
+        let (_dir, manager) = serving();
+        let view = manager.zone_view().unwrap();
+        let version = view.records_version(&example_test()).unwrap();
+        let zones = view.zones().unwrap().clone();
+        let bare = ZoneView::for_tests(Arc::clone(&view.snapshot), Ok(zones.clone()), None);
+        assert_eq!(bare.records_version(&example_test()), None);
+        let with = ZoneView::for_tests(Arc::clone(&view.snapshot), Ok(zones.clone()), Some(&view));
+        assert_eq!(with.records_version(&example_test()), Some(version));
+        let mut at = zones;
+        at.get_mut(&example_test()).unwrap().head = ZoneHead::At(JournalPlace {
+            journal: [7; 16],
+            sequence: 1,
+        });
+        let unknown = ZoneView::for_tests(Arc::clone(&view.snapshot), Ok(at), Some(&view));
+        assert_eq!(unknown.records_version(&example_test()), None);
     }
 
     /// The identity of the record of the running revision comes from the view, and it is the one

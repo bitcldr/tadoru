@@ -614,10 +614,12 @@ pub struct RecordsAt {
 pub struct RecordsPage {
     /// The id of the zone.
     pub zone: String,
-    /// The version of the records, opaque to a client. Only the cursor of the pages reads it: a
-    /// page after the first names it, so the page comes from the same records. It promises
-    /// nothing else, and a new revision moves it though the records stay. The entity tag carries
-    /// the same value, and no route takes it as a condition.
+    /// The version of the inputs of the zone, opaque to a client: the files of its directory and
+    /// the head of its journal. A page after the first names it, so the page
+    /// comes from the same records. Two equal versions of one zone name the same records. A change
+    /// of that zone moves it, and so does an edit of its directory that changes no record. A change
+    /// of another zone does not. The entity tag carries the same value, and a change of the
+    /// records through the API will take it as `If-Match`.
     pub version: String,
     /// The records of the page, in the order of the zone: owner, type, then the text.
     pub records: Vec<RecordLine>,
@@ -653,8 +655,8 @@ pub struct RecordLine {
         (
             status = 200,
             body = RecordsPage,
-            description = "One page of the records the zone serves and the records it turns off, with every update applied",
-            headers(("etag" = String, description = "The version of the records, opaque, which only the cursor of the pages reads")),
+            description = "One page of the records the zone serves and the records it turns off, with every update applied. The entity tag is the version of the records, which a change of the records through the API will take as `If-Match`",
+            headers(("etag" = String, description = "The version of the records of this zone, opaque. Only a change of this zone moves it, and one version names one set of records. The cursor of the pages takes it, and a change of the records through the API will take it as `If-Match`")),
             example = json!({"zone": "example-net", "version": "5f0c6a8d21e94b7a8c3f1d2e4b6a9c0d", "records": [{"record": "example.net. 3600 IN NS ns.example.net.", "off": false}, {"record": "www.example.net. 300 IN A 192.0.2.9", "off": true}], "next": 2}),
         ),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, the page asks for no record, or a page after the first names no version"),
@@ -662,7 +664,7 @@ pub struct RecordLine {
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read or lacks an input of the version of the zone"),
     ),
 )]
 pub async fn records(
@@ -749,14 +751,14 @@ pub async fn records(
             status = 200,
             body = String,
             content_type = "text/dns",
-            description = "The zone as master file text, with every update applied. It reads back into the same zone",
-            headers(("etag" = String, description = "The version of the records the text holds, opaque, which only the cursor of the pages reads")),
+            description = "The zone as master file text, with every update applied. It reads back into the same zone. The entity tag is the version of the records that the pages of the records give, which a change of the records through the API will take as `If-Match`",
+            headers(("etag" = String, description = "The version of the records that the text holds, opaque: the version that the pages of the records give. Only a change of this zone moves it, and a change of the records through the API will take it as `If-Match`")),
         ),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read or lacks an input of the version of the zone"),
     ),
 )]
 pub async fn export(
@@ -825,10 +827,21 @@ fn at_head<'v>(
         )));
     }
     let version = view.records_version(id).ok_or_else(|| {
-        Problem::unavailable(format!(
-            "the last update of zone {id} did not settle, so its records are not known \
+        let unsettled = view
+            .zones()
+            .ok()
+            .and_then(|zones| zones.get(id))
+            .is_some_and(|status| status.head == config::command::view::ZoneHead::Unsettled);
+        Problem::unavailable(match unsettled {
+            true => format!(
+                "the last update of zone {id} did not settle, so its records are not known \
                  until the next start"
-        ))
+            ),
+            false => format!(
+                "the version of the records of zone {id} is not known, because the state of the \
+                 zones lacks one of its inputs. The next change builds that state again"
+            ),
+        })
     })?;
     Ok((version, zone))
 }
@@ -1840,6 +1853,43 @@ pub(crate) mod tests {
         );
     }
 
+    /// A walk through the pages of one zone goes on where another zone changes: a revision that
+    /// turns another zone off moves no version of this one, so its next page is no 409 (ADR-095
+    /// Decision 7). Review found the version moving at every revision.
+    #[tokio::test]
+    async fn a_change_of_another_zone_moves_no_version() {
+        let (_dir, router, manager) = four_zones_with_manager();
+        let version = |body: &str| {
+            let page: serde_json::Value = serde_json::from_str(body).unwrap();
+            page["version"].as_str().unwrap().to_owned()
+        };
+        let (_, _, first) = call(&router, get("/api/zones/static-zone/records?limit=1")).await;
+        let revision = manager.generations().current().unwrap();
+        manager
+            .submit(
+                config::Command {
+                    id: config::CommandId::new("other-off").unwrap(),
+                    origin: config::ChangeOrigin::Filesystem,
+                    revision: None,
+                    payload: config::Payload::ReplaceFile {
+                        path: std::path::PathBuf::from("zones/dynamic-zone/zone.toml"),
+                        content: "name = \"dynamic.test\"\nkind = \"primary\"\nenabled = false\n"
+                            .into(),
+                    },
+                },
+                400,
+            )
+            .unwrap();
+        assert_ne!(manager.generations().current().unwrap(), revision);
+        let next = format!(
+            "/api/zones/static-zone/records?limit=1&from=1&version={}",
+            version(&first)
+        );
+        let (status, _, body) = call(&router, get(&next)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(version(&body), version(&first));
+    }
+
     /// The export of a zone is master file text that reads back into the zone, with its record
     /// turned off as an `;off` line, and the version as its entity tag.
     #[tokio::test]
@@ -1868,6 +1918,26 @@ pub(crate) mod tests {
         assert_eq!(zone.turned_off().len(), 1);
     }
 
+    /// A settled zone whose view lacks an input of its version answers a 503 on the records and
+    /// the export that says so, and not that an update did not settle.
+    #[tokio::test]
+    async fn a_zone_with_no_inputs_of_its_version_is_a_503_that_says_so() {
+        let (_dir, router, manager) = four_zones_with_manager();
+        let view = manager.zone_view().unwrap();
+        manager.publish_view_for_tests(config::command::view::ZoneView::for_tests(
+            Arc::clone(&view.snapshot),
+            Ok(view.zones().unwrap().clone()),
+            None,
+        ));
+        for route in ["records", "export"] {
+            let path = format!("/api/zones/static-zone/{route}");
+            let (status, _, body) = call(&router, get(&path)).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}: {body}");
+            assert!(body.contains("lacks one of its inputs"), "{path}: {body}");
+            assert!(!body.contains("did not settle"), "{path}: {body}");
+        }
+    }
+
     /// A view whose states do not read, such as one whose revision has no record that reads,
     /// answers a 503 problem on both routes, never a healthy zone.
     #[tokio::test]
@@ -1877,6 +1947,7 @@ pub(crate) mod tests {
         manager.publish_view_for_tests(config::command::view::ZoneView::for_tests(
             snapshot,
             Err(Arc::from("revision 3 has no record that reads")),
+            None,
         ));
         for path in [
             "/api/zones",
@@ -1913,6 +1984,7 @@ pub(crate) mod tests {
         manager.publish_view_for_tests(config::command::view::ZoneView::for_tests(
             Arc::new(snapshot),
             Ok(statuses),
+            Some(&view),
         ));
         for zone in ["dynamic-zone", "static-zone"] {
             for route in ["records", "export"] {

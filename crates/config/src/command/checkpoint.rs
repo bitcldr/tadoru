@@ -74,6 +74,8 @@ pub(super) struct CheckpointFiles {
     pub(super) head: JournalMark,
     /// The digest of the journal at `head` ([`super::updates::history_of`]), read with it.
     history: [u8; 32],
+    /// The base in the header of the journal at `head`, read with it.
+    header_base: u64,
     /// Whether the text of `records.zone` kept the layout of the file, or is the zone written
     /// whole.
     layout_kept: bool,
@@ -439,7 +441,8 @@ impl ConfigManager {
             return Ok((Checkpointed::Already { revision }, true));
         }
         let checked = self.checkpoint_files(zone, head, current, asked)?;
-        let (layout_kept, history) = (checked.layout_kept, checked.history);
+        let (layout_kept, history, header_base) =
+            (checked.layout_kept, checked.history, checked.header_base);
         let id = match named {
             Some(id) => id,
             None => {
@@ -493,6 +496,7 @@ impl ConfigManager {
                     },
                     history,
                     revision: applied.revision,
+                    header_base,
                 },
             );
         }
@@ -783,6 +787,7 @@ impl ConfigManager {
             zone: zone.clone(),
             head,
             history,
+            header_base: reading.header.base,
             layout_kept,
         })
     }
@@ -807,6 +812,7 @@ impl ConfigManager {
             place,
             history: held,
             revision: at,
+            ..
         }) = self.head(zone)
         else {
             return None;

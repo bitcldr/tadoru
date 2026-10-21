@@ -627,15 +627,32 @@ so the answer carries `Cache-Control: no-store`, and its entity tag stays the ta
 and its record, which `If-Match` of a change takes (ADR-099). The list `GET /api/zones` carries no
 entity tag, because its states move with no new revision.
 
-`GET /api/zones/{id}/records` gives the records in pages, with a version of the records. The version
-is opaque to a client, and only the cursor of the pages reads it: a page after the first names the
-version of the page before, and a version that moved is a `409`. It promises nothing else. A new
-revision moves it, though the records stay. It names the zone, the record of the revision by its
-nonce, and the place in the journal that the records follow. A restore can give a revision number
-again for other records, and its record then has another nonce, so a version from before a restore
-never matches the records after it. A record that an older build wrote has no nonce, and the version
-names it by the digest of its stored bytes. The entity tag carries the same value, and no route
-takes it as a condition.
+`GET /api/zones/{id}/records` gives the records in pages, with the version of the inputs of the
+zone (ADR-095 Decision 7, `ZoneView::records_version`). The version is opaque to a client. It names
+what the records of the zone are made from, and nothing else:
+- the zone id
+- each file of the zone's directory in the running revision, with the digest of the manifest
+- the head: the zone at its files, or the journal, the base, the place of the head and the digest
+  of the journal up to it. The base is the base of the marks of the revision where they name the
+  journal. Where they do not, it is the base in the header of the journal, which the writer keeps
+  in the head, so a view reads no file. The first journal that an update makes under a revision is
+  such a case, and the next revision marks it at that base. So that revision moves no version.
+- the zone is at its files wherever the snapshot serves them, though the process keeps a head of
+  the journal: the revision lists the zone with no anchor, the head is of an older revision, or
+  the marks of the revision are at the head, as after a checkpoint or a thaw. A start then finds
+  no transaction to replay, so the version after it is the same. A reason at the files that a
+  writer notes, such as a missing journal, moves no snapshot, so the zone keeps the version of
+  its head. A zone that the start serves at its files has no head of the journal.
+
+A view that lacks an input of a zone gives it no version, and the routes answer `503`.
+
+So two equal versions of one zone name the same records, across a restart, a rollback and a
+restore. A version moves with a change of its zone alone: an update, a checkpoint of that zone, and
+a revision that changes a file of its directory. A revision that changes another file, and an update
+or a checkpoint of another zone, move no version. An edit of the directory that changes no record,
+such as a comment, moves it too. A page after the first names the version of the page before, and a
+version that moved is a `409`. The entity tag carries the same value, and the record change of
+ADR-095 takes it as its `If-Match`.
 
 What a zone directory holds depends on the kind. A primary and a static stub hold `zone.toml` and
 `records.zone`. A learned stub holds `zone.toml` alone. `config` reads the pair by kind, and refuses
@@ -695,13 +712,13 @@ the change.
 As built, `tadoru zone records` reads `GET /api/zones/{id}/records` over the socket in pages. The
 first page names no version. Each page after it starts at `next` with the version of the first, so
 the pages come from the same records. A `409 version-moved`, or a page of another version, starts
-the read again from the first page, three times at most. The command then says that a new revision
-or an update landed while it read them. The version moves at every revision, so a change of another
-zone moves it too. A page that does not read is refused, and so is a `next` that is no number or not
-ahead of its page. The command prints one line for each record, a record turned off as its `;off`
-line, and `--json` the pages joined into one answer. On a 404 it reads the zone. A row of the kind
-`stub` names the stub and where its servers are, and any other 404 gives the words of the server and
-says that the id can name a stub.
+the read again from the first page, three times at most. The command then says that the version of
+the records of the zone moved while it read them. The version moves with a change of that zone alone, so a
+change of another zone does not end the read. A page that does not read is refused, and so is a
+`next` that is no number or not ahead of its page. The command prints one line for each record, a
+record turned off as its `;off` line, and `--json` the pages joined into one answer. On a 404 it
+reads the zone. A row of the kind `stub` names the stub and where its servers are, and any other
+404 gives the words of the server and says that the id can name a stub.
 
 ## Tasks
 
@@ -866,7 +883,10 @@ says that the id can name a stub.
       `zone-listed` names.
 - [x] The version of the records names the zone and the nonce of the record of the generation, so a
       version from before a restore never matches the records after it (review of the record
-      change, RC1-002).
+      change, RC1-002). Task 1 of the record change of ADR-095 replaced it. The version names the
+      inputs of the zone and no nonce, because the files and the journal name the records. So a
+      version from before a restore matches the records after it only where they are the same
+      records.
 - [x] The stub zones in `GET /api/zones` and `GET /api/zones/{id}`, with the kind `stub` and an
       optional `serial`, and one 404 that names a stub on `/records`, `/export`, the freeze, the
       thaw, `PATCH` and `DELETE`.

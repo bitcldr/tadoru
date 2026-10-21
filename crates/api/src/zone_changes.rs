@@ -2366,6 +2366,7 @@ mod tests {
         manager.publish_view_for_tests(config::command::view::ZoneView::for_tests(
             std::sync::Arc::clone(&view.snapshot),
             view.zones().cloned().map_err(std::sync::Arc::from),
+            None,
         ));
     }
 
@@ -2574,6 +2575,7 @@ mod tests {
         manager.publish_view_for_tests(config::command::view::ZoneView::for_tests(
             std::sync::Arc::new(snapshot),
             view.zones().cloned().map_err(std::sync::Arc::from),
+            None,
         ));
         let rows = manager.audit(0, 1000).unwrap().len();
         let revision = manager.generations().current().unwrap();

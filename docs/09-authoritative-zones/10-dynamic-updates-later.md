@@ -92,7 +92,10 @@ the design of each stays in `05-dynamic-updates.md`.
       above the ledger base, where the file holds the floor and the marks that count. Crash tests
       after each step: a cut and the recovery of a command at `received` work after a crash
       between the rename and the ledger, and an update is refused after a failed sync of the
-      directory, though the new file reads.
+      directory, though the new file reads. The move of the head keeps the base of the new header
+      in `Head::At`. A prune changes no record, but it moves the version of the records of the
+      zone once, because the version names the history of the journal (ADR-095 Decision 7). A
+      client then gets one `409` and reads again. A test holds both.
 - [ ] The prune, 4 of 4: the restore takes `prune.lock` exclusive after the lock of the state root,
       and holds it until `mark_finished`. Where a backup holds it, the restore says so and waits.
       The restore keeps the file in place, and puts back nothing over it.

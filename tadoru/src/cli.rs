@@ -1633,8 +1633,8 @@ fn read_records(
         }
     }
     Err(format!(
-        "a new revision or an update landed while this read the records of zone {id}, \
-         {RECORDS_READS} times. Run this again"
+        "the version of the records of zone {id} moved while this read them, {RECORDS_READS} \
+         times. Run this again"
     ))
 }
 
@@ -6893,7 +6893,7 @@ mod tests {
         let server = super::zone_server(&fake_roots(dir.path()), "records").unwrap();
         let said = super::read_records(&server, &id).expect_err("records that always move");
         assert!(
-            said.contains("a new revision or an update landed") && said.contains("3 times"),
+            said.contains("the records of zone lab moved") && said.contains("3 times"),
             "{said}"
         );
     }

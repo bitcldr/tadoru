@@ -118,11 +118,12 @@ pub struct ConfigGeneration {
     /// before thaws existed reads with none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub thaws: Vec<ThawRecord>,
-    /// 16 random bytes of this record alone, which the version of the records of a zone names
-    /// (`09-authoritative-zones/07-zone-types.md`). A restore rolls the count of revisions back,
-    /// so a revision number can come again for other files, and its record then has another
-    /// nonce. A record that an older build wrote has none, and the version names it by the digest
-    /// of its bytes instead ([`ConfigGeneration::identity`]). A value that is not 16 bytes does
+    /// 16 random bytes of this record alone, which the entity tag of a read of the configuration
+    /// names (ADR-099). A restore rolls the count of revisions back, so a revision number can come
+    /// again for other files, and its record then has another nonce. A record that an older build
+    /// wrote has none, and the tag names it by the digest of its bytes instead
+    /// ([`ConfigGeneration::identity`]). The version of the records of a zone names no nonce: it
+    /// names the files and the journal of the zone (ADR-095). A value that is not 16 bytes does
     /// not read, so no record carries an empty or a short one.
     #[serde(
         default,

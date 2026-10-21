@@ -1039,12 +1039,12 @@ Role: any role, or the server's own uid or root on the socket.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | string as `text/dns` | The zone as master file text, with every update applied. It reads back into the same zone. Carries `etag`. |
+| 200 | string as `text/dns` | The zone as master file text, with every update applied. It reads back into the same zone. The entity tag is the version of the records that the pages of the records give, which a change of the records through the API will take as `If-Match`. Carries `etag`. |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read or lacks an input of the version of the zone |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -1161,13 +1161,13 @@ Role: any role, or the server's own uid or root on the socket.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | [`RecordsPage`](#schema-recordspage) as `application/json` | One page of the records the zone serves and the records it turns off, with every update applied. Carries `etag`. |
+| 200 | [`RecordsPage`](#schema-recordspage) as `application/json` | One page of the records the zone serves and the records it turns off, with every update applied. The entity tag is the version of the records, which a change of the records through the API will take as `If-Match`. Carries `etag`. |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, the page asks for no record, or a page after the first names no version. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | The page names a version that moved, so it cannot come from the same records as the page before |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read or lacks an input of the version of the zone |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -3019,7 +3019,7 @@ One page of the records of a zone at its head, with the version they belong to.
 | --- | --- | --- | --- |
 | `next` | integer | no | Where the next page starts, as `from`. Absent on the last page. |
 | `records` | array of [`RecordLine`](#schema-recordline) | yes | The records of the page, in the order of the zone: owner, type, then the text. |
-| `version` | string | yes | The version of the records, opaque to a client. Only the cursor of the pages reads it: a page after the first names it, so the page comes from the same records. It promises nothing else, and a new revision moves it though the records stay. The entity tag carries the same value, and no route takes it as a condition. |
+| `version` | string | yes | The version of the inputs of the zone, opaque to a client: the files of its directory and the head of its journal. A page after the first names it, so the page comes from the same records. Two equal versions of one zone name the same records. A change of that zone moves it, and so does an edit of its directory that changes no record. A change of another zone does not. The entity tag carries the same value, and a change of the records through the API will take it as `If-Match`. |
 | `zone` | string | yes | The id of the zone. |
 
 <a id="schema-redact"></a>
