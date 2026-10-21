@@ -1,0 +1,114 @@
+# Phase 11: Console Parity
+
+Milestone: [11 Console parity](https://github.com/TadoruDNS/tadoru/milestone/18). Its checklist is tracked in [#386](https://github.com/TadoruDNS/tadoru/issues/386).
+
+## Goal
+
+Each function of the console of the reference server that the server lacks works in Tadoru, and the API
+serves it to `tadoru-console`. ADR-101 puts these functions here. A function that needs the
+engine of a later phase stays with that phase, and the list at the end of this file names them.
+
+## Exit criteria
+
+- [ ] A record carries a comment and an expiry time through the API. At the expiry time, the
+      record leaves the zone, and the journal of the zone holds the change.
+- [ ] A zone file imports through the API, as a new zone and into a zone that exists.
+- [ ] A list file uploads through the API and blocks its names in the next revision. A source of
+      plain names allows those names.
+- [ ] The DNS client of the API asks a named server over UDP, TCP, DoT (DNS over TLS), DoH
+      (DNS over HTTPS) and DoQ (DNS over QUIC). It answers with the message and the time it took. `tadoru dig` does the same from the command line.
+- [ ] The console reads the recent lines of the server log through the API, by level and by time.
+- [ ] The downloads of blocklists, the requests of ACME, the update check and the encrypted
+      forwarders go through an HTTP or [SOCKS5](https://datatracker.ietf.org/doc/html/rfc1928) proxy. A name of the bypass list goes direct. A
+      request that the proxy cannot carry fails, and does not go direct.
+- [ ] A test changes each setting of features 05 and 06, and the next request shows the change.
+      An example is a smaller EDNS payload size in the OPT record of the next query.
+- [ ] The console answers over HTTP/3. A new certificate file serves the next handshake without
+      a restart. A PKCS #12 file and a self-signed certificate each serve a listener.
+- [ ] The statistics drop the hours past their setting. The update check names a newer release
+      of a fake release feed, and makes no request while it is off.
+- [ ] Each new setting has a row in `manual/configuration.md`. The schema of the API gives its
+      default, its limits, its closed choices and whether it waits for a restart
+      (`10-web-console/03-settings-forms.md`).
+- [ ] Each route and field of this phase is in the OpenAPI document.
+- [ ] The console uses each route of this phase.
+
+## Features
+
+1. `01-zone-editing.md` - the fields of a record that the reference server has and Tadoru lacks: a
+   comment, an expiry time for one record, and a flag that replaces the records of the same name
+   and type. The serial scheme and a zone file in `POST /api/zones`. An import into a zone that
+   exists. A default TTL for NS records. The record
+   routes are tasks of `09-authoritative-zones/07-zone-types.md`, and this feature extends them.
+   The expiry time of one record is a design of its own beside the aging of ADR-069. A comment
+   that the API reads back and a mark of an expiry time extend the master file. ADR-069 says
+   that its marks are the only extension, so this feature needs an ADR that supersedes that rule.
+2. `02-allow-and-block-lists.md` - an upload of a list file through the API, which is gap C10 of
+   `99-reference/admin-portal-gaps.md`. A source of plain names that allows them. A catalog of
+   known lists that the console offers. The time of the next refresh of each source. One switch
+   in `blocking.toml` that turns blocking on and off. The routes of `blocking.toml` are
+   tasks of `10-web-console/05-blocking-and-clients.md`, and this feature extends them.
+3. `03-dns-client.md` - a route that asks any server over any transport that the server speaks,
+   and `tadoru dig`. It answers with the message, the transport, the server and the time it took.
+   An answer can go into a zone as records. This was feature 07 of ops polish.
+4. `04-logs-and-stats.md` - the server keeps the recent lines of its log, and a route reads them
+   by level and by time. A log file with rotation and a number of days to keep it. Settings that
+   drop the errors of a resolution and that write local time. The days to keep statistics as a
+   setting, and statistics in memory only. The log file needs an ADR that supersedes the rule of
+   standard output alone. Statistics in memory only need an ADR that supersedes rule 4 of
+   ADR-012, which keeps the statistics in `telemetry.sqlite`. That ADR says what a restart
+   keeps.
+5. `05-resolver-and-forwarders.md` - retries and a timeout for forwarders apart from those of
+   recursion. A count of parallel queries for recursion. A TTL for a denial without an SOA.
+   Concurrent forwarding, a `tcp://` forwarder and a DoH forwarder over HTTP/3. An ECS ([EDNS Client Subnet](https://datatracker.ietf.org/doc/html/rfc7871)) network
+   that replaces the network of the client. A catalog of public forwarders that the console
+   offers.
+   Concurrent forwarding is the open task of `02-forwarder-and-cache/05-latency-based-selection.md`,
+   and this feature does it.
+6. `06-transport-settings.md` - the EDNS UDP payload size. The TCP send and receive timeouts, and
+   a backlog for TCP listeners. The UDP socket buffers. A listener bound to an interface or a
+   VRF (a virtual routing and forwarding table). Query limits by UDP and by TCP, with a prefix length and a time window. Deny entries
+   (`!`) in `allow_recursion`, `api_trust` and `http_trust`. The socket buffers are the open task of
+   `01-wire-format-and-transports/05-udp-transport.md`, and this feature does it.
+7. `07-web-service.md` - one domain name for the server, and HTTP/3 for the console. A help page
+   for a browser on the path of DoH. A reload of a certificate on a change of its file. One port
+   for plain DoH and the HTTP-01 challenge of ACME. [PKCS #12](https://datatracker.ietf.org/doc/html/rfc7292) certificates with a password. A
+   self-signed certificate for a listener with no certificate. PKCS #12 and the self-signed
+   certificate each need an ADR that supersedes the refusal.
+8. `08-outbound-proxy.md` - an HTTP or SOCKS5 proxy for outbound requests, with a bypass list,
+   DNS over Tor and the hidden resolver of Cloudflare. This was feature 03 of ops polish.
+9. `09-update-check.md` - a check against the GitHub releases, off by default, that the console
+   shows after a login. This was feature 08 of ops polish.
+
+## Functions that stay with a later phase
+
+These functions of the console of the reference server need an engine that a later phase builds. ADR-101 puts
+each with that phase:
+
+- Secondary and catalog zones of each kind, zone transfer and NOTIFY: `12-zone-replication/`.
+  The same phase holds the TSIG ([transaction signature](https://datatracker.ietf.org/doc/html/rfc8945)) keys and the local root zone of RFC 8806.
+- A signed zone and its keys: `13-dnssec-signing/`.
+- The start of a cluster and the join of a node: `14-clustering/`.
+- Groups of accounts, and permissions for each section and each zone: `16-authn-authz/`. The
+  same phase holds the sessions of every account, and a token for another account. It also holds
+  2FA (two-factor login), OIDC ([OpenID Connect](https://openid.net/specs/openid-connect-core-1_0.html)) and LDAP
+  ([Lightweight Directory Access Protocol](https://datatracker.ietf.org/doc/html/rfc4511)).
+
+## Key design notes
+
+- **Both sides, in one release each.** The console calls nothing that the API does not serve. So
+  each feature here ends with its routes and fields in the OpenAPI document, and the console
+  follows in its own repository. The console builds its forms from `lib/settings/fields.ts`, so a
+  new setting shows read-only there until the console adds it.
+- **Tadoru names, not the names of the reference server.** A setting takes the name and the unit that fit the
+  settings beside it. For example, the cache limit stays `cache_bytes` rather than a count of
+  entries. The console labels each one for the operator.
+- **The function, not the screen.** Parity means that the console offers each function, not that
+  it copies the forms of the reference server. The console groups, names and orders its pages for its own
+  UX (user experience). Its plan for this phase names each function and the page that offers it.
+  So the console knows each route of this phase before the route lands.
+- **Each change goes through the command write path.** A comment, an expiry time and an upload
+  are commands (ADR-005, ADR-013). Every change of a setting is one too.
+- **The refusals that stay.** A pool of UDP sockets and the share of limited queries answered
+  with TC stay refused. So do a plain HTTP port for the console, a setting for the content
+  security policy, paths for the Unix sockets, and HMAC-MD5. The documents that refuse them stand.

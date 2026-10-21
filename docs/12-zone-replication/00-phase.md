@@ -18,6 +18,10 @@ external servers (ADR-007).
       algorithm this build offers. A wrong key, a stale time and a replayed message each get
       the RCODE and the TSIG error the RFC asks for.
 - [ ] A catalog zone provisions member zones automatically.
+- [ ] A local copy of the root zone (RFC 8806) answers for the root and refreshes on its own.
+- [ ] The API serves the TSIG keys, the secondary and catalog zones, and the transfer and NOTIFY
+      configuration of each zone. Each of these routes is in the OpenAPI document.
+- [ ] The console uses each route of this phase.
 
 ## Features
 
@@ -30,13 +34,19 @@ external servers (ADR-007).
    name, an algorithm and a shared secret, and the key set belongs to the server rather
    than to one zone. Any signed request is authenticated whatever it asks for, and the
    answer to a signed request is signed back. A zone names the keys allowed to transfer
-   it, and the keys allowed to update it, which phase 09 left to this feature. As a secondary, this server signs its own transfer and NOTIFY requests with the key
+   it, and the keys allowed to update it, which phase 09 left to this feature. A new key with
+   no secret gets a strong one that the server makes. A secret arrives as base64 or as literal
+   text, as the reference server takes it. As a secondary, this server signs its own transfer and NOTIFY requests with the key
    its zone definition names.
 5. `05-xfr-over-tls-quic.md` - RFC 9103 (XoT), RFC 9250 usage for transfers.
 6. `06-catalog-zones.md` - RFC 9432, membership, per-member overrides.
 7. `07-zonemd.md` - RFC 8976 validation for secondary zones.
 8. `08-secondary-zone-types.md` - Secondary, Secondary Forwarder, Secondary Catalog;
-   minimum SOA refresh/retry clamps; EDNS EXPIRE (RFC 7314).
+   minimum SOA refresh/retry clamps; EDNS EXPIRE (RFC 7314). A conversion of a zone to another
+   kind, such as a secondary to a primary, which the console of the reference server offers (ADR-101).
+9. `09-local-root.md` - RFC 8806: a secondary zone of the root, taken by zone transfer from
+   the root servers that offer it, and checked with ZONEMD. It was feature 06 of ops polish
+   (ADR-101).
 
 ## Key design notes
 

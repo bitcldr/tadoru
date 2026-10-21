@@ -13,6 +13,7 @@ Zones hosted on Tadoru are signed and validate publicly.
 - [ ] NSEC and NSEC3 (with RFC 9276 parameters) both supported.
 - [ ] A ZSK (Zone Signing Key) rollover completes without validation failures.
 - [ ] Signed zone transfers correctly to an external secondary.
+- [ ] Each route of this phase is in the OpenAPI document, and the console uses it.
 
 ## Features
 
