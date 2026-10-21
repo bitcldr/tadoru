@@ -17,6 +17,7 @@ use zone::journal::{End, Header, HeaderError, JournalError, JournalId, Reading, 
 pub mod chain;
 pub mod lost;
 pub mod prune;
+pub mod rewrite;
 
 /// The name of the journal in the directory of its zone.
 pub const FILE: &str = "updates.jnl";
@@ -774,6 +775,10 @@ pub enum JournalFileError {
     /// A frame that a new journal copies wrote another checksum than the one it came with.
     #[error("{path}: transaction {sequence} does not write the checksum that it comes with")]
     Copied { path: PathBuf, sequence: u64 },
+    /// The journal changed under the copy of a prune, which gives the copy up (ADR-151): another
+    /// journal in place, a file cut below the end of the copy, or a damaged frame past it.
+    #[error("{path}: the journal {what}, so the prune gives its copy up")]
+    Changed { path: PathBuf, what: String },
 }
 
 /// What follows the last whole transaction of the file.
