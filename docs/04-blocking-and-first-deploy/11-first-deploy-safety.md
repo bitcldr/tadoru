@@ -692,7 +692,7 @@ it.
       translator reaches, and `64:ff9b::192.168.1.5` carries one on this network. So the rule reads
       the IPv4 address out and asks the ordinary question about it.
       RFC 6052 is `partial` in the index for this, and what landed is the address format read in one
-      direction. Nothing here writes such an address, which is what DNS64 does, and phase 16 owns
+      direction. Nothing here writes such an address, which is what DNS64 does, and phase 17 owns
       that. RFC 8215 arrives with it, for the prefix an operator uses inside one network.
       The first version of `rebind_inside` told an operator to write the NAT64 prefix as an entry.
       That refuses every IPv4-only site for a client on such a network. Review found it, and the

@@ -321,7 +321,7 @@ pub struct Soa<'a> {
     /// Mailbox of the person responsible, with the at sign written as a dot.
     pub rname: Name<'a>,
     /// Version of the zone. Secondaries compare this to decide whether to
-    /// transfer (RFC 1982 defines how to compare it, which phase 11 needs).
+    /// transfer (RFC 1982 defines how to compare it, which phase 12 needs).
     pub serial: u32,
     /// How often a secondary checks for a new serial, in seconds.
     pub refresh: u32,

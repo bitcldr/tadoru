@@ -215,8 +215,8 @@ section 3.4.
   `01-chain-of-trust.md`'s. This file says which outcome of a proof maps to which state.
 - The codes of Extended DNS Errors ([RFC 8914](https://datatracker.ietf.org/doc/html/rfc8914)) are
   `06-extended-dns-errors.md`'s. This file says which outcome needs one.
-- NSEC and NSEC3 for zones this server signs are phase 12's. The wire types here are the ones
-  phase 12 writes.
+- NSEC and NSEC3 for zones this server signs are phase 13's. The wire types here are the ones
+  phase 13 writes.
 
 ## Design
 
@@ -252,7 +252,7 @@ impl TypeBitmap<'_> {
     pub fn contains(&self, rtype: RecordType) -> bool;
     /// Every type whose bit is set, in increasing order.
     pub fn types(&self) -> impl Iterator<Item = RecordType> + '_;
-    /// The bitmap of these types, with no trailing zero octets. Phase 12 writes with it.
+    /// The bitmap of these types, with no trailing zero octets. Phase 13 writes with it.
     pub fn from_types(types: &[RecordType]) -> TypeBitmap<'static>;
 }
 
@@ -1204,13 +1204,13 @@ named here.
   with no answer from an opt-out range. So did the caps of section 5.4 and the input rule of
   section 9. The open benchmark measures the cost of an NSEC3 proof, and no section waits on it.
 - RFC 7129 is `done`. It explains NSEC and NSEC3 denial, and each RFC 2119 keyword in it quotes
-  another RFC. Its sections on signing, such as online signing, explain the work of phase 12.
-- RFC 9077 is `partial`, with phases 07 and 12. Section 3.4 is the part of a resolver, and it
-  landed. Sections 3.1 to 3.3 set the TTL that a signer gives NSEC and NSEC3, and phase 12 signs.
+  another RFC. Its sections on signing, such as online signing, explain the work of phase 13.
+- RFC 9077 is `partial`, with phases 07 and 13. Section 3.4 is the part of a resolver, and it
+  landed. Sections 3.1 to 3.3 set the TTL that a signer gives NSEC and NSEC3, and phase 13 signs.
 - RFC 5155 is `partial`. The wire format, the hash and the proofs of sections 8.4 to 8.7 landed.
-  Phase 12 signs the NSEC3 chain.
+  Phase 13 signs the NSEC3 chain.
 - RFC 9276 is `partial`. Section 3.2, the rule for a validator, landed with code 27. Section 3.1 is
-  for a signer, and phase 12 owns it. ADR-050 records the deviation from section 4.
+  for a signer, and phase 13 owns it. ADR-050 records the deviation from section 4.
 - RFC 4035: this file follows sections 4.5, 5.2, 5.3.4 and 5.4, with section 4.5 as RFC 8198
   updates it. `01-chain-of-trust.md` and `02-signature-validation.md` name the other sections.
 - RFC 6840: this file follows sections 4.1 to 4.4, for denials. `01-chain-of-trust.md` also
@@ -1418,8 +1418,8 @@ named here.
 - [x] `docs/00-project/03-rfc-index.md`: RFC 5155, 7129, 8198 and 9077 move to `done` where every
       task above lands. RFC 9276 gains phase 07, and its row names the deviation from section 4.
       RFC 4035 and RFC 6840 name this file for their denial sections. What was built: two of the
-      four moved to `done`. RFC 5155 and RFC 9077 stay `partial`, because phase 12 signs, and RFC
-      9077 gains phase 12. RFC 9276 already listed phase 07. The index carries the status alone,
+      four moved to `done`. RFC 5155 and RFC 9077 stay `partial`, because phase 13 signs, and RFC
+      9077 gains phase 13. RFC 9276 already listed phase 07. The index carries the status alone,
       so "What landed" names the parts and the deviation.
 - [x] `docs/99-reference/glossary.md` gains the terms this file uses across phases: span, covers,
       closest encloser, next closer name, source of synthesis, opt-out, and empty non-terminal.

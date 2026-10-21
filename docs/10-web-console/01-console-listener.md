@@ -620,8 +620,8 @@ counts only from a trusted sender.
    goes back to a client nobody knows yet, and the log line of the server names both. A test
    builds a TCP router with `testing::router`, which gives each request the peer `192.0.2.9` as
    the accept loop would.
-6. The audit rows do not carry the address yet. Phase 15 owns the audit log
-   (`15-authn-authz/05-audit-log.md`).
+6. The audit rows do not carry the address yet. Phase 16 owns the audit log
+   (`16-authn-authz/05-audit-log.md`).
 
 `api_trust` is a list apart from `http_trust` of DoH. The two lists grant two powers. A proxy in
 `http_trust` names the DNS client of a query. A proxy in `api_trust` names the address that the
@@ -1122,7 +1122,7 @@ means a proxy that somebody set up wrong. No line carries a password, a token or
   self-signed certificate on every visit, and an operator who accepts that once accepts it for an
   attacker too. A node with no certificate source uses the socket, or names a certificate.
 - CORS for a console on another origin (gap A3).
-- The address in the audit rows, which phase 15 owns.
+- The address in the audit rows, which phase 16 owns.
 - Per-page policies, until the console writes a map of hashes per page.
 
 ### What this file takes from each RFC

@@ -33,7 +33,7 @@ which databases exist.
 | `control`            | Revisions, the command log, audit metadata             | The audit history          |
 | `auth`               | The accounts: names, roles, verifiers, tokens, sessions | A credential change        |
 | `telemetry`          | The query log, and the aggregates `13-stats.md` adds    | Some rows of a log         |
-| `leases` (phase 14)  | DHCP offers, leases, declines, the registration outbox | A double-allocated address |
+| `leases` (phase 15)  | DHCP offers, leases, declines, the registration outbox | A double-allocated address |
 
 The last column is the argument for the durability settings below. These are not
 copies of one decision.
@@ -45,7 +45,7 @@ matters most for `telemetry`, where a dashboard query must not stall ingestion.
 
 `auth` uses `synchronous=FULL`, because losing the last write to it means a credential
 change that appeared to work did not. `leases` uses it for the same kind of reason when
-phase 14 brings it: losing the last write there tells two machines to use one address.
+phase 15 brings it: losing the last write there tells two machines to use one address.
 
 `control` uses `FULL` as well. It allocates revision numbers, and a lost
 allocation means a generation directory nothing knows about.
@@ -97,7 +97,7 @@ table again: it lets `revision` be empty, and `journal_places` keeps its rows.
 ### No universal storage trait
 
 Three concrete types: `ControlStore`, `AuthStore` and `TelemetryStore`, with
-`LeaseStore` to come in phase 14. ADR-006 asks for a second implementation before a
+`LeaseStore` to come in phase 15. ADR-006 asks for a second implementation before a
 trait, and there is none: these have nothing in common but the word "store".
 
 A shared `Store` trait would have to be the union of unrelated APIs, and its methods
@@ -275,7 +275,7 @@ nothing shipped. A database from one of those builds is refused at the door, and
 message says to delete the file. `TelemetryStore` is whole, because the query
 log is the store whose shape decides its cost: the bounded queue, the writer
 thread, the batching and the retention are here, and `11-query-log.md` is what
-calls `record` and what redacts before it does. `LeaseStore` is not here at all: phase 14
+calls `record` and what redacts before it does. `LeaseStore` is not here at all: phase 15
 brings the schema with the engine that fills it.
 
 There is one thing about the state root worth naming here, and it arrived with
@@ -307,7 +307,7 @@ seeing the other.
       mutable, and a mutable key binds an old credential to a new person (ADR-021).
       What the
       values mean is `10-auth-tokens.md`.
-- [ ] `LeaseStore`: the schema, including the DNS outbox (phase 14, `14-dhcp/`). This
+- [ ] `LeaseStore`: the schema, including the DNS outbox (phase 15, `15-dhcp/`). This
       phase wrote the schema first, with nothing to write to it. Review asked for it to
       wait, and that is right: a table no code uses is a shape somebody has to guess,
       and the guess is checked only when the engine arrives. That phase has one thing to
@@ -378,7 +378,7 @@ would mean knowing what was thrown away.
   threads and assert no number repeats and none is skipped.
 - **A busy telemetry database does not block a write to another store.** Hold a long
   read on one and write to the other. The DHCP half of this arrives with `leases` in
-  phase 14.
+  phase 15.
 - **A broken telemetry file does not stop the server.** Truncate it to garbage
   and assert the server starts with the log disabled.
 - **`auth` is 0600**, on Linux, skipped elsewhere with a reason.

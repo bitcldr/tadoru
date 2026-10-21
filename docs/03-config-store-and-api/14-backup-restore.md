@@ -35,7 +35,7 @@ takes to implement.
 | Zone masters and their journals | The zone data, and the updates not yet folded |
 | `control.sqlite`                | Revisions and the audit history               |
 | `auth.sqlite`                   | Credentials, so a restore does not lock you out. Encrypted where a passphrase is given |
-| `leases.sqlite` (phase 14)      | So a restored server does not re-allocate addresses |
+| `leases.sqlite` (phase 15)      | So a restored server does not re-allocate addresses |
 | Secrets, encrypted              | Zone signing keys, the node key, ACME material |
 | The manifest                    | Checksums, the revision, the version          |
 
@@ -238,7 +238,7 @@ turns the saying into the doing.
 
 ### Restoring onto a cluster node needs a new epoch
 
-Phase 13 territory, and the rule belongs here because this is where it is
+Phase 14 territory, and the rule belongs here because this is where it is
 enforced: a restored node carries an old view of the cluster, and rejoining as
 though nothing happened lets a stale node act as primary. The restore therefore
 requires a new cluster epoch, which fences the old one.
@@ -383,7 +383,7 @@ Review was right that the layout and the first version of this file disagreed.
       first, then the generation, then the journals. A journal only grows, so the ledger never names a
       transaction that the copied journal lacks. Steps 2 and 3 above run in the other order today.
 - [x] SQLite online backup for `control` and `auth`. `telemetry` goes in on request,
-      and `leases` joins the list with the engine that writes it in phase 14.
+      and `leases` joins the list with the engine that writes it in phase 15.
 - [x] Encrypt the secrets with a passphrase, argon2id and XChaCha20-Poly1305. A
       state root with secrets and no passphrase is refused rather than written in
       the clear. There are no secrets until phase 07, and the path is built and
@@ -419,7 +419,7 @@ Review was right that the layout and the first version of this file disagreed.
       commands and the restore take one lock while the database is replaced. Review of the backup
       of journals found it. Test: an account change during a restore is refused or kept.
 - [ ] Refuse to restore onto a cluster node without a new epoch. There is no
-      cluster and no epoch until phase 13. The rule belongs here once there is
+      cluster and no epoch until phase 14. The rule belongs here once there is
       something to enforce it against.
 - [x] The passphrase comes from a file, not from an argument: an argument is in the
       process list and in the shell's history.

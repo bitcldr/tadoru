@@ -154,7 +154,7 @@ table says.
 
 A zone that is not dynamic takes a hand edit at once, as in phase 04. Where the records change and the
 serial does not move, the server logs a warning and imports the file. Phase 04 zones were edited
-without a serial for a month, and nothing reads the serial of such a zone today. Phase 11 makes the
+without a serial for a month, and nothing reads the serial of such a zone today. Phase 12 makes the
 serial rule a refusal for every zone that a secondary transfers.
 
 ### The marks in the journal
@@ -611,9 +611,9 @@ and take the roots themselves while it is stopped.
 
 ### A cluster
 
-Phase 13 replicates the journal through the command log (ADR-007), so every node sees the freeze. The
+Phase 14 replicates the journal through the command log (ADR-007), so every node sees the freeze. The
 edit and the thaw happen on the node where the operator works, and the generation of the thaw
-replicates like any other. Phase 13 owns the barrier that keeps the other nodes from accepting an
+replicates like any other. Phase 14 owns the barrier that keeps the other nodes from accepting an
 update between the two.
 
 ## Tasks

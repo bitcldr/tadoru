@@ -1,11 +1,11 @@
-# Phase 14: DHCP Server
+# Phase 15: DHCP Server
 
-Milestone: [14 DHCP server](https://github.com/bitcldr/tadoru/milestone/13). Its checklist is tracked in [#142](https://github.com/bitcldr/tadoru/issues/142).
+Milestone: [15 DHCP server](https://github.com/bitcldr/tadoru/milestone/13). Its checklist is tracked in [#142](https://github.com/bitcldr/tadoru/issues/142).
 
 ## Skipped for now
 
 This phase is deferred. The project stays on DNS, and the work order goes past this
-directory to phase 15. Nothing below is cancelled, and nothing below is being built.
+directory to phase 16. Nothing below is cancelled, and nothing below is being built.
 
 So this build ships no `dhcp-proto` crate, no `dhcpd`, no `leases.sqlite` and no raw
 sockets. A reader who wants to know what this server does today can stop here.
@@ -19,7 +19,7 @@ checklist:
 - The derived half of the client model, which is a MAC address out of the lease table
   (`04-blocking-and-first-deploy/05-client-identity.md`). A group selects a device by
   address, by subnet or by the listener it reached, and not by its MAC address.
-- Lease replication, which `17-ops-polish/00-phase.md` already lists as deferred.
+- Lease replication, which `18-ops-polish/00-phase.md` already lists as deferred.
 
 Nothing runs the other way. No DNS phase waits for this one, so skipping it costs
 features rather than progress. The one an operator notices is names for the machines in
