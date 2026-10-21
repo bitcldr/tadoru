@@ -97,9 +97,23 @@ the design of each stays in `05-dynamic-updates.md`.
       every writer of the state root and keeps a way out after the replace.)
 - [ ] The records of a name age as one group, and a delete and an add of the same record is a
       refresh.
-- [ ] The gauge `dns_journal_transactions` per zone: the transactions after the base. It needs a count
-      of each zone from `config`, after each append, publish, replay, cut, remake and checkpoint, and
-      the series of a deleted zone removed.
+- [x] The gauge `dns_journal_transactions` per zone: the transactions after the base, as the next
+      start replays them and the limits of a checkpoint count them. `ConfigManager::journal_transactions`
+      reads the journal of a zone through one handle and keeps the read under the device, the inode,
+      the length and the times of change of that handle. It reads the file again only where one of
+      them moved, or where the file changed less than two seconds before the read, because two
+      writes in one tick of the clock of the file system leave the same times. A new revision works
+      out only the base again. So every writer of a journal is
+      counted with no hook of its own, and an idle server reads none. A zone with no journal reads
+      0. A count that cannot be known keeps its last value: a journal that does not read, one damaged
+      before its end or of another zone, a journal missing where the ledger or the record knows of
+      one, and a zone that the revision lists with no anchor. A torn append counts the whole transactions before it. A
+      zone that a revision deletes reads 0 until the process ends (option (a) of the audit, chosen on
+      2026-10-20).
+- [ ] The series of `dns_journal_transactions` of a deleted zone removed, rather than set to 0: an
+      idle timeout of the exporter for gauges, with every gauge set again at each sample, because the
+      timeout is by kind of metric and would drop the gauges that are set only when they change, such
+      as `dns_config_running_revision` (option (b) of the audit).
 - [ ] The backup copies `control.sqlite`, then the generation, then the journals, and a start sends a
       journal that ends short of its marks to the path of a lost journal. A note in
       `03-config-store-and-api/14-backup-restore.md`.
