@@ -20,7 +20,10 @@
 //!   changes nothing.
 //!
 //! `with_zone/1m` puts the zone after `replace` into a set of ten zones of 100,000 records, so the
-//! set holds `zone::MAX_SET_RECORDS` records, the most it can.
+//! set holds `zone::MAX_SET_RECORDS` records, the most it can. `with_zone/1m-ptr` does the same in a
+//! set whose last zone is a reverse zone of 100,000 records instead: a PTR record at the address of
+//! each host of zone 1, to that host. There every owner past the apex names a target that the
+//! alias rule of the set checks, which is the case that rule costs the most.
 //!
 //! Each update is parsed once, before anything is timed, and `they_apply` asserts what each case
 //! does, so no case is fast because it does something else. Each iteration starts from the same
@@ -100,6 +103,33 @@ fn zone(at: usize, records: usize) -> Zone {
     )
     .expect("the zone");
     assert_eq!(zone.holds().count(), records, "the records of zone {at}");
+    zone
+}
+
+/// The reverse zone of `with_zone/1m-ptr`, `10.in-addr.arpa`, holding `records` records: the SOA,
+/// the NS of the apex and its address, and a PTR record at the address of each host of zone 1.
+fn reverse_zone(records: usize) -> Zone {
+    let origin = "10.in-addr.arpa";
+    let mut text = format!(
+        "$TTL 300\n\
+         @ IN SOA ns.{origin}. admin.{origin}. ( 1 3600 600 604800 300 )\n\
+         @ IN NS  ns.{origin}.\n\
+         ns IN A 192.0.2.1\n"
+    );
+    for each in 0..records - BESIDES_HOSTS {
+        let [_, b, c, d] = address(each).octets();
+        text.push_str(&format!(
+            "{d}.{c}.{b}.{origin}. IN PTR {}.\n",
+            host(1, each)
+        ));
+    }
+    let zone = Zone::read(ZoneId::new("reverse").expect("an id"), name(origin), &text)
+        .expect("the reverse zone");
+    assert_eq!(
+        zone.holds().count(),
+        records,
+        "the records of the reverse zone"
+    );
     zone
 }
 
@@ -262,10 +292,14 @@ fn operators(set: &Zones) -> impl Iterator<Item = &Zone> {
     set.iter().filter(|zone| zone.origin() == Origin::Operator)
 }
 
-/// The set of ten zones of 100,000 records, and the zone 0 after `replace`.
-fn set() -> (Zones, Zone) {
+/// The set of ten zones of 100,000 records, and the zone 0 after `replace`. With `reverse`, the last
+/// of the ten is the reverse zone of zone 1.
+fn set(reverse: bool) -> (Zones, Zone) {
     let zones = (0..SET_ZONES)
-        .map(|at| zone(at, zone::MAX_RECORDS))
+        .map(|at| match reverse && at == SET_ZONES - 1 {
+            true => reverse_zone(zone::MAX_RECORDS),
+            false => zone(at, zone::MAX_RECORDS),
+        })
         .collect();
     let set = Zones::new(zones, Served::Upstream).expect("a set of one million records");
     let records: usize = operators(&set).map(|zone| zone.holds().count()).sum();
@@ -292,28 +326,29 @@ fn set() -> (Zones, Zone) {
 }
 
 fn with_zone(criterion: &mut Criterion) {
-    let (set, after) = set();
-    let with = set
-        .with_zone(after.clone())
-        .expect("the set takes the zone");
-    // The zones that this build serves itself are made again, and the operator's are shared.
-    let shared = operators(&set)
-        .zip(operators(&with))
-        .filter(|(before, now)| std::ptr::eq(*before, *now))
-        .count();
-    assert_eq!(shared, SET_ZONES - 1, "the set shares every zone it keeps");
-    drop(with);
-
     let mut group = criterion.benchmark_group("with_zone");
     group.sample_size(10);
-    bench_with(&mut group, &set, &after);
+    for (label, reverse) in [("1m", false), ("1m-ptr", true)] {
+        let (set, after) = set(reverse);
+        let with = set
+            .with_zone(after.clone())
+            .expect("the set takes the zone");
+        // The zones that this build serves itself are made again, and the operator's are shared.
+        let shared = operators(&set)
+            .zip(operators(&with))
+            .filter(|(before, now)| std::ptr::eq(*before, *now))
+            .count();
+        assert_eq!(shared, SET_ZONES - 1, "the set shares every zone it keeps");
+        drop(with);
+        bench_with(&mut group, label, &set, &after);
+    }
     group.finish();
 }
 
-/// `with_zone/1m`: the zone is cloned outside the time, because `with_zone` takes it by value, and
-/// the set it builds is dropped outside the time too.
-fn bench_with(group: &mut BenchmarkGroup<'_, WallTime>, set: &Zones, after: &Zone) {
-    group.bench_function("1m", |bench| {
+/// `with_zone/1m` and `with_zone/1m-ptr`: the zone is cloned outside the time, because `with_zone`
+/// takes it by value, and the set it builds is dropped outside the time too.
+fn bench_with(group: &mut BenchmarkGroup<'_, WallTime>, label: &str, set: &Zones, after: &Zone) {
+    group.bench_function(label, |bench| {
         bench.iter_batched(
             || after.clone(),
             |zone| black_box(set.with_zone(zone)),
