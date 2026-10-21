@@ -787,6 +787,21 @@ triggers hold the rules of ADR-095 Decision 6 in the database:
   as the start would, in a read that writes nothing, and config runs it before `made_journal`. A
   change past a quota then makes no journal. The count inside the start stays the authority,
   because another start can go in between.
+- The prune of the window deletes, in one transaction and in batches of 1,000 rows at most, the
+  settled rows that no longer answer. It takes the rows of an earlier era first, by era, time and
+  key, and then the rows of the current era past the window by `answers_at`, by time and key. An
+  era that is no integer of 1 or more is none that the ledger has had, so its row stays. An
+  `unchanged` row takes its command and its zone with it. Every other command stays as audit, with
+  its zone and its places, and the highest sequence of a journal stays. A pending row of any era
+  stays. A row of `applied`, `failed` or `unknown` whose command stayed at `received` stays too,
+  because the repair of the next start finds it by its key, as the start keeps it.
+- Each walk of the prune seeks its rows in the index of the window, (era, time, key), so a batch
+  reads no row of the current era in the window, and sorts nothing. The two walks share one
+  budget of rows to delete, and each reads 1,000 rows at most, the rows it keeps included. So more
+  than 1,000 kept rows ahead of a row that can go hold that row back. The kept rows wait for the
+  recovery of the next start, which settles or repairs them. The era of a row in either walk is
+  held to an integer. The prune returns its count, so a caller calls it again while a batch is
+  full. Task 9 adds the calls.
 - The ledger keeps no watermark of the clock. A clock that steps back makes a row answer longer,
   and one that steps forward makes it expire sooner. A change is a desired-state edit, so a repeat
   that applies again lands the same state.
@@ -1048,10 +1063,15 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       The window in SQL equal to `answers_at`, rows of an earlier era not counted, and a flag
       that is not 0 counted against the shared quotas. Tests at each limit, of the window and the
       era for each quota, of the query plans, and of two stores.
-- [ ] The record change of ADR-095, task 2c2: `state`: the prune of the window, in batches,
-      settled rows alone, each `unchanged` with its command, and the settled rows of an earlier
-      era too. Tests of what goes and what stays, of the order, and of a prune beside a start of
-      one key.
+- [x] The record change of ADR-095, task 2c2: `state`: the prune of the window, in batches of
+      `MAX_PRUNE_ROWS` at most, settled rows alone, each `unchanged` with its command, and the
+      settled rows of an earlier era too, in two walks that seek `record_changes_window`, share
+      one budget, and read 1,000 rows each at most. A pending row stays, and so does a row of
+      `applied`, `failed` or `unknown` past its window whose command stayed at `received`, as the
+      start keeps it for the repair, and a row of an era that is no integer of 1 or more. Tests of
+      what goes and what stays, of the order, of the window at its edges, of the query plans, of
+      the work of a batch and of the rows it keeps, of the cap and the one budget, of the bounds,
+      of a prune beside a start and a settlement of one key, and of a start behind a prune.
 - [ ] The record change of ADR-095, task 2c3: `state`: the bound of the audit, 90 days or 200,000
       rows, and the pinned rows from a snapshot of the floors that config takes under the lock.
       The start prunes one room or answers `AuditFull`, and holds the bounds of pinned rows of a
@@ -1093,7 +1113,9 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       publishes the zone, a restore that lists the zone, and a recovered answer that is the live
       answer byte for byte.
 - [ ] The record change of ADR-095, task 9: `config` and `tadoru`: the prune at the tick and at the
-      start, with its tests.
+      start, with its tests. The prune and a start of one request take the same `now`. The tick
+      passes a small fixed batch, and holds one budget of batches and time beside the ledger
+      prune of ADR-157.
 - [ ] The record change of ADR-095, task 10: `api`: the route, its problems, `If-Match`, the quotas
       with `Retry-After`, and the socket rule. `manual/api.md` and `manual/troubleshooting.md`.
       The route answers `StoreError::IdsTaken` of `start_record_change` with `503` by name, and a
