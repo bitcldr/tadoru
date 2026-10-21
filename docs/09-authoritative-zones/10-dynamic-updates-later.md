@@ -76,13 +76,15 @@ the design of each stays in `05-dynamic-updates.md`.
       names a lock of the node. `05-storage-layout.md`, `manual/backup.md` and
       `manual/troubleshooting.md` say so. The archive carries no journal yet, so the hold serves
       the backup task below.
-- [ ] The prune, 2 of 4: the choice of the new base and the skip rules (ADR-151 points 1 to 3). B'
+- [x] The prune, 2 of 4: the choice of the new base and the skip rules (ADR-151 points 1 to 3). B'
       is the lowest floor of the chain of the journal under each kept revision, as `chain()` gives
       it, and the lowest base mark that counts. The kept revisions are the directories on the disk
       but for those of revisions that never ran, and a record that does not read stops the tick.
       The gates of point 2, the due rule of 1,000 frames or 4 MiB, the yield of ADR-081, and the
       fair order, where a zone that gave up goes behind the others. With a test of the first
-      journal of a zone, whose floor is below every mark.
+      journal of a zone, whose floor is below every mark. `config::journal::prune` holds it as a
+      function that reads no file, with a walk of random chains as its property test. The timer
+      reads the inputs and acts on the plan in 3 of 4.
 - [ ] The prune, 3 of 4: the rewrite (ADR-151 points 4 and 5). The copy to `updates.jnl.prune`
       outside the lock of the applier, up to a whole end, with the bounded rounds. The last append,
       the rename, the sync, the ledger and the move of the head and of the cached bound under one

@@ -1948,7 +1948,7 @@ transactions of the deleted zone never replay onto the new file.
 
 The prune (ADR-151) drops the transactions at or below the lowest floor of the chain of the journal
 under each kept revision, and the lowest base mark that counts. A freeze is never pruned while the
-zone is frozen, because a frozen zone gets no checkpoint and no kept base passes the freeze. A
+zone is frozen, because a frozen zone gets no checkpoint and no kept base reaches the freeze. A
 pruned thaw leaves a zone that is thawed, which is its state. So the prune keeps the sequence of the
 journal whole, and the frozen state needs no rule of its own. It copies the rest to
 `updates.jnl.prune` outside the lock of the applier, and appends the last frames under it. It
