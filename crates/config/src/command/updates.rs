@@ -11549,13 +11549,10 @@ pub(super) mod tests {
         let running = manager.generations.current().unwrap().unwrap();
         let mut broken = manager.recorded_generation(running).unwrap().unwrap();
         broken.revision = 99;
-        manager
-            .control
-            .stage(
-                &super::super::tests::id("back-note"),
-                &broken.to_bytes().unwrap(),
-            )
-            .unwrap();
+        manager.control.stage_again_for_tests(
+            &super::super::tests::id("back-note"),
+            &broken.to_bytes().unwrap(),
+        );
         let error = manager
             .submit(
                 super::super::tests::command("blind", Payload::Rollback { to: made }),
@@ -11616,8 +11613,7 @@ pub(super) mod tests {
         broken.revision = 99;
         manager
             .control
-            .stage(&super::super::tests::id(name), &broken.to_bytes().unwrap())
-            .unwrap();
+            .stage_again_for_tests(&super::super::tests::id(name), &broken.to_bytes().unwrap());
     }
 
     /// With no record of the running revision, a rollback is refused where the directory of the
@@ -12530,8 +12526,7 @@ pub(super) mod tests {
         drop(staged);
         manager
             .control
-            .stage(&id("thaw-staged"), &generation.to_bytes().unwrap())
-            .unwrap();
+            .stage_again_for_tests(&id("thaw-staged"), &generation.to_bytes().unwrap());
         drop(manager);
         let (manager, live, recovered) = started(&dir);
         assert_eq!(recovered.finished, [id("thaw-staged")]);
@@ -20106,7 +20101,7 @@ pub(super) mod tests {
                 .unwrap();
             let bytes = staged.generation().to_bytes().unwrap();
             drop(staged);
-            manager.control.stage(&id("staged"), &bytes).unwrap();
+            manager.control.stage_again_for_tests(&id("staged"), &bytes);
             let recovered = manager.recover(310).unwrap();
             let current = manager.generations.current().unwrap();
             if marked {
@@ -20152,7 +20147,7 @@ pub(super) mod tests {
             .unwrap();
         let bytes = staged.generation().to_bytes().unwrap();
         drop(staged);
-        manager.control.stage(&id("staged"), &bytes).unwrap();
+        manager.control.stage_again_for_tests(&id("staged"), &bytes);
         revision
     }
 
@@ -22482,8 +22477,7 @@ pub(super) mod tests {
         let (_dir, manager, _live) = serving();
         manager
             .control
-            .stage(&id("add-zone"), b"not a generation")
-            .unwrap();
+            .stage_again_for_tests(&id("add-zone"), b"not a generation");
         let error = manager
             .submit_update(command("u1", add("a", 1)), 200)
             .expect_err("the record does not decode");
@@ -24729,8 +24723,7 @@ pub(super) mod tests {
             .unwrap();
         manager
             .control
-            .stage(&id("c2"), &generation.to_bytes().unwrap())
-            .unwrap();
+            .stage_again_for_tests(&id("c2"), &generation.to_bytes().unwrap());
         let (_, header) = Header::read(&whole).unwrap();
         std::fs::write(journal(&dir), &whole[..header]).unwrap();
 
@@ -24755,8 +24748,7 @@ pub(super) mod tests {
             .unwrap();
         manager
             .control
-            .stage(&id("add-zone"), b"not a generation")
-            .unwrap();
+            .stage_again_for_tests(&id("add-zone"), b"not a generation");
         manager
             .control
             .set_state(&id("add-zone"), CommandState::Activated, None, 160)

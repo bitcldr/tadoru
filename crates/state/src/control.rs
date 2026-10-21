@@ -416,6 +416,16 @@ impl ControlStore {
         self.lock()
     }
 
+    /// Stage `id` with `generation` whatever its record holds, for a test that forges a record.
+    /// [`ControlStore::stage`] writes a record once, and nothing else in the server writes one.
+    #[doc(hidden)]
+    pub fn stage_again_for_tests(&self, id: &CommandId, generation: &[u8]) {
+        let _ = self.lock().execute(
+            "UPDATE commands SET state = ?2, generation = ?3 WHERE id = ?1",
+            params![id.as_str(), CommandState::Staged.label(), generation],
+        );
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
         // A poisoned lock means a thread panicked holding it. The database is
         // not damaged by that, and refusing every later write would turn one
@@ -791,6 +801,12 @@ impl ControlStore {
     /// and they are written in the same statement as the state. A restart that
     /// found `staged` without them could not finish the command, which is the
     /// one thing that state promises.
+    ///
+    /// Once, and only from `received`: a command whose record is written already is refused, and
+    /// its record stays, and so is a command that is refused or finished. The entity tag of a read
+    /// names the record of its revision, and a check of a tag rests on the record not changing while
+    /// the server runs (ADR-099). Review found the update unbounded (ET1-004), and then a refused
+    /// command that could still be staged (ETC2-004).
     pub fn stage(&self, id: &CommandId, generation: &[u8]) -> Result<(), StoreError> {
         if generation.len() > MAX_GENERATION_BYTES {
             return Err(StoreError::Failed {
@@ -801,11 +817,28 @@ impl ControlStore {
                 ),
             });
         }
-        self.update(
-            id,
-            "UPDATE commands SET state = ?2, generation = ?3 WHERE id = ?1",
-            params![id.as_str(), CommandState::Staged.label(), generation],
-        )
+        let changed = self
+            .lock()
+            .execute(
+                "UPDATE commands SET state = ?2, generation = ?3 \
+                 WHERE id = ?1 AND state = ?4 AND generation IS NULL",
+                params![
+                    id.as_str(),
+                    CommandState::Staged.label(),
+                    generation,
+                    CommandState::Received.label()
+                ],
+            )
+            .map_err(|error| StoreError::failed("staging a command", &error))?;
+        match changed {
+            1 => Ok(()),
+            _ => Err(StoreError::unreadable(
+                "commands",
+                id.as_str(),
+                "no such command at received, or its record is written already, and a record is \
+                 written once, from received",
+            )),
+        }
     }
 
     /// Move a command to a state that is not `staged`.
@@ -3156,6 +3189,34 @@ mod tests {
             store.get(&id("c1")).unwrap().unwrap().state,
             CommandState::Received
         );
+    }
+
+    /// A record is written once: a second stage of the same command is refused and keeps the first
+    /// record, and a command that is not there is refused too (ADR-099, ET1-004).
+    #[test]
+    fn a_record_is_written_once() {
+        let (_dir, store) = store();
+        store.record(&id("c1"), &api(), "a change", 100).unwrap();
+        store.stage(&id("c1"), b"the first").unwrap();
+        let refused = store
+            .stage(&id("c1"), b"the second")
+            .expect_err("staged twice");
+        assert!(refused.to_string().contains("written once"), "{refused}");
+        let recorded = store.get(&id("c1")).unwrap().unwrap();
+        assert_eq!(recorded.generation.as_deref(), Some(&b"the first"[..]));
+        assert!(store.stage(&id("nothing"), b"a record").is_err());
+
+        // A command that was refused is never staged, though it holds no record.
+        store
+            .record(&id("c2"), &api(), "a refused change", 100)
+            .unwrap();
+        store
+            .set_state(&id("c2"), CommandState::Failed, Some("stale"), 101)
+            .unwrap();
+        assert!(store.stage(&id("c2"), b"a record").is_err());
+        let refused = store.get(&id("c2")).unwrap().unwrap();
+        assert_eq!(refused.state, CommandState::Failed);
+        assert_eq!(refused.generation, None);
     }
 
     /// Two threads recording at once get two revisions, not one twice.

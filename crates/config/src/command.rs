@@ -4086,10 +4086,38 @@ impl ConfigManager {
             .map(|(generation, _)| generation))
     }
 
-    /// What names the record of `revision` for the version of the records of a zone
-    /// ([`ConfigGeneration::identity`]), or `None` where [`ConfigManager::recorded_generation`]
-    /// gives no record.
-    pub(super) fn record_identity(&self, revision: u64) -> Result<Option<[u8; 32]>, CommandError> {
+    /// What names the record of `revision` ([`ConfigGeneration::identity`]), for the version of
+    /// the records of a zone and the entity tag of a read, or `None` where
+    /// [`ConfigManager::recorded_generation`] gives no record. The last zone view holds it for its
+    /// revision, so a read of the running revision reads no ledger. Any other revision is read from
+    /// the ledger.
+    ///
+    /// The record of a revision does not change while the server runs. The ledger writes it once,
+    /// when the command is staged, a rollback is a revision of its own, and a restore replaces the
+    /// ledger only with the server stopped, under the lock of the state root (ADR-099).
+    pub fn record_identity(&self, revision: u64) -> Result<Option<[u8; 32]>, CommandError> {
+        match self.viewed_identity(revision) {
+            Some(identity) => Ok(Some(identity)),
+            None => self.recorded_identity(revision),
+        }
+    }
+
+    /// What names the record of `revision`, from the last zone view alone, with no read: `None`
+    /// where the view is of another revision or its record did not read. For an async caller,
+    /// which reads the ledger on a blocking thread where this gives nothing.
+    pub fn viewed_identity(&self, revision: u64) -> Option<[u8; 32]> {
+        let view = self.view.load();
+        let view = view.as_ref()?;
+        (view.snapshot.revision == revision)
+            .then(|| view.identity())
+            .flatten()
+    }
+
+    /// What names the record of `revision`, read from the ledger ([`ConfigManager::record_identity`]).
+    pub(super) fn recorded_identity(
+        &self,
+        revision: u64,
+    ) -> Result<Option<[u8; 32]>, CommandError> {
         Ok(self
             .recorded_with_bytes(revision)?
             .map(|(generation, bytes)| generation.identity(&bytes)))
@@ -5224,7 +5252,7 @@ mod tests {
         // Revision 3's row, carrying revision 1's manifest. The two hold the same
         // content, so the manifest matches the directory and only the revision it is
         // filed under says otherwise.
-        manager.control.stage(&id("c3"), &first).unwrap();
+        manager.control.stage_again_for_tests(&id("c3"), &first);
 
         let refused = manager
             .verified_current()
@@ -5455,8 +5483,7 @@ mod tests {
             break_it(&mut broken);
             manager
                 .control
-                .stage(&id("c2"), &broken.to_bytes().unwrap())
-                .unwrap();
+                .stage_again_for_tests(&id("c2"), &broken.to_bytes().unwrap());
 
             manager
                 .submit(command("c4", replace("server.toml", "# 4\n")), 200)
@@ -5878,8 +5905,7 @@ mod tests {
         broken.revision = 9;
         manager
             .control
-            .stage(&id("first"), &broken.to_bytes().unwrap())
-            .unwrap();
+            .stage_again_for_tests(&id("first"), &broken.to_bytes().unwrap());
         manager
             .submit(command("back", Payload::Rollback { to: 1 }), 300)
             .unwrap();
@@ -6202,8 +6228,7 @@ mod tests {
             .unwrap();
         manager
             .control
-            .stage(&id("c2"), &generation.to_bytes().unwrap())
-            .unwrap();
+            .stage_again_for_tests(&id("c2"), &generation.to_bytes().unwrap());
         assert_eq!(
             manager.generations.current().unwrap(),
             Some(1),
@@ -6249,7 +6274,7 @@ mod tests {
             .stage(2, Some(1), &files, Vec::new())
             .unwrap();
         let bytes = staged.generation().to_bytes().unwrap();
-        manager.control.stage(&id("c2"), &bytes).unwrap();
+        manager.control.stage_again_for_tests(&id("c2"), &bytes);
         manager.generations.activate(staged).unwrap();
         drop(manager);
 
@@ -6385,8 +6410,7 @@ mod tests {
             .unwrap();
         manager
             .control
-            .stage(&id("broken"), b"this is not a generation")
-            .unwrap();
+            .stage_again_for_tests(&id("broken"), b"this is not a generation");
 
         let files = manager.current_files(None).unwrap();
         let staged = manager
@@ -6401,8 +6425,7 @@ mod tests {
             .unwrap();
         manager
             .control
-            .stage(&id("good"), &generation.to_bytes().unwrap())
-            .unwrap();
+            .stage_again_for_tests(&id("good"), &generation.to_bytes().unwrap());
 
         let recovered = manager.recover(200).unwrap();
         assert_eq!(recovered.unfinishable.len(), 1);
@@ -9068,8 +9091,7 @@ mod tests {
             .unwrap();
         manager
             .control
-            .stage(&id("c2"), &generation.to_bytes().unwrap())
-            .unwrap();
+            .stage_again_for_tests(&id("c2"), &generation.to_bytes().unwrap());
 
         // A preflight that refuses, which is what a port taken while the server was
         // down looks like.
