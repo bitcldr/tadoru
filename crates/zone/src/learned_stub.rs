@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime};
 
 use dns_proto::Soa;
 
-use crate::civil::{civil_from_days, days_from_civil};
+use crate::civil::{moment_of, moment_text};
 use crate::stub::{StubError, StubServers};
 
 /// The shortest refresh, five minutes. A primary that asks for less would make every stub ask it
@@ -316,7 +316,7 @@ impl LearnedStub {
         let primaries: Vec<String> = self.primaries.iter().map(ToString::to_string).collect();
         let mut text = format!(
             "{REFRESHED}{} refresh={} retry={} expire={} primaries={}\n$TTL 0\n",
-            text_of(since),
+            moment_text(since),
             self.timers.refresh.as_secs(),
             self.timers.retry.as_secs(),
             self.timers.expire.as_secs(),
@@ -381,55 +381,9 @@ fn seconds_of(text: &str) -> Option<Duration> {
 }
 
 /// The time of `YYYY-MM-DDTHH:MM:SSZ` in UTC, from 1970 to 9999, and nothing else: the one form
-/// that [`text_of`] writes.
+/// that [`moment_text`] writes.
 fn time_of(text: &str) -> Option<SystemTime> {
-    let bytes = text.as_bytes();
-    if bytes.len() != 20 {
-        return None;
-    }
-    let shape = b"0000-00-00T00:00:00Z";
-    let fits = bytes.iter().zip(shape).all(|(byte, form)| match form {
-        b'0' => byte.is_ascii_digit(),
-        other => byte == other,
-    });
-    if !fits {
-        return None;
-    }
-    let number = |range: core::ops::Range<usize>| -> Option<i64> { text.get(range)?.parse().ok() };
-    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
-    let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);
-    if year < 1970 || !(1..=12).contains(&month) || !(1..=days_in(year, month)).contains(&day) {
-        return None;
-    }
-    if !(0..24).contains(&hour) || !(0..60).contains(&minute) || !(0..60).contains(&second) {
-        return None;
-    }
-    let since = days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second;
-    let since = u64::try_from(since).ok()?;
-    Some(SystemTime::UNIX_EPOCH + Duration::from_secs(since))
-}
-
-/// `seconds` since 1970 as `YYYY-MM-DDTHH:MM:SSZ`.
-fn text_of(seconds: u64) -> String {
-    let seconds = i64::try_from(seconds).unwrap_or(i64::MAX);
-    let (year, month, day) = civil_from_days(seconds.div_euclid(86_400));
-    let rest = seconds.rem_euclid(86_400);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        rest / 3_600,
-        rest % 3_600 / 60,
-        rest % 60
-    )
-}
-
-/// How many days `month` of `year` has.
-fn days_in(year: i64, month: i64) -> i64 {
-    match month {
-        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
-        2 => 28,
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    }
+    moment_of(text).map(|since| SystemTime::UNIX_EPOCH + Duration::from_secs(since))
 }
 
 #[cfg(test)]
@@ -725,12 +679,12 @@ mod tests {
     /// every day of a span that crosses leap years and the turn of a century.
     #[test]
     fn the_time_of_the_line_reads_back_for_every_day() {
-        assert_eq!(text_of(0), "1970-01-01T00:00:00Z");
-        assert_eq!(text_of(951_782_400), "2000-02-29T00:00:00Z");
-        assert_eq!(text_of(4_107_542_399), "2100-02-28T23:59:59Z");
+        assert_eq!(moment_text(0), "1970-01-01T00:00:00Z");
+        assert_eq!(moment_text(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(moment_text(4_107_542_399), "2100-02-28T23:59:59Z");
         for day in 0..60_000u64 {
             let seconds = day * 86_400 + day % 86_400;
-            let text = text_of(seconds);
+            let text = moment_text(seconds);
             assert_eq!(
                 time_of(&text),
                 Some(SystemTime::UNIX_EPOCH + secs(seconds)),
