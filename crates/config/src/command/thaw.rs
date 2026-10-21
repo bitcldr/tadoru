@@ -682,6 +682,24 @@ impl ConfigManager {
         }
     }
 
+    /// [`ConfigManager::finish_thaws`] of the running generation, for the recovery before it scans
+    /// the journals. Empty where no generation runs, or where its pointer or its record does not
+    /// read: the scan then reads the marks as not known, and keeps every waiting command. The
+    /// recovery tries the thaws again after its loop, where the generation reads again.
+    pub(super) fn finish_running_thaws(&self) -> Vec<zone::ZoneId> {
+        #[cfg(test)]
+        if FAIL_RUNNING_THAWS.with(|fail| fail.replace(false)) {
+            return Vec::new();
+        }
+        let Ok(Some(revision)) = self.generations.current() else {
+            return Vec::new();
+        };
+        let Ok(Some(generation)) = self.recorded_generation(revision) else {
+            return Vec::new();
+        };
+        self.finish_thaws(&generation)
+    }
+
     /// Append each thaw that the running generation `generation` commits and that the journal of
     /// its zone does not hold yet, and give the zones of the thaws appended. The last run activated
     /// the generation and stopped before the append, or could not append it. A journal that holds
@@ -987,6 +1005,15 @@ pub(super) fn replace_journal_for_a_test(path: &std::path::Path) {
         }
     }
     let _ = std::fs::write(path, out);
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whether the next read of the running generation before the scan of the recovery fails on
+    /// this thread, as a read error of a moment fails it, for a test.
+    pub(super) static FAIL_RUNNING_THAWS: std::cell::Cell<bool> = const {
+        std::cell::Cell::new(false)
+    };
 }
 
 #[cfg(any(test, feature = "test-support"))]

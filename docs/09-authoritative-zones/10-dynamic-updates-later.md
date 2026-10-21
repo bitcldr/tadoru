@@ -166,15 +166,19 @@ the design of each stays in `05-dynamic-updates.md`.
       Tests: among the owners, the refusal names the first by its key where owners with none of
       those records sort between; the owners come before the cuts; and on random zones, owners
       with none of those records, added or taken away, change no refusal.
-- [ ] The command applier writes and syncs `STATE_ROOT/zones/<zone-id>/pending.jnl`, beside
-      `updates.jnl` and outside the generation, before it activates the generation of a rollback, a
-      thaw or a base. The start appends that copy and deletes the file. The recovery at the start
-      reads a head of the marks past the last whole frame as a lost journal. The recovery decides
-      which generation is active. So it appends `pending.jnl` of the active generation once every
-      command with a revision is settled, at every start, whether or not a command without a
-      revision waits. The scan runs after that append. Otherwise the scan counts the head that
-      `pending.jnl` supplies as lost. This task also says how a lost journal takes `pending.jnl`,
-      and lifts the refusal of the remake while the file exists (ADR-079).
+- [x] The recovery appends a thaw that the last run committed and did not append before it scans
+      the journals for the commands without a revision. The scan counts the head mark of the
+      running generation, which is the thaw, so it read the journal of the zone as lost and kept a
+      command of that zone at `received` for one more start
+      (`the_recovery_appends_a_waiting_thaw_before_it_scans`).
+- [ ] `STATE_ROOT/zones/<zone-id>/pending.jnl` for the change transaction of a rollback, row 2 of
+      the table of `05-dynamic-updates.md`: the applier writes and syncs it before it activates
+      the generation, the start appends it before the scan of the waiting commands and deletes
+      it, and the remake takes and deletes it. A thaw carries its transaction in its `ThawRecord`,
+      and the base transaction of a rollback is to carry its own in the generation the same way,
+      so neither needs the file. (Needs the rollback rows above, and an ADR of its own, which is
+      to supersede the refusal of the remake while the file exists in ADR-079 and to decide the
+      cut and the form of the base. The plan is in `/tmp/tadoru-review/pending-jnl/report.txt`.)
 - [ ] The check of a restore reads no journal while the archive carries none. The restore lists
       each zone that has one, and the start serves its files (ADR-079). The backup task that
       copies the journals replays them here.

@@ -12494,6 +12494,94 @@ pub(super) mod tests {
             .expect("the thaw is in the journal");
     }
 
+    /// A thaw that the last run committed and did not append is in the journal before the recovery
+    /// scans the journals for the commands that wait. The scan counts the marks of the running
+    /// generation, and the head of a thaw generation is the thaw. So a scan before the append read
+    /// the journal of the zone as lost, and kept a command of that zone at `received` for one more
+    /// start. Now the same start decides it: no journal holds it, so it is discarded.
+    #[test]
+    fn the_recovery_appends_a_waiting_thaw_before_it_scans() {
+        let (dir, _frozen) = thaw_not_appended();
+        let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
+        manager
+            .control
+            .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 450)
+            .unwrap();
+        let recovered = manager.recover(500).unwrap();
+        assert_eq!(recovered.thawed, [example_test()]);
+        assert!(recovered.waiting.is_empty(), "{recovered:?}");
+        assert_eq!(recovered.discarded, [id("u1")]);
+        let row = manager.control.get(&id("u1")).unwrap().unwrap();
+        assert_eq!(row.state, CommandState::Failed);
+        assert_eq!(
+            journal_of(&dir).last().unwrap().kind,
+            zone::journal::Kind::Thaw
+        );
+    }
+
+    /// Where the read of the running generation before the scan fails for a moment, the thaw goes
+    /// into the journal after the loop all the same, when the generation reads again. The update
+    /// of the zone then waits for the next start, as before this order, and the zone serves
+    /// thawed. Review found the second try skipped (RON1-01).
+    #[test]
+    fn a_failed_read_before_the_scan_does_not_skip_the_thaw() {
+        let (dir, _frozen) = thaw_not_appended();
+        let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
+        manager
+            .control
+            .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 450)
+            .unwrap();
+        super::super::thaw::FAIL_RUNNING_THAWS.with(|fail| fail.set(true));
+        let recovered = manager.recover(500).unwrap();
+        super::super::thaw::FAIL_RUNNING_THAWS.with(|fail| fail.set(false));
+        assert_eq!(recovered.thawed, [example_test()], "{recovered:?}");
+        assert_eq!(recovered.waiting, [id("u1")]);
+        assert_eq!(
+            journal_of(&dir).last().unwrap().kind,
+            zone::journal::Kind::Thaw
+        );
+    }
+
+    /// A thaw that the last run left staged, before the flip of its generation, is activated by the
+    /// recovery and appended in the same start, before the scan of the commands that wait. Every
+    /// command with a revision comes first in the list of the recovery, so the generation that the
+    /// scan reads is the thaw's. An update of the zone with no transaction is then decided, and
+    /// discarded, in that start (RON1-02).
+    #[test]
+    fn a_thaw_left_staged_is_appended_before_the_scan() {
+        let (dir, manager, _live, frozen) = frozen_serving();
+        super::super::CRASH_BEFORE.with(|crash| crash.set(Some(super::super::CrashBefore::Flip)));
+        let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            manager.submit(
+                thaw_command(
+                    "thaw-1",
+                    records_at(frozen.serial + 1, "new IN A 192.0.2.9\n"),
+                    thaw_of(frozen, frozen.serial + 1),
+                ),
+                400,
+            )
+        }));
+        super::super::CRASH_BEFORE.with(|crash| crash.set(None));
+        assert!(crashed.is_err(), "the thaw crashed before its flip");
+        drop(manager);
+        let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
+        let row = manager.control.get(&id("thaw-1")).unwrap().unwrap();
+        assert_eq!(row.state, CommandState::Staged);
+        manager
+            .control
+            .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 450)
+            .unwrap();
+        let recovered = manager.recover(500).unwrap();
+        assert_eq!(recovered.finished, [id("thaw-1")], "{recovered:?}");
+        assert_eq!(recovered.thawed, [example_test()]);
+        assert!(recovered.waiting.is_empty(), "{recovered:?}");
+        assert_eq!(recovered.discarded, [id("u1")]);
+        assert_eq!(
+            journal_of(&dir).last().unwrap().kind,
+            zone::journal::Kind::Thaw
+        );
+    }
+
     /// A cut of the zone that keeps the thaw holds it under the id of the cut, which the ledger
     /// links to the journal of the thaw: the wait ends, and a change of the configuration goes
     /// through.

@@ -349,7 +349,13 @@ reads it so before the marks and the lost reading of ADR-079, which would read t
 as a transaction that the journal lost. A journal that differs in any part is read by its marks, and
 stops the zone. The start appends a missing thaw before it replays, so a start that still finds the
 thaw missing could not append it, and stops the zone with `the thaw of its generation is not in its
-journal`.
+journal`. Where a command without a revision waits, the recovery appends the thaw before it scans
+the journals for it, once the commands with a revision settled which generation runs. The scan
+counts the marks of the running generation, and the head of a thaw generation is the thaw, so a
+scan before the append read the journal as lost, and the command waited one more start. The
+recovery tries the thaws again after its loop, whatever it did before the scan. A thaw in the
+journal is left alone, so the second try changes nothing, and a read of the generation that failed
+for a moment before the scan does not leave the thaw out of that start.
 
 `Payload::Thaw` carries the changes of the files of the zone and the `ThawRecord`. The applier holds
 every thaw to its zone, its journal and its files in the staging of its generation, whoever sends it
