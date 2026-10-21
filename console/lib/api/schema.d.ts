@@ -277,7 +277,10 @@ export interface paths {
         /**
          * Liveness, and what is running.
          * @description Open: no credentials, because a monitoring system has to be able to ask whether the
-         *     server is up.
+         *     server is up. On a TCP door, a caller with no credential gets `Liveness` alone, and the
+         *     whole report needs a credential of any role. A credential that proves nobody is 401 there,
+         *     and a dead session cookie is cleared, so a monitor with a revoked token fails loudly. The
+         *     socket answers the whole report to every caller (`10-web-console/01-console-listener.md`).
          */
         get: operations["health"];
         put?: never;
@@ -587,6 +590,148 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/zones": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The zones of an operator, by id.
+         * @description Role: any role, or the server's own uid or root on the socket.
+         */
+        get: operations["list"];
+        put?: never;
+        /**
+         * Make a primary zone: its `zone.toml` and a `records.zone` of the defaults, with the SOA, the
+         *     NS set of one name server and the addresses of that server where it is inside the zone, in one
+         *     revision.
+         * @description Role: `operator` or `admin`, or the server's own uid or root on the socket.
+         */
+        post: operations["create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/zones/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One zone of an operator.
+         * @description Role: any role, or the server's own uid or root on the socket.
+         */
+        get: operations["one"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete a zone: its `zone.toml`, its `records.zone` and every other file of its directory, in
+         *     one revision. Its journal stays in the state root, as for a zone deleted by hand.
+         * @description Role: `operator` or `admin`, or the server's own uid or root on the socket.
+         */
+        delete: operations["delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Change settings of the `zone.toml` of a zone, one at a time. Anything left out is left alone.
+         * @description Role: `operator` or `admin`, or the server's own uid or root on the socket.
+         */
+        patch: operations["patch"];
+        trace?: never;
+    };
+    "/api/zones/{id}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The zone at its head as a master file.
+         * @description The text is the one that BIND and Knot read, with every record turned off as its `;off` line.
+         *     ANAME lines are the exception: only this server reads them, and another server refuses them.
+         *
+         *     Role: any role, or the server's own uid or root on the socket.
+         */
+        get: operations["export"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/zones/{id}/freeze": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Freeze a zone: write the updates of its journal into `records.zone`, and take no change that
+         *     does not come from its files until the thaw. Edit the files in the configuration root, then
+         *     thaw.
+         * @description Role: `operator` or `admin`, or the server's own uid or root on the socket.
+         */
+        post: operations["freeze"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/zones/{id}/records": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The records of a zone at its head, in pages.
+         * @description Role: any role, or the server's own uid or root on the socket.
+         */
+        get: operations["records"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/zones/{id}/thaw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Thaw a zone: read its files from the configuration root, check them, and serve them as a new
+         *     revision. Where the records changed, the serial of the file must pass the serial of the freeze,
+         *     or the body asks for `serial_bump`.
+         * @description Role: `operator` or `admin`, or the server's own uid or root on the socket.
+         */
+        post: operations["thaw"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -663,6 +808,33 @@ export interface components {
              */
             updated_at: number;
         };
+        /** @description One ANAME owner of a zone, and where its set stands (`09-authoritative-zones/03-aname.md`). */
+        AnameRow: {
+            /**
+             * Format: int64
+             * @description When the sample that gives `state` was taken, in seconds since 1970. Absent where no
+             *     sample holds the owner yet.
+             */
+            checked?: number;
+            /** @description The owner, with its final dot. A wildcard owner is written as one. */
+            owner: string;
+            /**
+             * @description Where its set stood at the last sample of the flattening task, which runs at each revision
+             *     and every ten seconds, as `dns_aname_sets` counts it.
+             */
+            state: components["schemas"]["AnameState"];
+            /**
+             * Format: int64
+             * @description When a lookup last wrote its set, in seconds since 1970, since the server started or the
+             *     ANAME records of the owner changed. Absent before the first.
+             */
+            succeeded?: number;
+        };
+        /**
+         * @description Where the set of an ANAME owner stands.
+         * @enum {string}
+         */
+        AnameState: "fresh" | "stale" | "missing" | "pending";
         /**
          * @description The root keys this server trusts, and the refresh that keeps them current (RFC 5011).
          *
@@ -714,11 +886,15 @@ export interface components {
         /** @description How much the answer cache holds. */
         AnswerTotals: {
             bytes: number;
-            /** @description Names of the configuration running now. */
+            /**
+             * @description Owner names of the configuration running now, in the shared part and in the part of each
+             *     stub zone at its trust epoch, each once.
+             */
             names: number;
             /**
-             * @description Names of an older configuration, which no query reaches. They stay until eviction or their
-             *     time to live removes them.
+             * @description Owner names of another part, each once: an older configuration, or an older trust epoch of
+             *     a stub zone, which moves where the stub gets a new chain of trust. No query reaches them.
+             *     They stay until eviction or their time to live removes them.
              */
             older: number;
         };
@@ -789,10 +965,16 @@ export interface components {
              *     `records`.
              */
             records?: string[] | null;
-            /** @description The SOA the denial came with, as one master file line. Only for `no-records`. */
+            /** @description The SOA the denial came with, as one master file line. Only for `no-records` and `no-name`. */
             soa?: string | null;
             /** @description Past its time to live, and kept to answer while the upstreams do not. */
             stale: boolean;
+            /**
+             * @description The apex of the stub zone whose part of the cache holds this value, which a query of this
+             *     type reads. At the apex of a stub, a DS value is in the part of the route above it. Absent
+             *     for the shared part, and where `store_names` is off.
+             */
+            stub?: string | null;
             /**
              * Format: int32
              * @description The time to live a client is told now. For a stale value, the time to live a stale answer
@@ -832,6 +1014,13 @@ export interface components {
              *     the caller did not send.
              */
             names_hidden: boolean;
+            /**
+             * @description The apex of the stub zone whose part of the cache holds the name, where a stub routes it.
+             *     The entries, the denial above and the cut are then those that the walk of the stub stored,
+             *     which a query of the name reads. Absent for the shared part, and where `store_names` is off,
+             *     because it is a name the caller did not send.
+             */
+            stub?: string | null;
             tailored: components["schemas"]["TailoredEntry"][];
             totals: components["schemas"]["CacheTotals"];
         };
@@ -1026,10 +1215,17 @@ export interface components {
              */
             token: string;
         };
-        /** @description The servers of the zone cut at the name, as the recursive mode holds them. */
+        /**
+         * @description The servers of the zone cut at the name, as the walk of its route holds them: the walk from the
+         *     root, or the walk of its stub.
+         */
         CutEntry: {
             /** @description Whether every server of the zone is failing now. */
             failing: boolean;
+            /**
+             * @description The servers. Empty where `store_names` is off, because their names are names the caller
+             *     did not send.
+             */
             servers: components["schemas"]["CutServer"][];
             /**
              * Format: int32
@@ -1043,9 +1239,13 @@ export interface components {
             addresses: string[];
             name: string;
         };
-        /** @description How much the store of zone cuts holds. */
+        /**
+         * @description How much the stores of zone cuts hold: the store of the walk from the root and that of the walk
+         *     of each stub zone.
+         */
         CutTotals: {
             bytes: number;
+            /** @description The names of the cuts, each once, though several stores hold it. */
             cuts: number;
         };
         /** @description One plain address with encrypted listeners, and whether the local zones give the name it. */
@@ -1155,7 +1355,7 @@ export interface components {
          * @description What a value of one type is.
          * @enum {string}
          */
-        EntryKind: "records" | "no-records" | "failed";
+        EntryKind: "records" | "no-records" | "failed" | "no-name";
         /** @description A change the server refused. */
         Failure: {
             /**
@@ -1243,6 +1443,22 @@ export interface components {
              */
             to?: string[] | null;
         };
+        /** @description What a freeze answers. */
+        Frozen: {
+            /**
+             * Format: int32
+             * @description The serial of the zone at the freeze, which the edited file must pass where its records
+             *     change.
+             */
+            serial: number;
+            /**
+             * Format: int64
+             * @description When the freeze was made, in seconds since 1970.
+             */
+            since: number;
+            /** @description The id of the zone. */
+            zone: string;
+        };
         /** @description Whether the server is answering, and what it is answering with. */
         Health: {
             blocking?: null | components["schemas"]["BlockingHealth"];
@@ -1275,8 +1491,9 @@ export interface components {
              * @description Each zone that takes no dynamic update as its journal says, with the reason, and each zone
              *     turned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every
              *     name in it, a zone at its files answers from its files, and the answers of an unsettled zone
-             *     can hold an update that did not finish. None of them takes a dynamic update. Absent where
-             *     every zone takes updates.
+             *     can hold an update that did not finish. A frozen zone answers as before until its thaw, and
+             *     carries a note where it has been frozen for more than a day. None of them takes a dynamic
+             *     update. Absent where every zone takes updates.
              */
             zones?: components["schemas"]["ZoneHealth"][];
         };
@@ -1392,6 +1609,11 @@ export interface components {
              */
             succeeded_at?: number | null;
         };
+        /** @description The open answer of `/api/health` on a TCP door, to a caller with no credential. */
+        Liveness: {
+            /** @description Always `true`: a server that cannot answer this does not answer at all. */
+            live: boolean;
+        };
         /** @description What a login is asked for. */
         Login: {
             /** @description The password. A wrong one costs the same time as a name that does not exist. */
@@ -1494,13 +1716,40 @@ export interface components {
              */
             label?: string | null;
         };
+        /** @description A new primary zone, whose `records.zone` comes from `[zones]` of `server.toml`. */
+        NewZone: {
+            /**
+             * @description The addresses of the name server, where it is inside the zone, and only then. Sixteen at
+             *     most.
+             * @example [
+             *       "192.168.1.2"
+             *     ]
+             */
+            addresses?: string[];
+            /**
+             * @description The id of the zone, the name of its directory under `zones/`: lower-case letters, digits
+             *     and hyphens, 40 at most.
+             * @example home-arpa
+             */
+            id: string;
+            /**
+             * @description The apex of the zone.
+             * @example home.arpa
+             */
+            name: string;
+            /**
+             * @description The name server of the NS set. Left out, `zones.name_server` of `server.toml`.
+             * @example ns.home.arpa
+             */
+            name_server?: string | null;
+        };
         /** @description `node.toml`: what this machine does. */
         Node: {
             /**
              * @description How the authority checks that the names are yours. `"http-01"` asks on port 80 of
              *     `acme_http_listen`, and `"tls-alpn-01"` asks on the TLS listeners. `"dns-01"` asks for a TXT
-             *     record in a zone of this server. The default is `"http-01"`. This release refuses
-             *     `"dns-01"` as a revision is put in force, because it does not write the record yet.
+             *     record in a zone of this server, which the server writes and removes. The default is
+             *     `"http-01"`.
              */
             acme_challenge?: string | null;
             /** @description The `mailto:` addresses of the account at the authority. Empty by default. */
@@ -1548,10 +1797,25 @@ export interface components {
              */
             allow_recursion?: string[] | null;
             /**
-             * @description Where the management API listens on the network. Refused today, whatever it
-             *     says: the API keeps to its socket until the transports carry TLS (ADR-018).
+             * @description The header a proxy of `api_trust` names the client in. The default is
+             *     `"X-Forwarded-For"`.
              */
-            api_listen?: string | null;
+            api_client_header?: string | null;
+            /**
+             * @description Where to serve the management API alone, over TLS, for a script on another host. An address
+             *     with a port after it, or without one to default to 8453. The rules of `console_listen`
+             *     apply: a non-empty list needs a certificate source, and a wildcard address is refused. Each
+             *     address serves TLS 1.3 alone. A caller there gets none of the trust that the socket gives
+             *     its owner (ADR-018, ADR-087). Empty by default. The file also takes one address as a string,
+             *     and `""` as an empty list.
+             */
+            api_listen?: string[] | null;
+            /**
+             * @description The reverse proxies whose client header `console_listen` and `api_listen` believe. An
+             *     address or a subnet per entry, up to 16, and empty by default. Entries that together hold
+             *     every address of a family, such as `0.0.0.0/0`, are refused.
+             */
+            api_trust?: string[] | null;
             /**
              * Format: int32
              * @description How often the answer cache is written to disk, in minutes, so a restart starts warm.
@@ -1576,6 +1840,14 @@ export interface components {
              *     systemd-timesyncd writes on Linux, and an empty string elsewhere.
              */
             clock_synchronized_file?: string | null;
+            /**
+             * @description Where to serve the web console and the management API, over TLS, on one origin. An address
+             *     with a port after it, or without one to default to 8443. The rules of `listen` apply, and
+             *     an address and port of another TCP listener cannot also be here. Empty by default. A
+             *     non-empty list needs `tls_certificate_file` and `tls_private_key_file`, or `acme_names`.
+             *     Refused today, whatever it says, until this server serves the console.
+             */
+            console_listen?: string[] | null;
             /**
              * @description Senders whose EDNS Client Subnet option this server honours, where `ecs_accept` is
              *     `"trusted"`. A resolver in front of this one, whose own clients the option names. An
@@ -1953,6 +2225,33 @@ export interface components {
              * @description How many queries that name or client accounted for in the range.
              */
             queries: number;
+        };
+        /** @description One record of a zone, as a line of the master file. */
+        RecordLine: {
+            /** @description Whether an `;off` line turns the record off, so the zone keeps it and serves nothing of it. */
+            off: boolean;
+            /**
+             * @description The record: owner, lifetime, class, type and data, with every name absolute. The data is in
+             *     the text form where the reader of a zone file takes it, and in the generic form of RFC 3597
+             *     otherwise, so the line reads back into the same record.
+             */
+            record: string;
+        };
+        /** @description One page of the records of a zone at its head, with the version they belong to. */
+        RecordsPage: {
+            /** @description Where the next page starts, as `from`. Absent on the last page. */
+            next?: number;
+            /** @description The records of the page, in the order of the zone: owner, type, then the text. */
+            records: components["schemas"]["RecordLine"][];
+            /**
+             * @description The version of the records, opaque to a client. Only the cursor of the pages reads it: a
+             *     page after the first names it, so the page comes from the same records. It promises
+             *     nothing else, and a new revision moves it though the records stay. The entity tag carries
+             *     the same value, and no route takes it as a condition.
+             */
+            version: string;
+            /** @description The id of the zone. */
+            zone: string;
         };
         /** @description What a redaction asks for. */
         Redact: {
@@ -2900,8 +3199,8 @@ export interface components {
         SpanTotals: {
             bytes: number;
             /**
-             * @description Zones of an older configuration, which no lookup reaches. They stay until the bound of the
-             *     store removes them.
+             * @description Zones of an older configuration, or of an older trust epoch of a stub zone, which no lookup
+             *     reaches. They stay until the bound of the store removes them.
              */
             older: number;
             /**
@@ -2929,6 +3228,84 @@ export interface components {
              */
             rows?: number | null;
         };
+        /**
+         * @description Where the servers of a stub zone come from.
+         * @enum {string}
+         */
+        StubKind: "static" | "learned";
+        /** @description The servers of a stub zone, and where its last refresh stands. */
+        StubRow: {
+            /**
+             * @description The primaries that the servers below were learned from. They differ from `primaries` for a
+             *     moment after a revision changes them, until the refresh task forgets the old servers.
+             *     Empty where `refreshed` is absent.
+             */
+            learned_from?: string[];
+            /**
+             * @description The primaries that a learned stub asks, as `zone.toml` names them. Empty for a static
+             *     stub.
+             */
+            primaries?: string[];
+            /**
+             * Format: int64
+             * @description When the last refresh that worked was, in seconds since 1970. Absent before the first, and
+             *     for a static stub.
+             */
+            refreshed?: number;
+            /**
+             * @description The servers that the walk starts at: the NS set and the addresses. Empty for a learned
+             *     stub before its first refresh, for a stub whose route is not in force, and for a stub that
+             *     is off.
+             */
+            servers: components["schemas"]["StubServerRow"][];
+            /** @description Where the servers come from. */
+            source: components["schemas"]["StubKind"];
+            /**
+             * @description Where the last refresh of the route in force stands now, read from the clock at each
+             *     request, or `pending` for a stub whose route is not in force yet. Absent for a static stub
+             *     whose route is in force, and for a stub that `zone.toml` turns off, which has no route and
+             *     no refresh.
+             */
+            state?: components["schemas"]["StubState"];
+            /**
+             * @description The timers of the last refresh, from the SOA of the primary, held to their bounds. Absent
+             *     where `refreshed` is.
+             */
+            timers?: components["schemas"]["StubTimersRow"];
+        };
+        /** @description One server of a stub zone. */
+        StubServerRow: {
+            /**
+             * @description Its addresses where the stub holds them. Empty for a server outside the zone, whose
+             *     addresses come from the ordinary path.
+             */
+            addresses: string[];
+            /** @description The name of the server, with its final dot. */
+            name: string;
+        };
+        /**
+         * @description Where the last refresh of a learned stub stands at one time.
+         * @enum {string}
+         */
+        StubState: "fresh" | "due" | "expired" | "unlearned" | "pending";
+        /** @description The timers of the last refresh of a learned stub, in seconds. */
+        StubTimersRow: {
+            /**
+             * Format: int64
+             * @description How long the servers stay usable without a refresh that works.
+             */
+            expire: number;
+            /**
+             * Format: int64
+             * @description How long the servers are good before the server asks a primary again.
+             */
+            refresh: number;
+            /**
+             * Format: int64
+             * @description How long it waits after a refresh that failed.
+             */
+            retry: number;
+        };
         /** @description One answer stored for one client network. */
         TailoredEntry: {
             /**
@@ -2946,6 +3323,26 @@ export interface components {
             answers: number;
             /** @description The records and the names, not the tables that hold them. */
             bytes: number;
+        };
+        /** @description What a thaw asks. The body is optional: no body is a thaw at the serial of the files. */
+        ThawAsked: {
+            /**
+             * @description Move the serial of the edited file by the scheme of the zone first, where the records
+             *     changed and the serial did not pass the serial of the freeze.
+             */
+            serial_bump?: boolean;
+        };
+        /** @description What a thaw answers. */
+        Thawed: {
+            /** @description The command of the thaw. */
+            command: string;
+            /**
+             * Format: int64
+             * @description The revision that the thaw made, with the files of the zone in it.
+             */
+            revision: number;
+            /** @description The id of the zone. */
+            zone: string;
         };
         /** @description A token, as the list shows it. Never the token itself. */
         TokenRow: {
@@ -3024,17 +3421,91 @@ export interface components {
          * @enum {string}
          */
         ValidationState: "unchecked" | "secure" | "insecure" | "bogus" | "indeterminate";
+        /**
+         * @description How the records of a zone change.
+         * @enum {string}
+         */
+        ZoneEdits: "dynamic" | "frozen" | "static";
         /** @description A zone that takes no dynamic update as its journal says, or a zone that `zone.toml` turns off. */
         ZoneHealth: {
+            /**
+             * @description What to look at, for a zone frozen for more than a day: a freeze that was forgotten refuses
+             *     every dynamic update of the zone, such as those of a DHCP server, with no other sign. A zone
+             *     in another state that is frozen too carries it in that entry. The time of the freeze is on
+             *     `GET /api/zones`, which needs a credential, as `frozen_since`.
+             */
+            note?: string | null;
             /** @description Why, in plain words. */
             reason: string;
             /**
-             * @description What the zone answers, and why it takes no update: its journal, or `zone.toml` that turns it
-             *     off.
+             * @description What the zone answers, and why it takes no update: its journal, `zone.toml` that turns it
+             *     off, or a freeze.
              */
-            state: components["schemas"]["ZoneState"];
+            state: components["schemas"]["ZoneHealthState"];
             /** @description The id of the zone, the name of its directory under `zones/`. */
             zone: string;
+        };
+        /**
+         * @description What a zone of the health report answers, and why it takes no update: the states that
+         *     `serving` of a zone row gives, and a freeze. It is a type of its own, because `serving` never
+         *     says `frozen`: a zone row says that in its `state`.
+         * @enum {string}
+         */
+        ZoneHealthState: "off" | "stopped" | "at_files" | "unsettled" | "frozen";
+        /**
+         * @description What kind of zone it is.
+         * @enum {string}
+         */
+        ZoneKind: "primary" | "stub";
+        /** @description One zone of an operator, as the server runs it. */
+        ZoneRow: {
+            /**
+             * @description Each ANAME owner of the zone, in the canonical order of its names, with where its set
+             *     stands. Present for a zone with ANAME records on `GET /api/zones/{id}` alone.
+             */
+            anames?: components["schemas"]["AnameRow"][];
+            /** @description Whether `zone.toml` turns the zone on. A zone turned off answers no name. */
+            enabled: boolean;
+            /**
+             * Format: int64
+             * @description When the freeze was made, in seconds since 1970. Present for a frozen zone alone.
+             */
+            frozen_since?: number | null;
+            /** @description The id of the zone, the name of its directory under `zones/`. */
+            id: string;
+            /** @description What kind of zone it is. */
+            kind: components["schemas"]["ZoneKind"];
+            /** @description The apex of the zone, with its final dot. */
+            name: string;
+            /** @description Why the zone is not served as usual, in plain words. Present with `serving` alone. */
+            reason?: string | null;
+            /**
+             * @description How many records the zone holds: the records that it serves, or for a zone turned off the
+             *     records that it serves once it is turned on. Absent for a zone stopped for its journal,
+             *     because the server keeps the name of such a zone alone until a start replays it.
+             */
+            records?: number;
+            /** @description How many records `;off` lines turn off, counted as `records` is, and absent where it is. */
+            records_off?: number;
+            /**
+             * Format: int32
+             * @description The serial of the SOA record of the zone. Absent for a stub zone, which serves no SOA of
+             *     its own.
+             */
+            serial?: number;
+            /**
+             * @description What the zone answers where it is not served as usual: turned off, stopped for its
+             *     journal, at its files, or unsettled. Absent where the zone answers from its records and
+             *     takes the changes that its state says.
+             */
+            serving?: components["schemas"]["ZoneState"];
+            /** @description How the records of the zone change. */
+            state: components["schemas"]["ZoneEdits"];
+            /**
+             * @description Where the servers of a stub zone come from, and where its last refresh stands. Present for
+             *     a stub zone on `GET /api/zones/{id}` alone, so the list stays small.
+             */
+            stub?: components["schemas"]["StubRow"];
         };
         /**
          * @description What a zone that takes no dynamic update as its journal says answers, and why, or a zone that
@@ -3090,7 +3561,16 @@ export interface operations {
                     "application/json": components["schemas"]["AccountRow"][];
                 };
             };
-            /** @description No credentials, or none this server knows */
+            /** @description On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -3099,7 +3579,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description A role that is not allowed to read this */
+            /** @description A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -3108,7 +3588,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait */
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -3171,7 +3651,7 @@ export interface operations {
                     "application/json": components["schemas"]["AccountRow"];
                 };
             };
-            /** @description The body is not JSON, or not an object */
+            /** @description The body is not JSON, or not an object. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -3180,7 +3660,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No credentials, or none this server knows */
+            /** @description No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -3189,8 +3669,17 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description A role that is not allowed to change who exists, or a session cookie without its forgery token */
+            /** @description A role that is not allowed to change who exists, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body was not whole 10 seconds after the head (`body-too-slow`). */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3207,6 +3696,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            /** @description The body passes the limit of this route, 16 KiB (`body-too-large`). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             /** @description A name or a role the server cannot use */
             422: {
                 headers: {
@@ -3216,7 +3714,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait */
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -3227,6 +3725,15 @@ export interface operations {
             };
             /** @description Reading or writing the store failed */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The bodies in flight filled their budget for 5 seconds (`busy`). */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3275,7 +3782,16 @@ export interface operations {
                     "application/json": components["schemas"]["AccountChangeRow"][];
                 };
             };
-            /** @description No credentials, or none this server knows */
+            /** @description On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -3284,7 +3800,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description A role that is not allowed to read this */
+            /** @description A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -3293,7 +3809,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait */
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -3338,7 +3854,16 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description No credentials, or none this server knows */
+            /** @description On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -3347,7 +3872,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description A role that is not allowed to change who exists, or a session cookie without its forgery token */
+            /** @description A role that is not allowed to change who exists, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -3365,6 +3890,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            /** @description The body was not whole 10 seconds after the head (`body-too-slow`). */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             /** @description The last administrator who can log in */
             409: {
                 headers: {
@@ -3374,7 +3908,16 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait */
+            /** @description The body passes the limit of this route, 16 KiB (`body-too-large`). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -3385,6 +3928,15 @@ export interface operations {
             };
             /** @description Reading or writing the store failed */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The bodies in flight filled their budget for 5 seconds (`busy`). */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3442,7 +3994,7 @@ export interface operations {
                     "application/json": components["schemas"]["AccountRow"];
                 };
             };
-            /** @description The body is not JSON, or not an object */
+            /** @description The body is not JSON, or not an object. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -3451,7 +4003,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No credentials, or none this server knows */
+            /** @description No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -3460,7 +4012,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description A role that is not allowed to change who exists, or a session cookie without its forgery token */
+            /** @description A role that is not allowed to change who exists, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -3478,8 +4030,26 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            /** @description The body was not whole 10 seconds after the head (`body-too-slow`). */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             /** @description The new name is taken, or this is the last administrator */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body passes the limit of this route, 16 KiB (`body-too-large`). */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3496,7 +4066,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait */
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -3507,6 +4077,15 @@ export interface operations {
             };
             /** @description Reading or writing the store failed */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The bodies in flight filled their budget for 5 seconds (`busy`). */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3550,7 +4129,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description A body this cannot read */
+            /** @description A body this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -3559,7 +4138,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No credentials, or the current password is wrong */
+            /** @description No credentials, or the current password is wrong. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -3568,7 +4147,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Somebody else's password, without the role for it, or a session cookie without its forgery token */
+            /** @description Somebody else's password, without the role for it, or a session cookie without its forgery token. A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -3579,6 +4158,24 @@ export interface operations {
             };
             /** @description No account with that identifier */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body was not whole 10 seconds after the head (`body-too-slow`). */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body passes the limit of this route, 16 KiB (`body-too-large`). */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3604,7 +4201,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait */
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -3622,7 +4219,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time */
+            /** @description Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: The bodies in flight filled their budget for 5 seconds (`busy`). */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -3680,13 +4277,31 @@ export interface operations {
                     "application/json": components["schemas"]["SourceReport"][];
                 };
             };
-            /** @description No credentials, or credentials this server does not accept */
+            /** @description On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             401: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
             /** @description Nothing keeps the lists current, so there is nothing to report */
@@ -3735,31 +4350,31 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No checksum, or text that is not one */
+            /** @description No checksum, or text that is not one. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
             400: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No credentials, or credentials this server does not accept */
+            /** @description No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             401: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description A caller whose role does not include this */
+            /** @description A caller whose role does not include this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
             /** @description The running configuration names no such source */
@@ -3771,6 +4386,15 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
+            /** @description The body was not whole 10 seconds after the head (`body-too-slow`). */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             /** @description A pass is running, nothing was refused, the refused body is another one, or the configuration moved */
             409: {
                 headers: {
@@ -3778,6 +4402,24 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body passes the limit of this route, 16 KiB (`body-too-large`). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
             /** @description The pass ended without an answer */
@@ -3789,13 +4431,13 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Nothing keeps the lists current, so there is nothing to accept */
+            /** @description Nothing keeps the lists current, so there is nothing to accept. Or: The bodies in flight filled their budget for 5 seconds (`busy`). */
             503: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
         };
@@ -3830,22 +4472,31 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No credentials, or credentials this server does not accept */
+            /** @description On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             401: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description A caller whose role does not include this */
+            /** @description A caller whose role does not include this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
             /** @description The running configuration names no such source */
@@ -3857,6 +4508,15 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
+            /** @description The body was not whole 10 seconds after the head (`body-too-slow`). */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             /** @description A pass is already running, or the configuration moved while it ran */
             409: {
                 headers: {
@@ -3864,6 +4524,24 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body passes the limit of this route, 16 KiB (`body-too-large`). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
             /** @description The pass ended without an answer */
@@ -3875,13 +4553,13 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Nothing keeps the lists current, so there is nothing to refresh */
+            /** @description Nothing keeps the lists current, so there is nothing to refresh. Or: The bodies in flight filled their budget for 5 seconds (`busy`). */
             503: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Problem"];
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
         };
@@ -3910,8 +4588,26 @@ export interface operations {
                     "application/json": components["schemas"]["BlockingState"];
                 };
             };
-            /** @description No credentials, or credentials this server does not accept */
+            /** @description On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3956,7 +4652,7 @@ export interface operations {
                     "application/json": components["schemas"]["BlockingState"];
                 };
             };
-            /** @description No body, or a body that is not JSON */
+            /** @description No body, or a body that is not JSON. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -3965,7 +4661,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No credentials, or credentials this server does not accept */
+            /** @description No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -3974,8 +4670,26 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description A caller whose role does not include this */
+            /** @description A caller whose role does not include this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body was not whole 10 seconds after the head (`body-too-slow`). */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body passes the limit of this route, 16 KiB (`body-too-large`). */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3994,6 +4708,24 @@ export interface operations {
             };
             /** @description A field missing, a field this body does not take, `seconds` outside 1 to 86400, or `seconds` together with `disabled: false` */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The bodies in flight filled their budget for 5 seconds (`busy`). */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4038,7 +4770,7 @@ export interface operations {
                     "application/json": components["schemas"]["CacheView"];
                 };
             };
-            /** @description `name` is not a name, `after` is not a label, or `limit` is outside 1 to 1000 */
+            /** @description `name` is not a name, `after` is not a label, or `limit` is outside 1 to 1000. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -4047,7 +4779,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No credentials, or credentials this server does not accept */
+            /** @description No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -4056,7 +4788,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Another browse is running. The answer carries `Retry-After: 1` */
+            /** @description Another browse is running. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -4116,7 +4848,7 @@ export interface operations {
                     "application/json": components["schemas"]["CacheFlushed"];
                 };
             };
-            /** @description No body, or a body that is not JSON */
+            /** @description No body, or a body that is not JSON. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -4125,7 +4857,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No credentials, or credentials this server does not accept */
+            /** @description No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -4134,8 +4866,26 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description A caller whose role does not include this */
+            /** @description A caller whose role does not include this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body was not whole 10 seconds after the head (`body-too-slow`). */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body passes the limit of this route, 16 KiB (`body-too-large`). */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4161,7 +4911,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Another flush is running. The answer carries `Retry-After: 1` */
+            /** @description Another flush is running. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -4179,7 +4929,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Nothing answers cache requests, or the flush outlasted the wait and its outcome is unknown */
+            /** @description Nothing answers cache requests, or the flush outlasted the wait and its outcome is unknown. Or: The bodies in flight filled their budget for 5 seconds (`busy`). */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -4247,7 +4997,16 @@ export interface operations {
                     "application/json": components["schemas"]["ClientPolicy"];
                 };
             };
-            /** @description No credentials, or none this server knows */
+            /** @description On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -4256,7 +5015,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait */
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -4276,7 +5035,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The server is answering */
+            /** @description The server is answering: the whole report, or `Liveness` alone on a TCP door with no credential */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -4347,7 +5106,34 @@ export interface operations {
                      *       "upstreams": 2
                      *     }
                      */
-                    "application/json": components["schemas"]["Health"];
+                    "application/json": components["schemas"]["Health"] | components["schemas"]["Liveness"];
+                };
+            };
+            /** @description On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description On a TCP door, a credential that proves no caller. A dead session cookie is cleared with `Max-Age=0` */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description On a TCP door, too many failed attempts with this credential, or too many attempts at once */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
         };
@@ -4384,7 +5170,7 @@ export interface operations {
                      *         "fe80::/10",
                      *         "fc00::/7"
                      *       ],
-                     *       "api_listen": "",
+                     *       "api_listen": [],
                      *       "listen": [
                      *         "127.0.0.1:5300"
                      *       ],
@@ -4395,7 +5181,16 @@ export interface operations {
                     "application/json": components["schemas"]["Node"];
                 };
             };
-            /** @description No credentials, or none this server knows */
+            /** @description On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -4413,7 +5208,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait */
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -4474,7 +5269,7 @@ export interface operations {
                     "application/json": components["schemas"]["Applied"];
                 };
             };
-            /** @description A body or a header this cannot read */
+            /** @description A body or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -4483,7 +5278,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No credentials, or none this server knows */
+            /** @description No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -4492,8 +5287,17 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description A role that is not allowed to change the configuration, or a session cookie without its forgery token */
+            /** @description A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body was not whole 10 seconds after the head (`body-too-slow`). */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4510,6 +5314,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            /** @description The body passes the limit of this route, 1 MiB (`body-too-large`). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             /** @description A file the server cannot use */
             422: {
                 headers: {
@@ -4519,7 +5332,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait */
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -4537,7 +5350,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back */
+            /** @description Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -4589,7 +5402,7 @@ export interface operations {
                     "application/json": components["schemas"]["Applied"];
                 };
             };
-            /** @description A body or a header this cannot read */
+            /** @description A body or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -4598,7 +5411,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No credentials, or none this server knows */
+            /** @description No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -4607,8 +5420,17 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description A role that is not allowed to change the configuration, or a session cookie without its forgery token */
+            /** @description A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body was not whole 10 seconds after the head (`body-too-slow`). */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4618,6 +5440,15 @@ export interface operations {
             };
             /** @description A revision that moved, a change already refused, or a key that names a change of the records of a zone */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body passes the limit of this route, 1 MiB (`body-too-large`). */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4643,7 +5474,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait */
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -4661,7 +5492,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back */
+            /** @description Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -4688,6 +5519,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
         };
@@ -4753,7 +5593,7 @@ export interface operations {
                     "application/json": components["schemas"]["Queries"];
                 };
             };
-            /** @description A range or a client this cannot read */
+            /** @description A range or a client this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -4762,7 +5602,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No credentials, or none this server knows */
+            /** @description No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -4771,7 +5611,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait */
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -4838,7 +5678,7 @@ export interface operations {
                     "application/json": components["schemas"]["Redacted"];
                 };
             };
-            /** @description A column this build does not know */
+            /** @description A column this build does not know. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -4847,7 +5687,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No credentials, or none this server knows */
+            /** @description No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -4856,7 +5696,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description A role that is not allowed to change anything, or a session cookie without its forgery token */
+            /** @description A role that is not allowed to change anything, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4865,7 +5705,25 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait */
+            /** @description The body was not whole 10 seconds after the head (`body-too-slow`). */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body passes the limit of this route, 16 KiB (`body-too-large`). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -4883,7 +5741,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The query log is not running */
+            /** @description The query log is not running. Or: The bodies in flight filled their budget for 5 seconds (`busy`). */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -4925,7 +5783,16 @@ export interface operations {
                     "application/json": components["schemas"]["Revision"][];
                 };
             };
-            /** @description No credentials, or none this server knows */
+            /** @description On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -4934,7 +5801,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait */
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -4991,7 +5858,16 @@ export interface operations {
                     "application/json": components["schemas"]["Applied"];
                 };
             };
-            /** @description No credentials, or none this server knows */
+            /** @description On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -5000,7 +5876,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description A role that is not allowed to change the configuration, or a session cookie without its forgery token */
+            /** @description A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -5009,8 +5885,26 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description A revision that moved, a change already refused, or a key that names a change of the records of a zone */
+            /** @description The body was not whole 10 seconds after the head (`body-too-slow`). */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A revision that moved, a change already refused, a key that names a change of the records of a zone, or a rollback that changes the files of a frozen zone (`zone-frozen`). A request with a key that was refused goes again with a new key, or with none */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body passes the limit of this route, 16 KiB (`body-too-large`). */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5027,7 +5921,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait */
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -5045,7 +5939,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back */
+            /** @description Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -5110,7 +6004,16 @@ export interface operations {
                     "application/json": components["schemas"]["Server"];
                 };
             };
-            /** @description No credentials, or none this server knows */
+            /** @description On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -5128,7 +6031,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait */
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -5189,7 +6092,7 @@ export interface operations {
                     "application/json": components["schemas"]["Applied"];
                 };
             };
-            /** @description A body or a header this cannot read */
+            /** @description A body or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -5198,7 +6101,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No credentials, or none this server knows */
+            /** @description No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -5207,8 +6110,17 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description A role that is not allowed to change the configuration, or a session cookie without its forgery token */
+            /** @description A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body was not whole 10 seconds after the head (`body-too-slow`). */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5225,6 +6137,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            /** @description The body passes the limit of this route, 1 MiB (`body-too-large`). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             /** @description A file the server cannot use */
             422: {
                 headers: {
@@ -5234,7 +6155,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait */
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -5252,7 +6173,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back */
+            /** @description Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -5305,7 +6226,7 @@ export interface operations {
                     "application/json": components["schemas"]["Applied"];
                 };
             };
-            /** @description A body or a header this cannot read */
+            /** @description A body or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -5314,7 +6235,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No credentials, or none this server knows */
+            /** @description No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -5323,8 +6244,17 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description A role that is not allowed to change the configuration, or a session cookie without its forgery token */
+            /** @description A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body was not whole 10 seconds after the head (`body-too-slow`). */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5334,6 +6264,15 @@ export interface operations {
             };
             /** @description A revision that moved, a change already refused, or a key that names a change of the records of a zone */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body passes the limit of this route, 1 MiB (`body-too-large`). */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5359,7 +6298,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait */
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -5377,7 +6316,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back */
+            /** @description Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -5424,7 +6363,7 @@ export interface operations {
                     "application/json": components["schemas"]["Identity"];
                 };
             };
-            /** @description A body this cannot read */
+            /** @description A body this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -5435,6 +6374,24 @@ export interface operations {
             };
             /** @description Those are not credentials this server knows */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body was not whole 10 seconds after the head (`body-too-slow`). */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body passes the limit of this route, 16 KiB (`body-too-large`). */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5469,7 +6426,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time */
+            /** @description Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: The bodies in flight filled their budget for 5 seconds (`busy`). */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -5501,7 +6458,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description A bearer token was sent, and this route ends a cookie's session */
+            /** @description A bearer token was sent, and this route ends a cookie's session. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -5510,7 +6467,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No session to end */
+            /** @description No session to end. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -5519,7 +6476,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The session's forgery token is missing or wrong */
+            /** @description The session's forgery token is missing or wrong: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -5528,7 +6485,25 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait */
+            /** @description The body was not whole 10 seconds after the head (`body-too-slow`). */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body passes the limit of this route, 16 KiB (`body-too-large`). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -5539,6 +6514,15 @@ export interface operations {
             };
             /** @description Ending the session failed */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The bodies in flight filled their budget for 5 seconds (`busy`). */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5584,7 +6568,7 @@ export interface operations {
                     "application/json": components["schemas"]["Identity"];
                 };
             };
-            /** @description A body this cannot read */
+            /** @description A body this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -5602,8 +6586,26 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            /** @description The body was not whole 10 seconds after the head (`body-too-slow`). */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             /** @description An account with that name already exists */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body passes the limit of this route, 16 KiB (`body-too-large`). */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5647,7 +6649,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time */
+            /** @description Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: The bodies in flight filled their budget for 5 seconds (`busy`). */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -5702,7 +6704,7 @@ export interface operations {
                     "application/json": components["schemas"]["Hour"][];
                 };
             };
-            /** @description A range this cannot read */
+            /** @description A range this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -5711,7 +6713,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No credentials, or none this server knows */
+            /** @description No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -5720,7 +6722,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait */
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -5805,7 +6807,7 @@ export interface operations {
                     "application/json": components["schemas"]["Rank"][];
                 };
             };
-            /** @description A kind or a range this cannot read */
+            /** @description A kind or a range this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -5814,7 +6816,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No credentials, or none this server knows */
+            /** @description No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -5823,7 +6825,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait */
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -5880,7 +6882,16 @@ export interface operations {
                     "application/json": components["schemas"]["TokenRow"][];
                 };
             };
-            /** @description No credentials, or none this server knows */
+            /** @description On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -5889,7 +6900,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait */
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -5946,7 +6957,16 @@ export interface operations {
                     "application/json": components["schemas"]["Created"];
                 };
             };
-            /** @description No credentials, or none this server knows */
+            /** @description On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -5955,8 +6975,26 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description A role that is not allowed to change anything, or a session cookie without its forgery token */
+            /** @description A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body was not whole 10 seconds after the head (`body-too-slow`). */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body passes the limit of this route, 16 KiB (`body-too-large`). */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5973,7 +7011,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait */
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -5984,6 +7022,15 @@ export interface operations {
             };
             /** @description Writing the token failed */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The bodies in flight filled their budget for 5 seconds (`busy`). */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6018,7 +7065,16 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description No credentials, or none this server knows */
+            /** @description On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -6027,7 +7083,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Somebody else's token, or a session cookie without its forgery token */
+            /** @description Somebody else's token, or a session cookie without its forgery token. A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -6045,7 +7101,25 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait */
+            /** @description The body was not whole 10 seconds after the head (`body-too-slow`). */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body passes the limit of this route, 16 KiB (`body-too-large`). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -6056,6 +7130,1109 @@ export interface operations {
             };
             /** @description Reading or writing the store failed */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The bodies in flight filled their budget for 5 seconds (`busy`). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Each zone of an operator that the running revision holds, by id. A zone that the server holds itself, such as `localhost`, is not listed */
+            200: {
+                headers: {
+                    /** @description The revision this answer is from */
+                    etag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example [
+                     *       {
+                     *         "enabled": true,
+                     *         "id": "example-net",
+                     *         "kind": "primary",
+                     *         "name": "example.net.",
+                     *         "records": 12,
+                     *         "records_off": 1,
+                     *         "serial": 2026101801,
+                     *         "state": "dynamic"
+                     *       },
+                     *       {
+                     *         "enabled": true,
+                     *         "frozen_since": 1789137404,
+                     *         "id": "lab-test",
+                     *         "kind": "primary",
+                     *         "name": "lab.test.",
+                     *         "records": 3,
+                     *         "records_off": 0,
+                     *         "serial": 7,
+                     *         "state": "frozen"
+                     *       }
+                     *     ]
+                     */
+                    "application/json": components["schemas"]["ZoneRow"][];
+                };
+            };
+            /** @description On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The read of the zones did not finish */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    create: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The revision you read, as an entity tag. A change written against an older one is refused with 409 */
+                "if-match"?: string | null;
+                /** @description Names this change, so sending it again answers with the first outcome rather than applying it twice */
+                "idempotency-key"?: string | null;
+                /** @description The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token */
+                "x-csrf-token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The zone to make. A key this route does not know is refused */
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "addresses": [
+                 *         "192.168.1.2"
+                 *       ],
+                 *       "id": "home-arpa",
+                 *       "name": "home.arpa",
+                 *       "name_server": "ns.home.arpa"
+                 *     }
+                 */
+                "application/json": components["schemas"]["NewZone"];
+            };
+        };
+        responses: {
+            /** @description Made, with the revision it became. A repeat of a request with its key gets this answer of its first try */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "command": "api:9f31c0a7de54b18e2b7ac641",
+                     *       "revision": 7
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Applied"];
+                };
+            };
+            /** @description A body that is not JSON, or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body was not whole 10 seconds after the head (`body-too-slow`). */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A zone of this id exists (`zone-exists`), a revision that moved, or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body passes the limit of this route, 16 KiB (`body-too-large`). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body is not `application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body names no zone this server can make (`invalid-zone`), the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Recording the change failed, or reading the credential failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    one: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of the zone, the name of its directory under `zones/` */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands */
+            200: {
+                headers: {
+                    /** @description `no-store`, because the states move with no new revision */
+                    "cache-control"?: string;
+                    /** @description The revision this answer is from, which `If-Match` of `PATCH` and `DELETE` takes. The stub state and the ANAME states move with no new revision */
+                    etag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "enabled": true,
+                     *       "id": "corp-example",
+                     *       "kind": "stub",
+                     *       "name": "corp.example.",
+                     *       "state": "static",
+                     *       "stub": {
+                     *         "primaries": [
+                     *           "10.0.0.53:53"
+                     *         ],
+                     *         "refreshed": 1789137404,
+                     *         "servers": [
+                     *           {
+                     *             "addresses": [
+                     *               "10.0.0.53"
+                     *             ],
+                     *             "name": "dc1.corp.example."
+                     *           }
+                     *         ],
+                     *         "source": "learned",
+                     *         "state": "fresh",
+                     *         "timers": {
+                     *           "expire": 604800,
+                     *           "refresh": 3600,
+                     *           "retry": 600
+                     *         }
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ZoneRow"];
+                };
+            };
+            /** @description The id is not the id of a zone: lower-case letters, digits and hyphens, 40 at most. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The running revision holds no zone of an operator with this id */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The read of the zones did not finish */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The revision you read, as an entity tag. A change written against an older one is refused with 409 */
+                "if-match"?: string | null;
+                /** @description Names this change, so sending it again answers with the first outcome rather than applying it twice */
+                "idempotency-key"?: string | null;
+                /** @description The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token */
+                "x-csrf-token"?: string | null;
+            };
+            path: {
+                /** @description The id of the zone, the name of its directory under `zones/` */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted, with the revision it became. A repeat of a request with its key gets this answer of its first try */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "command": "api:9f31c0a7de54b18e2b7ac641",
+                     *       "revision": 7
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Applied"];
+                };
+            };
+            /** @description The id is not the id of a zone, or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body was not whole 10 seconds after the head (`body-too-slow`). */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The zone is frozen (`zone-frozen`): thaw it first. Or a revision that moved, or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body passes the limit of this route, 16 KiB (`body-too-large`). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The configuration without the zone would not be valid */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Recording the change failed, reading the credential failed, or the files of the zone could not be listed, in which case nothing was submitted */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    patch: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The revision you read, as an entity tag. A change written against an older one is refused with 409 */
+                "if-match"?: string | null;
+                /** @description Names this change, so sending it again answers with the first outcome rather than applying it twice */
+                "idempotency-key"?: string | null;
+                /** @description The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token */
+                "x-csrf-token"?: string | null;
+            };
+            path: {
+                /** @description The id of the zone, the name of its directory under `zones/` */
+                id: string;
+            };
+            cookie?: never;
+        };
+        /** @description The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name. `name` and `kind`, however the key spells them, are refused: a zone with another apex or kind is another zone, so delete it and make it again */
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "default_ttl": 600,
+                 *       "enabled": false
+                 *     }
+                 */
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Applied, with the revision it became. A repeat of a request with its key gets this answer of its first try */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "command": "api:9f31c0a7de54b18e2b7ac641",
+                     *       "revision": 7
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Applied"];
+                };
+            };
+            /** @description The id is not the id of a zone, a body that is not a JSON object of settings, or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body was not whole 10 seconds after the head (`body-too-slow`). */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The zone is frozen (`zone-frozen`): edit the files in the configuration root, then thaw it. Or a revision that moved, or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body passes the limit of this route, 1 MiB (`body-too-large`). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body is not `application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `name` or `kind` (`zone-key`), a key that does not read as a key of TOML (`unreadable-key`), or a setting the server cannot use */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Recording the change failed, or reading the credential failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    export: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of the zone, the name of its directory under `zones/` */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The zone as master file text, with every update applied. It reads back into the same zone */
+            200: {
+                headers: {
+                    /** @description The version of the records the text holds, opaque, which only the cursor of the pages reads */
+                    etag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/dns": string;
+                };
+            };
+            /** @description The id is not the id of a zone. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    freeze: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Names this freeze, so sending it again answers with the first outcome, a refusal included, rather than freezing again */
+                "idempotency-key"?: string | null;
+                /** @description The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token */
+                "x-csrf-token"?: string | null;
+            };
+            path: {
+                /** @description The id of the zone, the name of its directory under `zones/` */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Frozen. The zone answers queries as before and takes no update until its thaw. A repeat with the key of the first try gets this again */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "serial": 2026101901,
+                     *       "since": 1789137404,
+                     *       "zone": "home-arpa"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Frozen"];
+                };
+            };
+            /** @description The id is not the id of a zone, the request sends `If-Match`, which this route does not take, or a key that does not read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body was not whole 10 seconds after the head (`body-too-slow`). */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The zone is frozen already (`zone-frozen`): a retry without a key of a freeze whose answer was lost gets this, so the freeze can have landed. Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body passes the limit of this route, 16 KiB (`body-too-large`). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The zone takes no freeze now, and the problem says why: it is stopped, its last update did not settle, a command waits for the next start */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Recording the freeze failed, or reading the credential failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The zones are not published yet or do not read, other changes landed each time this one was checked, too many changes wait, the freeze did not settle inside the write timeout, or the server is stopping. Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    records: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Where the page starts: `next` of the page before. Left out, the first page. A page after
+                 *     the first names the `version` of the page before too.
+                 * @example 1000
+                 */
+                from?: number;
+                /**
+                 * @description How many records at most. A thousand by default, which is also the most one page carries.
+                 * @example 100
+                 */
+                limit?: number;
+                /**
+                 * @description The version of the page before, so this page comes from the same records. A version that
+                 *     moved since is a 409, and the reader starts again from the first page. Left out, the page
+                 *     is of the records as they stand, which only the first page can be.
+                 * @example 5f0c6a8d21e94b7a8c3f1d2e4b6a9c0d
+                 */
+                version?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The id of the zone, the name of its directory under `zones/` */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of the records the zone serves and the records it turns off, with every update applied */
+            200: {
+                headers: {
+                    /** @description The version of the records, opaque, which only the cursor of the pages reads */
+                    etag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "next": 2,
+                     *       "records": [
+                     *         {
+                     *           "off": false,
+                     *           "record": "example.net. 3600 IN NS ns.example.net."
+                     *         },
+                     *         {
+                     *           "off": true,
+                     *           "record": "www.example.net. 300 IN A 192.0.2.9"
+                     *         }
+                     *       ],
+                     *       "version": "5f0c6a8d21e94b7a8c3f1d2e4b6a9c0d",
+                     *       "zone": "example-net"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["RecordsPage"];
+                };
+            };
+            /** @description The id is not the id of a zone, the page asks for no record, or a page after the first names no version. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The page names a version that moved, so it cannot come from the same records as the page before */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    thaw: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Names this thaw, so sending it again answers with the first outcome, a refusal included, rather than thawing again */
+                "idempotency-key"?: string | null;
+                /** @description The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token */
+                "x-csrf-token"?: string | null;
+            };
+            path: {
+                /** @description The id of the zone, the name of its directory under `zones/` */
+                id: string;
+            };
+            cookie?: never;
+        };
+        /** @description Optional. `serial_bump` moves the serial of the edited file by the scheme of the zone first */
+        requestBody?: {
+            content: {
+                /**
+                 * @example {
+                 *       "serial_bump": true
+                 *     }
+                 */
+                "application/json": null | components["schemas"]["ThawAsked"];
+            };
+        };
+        responses: {
+            /** @description Thawed. The files of the zone serve, and it takes updates again. A repeat with the key of the first try gets this again */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "command": "api:thaw:home-arpa:1789137404.000000001",
+                     *       "revision": 12,
+                     *       "zone": "home-arpa"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Thawed"];
+                };
+            };
+            /** @description The id is not the id of a zone, a body that is not JSON, the request sends `If-Match`, which this route does not take, or a key that does not read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body was not whole 10 seconds after the head (`body-too-slow`). */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The zone is not frozen (`zone-not-frozen`): a retry without a key of a thaw whose answer was lost gets this, so the thaw can have landed. Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body passes the limit of this route, 16 KiB (`body-too-large`). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A body that is not `application/json` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A body with a key this route does not take (`unreadable-body`), files of the zone that do not make a zone that can serve, or a serial that did not pass the serial of the freeze. The zone stays frozen, and the problem names the file and the line */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Recording the thaw failed, reading the credential failed, or the revision of the thaw runs and its journal did not take the thaw (`thaw-unfinished`): the zone does not serve until the next start writes it */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The zones are not published yet or do not read, other changes landed each time this one was checked, too many changes wait, the thaw did not settle inside the write timeout, or the server is stopping. Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

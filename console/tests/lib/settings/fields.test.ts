@@ -137,7 +137,7 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
     ],
     logging: ["log_level", "log_format", "metrics_listen"],
     clock: ["clock_grace_minutes", "clock_grace_names", "clock_synchronized_file"],
-    diskAndApi: ["cache_snapshot_minutes", "api_listen"],
+    diskAndApi: ["cache_snapshot_minutes", "console_listen", "api_listen", "api_trust", "api_client_header"],
   },
 }
 
@@ -202,9 +202,9 @@ test("restart is true only for metrics_listen and udp_workers", () => {
   assert.deepEqual(keys.sort(), ["metrics_listen", "udp_workers"])
 })
 
-test("readOnly is true only for forward, negative_trust_anchor and api_listen", () => {
+test("readOnly is true only for forward, negative_trust_anchor, api_listen and console_listen", () => {
   const keys = FIELDS.filter((field) => field.readOnly).map((field) => field.key)
-  assert.deepEqual(keys.sort(), ["api_listen", "forward", "negative_trust_anchor"])
+  assert.deepEqual(keys.sort(), ["api_listen", "console_listen", "forward", "negative_trust_anchor"])
 })
 
 test("each table field is read-only", () => {

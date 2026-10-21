@@ -28,7 +28,9 @@ listener or of the log level needs a shell on the server. The user then edits th
 - Three changes apply only after a restart of the server: a move of `metrics_listen`, turning it
   off, and `udp_workers`. Turning `metrics_listen` on applies at once. The review list marks both
   settings, because the schema does not say which settings wait (C7).
-- `api_listen` is read-only. The server refuses every address there until its API has TLS.
+- `console_listen` and `api_listen` are read-only, because a wrong address there cuts the console
+  off. The server refuses every address in `console_listen` until it serves the console. Both,
+  `api_trust` and `api_client_header` came with the server in phase 10.
 
 ## Design
 
@@ -46,7 +48,7 @@ The page is the form of `01-forms.md` with the file `node`. The header says "Thi
 | Certificates (ACME) | `acme_names`, `acme_challenge`, `acme_directory`, `acme_contact`, `acme_terms_agreed`, `acme_http_listen`, `acme_dns01_skip`                                                                                           |
 | Logging and metrics | `log_level`, `log_format`, `metrics_listen`                                                                                                                                                                            |
 | Clock               | `clock_grace_minutes`, `clock_grace_names`, `clock_synchronized_file`                                                                                                                                                  |
-| Disk and API        | `cache_snapshot_minutes`, `api_listen` (read-only)                                                                                                                                                                     |
+| Disk and API        | `cache_snapshot_minutes`, `console_listen` and `api_listen` (read-only), `api_trust`, `api_client_header`                                                                                                              |
 
 The sections are in the order of the page. "Behind a proxy" comes before "Encrypted DNS", so
 that each tab holds its sections in that order (ADR-024).
@@ -107,7 +109,7 @@ that each field has both keys, and that neither is empty.
 ## Testing
 
 - `tests/lib/settings/fields.test.ts`: each section of the table above holds its keys.
-  `restart` is true only for `metrics_listen` and `udp_workers`. `readOnly` holds `api_listen`.
+  `restart` is true only for `metrics_listen` and `udp_workers`. `readOnly` holds `console_listen` and `api_listen`.
 - `tests/lib/settings/words.test.ts`: holds `common.json` to the table above. It checks by key
   that each `node.toml` field has a label and a help that are not empty.
 - By hand: the `ports` field of `exclude_ports`, the restart rows of `metrics_listen` and

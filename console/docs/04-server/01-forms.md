@@ -116,19 +116,19 @@ The schema gives no default, no maximum and no closed choices (C4). So `lib/sett
 describes each setting of `server.toml` and `node.toml` in a table (ADR-022).
 An entry is data:
 
-| Part       | Holds                                                                     |
-| ---------- | ------------------------------------------------------------------------- |
-| `key`      | The name in the body of a `PATCH`, such as `cache_bytes` or `zones.retry` |
-| `file`     | `server` or `node`                                                        |
-| `section`  | The id of its section on the page                                         |
-| `kind`     | `switch`, `whole`, `text`, `choice`, `list`, `ports` or `table`           |
-| `unit`     | `bytes`, `seconds`, `milliseconds`, `minutes`, `days` or `percent`        |
-| `least`    | The smallest value, only where the description of the server states it    |
-| `most`     | The largest value, only where the description of the server states it     |
-| `fallback` | The default, as the description of the server gives it                    |
-| `choices`  | The closed words of a `choice`, such as `forward` and `recurse`           |
-| `restart`  | True for `metrics_listen` and `udp_workers` (ADR-016)                     |
-| `readOnly` | True for `forward`, `negative_trust_anchor` and `api_listen`              |
+| Part       | Holds                                                                          |
+| ---------- | ------------------------------------------------------------------------------ |
+| `key`      | The name in the body of a `PATCH`, such as `cache_bytes` or `zones.retry`      |
+| `file`     | `server` or `node`                                                             |
+| `section`  | The id of its section on the page                                              |
+| `kind`     | `switch`, `whole`, `text`, `choice`, `list`, `ports` or `table`                |
+| `unit`     | `bytes`, `seconds`, `milliseconds`, `minutes`, `days` or `percent`             |
+| `least`    | The smallest value, only where the description of the server states it         |
+| `most`     | The largest value, only where the description of the server states it          |
+| `fallback` | The default, as the description of the server gives it                         |
+| `choices`  | The closed words of a `choice`, such as `forward` and `recurse`                |
+| `restart`  | True for `metrics_listen` and `udp_workers` (ADR-016)                          |
+| `readOnly` | True for `forward`, `negative_trust_anchor`, `api_listen` and `console_listen` |
 
 - `whole` is a whole number. `list` is a list of text, one entry on each line. `ports` is
   `exclude_ports`: a number for one port, or text such as `8000-8100` for a range. `table` is an
