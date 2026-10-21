@@ -76,6 +76,9 @@ pub enum Left {
     NoAnchor,
     /// The file is not the current journal of the chain under the running revision.
     NotCurrent,
+    /// The header base of the file is below the base that the ledger records, or the same with
+    /// another checksum, which the rule of point 5 reads as damage. The start stops such a zone.
+    Broken,
     /// The journals of the ledger, or the header of the file, did not read, so the caller has no
     /// chain to give [`plan`], and leaves the zone alone. A plan of part of the ledger can lose
     /// the anchor of a revision, and so its floor. The other zones of the tick go on.

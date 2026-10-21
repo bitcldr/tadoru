@@ -329,6 +329,7 @@ mod cut;
 pub mod export;
 mod freeze;
 pub(crate) mod hand_edit;
+mod journal_prune;
 mod remake;
 mod rollback;
 mod room;
@@ -346,6 +347,7 @@ pub use freeze::Freeze;
 #[cfg(test)]
 pub(crate) use freeze::JOURNAL_READS;
 pub(crate) use freeze::{Held, Waiting};
+pub use journal_prune::Pruned;
 pub use remake::{Gone, JournalCommandError, Remake, RemakeDecision};
 #[cfg(any(test, feature = "test-support"))]
 pub use thaw::fail_next_thaw_append_for_tests;
@@ -444,6 +446,9 @@ pub struct ConfigManager {
     /// The zones due for a checkpoint, the checkpoints that failed, and the limits of the triggers
     /// (`command/checkpoint.rs`).
     checkpoints: Mutex<checkpoint::Checkpoints>,
+    /// The zones due for the prune of their journal, with the moment each became due
+    /// (`command/journal_prune.rs`, ADR-151).
+    prunes: Mutex<journal_prune::Prunes>,
     /// The clock gate of the process, for the write-path refusal of a negative trust anchor.
     ///
     /// `None` where nobody handed one in, and then the refusal reads the bounds of `until` alone.
@@ -570,6 +575,7 @@ impl ConfigManager {
             logged_moves: Mutex::default(),
             thaw_problem: Mutex::default(),
             checkpoints: Mutex::default(),
+            prunes: Mutex::default(),
             clock: None,
         }
     }

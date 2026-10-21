@@ -85,7 +85,7 @@ the design of each stays in `05-dynamic-updates.md`.
       journal of a zone, whose floor is below every mark. `config::journal::prune` holds it as a
       function that reads no file, with a walk of random chains as its property test. The timer
       reads the inputs and acts on the plan in 3 of 4.
-- [ ] The prune, 3 of 4: the rewrite (ADR-151 points 4 and 5). The copy to `updates.jnl.prune`
+- [x] The prune, 3 of 4: the rewrite (ADR-151 points 4 and 5). The copy to `updates.jnl.prune`
       outside the lock of the applier, up to a whole end, with the bounded rounds. The last append,
       the rename, the sync, the ledger and the move of the head and of the cached bound under one
       hold of the lock. The base rule of the start, the recovery and `cut_of`: a file base at or
@@ -95,7 +95,13 @@ the design of each stays in `05-dynamic-updates.md`.
       directory, though the new file reads. The move of the head keeps the base of the new header
       in `Head::At`. A prune changes no record, but it moves the version of the records of the
       zone once, because the version names the history of the journal (ADR-095 Decision 7). A
-      client then gets one `409` and reads again. A test holds both.
+      client then gets one `409` and reads again. A test holds both. `config::journal::rewrite`
+      writes the file, and `ConfigManager::run_one_due_prune` holds the order, after the
+      checkpoint of each tick. The start deletes a stray `updates.jnl.prune`. The copy reads the
+      journal whole, which `05-dynamic-updates.md` notes against the ADR.
+- [ ] The copy of a prune reads the journal a frame at a time, as ADR-151 point 4 says, rather
+      than whole, as every reader of a journal does today. (Needs a reader of frames from an
+      offset in `zone::journal`.)
 - [ ] The prune, 4 of 4: the restore takes `prune.lock` exclusive after the lock of the state root,
       and holds it until `mark_finished`. Where a backup holds it, the restore says so and waits.
       The restore keeps the file in place, and puts back nothing over it.

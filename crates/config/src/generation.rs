@@ -310,6 +310,13 @@ pub type FileSet = BTreeMap<PathBuf, (Vec<u8>, Scope)>;
 /// The SHA-256 digest of each file of a set, by its path, as a manifest holds it.
 pub type Digests = BTreeMap<PathBuf, [u8; 32]>;
 
+#[cfg(test)]
+thread_local! {
+    /// Set by a test so that the metadata of each revision at or below it does not read in a
+    /// strict listing of the revisions of this thread, as an entry that the disk cannot read.
+    pub(crate) static FAIL_LISTING: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
 /// A generation written and verified, and not yet running.
 ///
 /// Its own type so that "validated but not activated" is a state the compiler
@@ -750,6 +757,50 @@ impl Generations {
             }
         }
         Ok(false)
+    }
+
+    /// Every revision on disk, smallest first, as [`Generations::revisions`] gives them, or the
+    /// error where the store, an entry of it, or the metadata of a name like a revision does not
+    /// read. For the prune of a journal, which keeps what every revision on the disk needs, so a
+    /// revision that it cannot see deletes nothing (ADR-151, point 1). Review found the errors of
+    /// the listing passed over, and the floor of the revision behind them lost with them.
+    pub fn revisions_strict(&self) -> Result<Vec<u64>, ConfigError> {
+        let unreadable = |error: &std::io::Error| ConfigError::unreadable(&self.root, error);
+        let mut revisions = Vec::new();
+        let entries = match std::fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(revisions),
+            Err(error) => return Err(unreadable(&error)),
+        };
+        for entry in entries {
+            let entry = entry.map_err(|error| unreadable(&error))?;
+            let name = entry.file_name();
+            let Some(revision) = name
+                .to_str()
+                .and_then(|name| name.parse::<u64>().ok().filter(|r| r.to_string() == name))
+            else {
+                continue;
+            };
+            #[cfg(test)]
+            let fails = FAIL_LISTING
+                .with(std::cell::Cell::get)
+                .is_some_and(|at| revision <= at);
+            #[cfg(not(test))]
+            let fails = false;
+            let meta = if fails {
+                Err(std::io::Error::other(
+                    "an entry that does not read, for a test",
+                ))
+            } else {
+                std::fs::symlink_metadata(entry.path())
+            }
+            .map_err(|error| unreadable(&error))?;
+            if meta.is_dir() {
+                revisions.push(revision);
+            }
+        }
+        revisions.sort_unstable();
+        Ok(revisions)
     }
 
     /// Every revision on disk, smallest first.

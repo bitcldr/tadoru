@@ -125,6 +125,10 @@ pub(crate) enum Fail {
 thread_local! {
     /// Set by a test to make the file side of the next prune of this thread fail at one step.
     pub(crate) static FAIL_AT: std::cell::Cell<Option<Fail>> = const { std::cell::Cell::new(None) };
+    /// Set by a test to run once in the middle of the next copy of this thread, after it read the
+    /// journal, as a copy that takes long.
+    pub(crate) static DURING_COPY: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Whether a test asked step `step` to fail, which takes the request.
@@ -165,6 +169,10 @@ impl Copy {
         let directory = zones.join(zone.as_str());
         let old = directory.join(FILE);
         let bytes = std::fs::read(&old).map_err(|source| io(&old, "read the journal", source))?;
+        #[cfg(test)]
+        if let Some(during) = DURING_COPY.with(|hook| hook.borrow_mut().take()) {
+            during();
+        }
         let reading = zone::journal::read(&bytes).map_err(|source| JournalFileError::Header {
             path: old.clone(),
             source,

@@ -1956,6 +1956,21 @@ renames the new file over the old one and syncs the directory, and only then rec
 in the ledger. Where that sync fails, the zone takes no update until the next start. So a crash
 cannot bring back the old file under updates that the new one already holds.
 
+Each hold of the lock of the applier reads headers and no more. The first hold reads the header
+of each journal and the ledger, and plans each zone. Outside the lock, the prune counts the octets
+that each plan drops, and so finds whether the zone is due. The copy of the chosen zone also comes
+outside the lock. The last hold plans that zone again from its header, and reads the octets past
+the end of the copy: the header, the checksum before the end, and the frames after it. So that hold
+stays bounded by the frames that land during the copy. Review found a first version that read
+every journal whole under the lock. The copy reads the journal whole, as every reader of a journal
+does, where ADR-151 says a frame at a time. It copies each frame as the file holds it, and syncs
+once at its end. A copy that reads a frame at a time is a task of `10-dynamic-updates-later.md`.
+The head moves to the history of the new file from the frames that the copy wrote, with no read of
+the file. A copy that a failure or a crash left is deleted by the copy itself, or by the next
+start, which sweeps the directory of every zone and never touches `updates.jnl.new`. The timer of the checkpoints runs the prune after its
+checkpoint, at most one zone a tick (`ConfigManager::run_one_due_prune`), and the server makes
+`prune.lock` at its start.
+
 ### Backup and restore
 
 A backup beside a running server (ADR-027) is another process, and it takes no lock that a command

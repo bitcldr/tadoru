@@ -182,6 +182,43 @@ pub(super) enum Head {
 }
 
 impl ConfigManager {
+    /// Delete the copy of a prune, `updates.jnl.prune`, in every directory of a zone under `zones/`
+    /// of the state root, as the start does before it reads any journal (ADR-151). A crash or a
+    /// failure left it, and no writer reads it as a journal. It never deletes the `updates.jnl.new`
+    /// of a replacement of ADR-079. A copy that cannot be deleted, or a listing of the zones that
+    /// does not read, is warned, and the next start or prune of the zone deletes the copy. Review
+    /// found the copy of a zone that the start left at its files kept, and the errors not warned.
+    fn remove_prune_copies(&self) {
+        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let entries = match std::fs::read_dir(&zones_dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) => {
+                tracing::warn!(path = %zones_dir.display(), %error, "the start cannot list the zones, so it deletes no copy of a prune");
+                return;
+            }
+        };
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    tracing::warn!(path = %zones_dir.display(), %error, "an entry of the zones does not read, so the start can leave the copy of a prune in it");
+                    continue;
+                }
+            };
+            let Some(id) = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| zone::ZoneId::new(name).ok())
+            else {
+                continue;
+            };
+            if let Err(error) = crate::journal::rewrite::remove_stray(&zones_dir, &id) {
+                tracing::warn!(zone = %id, %error, "the copy of a prune cannot be deleted");
+            }
+        }
+    }
+
     /// The base of the file of a zone with no anchor, whose header is `header`, against the base
     /// that the ledger records for its journal, as the start reads it (ADR-151, point 5): the
     /// reason that the file breaks the rule, or `None`. A ledger that does not read is a failure.
@@ -255,7 +292,7 @@ pub(super) fn history_of(reading: &zone::journal::Reading) -> [u8; 32] {
 }
 
 /// The first step: the whole header as it is written, every field and its checksum.
-fn history_start(header: &Header) -> [u8; 32] {
+pub(super) fn history_start(header: &Header) -> [u8; 32] {
     let mut encoded = Vec::new();
     header.write(&mut encoded);
     let mut hasher = blake3::Hasher::new();
@@ -265,7 +302,7 @@ fn history_start(header: &Header) -> [u8; 32] {
 }
 
 /// The digest of a journal up to `sequence`, where it holds that sequence.
-fn history_at(reading: &zone::journal::Reading, sequence: u64) -> Option<[u8; 32]> {
+pub(super) fn history_at(reading: &zone::journal::Reading, sequence: u64) -> Option<[u8; 32]> {
     let mut history = history_start(&reading.header);
     if sequence == reading.header.base {
         return Some(history);
@@ -2491,6 +2528,7 @@ impl ConfigManager {
         publish: impl FnOnce(crate::live::Snapshot) -> Result<(), E>,
     ) -> Result<Replayed, E> {
         let _applying = self.hold_applying().map_err(super::CommandError::from)?;
+        self.remove_prune_copies();
         let revision = unserved.revision;
         let (mut snapshot, replayed) = self.replay_journals(unserved)?;
         // Each zone of `Replayed::stopped` is stopped: its files are known to be behind its
@@ -26540,5 +26578,483 @@ pub(super) mod tests {
                 sequence: 5
             }]
         );
+    }
+
+    /// A zone with five updates, a checkpoint that marks its journal at 5, `after` generations
+    /// after it, and one update more. With eleven, the revisions from before the checkpoint are
+    /// gone, so every kept revision marks 5. The lock of the prune is made, as the server makes it
+    /// at its start. Gives the manager, what it serves, and the journal.
+    fn checkpointed_then(after: u64) -> (tempfile::TempDir, ConfigManager, Arc<Live>, [u8; 16]) {
+        let (dir, manager, live) = serving();
+        for (name, label, last) in [
+            ("u1", "a", 1),
+            ("u2", "b", 2),
+            ("u3", "c", 3),
+            ("u4", "d", 4),
+            ("u5", "e", 5),
+        ] {
+            manager
+                .submit_update(command(name, add(label, last)), 200)
+                .unwrap();
+        }
+        made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
+        generation(&manager, "note-0", note(), 310);
+        for turn in 1..after {
+            generation(
+                &manager,
+                &format!("note-{turn}"),
+                super::super::tests::replace("notes/a.md", &format!("{turn}\n")),
+                310 + i64::try_from(turn).unwrap(),
+            );
+        }
+        manager
+            .submit_update(command("u6", add("f", 6)), 400)
+            .unwrap();
+        let journal = manager.control.places_of(&id("u6")).unwrap()[0].journal;
+        state::prune_lock::PruneLock::make(&dir.path().join("state")).unwrap();
+        (dir, manager, live, journal)
+    }
+
+    fn due_for_a_prune() -> (tempfile::TempDir, ConfigManager, Arc<Live>, [u8; 16]) {
+        checkpointed_then(11)
+    }
+
+    /// The header base of the journal of `dir`, and its sequences.
+    fn journal_frames(dir: &tempfile::TempDir) -> (u64, Vec<u64>) {
+        let bytes = std::fs::read(journal(dir)).unwrap();
+        let reading = zone::journal::read(&bytes).unwrap();
+        (
+            reading.header.base,
+            reading
+                .transactions
+                .iter()
+                .map(|(transaction, _)| transaction.sequence)
+                .collect(),
+        )
+    }
+
+    fn prune_with(manager: &ConfigManager, busy: bool) -> Option<super::super::Pruned> {
+        super::super::journal_prune::DUE_AT_ONE.with(|due| due.set(true));
+        let ran = manager.run_one_due_prune(std::time::Instant::now(), busy);
+        super::super::journal_prune::DUE_AT_ONE.with(|due| due.set(false));
+        ran.map(|(zone, outcome)| {
+            assert_eq!(zone, example_test());
+            outcome.unwrap()
+        })
+    }
+
+    fn prune_now(manager: &ConfigManager) -> Option<super::super::Pruned> {
+        prune_with(manager, false)
+    }
+
+    fn copy_of(dir: &tempfile::TempDir) -> std::path::PathBuf {
+        journal(dir).with_file_name(crate::journal::rewrite::PRUNED)
+    }
+
+    fn records_version(manager: &ConfigManager) -> Option<String> {
+        manager.zone_view()?.records_version(&example_test())
+    }
+
+    /// The prune drops the frames behind every kept revision. The ledger takes the new base, and
+    /// the head moves to the history of the new journal, with its base and the key of the cached
+    /// text bound. The version of the records moves once, and a start does not move it again. The
+    /// next update appends after the head, and a start serves every record (ADR-151, point 4).
+    #[test]
+    fn a_due_journal_is_pruned_behind_its_kept_revisions() {
+        let (dir, manager, _live, journal) = due_for_a_prune();
+        assert_eq!(journal_frames(&dir), (0, vec![1, 2, 3, 4, 5, 6]));
+        let before = records_version(&manager).unwrap();
+        let Some(super::super::Pruned::Done {
+            base,
+            frames,
+            octets,
+        }) = prune_now(&manager)
+        else {
+            panic!("a prune");
+        };
+        assert_eq!((base, frames), (5, 5));
+        assert!(octets > 0);
+        assert_eq!(journal_frames(&dir), (5, vec![6]));
+        assert_eq!(manager.control.journal(journal).unwrap().unwrap().base, 5);
+        let Some(Head::At {
+            place,
+            history,
+            header_base,
+            ..
+        }) = manager.head(&example_test())
+        else {
+            panic!("a head at the journal");
+        };
+        assert_eq!((place.sequence, header_base), (6, 5));
+        let bytes = std::fs::read(super::tests::journal(&dir)).unwrap();
+        assert_eq!(history, history_of(&zone::journal::read(&bytes).unwrap()));
+        assert_eq!(manager.kept_history(&example_test()), Some(history));
+        let pruned = records_version(&manager).unwrap();
+        assert_ne!(pruned, before, "a prune moves the version once");
+        drop(manager);
+        let (manager, live, replayed) = restarted(&dir);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+        assert_eq!(
+            records_version(&manager).unwrap(),
+            pruned,
+            "and a start does not"
+        );
+        manager
+            .submit_update(command("u7", add("g", 7)), 500)
+            .unwrap();
+        for label in ["a", "e", "f", "g"] {
+            assert!(serves(&live, label), "{label}");
+        }
+        assert_eq!(journal_frames(&dir), (5, vec![6, 7]));
+    }
+
+    /// A kept revision from before the checkpoint anchors the zone at the base of its journal, so
+    /// the prune drops nothing while it is kept. Review found no test with a kept revision behind
+    /// the base.
+    #[test]
+    fn a_kept_revision_behind_the_base_holds_it() {
+        let (dir, manager, _live, _journal) = checkpointed_then(2);
+        assert_eq!(prune_now(&manager), None);
+        assert_eq!(journal_frames(&dir), (0, vec![1, 2, 3, 4, 5, 6]));
+    }
+
+    /// A revision whose row failed never ran, so its directory on the disk holds no base back.
+    #[test]
+    fn a_revision_that_never_ran_holds_no_base() {
+        let (dir, manager, _live, _journal) = checkpointed_then(2);
+        // Every revision before the one of the checkpoint, read as failed.
+        let marked: Vec<u64> = manager
+            .generations
+            .revisions()
+            .iter()
+            .copied()
+            .filter(|revision| {
+                manager
+                    .recorded_generation(*revision)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|record| {
+                        !record
+                            .journals
+                            .iter()
+                            .any(|marks| marks.zone == "example-test")
+                    })
+            })
+            .collect();
+        assert!(!marked.is_empty());
+        for revision in marked {
+            let row = manager.control.by_revision(revision).unwrap().unwrap();
+            manager
+                .control
+                .set_state(&row.id, CommandState::Failed, Some("a test"), 600)
+                .unwrap();
+        }
+        assert!(matches!(
+            prune_now(&manager),
+            Some(super::super::Pruned::Done { base: 5, .. })
+        ));
+        assert_eq!(journal_frames(&dir), (5, vec![6]));
+    }
+
+    /// After a prune, a rollback to the oldest kept revision takes its files, and the zone serves
+    /// them, without the update after that revision.
+    #[test]
+    fn a_rollback_to_the_oldest_kept_revision_works_after_a_prune() {
+        let (_dir, manager, live, _journal) = due_for_a_prune();
+        assert!(matches!(
+            prune_now(&manager),
+            Some(super::super::Pruned::Done { .. })
+        ));
+        let oldest = manager.generations.revisions()[0];
+        manager
+            .submit(
+                super::super::tests::command("back", Payload::Rollback { to: oldest }),
+                700,
+            )
+            .unwrap();
+        // The records of the oldest kept revision, and not the update after it.
+        assert!(serves(&live, "e"));
+        assert!(
+            !serves(&live, "f"),
+            "the rollback took the update after its revision away"
+        );
+    }
+
+    /// An update that lands while the prune copies comes with the last step, so the pruned journal
+    /// holds it, and the head moves to it. No hold of the lock reads a journal whole.
+    #[test]
+    fn an_update_during_the_copy_comes_with_the_last_step() {
+        let (dir, manager, live, _journal) = due_for_a_prune();
+        super::super::journal_prune::WHOLE_UNDER_LOCK.with(|count| count.set(0));
+        super::super::journal_prune::AFTER_COPY.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(|manager: &ConfigManager| {
+                manager
+                    .submit_update(command("u7", add("g", 7)), 450)
+                    .unwrap();
+            }));
+        });
+        assert!(matches!(
+            prune_now(&manager),
+            Some(super::super::Pruned::Done { base: 5, .. })
+        ));
+        assert_eq!(
+            super::super::journal_prune::WHOLE_UNDER_LOCK.with(std::cell::Cell::get),
+            0,
+            "a hold of the lock read a journal whole"
+        );
+        assert_eq!(journal_frames(&dir), (5, vec![6, 7]));
+        manager
+            .submit_update(command("u8", add("h", 8)), 500)
+            .unwrap();
+        assert!(serves(&live, "g") && serves(&live, "h"));
+    }
+
+    /// An update of the zone goes through while the copy of its journal runs: no lock that an
+    /// update takes is held around the copy. Review found a counter of whole reads that a lock
+    /// held around the copy alone would pass.
+    #[test]
+    fn an_update_goes_through_while_the_copy_runs() {
+        let (dir, manager, live, _journal) = due_for_a_prune();
+        let copying = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let resume = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let (done, landed) = std::sync::mpsc::channel();
+        let pruned = std::thread::scope(|scope| {
+            let pruning = scope.spawn(|| {
+                let (copying, resume) = (copying.clone(), resume.clone());
+                crate::journal::rewrite::DURING_COPY.with(|hook| {
+                    *hook.borrow_mut() = Some(Box::new(move || {
+                        copying.wait();
+                        resume.wait();
+                    }));
+                });
+                prune_now(&manager)
+            });
+            copying.wait();
+            scope.spawn(|| {
+                let sent = manager.submit_update(command("u7", add("g", 7)), 450);
+                let _ = done.send(sent.is_ok());
+            });
+            let during = landed.recv_timeout(std::time::Duration::from_secs(20));
+            resume.wait();
+            let pruned = pruning.join().expect("the prune");
+            (during, pruned)
+        });
+        assert_eq!(pruned.0, Ok(true), "the update waited for the copy");
+        assert!(matches!(
+            pruned.1,
+            Some(super::super::Pruned::Done { base: 5, .. })
+        ));
+        assert_eq!(journal_frames(&dir), (5, vec![6, 7]));
+        assert!(serves(&live, "g"));
+    }
+
+    /// A journal cut below the end of the copy while it copies is a change under the copy: the
+    /// prune gives the copy up, and no copy is left.
+    #[test]
+    fn a_change_under_the_copy_gives_it_up() {
+        let (dir, manager, _live, _journal) = due_for_a_prune();
+        let path = journal(&dir);
+        super::super::journal_prune::AFTER_COPY.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |_: &ConfigManager| {
+                let bytes = std::fs::read(&path).unwrap();
+                std::fs::write(&path, &bytes[..bytes.len() - 1]).unwrap();
+            }));
+        });
+        assert_eq!(prune_now(&manager), Some(super::super::Pruned::Changed));
+        assert!(!copy_of(&dir).exists());
+    }
+
+    /// A failed sync of the directory after the rename leaves the zone unsettled at the place of
+    /// its head, though the new file reads, so an update is refused as unsettled until the next
+    /// start. The ledger keeps its base. The start reads the file that the disk kept, and takes its
+    /// base (ADR-151, JPC3-001).
+    #[test]
+    fn a_failed_sync_after_the_rename_holds_the_zone_until_the_start() {
+        let (dir, manager, _live, journal) = due_for_a_prune();
+        let Some(Head::At { place, .. }) = manager.head(&example_test()) else {
+            panic!("a head");
+        };
+        crate::journal::rewrite::FAIL_AT
+            .with(|fail| fail.set(Some(crate::journal::rewrite::Fail::SyncAfterRename)));
+        assert_eq!(
+            prune_now(&manager),
+            Some(super::super::Pruned::Unsynced { base: 5 })
+        );
+        assert_eq!(journal_frames(&dir), (5, vec![6]));
+        assert_eq!(
+            manager.head(&example_test()),
+            Some(Head::Unsettled { known: place })
+        );
+        let refused = manager
+            .submit_update(command("u7", add("g", 7)), 500)
+            .unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains("did not settle, and the zone takes no further update"),
+            "{refused}"
+        );
+        assert_eq!(manager.control.journal(journal).unwrap().unwrap().base, 0);
+        drop(manager);
+        let (manager, live, replayed) = restarted(&dir);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+        assert!(serves(&live, "f"));
+        assert_eq!(manager.control.journal(journal).unwrap().unwrap().base, 5);
+    }
+
+    /// A failed rename gives the copy up: the journal, the ledger and the head stay as they were,
+    /// and no copy is left. A ledger that does not take the new base after the rename leaves the
+    /// file pruned and the head moved, and the next start takes the base.
+    #[test]
+    fn a_failure_at_the_rename_or_the_ledger_keeps_each_part_whole() {
+        let (dir, manager, _live, journal) = due_for_a_prune();
+        let head = manager.head(&example_test());
+        crate::journal::rewrite::FAIL_AT
+            .with(|fail| fail.set(Some(crate::journal::rewrite::Fail::Rename)));
+        super::super::journal_prune::DUE_AT_ONE.with(|due| due.set(true));
+        let ran = manager.run_one_due_prune(std::time::Instant::now(), false);
+        super::super::journal_prune::DUE_AT_ONE.with(|due| due.set(false));
+        let Some((_, Err(error))) = ran else {
+            panic!("a rename that fails: {ran:?}");
+        };
+        assert!(
+            error.to_string().contains("a step that fails for a test"),
+            "{error}"
+        );
+        assert_eq!(
+            crate::journal::rewrite::FAIL_AT.with(std::cell::Cell::get),
+            None,
+            "the rename took the failure"
+        );
+        assert_eq!(journal_frames(&dir), (0, vec![1, 2, 3, 4, 5, 6]));
+        assert_eq!(manager.head(&example_test()), head);
+        assert_eq!(manager.control.journal(journal).unwrap().unwrap().base, 0);
+        assert!(!copy_of(&dir).exists());
+
+        super::super::journal_prune::RECORD_FAILS.with(|fails| fails.set(true));
+        assert!(matches!(
+            prune_now(&manager),
+            Some(super::super::Pruned::Done { base: 5, .. })
+        ));
+        assert_eq!(journal_frames(&dir), (5, vec![6]));
+        assert_eq!(manager.control.journal(journal).unwrap().unwrap().base, 0);
+        assert!(matches!(
+            manager.head(&example_test()),
+            Some(Head::At { header_base: 5, .. })
+        ));
+        drop(manager);
+        let (manager, _live, replayed) = restarted(&dir);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+        assert_eq!(manager.control.journal(journal).unwrap().unwrap().base, 5);
+    }
+
+    /// A backup that holds the lock of the prune, a ledger that does not read, and a file whose
+    /// base breaks the rule of point 5 each leave the journal, the ledger and the head as they
+    /// are, with no copy.
+    #[test]
+    fn a_held_lock_an_unread_ledger_or_a_broken_base_prunes_nothing() {
+        let (dir, manager, _live, id) = due_for_a_prune();
+        let before = std::fs::read(journal(&dir)).unwrap();
+        let head = manager.head(&example_test());
+        let unchanged = |manager: &ConfigManager| {
+            assert_eq!(std::fs::read(super::tests::journal(&dir)).unwrap(), before);
+            assert_eq!(manager.control.journal(id).unwrap().unwrap().base, 0);
+            assert_eq!(manager.head(&example_test()), head);
+            assert!(!copy_of(&dir).exists());
+        };
+        let backup = state::prune_lock::PruneLock::share(&dir.path().join("state"))
+            .unwrap()
+            .expect("made");
+        assert_eq!(prune_now(&manager), None);
+        drop(backup);
+        unchanged(&manager);
+        super::super::journal_prune::LEDGER_FAILS.with(|fails| fails.set(true));
+        let ran = prune_now(&manager);
+        super::super::journal_prune::LEDGER_FAILS.with(|fails| fails.set(false));
+        assert_eq!(ran, None);
+        unchanged(&manager);
+        // The same base as the ledger, with another checksum.
+        header_changed(&dir, |header| header.base_checksum[0] ^= 1);
+        let broken = std::fs::read(journal(&dir)).unwrap();
+        assert_eq!(prune_now(&manager), None);
+        assert_eq!(std::fs::read(journal(&dir)).unwrap(), broken);
+        assert_eq!(manager.control.journal(id).unwrap().unwrap().base, 0);
+    }
+
+    /// A revision whose entry on the disk does not read stops the tick: its floor can hold the
+    /// base back. Here each revision from before the checkpoint holds it at 0, and none of them
+    /// reads. Review found the errors of the listing passed over, and then the hook of the test
+    /// failing before the listing.
+    #[test]
+    fn a_revision_that_does_not_read_stops_the_prune() {
+        let (dir, manager, _live, _journal) = checkpointed_then(2);
+        let before: Vec<u64> = manager
+            .generations
+            .revisions()
+            .into_iter()
+            .filter(|revision| {
+                manager
+                    .recorded_generation(*revision)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|record| {
+                        !record
+                            .journals
+                            .iter()
+                            .any(|marks| marks.zone == "example-test")
+                    })
+            })
+            .collect();
+        let last = *before.last().expect("revisions before the checkpoint");
+        for revision in &before {
+            let row = manager.control.by_revision(*revision).unwrap().unwrap();
+            assert_ne!(row.state, CommandState::Failed);
+        }
+        crate::generation::FAIL_LISTING.with(|fail| fail.set(Some(last)));
+        let ran = prune_now(&manager);
+        crate::generation::FAIL_LISTING.with(|fail| fail.set(None));
+        assert_eq!(ran, None);
+        assert_eq!(journal_frames(&dir), (0, vec![1, 2, 3, 4, 5, 6]));
+    }
+
+    /// A zone keeps its place in the order of the prunes across a tick that a gate closes: the
+    /// moment it became due stays. Review found the order forgotten for a gate that closed once.
+    #[test]
+    fn a_closed_gate_keeps_the_place_of_a_due_zone() {
+        let (dir, manager, _live, _journal) = due_for_a_prune();
+        // Updates wait, so the due zone gives way, and the tick notes when it became due.
+        assert_eq!(prune_with(&manager, true), None);
+        let (since, gave_up) = manager.prune_waiting(&example_test()).unwrap();
+        assert!(!gave_up);
+        let pending = journal(&dir).with_file_name("pending.jnl");
+        std::fs::write(&pending, b"").unwrap();
+        assert_eq!(prune_with(&manager, true), None);
+        assert_eq!(manager.prune_waiting(&example_test()), Some((since, false)));
+        std::fs::remove_file(&pending).unwrap();
+        assert_eq!(prune_with(&manager, true), None);
+        assert_eq!(manager.prune_waiting(&example_test()), Some((since, false)));
+        assert!(matches!(
+            prune_now(&manager),
+            Some(super::super::Pruned::Done { .. })
+        ));
+        assert_eq!(manager.prune_waiting(&example_test()), None);
+    }
+
+    /// The start deletes the copy of a prune in every directory of a zone, a zone that it stops
+    /// included, and never the `updates.jnl.new` of a replacement.
+    #[test]
+    fn the_start_deletes_the_copy_of_a_prune_in_every_zone() {
+        let (dir, manager, _live, _journal) = due_for_a_prune();
+        drop(manager);
+        let mut bytes = std::fs::read(journal(&dir)).unwrap();
+        bytes.extend_from_slice(&[0xff; 64]);
+        std::fs::write(journal(&dir), bytes).unwrap();
+        std::fs::write(copy_of(&dir), b"left by a crash").unwrap();
+        let new = journal(&dir).with_file_name("updates.jnl.new");
+        std::fs::write(&new, b"a replacement").unwrap();
+        let (_manager, _live, replayed) = restarted(&dir);
+        assert_eq!(replayed.stopped.len(), 1, "{:?}", replayed.stopped);
+        assert!(!copy_of(&dir).exists());
+        assert!(new.exists());
     }
 }
