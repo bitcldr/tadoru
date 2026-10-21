@@ -170,6 +170,10 @@ pub struct CacheEntry {
     /// for the shared part, and where `store_names` is off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stub: Option<String>,
+    /// The suffix of the validating `[[forward]]` whose part of the cache holds this value, at the
+    /// trust epoch of the forward. Absent for every other part, and where `store_names` is off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forward: Option<String>,
 }
 
 /// The denial of the whole name: it does not exist, for any type.
@@ -287,6 +291,11 @@ pub struct CacheView {
     /// because it is a name the caller did not send.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stub: Option<String>,
+    /// The suffix of the validating `[[forward]]` whose part of the cache holds the name, where one
+    /// routes it, at the trust epoch of the forward. Absent for every other part, and where
+    /// `store_names` is off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forward: Option<String>,
     /// One per type.
     pub entries: Vec<CacheEntry>,
     pub does_not_exist: Option<NameDenied>,
@@ -680,6 +689,10 @@ fn view_of(survey: Survey, names: bool, clients: bool) -> CacheView {
             };
             CacheEntry {
                 stub: entry.stub.filter(|_| names).map(|apex| apex.to_string()),
+                forward: entry
+                    .forward
+                    .filter(|_| names)
+                    .map(|suffix| suffix.to_string()),
                 rtype: entry.rtype.to_string(),
                 kind,
                 ttl: entry.ttl.seconds(),
@@ -740,6 +753,10 @@ fn view_of(survey: Survey, names: bool, clients: bool) -> CacheView {
     CacheView {
         name: survey.name.to_string(),
         stub: survey.stub.filter(|_| names).map(|apex| apex.to_string()),
+        forward: survey
+            .forward
+            .filter(|_| names)
+            .map(|suffix| suffix.to_string()),
         entries,
         does_not_exist,
         denied_by: survey
@@ -798,6 +815,7 @@ mod tests {
         );
         Survey {
             stub: Some(Name::from_text("hiddenstub.example").unwrap()),
+            forward: Some(Name::from_text("hiddenforward.example").unwrap()),
             name: name.clone(),
             entries: vec![tadoru_core::cached::Entry {
                 rtype: RecordType::A,
@@ -806,6 +824,7 @@ mod tests {
                 stale: false,
                 validation: tadoru_core::Validation::Unchecked,
                 stub: Some(Name::from_text("hiddenstub.example").unwrap()),
+                forward: Some(Name::from_text("hiddenforward.example").unwrap()),
             }],
             does_not_exist: None,
             denied_by: Some(Name::from_text("hiddendenier.example").unwrap()),
