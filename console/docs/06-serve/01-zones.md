@@ -257,6 +257,9 @@ The page is `/zones/zone/?id=home-arpa`, because the export has no dynamic route
 - `afterPage(loaded, result)` adds the lines of a page. A 409 gives an empty list and the first
   page again, with the line "The records changed while they loaded. They are read again from the
   start."
+- The button says "Load the next N records". N is the size of the page that came last. The server
+  sends at most 1000 lines, and only the last page is short. When the next page loads, the line
+  about a restart goes.
 
 ### Turn off, freeze, thaw
 
@@ -313,7 +316,9 @@ zones and DHCP". DHCP joins the group with server phase 15.
 The page of one zone is not in the sidebar. An item of `lib/navigation.ts` gets an optional
 `children` list of paths, and Zones lists `/zones/zone/`. `findPage` gives the item for a path of
 its `children`. `/` and `/account/` stay as they are. The
-breadcrumb then reads "Serve / Zones / home.arpa", and Zones is marked in the sidebar.
+breadcrumb then reads "Serve / Zones", and Zones is marked in the sidebar. The top bar knows only
+the path. The name of the zone comes from the read of the page. So the breadcrumb does not name
+the zone.
 
 ### Words on the screen
 
@@ -351,7 +356,9 @@ breadcrumb then reads "Serve / Zones / home.arpa", and Zones is marked in the si
 | `zones.forgottenFreeze`      | A forgotten freeze refuses every update of the zone.                                                                                                  |
 | `zones.recordsOff`           | {{records}}, {{off}} off                                                                                                                              |
 | `zones.header`               | {{kind}}. {{state}}. Serial {{serial}}.                                                                                                               |
-| `zones.headerStub`           | Stub, {{source}}.                                                                                                                                     |
+| `zones.headerStub`           | Stub.                                                                                                                                                 |
+| `zones.headerLearned`        | Stub, learned from its primaries.                                                                                                                     |
+| `zones.headerStatic`         | Stub, from its files.                                                                                                                                 |
 | `zones.headerRecords_one`    | {{count}} record.                                                                                                                                     |
 | `zones.headerRecords`        | {{count}} records.                                                                                                                                    |
 | `zones.headerRecordsOff`     | {{records}}, {{off}} off.                                                                                                                             |
@@ -398,6 +405,7 @@ breadcrumb then reads "Serve / Zones / home.arpa", and Zones is marked in the si
 | `zones.serialBumpHelp`       | When you changed the records and not the serial, turn this on.                                                                                        |
 | `zones.thawed`               | Zone {{name}} thawed as revision {{revision}}                                                                                                         |
 | `zones.thawedFirst`          | Another change thawed {{name}} first                                                                                                                  |
+| `zones.noId`                 | Open a zone from the list of zones.                                                                                                                   |
 | `zones.notFound`             | No zone has the id {{id}}.                                                                                                                            |
 | `zones.backToZones`          | Back to zones                                                                                                                                         |
 | `zones.stub.source`          | Source                                                                                                                                                |
@@ -433,7 +441,7 @@ breadcrumb then reads "Serve / Zones / home.arpa", and Zones is marked in the si
       states. Write the words test and `manual/zones.md`, and add the page to `manual/README.md`.
 - [x] Add "Add zone" and "Remove zone" to the Zones page. "Remove zone" reads the zone first for its
       tag. Update `manual/zones.md`.
-- [ ] Build the page of one zone: the header, the records table with its pages, and "Download zone
+- [x] Build the page of one zone: the header, the records table with its pages, and "Download zone
       file". Update `manual/zones.md`.
 - [ ] Add the stub panel and the ANAME table to the page of one zone. Update `manual/zones.md`.
 - [ ] Add "Turn off", "Turn on", "Freeze" and "Thaw" to the page of one zone. Update
@@ -471,6 +479,11 @@ breadcrumb then reads "Serve / Zones / home.arpa", and Zones is marked in the si
   with no tag. `rowMenu` is in `view.test.ts`: each role, a stub and a frozen zone.
 - `tests/lib/zones/paging.test.ts`: the first page, the next page with `from` and `version`, no
   next page without `next`, and a 409 that starts again from the first page.
+- `tests/lib/zones/header.test.ts`: the header of a primary zone, of a stub and of a zone with no
+  count. The file name of the download. `zoneHref`. `zoneIdOf` of a missing and an empty id.
+  `zoneGone` of a 404, a 400 and another status. `loadMoreCount` is in `paging.test.ts`.
+- `tests/lib/session/next-path.test.ts`: the login returns to a child page such as
+  `/zones/zone/?id=home-arpa`.
 - `tests/lib/navigation.test.ts`: `findPage("/zones/zone/")` gives Serve and Zones.
   `findPage("/account/")` stays `null`, and `/` matches itself alone.
 - `tests/lib/zones/words.test.ts`: holds `common.json` to the table above.

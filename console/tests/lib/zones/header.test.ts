@@ -1,0 +1,85 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+
+import type { ZoneRow } from "../../../lib/api/zones.ts"
+import { zoneFileName } from "../../../lib/zones/download.ts"
+import { zoneHeader } from "../../../lib/zones/header.ts"
+import type { Problem } from "../../../lib/api/problem.ts"
+import { zoneGone, zoneHref, zoneIdOf } from "../../../lib/zones/view.ts"
+import { english } from "../../helpers.ts"
+
+const NOW = Date.UTC(2026, 9, 21, 12, 0, 0)
+
+// A stand-in for i18next: the English text of the key, with the values and
+// the plural form of English.
+function t(key: string, values: Record<string, unknown> = {}): string {
+  const one = values.count === 1 ? english(`${key}_one`) : undefined
+  const text = one ?? english(key)
+  assert.equal(typeof text, "string", key)
+  return String(text).replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(values[name]))
+}
+
+function zone(parts: Record<string, unknown>): ZoneRow {
+  return { id: "home-arpa", name: "home.arpa.", kind: "primary", enabled: true, state: "dynamic", ...parts } as ZoneRow
+}
+
+test("a primary zone gives the kind, the state, the serial and the records", () => {
+  const header = zoneHeader(zone({ serial: 2026102103, records: 14 }), NOW, "en", t)
+  assert.deepEqual(header, {
+    name: "home.arpa",
+    line: "Primary. Takes updates. Serial 2026102103.",
+    records: "14 records.",
+  })
+})
+
+test("one record uses the singular, and records that are off show their count", () => {
+  assert.equal(zoneHeader(zone({ serial: 1, records: 1 }), NOW, "en", t).records, "1 record.")
+  assert.equal(zoneHeader(zone({ serial: 1, records: 9, records_off: 1 }), NOW, "en", t).records, "9, 1 off.")
+})
+
+test("a zone with no count has no records line, and a zone with no serial shows a dash", () => {
+  const header = zoneHeader(zone({ serving: "stopped" }), NOW, "en", t)
+  assert.equal(header.records, null)
+  assert.equal(header.line, "Primary. Stopped. Serial –.")
+})
+
+test("a stub zone has its own header, with its source and no records", () => {
+  const stub = { servers: [], source: "learned" }
+  assert.deepEqual(zoneHeader(zone({ kind: "stub", stub }), NOW, "en", t), {
+    name: "home.arpa",
+    line: "Stub, learned from its primaries.",
+    records: null,
+  })
+  assert.equal(
+    zoneHeader(zone({ kind: "stub", stub: { ...stub, source: "static" } }), NOW, "en", t).line,
+    "Stub, from its files.",
+  )
+  assert.equal(zoneHeader(zone({ kind: "stub" }), NOW, "en", t).line, "Stub.")
+})
+
+test("the file of the download is the name without its final dot, with .zone", () => {
+  assert.equal(zoneFileName("home.arpa."), "home.arpa.zone")
+  assert.equal(zoneFileName("home.arpa"), "home.arpa.zone")
+  assert.equal(zoneFileName("."), "root.zone")
+  assert.equal(zoneFileName("a/b\\c:d."), "a_b_c_d.zone")
+})
+
+test("the address of a zone page encodes the id", () => {
+  assert.equal(zoneHref("home-arpa"), "/zones/zone/?id=home-arpa")
+  assert.equal(zoneHref("a b&c"), "/zones/zone/?id=a%20b%26c")
+})
+
+test("zoneIdOf gives null for a missing or empty id", () => {
+  assert.equal(zoneIdOf(null), null)
+  assert.equal(zoneIdOf(""), null)
+  assert.equal(zoneIdOf("  "), null)
+  assert.equal(zoneIdOf("home-arpa"), "home-arpa")
+})
+
+test("zoneGone is true for a 404 and a 400 only", () => {
+  const problem = (status: number) => ({ type: "about:blank", status }) as Problem
+  assert.equal(zoneGone(problem(404)), true)
+  assert.equal(zoneGone(problem(400)), true)
+  assert.equal(zoneGone(problem(500)), false)
+  assert.equal(zoneGone(problem(409)), false)
+})

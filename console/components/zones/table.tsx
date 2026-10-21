@@ -1,13 +1,14 @@
 "use client"
 
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
+import Link from "next/link"
 import { useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
 import { ZoneRowMenu } from "@/components/zones/row-menu"
 import { textOf } from "@/lib/phrase"
 import { canWrite, type Role } from "@/lib/session/store"
-import { rowMenu, type StateWord, type ZoneListRow } from "@/lib/zones/view"
+import { rowMenu, type StateWord, type ZoneListRow, zoneHref } from "@/lib/zones/view"
 
 // A zone with no state color is gray: nothing is wrong, and nothing runs.
 const STATE_CLASS: Readonly<Record<NonNullable<StateWord["color"]>, string>> = {
@@ -66,7 +67,14 @@ export function ZoneTable({
         helper.accessor("name", {
           id: "name" satisfies ColumnId,
           header: t("zones.name"),
-          cell: ({ row }) => row.original.name,
+          cell: ({ row }) => (
+            <Link
+              href={zoneHref(row.original.id)}
+              className="focus-visible:ring-ring rounded-sm underline-offset-4 outline-none hover:underline focus-visible:ring-2"
+            >
+              {row.original.name}
+            </Link>
+          ),
         }),
         helper.display({
           id: "kind" satisfies ColumnId,

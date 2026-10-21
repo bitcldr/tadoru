@@ -31,3 +31,12 @@ export function afterPage(loaded: readonly RecordLine[], result: Result<RecordsP
   }
   return { kind: "failed", records: [...loaded], problem: result.problem }
 }
+
+// The most lines that the server sends in a page.
+export const RECORDS_PAGE = 1000
+
+// The number in "Load the next N records": the size of the page that came
+// last, or the largest page before any came.
+export function loadMoreCount(lastPage: number): number {
+  return lastPage > 0 ? lastPage : RECORDS_PAGE
+}

@@ -69,3 +69,9 @@ test("nextPath refuses another origin or a path with dots, also with a query str
     assert.equal(nextPath(value), "/", value)
   }
 })
+
+test("nextPath keeps the page of one zone with its id", () => {
+  assert.equal(nextPath("/zones/zone/?id=home-arpa"), "/zones/zone/?id=home-arpa")
+  assert.equal(nextPath("/zones/zone?id=home-arpa"), "/zones/zone/?id=home-arpa")
+  assert.equal(nextPath("/zones/other/"), "/")
+})

@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { RecordsPage } from "../../../lib/api/zones.ts"
-import { afterPage, firstPage, nextPage } from "../../../lib/zones/paging.ts"
+import { afterPage, firstPage, loadMoreCount, nextPage } from "../../../lib/zones/paging.ts"
 
 const LINE_A = { record: "a.home.arpa. 300 IN A 192.168.1.1", off: false }
 const LINE_B = { record: "b.home.arpa. 300 IN A 192.168.1.2", off: true }
@@ -47,4 +47,9 @@ test("afterPage starts again from the first page after a 409", () => {
 test("afterPage keeps another problem", () => {
   const problem = { type: "/problems/zone-not-found", title: "No zone", status: 404 }
   assert.deepEqual(afterPage([LINE_A], { ok: false, problem }), { kind: "failed", records: [LINE_A], problem })
+})
+
+test("loadMoreCount follows the last page, and defaults to 1000", () => {
+  assert.equal(loadMoreCount(0), 1000)
+  assert.equal(loadMoreCount(250), 250)
 })
