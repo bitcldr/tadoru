@@ -1223,6 +1223,16 @@ impl ConfigManager {
         checkpoints.limits.bytes = bytes;
     }
 
+    /// Make the bound that a read of the gauge settles past `settle`, for a test that counts the
+    /// reads of samples a few milliseconds apart.
+    #[cfg(test)]
+    pub(super) fn set_gauge_settle_for_tests(&self, settle: std::time::Duration) {
+        self.checkpoints
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .gauge_settle = settle;
+    }
+
     /// Make the limit of the replay `replay`, for a test whose zone holds a few records.
     #[cfg(test)]
     pub(super) fn set_checkpoint_replay_for_tests(&self, replay: u64) {
@@ -1353,35 +1363,12 @@ impl ConfigManager {
         {
             return Trigger::Below;
         }
-        let path = self.journal_path(zone);
-        let bytes = match std::fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(error)
-                if error.kind() == std::io::ErrorKind::NotFound
-                    && std::fs::symlink_metadata(&path)
-                        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
-            {
-                return Trigger::Absent;
-            }
-            Err(_) => return Trigger::Unread,
+        let (reading, base) = match self.journal_past(record, zone, revision) {
+            JournalPast::Absent => return Trigger::Absent,
+            JournalPast::Unread => return Trigger::Unread,
+            JournalPast::Listed => return Trigger::Listed,
+            JournalPast::Read { reading, base } => (reading, base),
         };
-        let Ok(reading) = zone::journal::read(&bytes) else {
-            return Trigger::Unread;
-        };
-        let marks = record
-            .journals
-            .iter()
-            .find(|marks| marks.zone == zone.as_str());
-        let listed = record.unmarked.iter().any(|listed| listed == zone.as_str());
-        let Ok(anchored) = self.chain_of_zone(zone, revision, marks, listed, Some(&reading.header))
-        else {
-            return Trigger::Unread;
-        };
-        let chain = anchored.map(|(chain, _)| chain);
-        if listed && chain.is_none() {
-            return Trigger::Listed;
-        }
-        let base = base_of(chain.as_ref(), marks, reading.header.base);
         let head = mark_of(&reading);
         let place = state::JournalPlace {
             journal: head.journal,
@@ -1402,6 +1389,216 @@ impl ConfigManager {
             },
             _ => Trigger::Below,
         }
+    }
+
+    /// One read of the journal of `zone` against `record`, the record of revision `revision`: the
+    /// journal and the sequence that its replay starts from, the base of the chain of its marks.
+    fn journal_past(
+        &self,
+        record: &ConfigGeneration,
+        zone: &zone::ZoneId,
+        revision: u64,
+    ) -> JournalPast {
+        let path = self.journal_path(zone);
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && std::fs::symlink_metadata(&path)
+                        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                return JournalPast::Absent;
+            }
+            Err(_) => return JournalPast::Unread,
+        };
+        let Ok(reading) = zone::journal::read(&bytes) else {
+            return JournalPast::Unread;
+        };
+        let marks = record
+            .journals
+            .iter()
+            .find(|marks| marks.zone == zone.as_str());
+        let listed = record.unmarked.iter().any(|listed| listed == zone.as_str());
+        let Ok(anchored) = self.chain_of_zone(zone, revision, marks, listed, Some(&reading.header))
+        else {
+            return JournalPast::Unread;
+        };
+        let chain = anchored.map(|(chain, _)| chain);
+        if listed && chain.is_none() {
+            return JournalPast::Listed;
+        }
+        let base = base_of(chain.as_ref(), marks, reading.header.base);
+        JournalPast::Read { reading, base }
+    }
+
+    /// What the gauge `dns_journal_transactions` shows for each zone of an operator of the live
+    /// snapshot: the transactions of its journal past its base, as the next start replays them and
+    /// the limits of a checkpoint count them, or [`JournalCount::Unknown`].
+    ///
+    /// - A zone with no journal counts 0, where neither the ledger nor the record of the running
+    ///   revision knows of a journal of the zone. A journal missing where one of them knows of it,
+    ///   such as for the moment of a rename into place, is unknown.
+    /// - A journal that does not read, that belongs to another zone, or that is damaged before its
+    ///   end is unknown, because a start stops such a zone and replays nothing. A short last frame,
+    ///   a torn append, counts the whole transactions before it, which a start replays.
+    /// - A zone that the running revision lists with no anchor is unknown, because it serves its
+    ///   files and its journal is not replayed.
+    ///
+    /// The file is read through one handle, and the read is kept under the device, the inode, the
+    /// length and the times of change of that handle after the read. A sample that finds the same
+    /// key reads nothing, and a new revision works out only the base again. A file whose inode
+    /// changed less than [`GAUGE_SETTLE`] before the read is read again at the next sample, because
+    /// two writes in one tick of the clock of the file system leave the same times. It takes no
+    /// lock of the applier.
+    pub fn journal_transactions(&self) -> std::collections::BTreeMap<zone::ZoneId, JournalCount> {
+        let mut counts = std::collections::BTreeMap::new();
+        let Some(live) = self.live.as_ref() else {
+            return counts;
+        };
+        let snapshot = live.snapshot();
+        let revision = snapshot.revision;
+        let zones: std::collections::BTreeSet<zone::ZoneId> = snapshot
+            .zones
+            .iter()
+            .filter(|held| held.origin() == zone::Origin::Operator)
+            .map(|held| held.id().clone())
+            .collect();
+        drop(snapshot);
+        let (mut cached, settle) = {
+            let mut checkpoints = self
+                .checkpoints
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (
+                std::mem::take(&mut checkpoints.gauge),
+                checkpoints.gauge_settle,
+            )
+        };
+        let mut kept = std::collections::HashMap::new();
+        let mut record: Option<Option<ConfigGeneration>> = None;
+        for zone in &zones {
+            let entry = cached.remove(zone);
+            let (count, entry) = self.gauge_count(zone, revision, settle, entry, &mut record);
+            counts.insert(zone.clone(), count);
+            if let Some(entry) = entry {
+                kept.insert(zone.clone(), entry);
+            }
+        }
+        // The zones that left the snapshot leave the cache with it.
+        self.checkpoints
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .gauge = kept;
+        counts
+    }
+
+    /// The count of `zone` under `revision` for [`ConfigManager::journal_transactions`], from the
+    /// entry `cached` where its key still holds and it settled, and the entry to keep. A read
+    /// settles where the inode of the file changed at least `settle` before it. `record` is the
+    /// record of `revision`, read once for a sample where a zone needs it.
+    fn gauge_count(
+        &self,
+        zone: &zone::ZoneId,
+        revision: u64,
+        settle: std::time::Duration,
+        cached: Option<GaugeEntry>,
+        record: &mut Option<Option<ConfigGeneration>>,
+    ) -> (JournalCount, Option<GaugeEntry>) {
+        use std::io::Read as _;
+        let mut record_of = |manager: &Self| -> Option<ConfigGeneration> {
+            record
+                .get_or_insert_with(|| manager.recorded_generation(revision).ok().flatten())
+                .clone()
+        };
+        let started = std::time::SystemTime::now();
+        let mut file = match std::fs::File::open(self.journal_path(zone)) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if let Some(GaugeEntry::Absent {
+                    revision: at,
+                    count,
+                }) = cached
+                    && at == revision
+                {
+                    return (count, Some(GaugeEntry::Absent { revision, count }));
+                }
+                let Some(record) = record_of(self) else {
+                    return (JournalCount::Unknown, None);
+                };
+                let marked = record
+                    .journals
+                    .iter()
+                    .any(|marks| marks.zone == zone.as_str());
+                let in_place = match self.control.journals_of(zone.as_str(), &[]) {
+                    Ok(journals) => journals.iter().any(|journal| {
+                        journal.row.in_place && journal.row.zone.as_deref() == Some(zone.as_str())
+                    }),
+                    Err(_) => return (JournalCount::Unknown, None),
+                };
+                let count = match marked || in_place {
+                    true => JournalCount::Unknown,
+                    false => JournalCount::Count(0),
+                };
+                return (count, Some(GaugeEntry::Absent { revision, count }));
+            }
+            Err(_) => return (JournalCount::Unknown, None),
+        };
+        let mut bytes = Vec::new();
+        if file.read_to_end(&mut bytes).is_err() {
+            return (JournalCount::Unknown, None);
+        }
+        let Ok(found) = file.metadata() else {
+            return (JournalCount::Unknown, None);
+        };
+        let key = FileKey::of(&found);
+        // A file that changed length under the read is read again at the next sample.
+        if usize::try_from(key.length).ok() != Some(bytes.len()) {
+            return (JournalCount::Unknown, None);
+        }
+        let mut read = match cached {
+            Some(GaugeEntry::File(read)) if read.key == key && read.settled => read,
+            _ => {
+                #[cfg(test)]
+                GAUGE_READS.with(|reads| reads.set(reads.get() + 1));
+                GaugeRead {
+                    key,
+                    settled: key.changed_before(started, settle),
+                    journal: whole_journal(zone, &bytes),
+                    counted: None,
+                }
+            }
+        };
+        if let Some((at, count)) = read.counted
+            && at == revision
+        {
+            return (count, Some(GaugeEntry::File(read)));
+        }
+        let Some((header, sequences)) = read.journal.as_ref() else {
+            read.counted = Some((revision, JournalCount::Unknown));
+            return (JournalCount::Unknown, Some(GaugeEntry::File(read)));
+        };
+        let Some(record) = record_of(self) else {
+            return (JournalCount::Unknown, Some(GaugeEntry::File(read)));
+        };
+        let marks = record
+            .journals
+            .iter()
+            .find(|marks| marks.zone == zone.as_str());
+        let listed = record.unmarked.iter().any(|listed| listed == zone.as_str());
+        let Ok(anchored) = self.chain_of_zone(zone, revision, marks, listed, Some(header)) else {
+            // A ledger that does not read now: unknown, and asked again at the next sample.
+            return (JournalCount::Unknown, Some(GaugeEntry::File(read)));
+        };
+        let chain = anchored.map(|(chain, _)| chain);
+        let count = if listed && chain.is_none() {
+            JournalCount::Unknown
+        } else {
+            let base = base_of(chain.as_ref(), marks, header.base);
+            let past = sequences.len() - sequences.partition_point(|sequence| *sequence <= base);
+            JournalCount::Count(u64::try_from(past).unwrap_or(u64::MAX))
+        };
+        read.counted = Some((revision, count));
+        (count, Some(GaugeEntry::File(read)))
     }
 
     /// Whether the zone `zone` that this process serves now has an update policy. A zone that it
@@ -1703,14 +1900,139 @@ fn wall_clock() -> i64 {
         })
 }
 
+/// What one read of the journal of a zone gives ([`ConfigManager::journal_past`]).
+enum JournalPast {
+    /// No journal: the zone serves its files.
+    Absent,
+    /// The journal, or the ledger that anchors it, does not read.
+    Unread,
+    /// The running revision lists the zone with no anchor, so it serves its files and its journal
+    /// is not replayed.
+    Listed,
+    /// The journal, and the sequence that its replay starts from.
+    Read {
+        reading: zone::journal::Reading,
+        base: u64,
+    },
+}
+
+/// What the gauge `dns_journal_transactions` knows of the journal of a zone
+/// ([`ConfigManager::journal_transactions`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JournalCount {
+    /// The transactions past the base, which the next start replays.
+    Count(u64),
+    /// Not known now: the journal does not read, belongs to another zone or is damaged before its
+    /// end, the running revision lists the zone with no anchor, or the journal is missing where the
+    /// ledger or the record knows of one.
+    Unknown,
+}
+
+/// What the gauge keeps of the journal of a zone between two samples.
+#[derive(Debug, Clone)]
+pub(super) enum GaugeEntry {
+    /// One read of the file, under the key of the handle that read it.
+    File(GaugeRead),
+    /// No file, with the count that it gave under `revision`.
+    Absent { revision: u64, count: JournalCount },
+}
+
+/// One read of the journal file of a zone for the gauge.
+#[derive(Debug, Clone)]
+pub(super) struct GaugeRead {
+    key: FileKey,
+    /// Whether the inode changed at least [`Checkpoints::gauge_settle`] before the read. A read
+    /// that did not settle is not kept past the next sample.
+    settled: bool,
+    /// The header and the sequence of each whole transaction, or `None` where the file is no
+    /// journal of the zone that a start replays.
+    journal: Option<(zone::journal::Header, Vec<u64>)>,
+    /// The count under the revision that the last sample ran under. A new revision works out only
+    /// the base again from the sequences.
+    counted: Option<(u64, JournalCount)>,
+}
+
+/// What a read of a file is a read of: the device and the inode of the handle, its length, and
+/// the times of its last change of content and of its inode, from `fstat` after the read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileKey {
+    device: u64,
+    inode: u64,
+    length: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl FileKey {
+    fn of(found: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt as _;
+        Self {
+            device: found.dev(),
+            inode: found.ino(),
+            length: found.len(),
+            modified: (found.mtime(), found.mtime_nsec()),
+            changed: (found.ctime(), found.ctime_nsec()),
+        }
+    }
+
+    /// Whether the inode changed at least `settle` before `started`. A time of change before
+    /// 1970, or one that does not read, has not settled.
+    fn changed_before(&self, started: std::time::SystemTime, settle: std::time::Duration) -> bool {
+        let (seconds, nanoseconds) = self.changed;
+        let (Ok(seconds), Ok(nanoseconds)) = (u64::try_from(seconds), u32::try_from(nanoseconds))
+        else {
+            return false;
+        };
+        std::time::Duration::new(seconds, 0)
+            .checked_add(std::time::Duration::from_nanos(u64::from(nanoseconds)))
+            .and_then(|since| std::time::UNIX_EPOCH.checked_add(since))
+            .and_then(|changed| changed.checked_add(settle))
+            .is_some_and(|settled| settled <= started)
+    }
+}
+
+/// How long before a read the inode of a journal changes for the gauge to keep the read. A file
+/// system keeps the times of a file to a tick of its clock, of a few milliseconds and on some file
+/// systems of a second. Two writes in one tick leave the same times, and the same length where
+/// the second writes over the first.
+pub(super) const GAUGE_SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The header and the sequences of the whole transactions of `bytes`, where they are a journal of
+/// `zone` that a start replays: one that reads, that names `zone`, and that is whole or ends with
+/// a short frame, a torn append. A journal damaged before its end gives `None`, because a start
+/// stops its zone and replays nothing.
+fn whole_journal(zone: &zone::ZoneId, bytes: &[u8]) -> Option<(zone::journal::Header, Vec<u64>)> {
+    let reading = zone::journal::read(bytes).ok()?;
+    if reading.header.zone != *zone || matches!(reading.end, zone::journal::End::Damaged { .. }) {
+        return None;
+    }
+    let sequences = reading
+        .transactions
+        .iter()
+        .map(|(transaction, _)| transaction.sequence)
+        .collect();
+    Some((reading.header, sequences))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread read a journal file for the gauge, for a test.
+    pub(super) static GAUGE_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// The checkpoints of the zones: those that are due, and those that failed, with the limits and
-/// the wall clock of the triggers.
+/// the wall clock of the triggers, and the reads that the gauge `dns_journal_transactions` keeps
+/// between two samples.
 #[derive(Debug)]
 pub(super) struct Checkpoints {
     pub(super) due: std::collections::BTreeMap<zone::ZoneId, Due>,
     pub(super) failed: std::collections::HashMap<zone::ZoneId, Failed>,
     /// The size of each zone at its head, carried from update to update.
     sizes: std::collections::HashMap<zone::ZoneId, Size>,
+    /// What the gauge keeps of the journal of each zone between two samples.
+    pub(super) gauge: std::collections::HashMap<zone::ZoneId, GaugeEntry>,
+    /// [`GAUGE_SETTLE`], or another bound for a test.
+    gauge_settle: std::time::Duration,
     /// The bound of the text of each zone at its head, carried the same way (ADR-094).
     pub(super) texts: std::collections::HashMap<zone::ZoneId, super::room::TextBound>,
     /// The caps that the room of every zone is held to (ADR-094).
@@ -1727,6 +2049,8 @@ impl Default for Checkpoints {
             due: std::collections::BTreeMap::new(),
             failed: std::collections::HashMap::new(),
             sizes: std::collections::HashMap::new(),
+            gauge: std::collections::HashMap::new(),
+            gauge_settle: GAUGE_SETTLE,
             texts: std::collections::HashMap::new(),
             caps: super::room::Caps::default(),
             limits: Limits::default(),
