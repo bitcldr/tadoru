@@ -55,6 +55,7 @@ test("the page and the table use the keys of the table", () => {
     "components/zones/add-dialog.tsx",
     "components/zones/kind-bar.tsx",
     "components/zones/stub-source.tsx",
+    "components/zones/stub-servers.tsx",
     "components/zones/row-menu.tsx",
     "components/zones/zone-page.tsx",
     "components/zones/records-table.tsx",
@@ -138,6 +139,17 @@ test("the page and the table use the keys of the table", () => {
     "zones.stub.learnedHelp",
     "zones.stub.defaults",
     "zones.stub.primariesHelp",
+    "zones.stub.learned",
+    "zones.stub.listed",
+    "zones.stub.listedHelp",
+    "zones.stub.server",
+    "zones.stub.serverHelp",
+    "zones.stub.serverAddresses",
+    "zones.stub.addressesHelp",
+    "zones.stub.needsAddress",
+    "zones.stub.oneLabel",
+    "zones.stub.addServer",
+    "zones.stub.removeServer",
   ]
   for (const key of used) {
     assert.ok(source.includes(`"${key}"`), `the page does not use ${key}`)

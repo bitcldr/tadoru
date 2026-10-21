@@ -156,14 +156,38 @@ export function idFromName(name: string): string {
   return id.slice(0, ID_LENGTH).replace(/^-+|-+$/g, "")
 }
 
+// A name to compare: no spaces around it, no final dot, lower case.
+function bare(name: string): string {
+  return withoutFinalDot(name.trim()).toLowerCase()
+}
+
+// True for the apex and for a name below it, on a label boundary: `mycorp.example`
+// is not inside `corp.example`. Final dots and case do not count. An empty name
+// or an empty apex gives false.
+export function insideZone(name: string, apex: string): boolean {
+  const server = bare(name)
+  const zone = bare(apex)
+  return server !== "" && zone !== "" && (server === zone || server.endsWith(`.${zone}`))
+}
+
 // True when the Add dialog asks for the addresses of the name server: it is
 // empty, so the default can be inside the zone, or it is inside the zone.
-// The final dot of each name goes first.
 export function needsAddresses(name: string, nameServer: string): boolean {
-  const server = withoutFinalDot(nameServer.trim()).toLowerCase()
-  if (server === "") return true
-  const zone = withoutFinalDot(name.trim()).toLowerCase()
-  return zone !== "" && (server === zone || server.endsWith(`.${zone}`))
+  return bare(nameServer) === "" || insideZone(nameServer, name)
+}
+
+// Letters, digits and hyphens: one label of a host name.
+const HOST_LABEL = /^[a-z0-9-]+$/i
+
+// The name inside the zone to suggest for a server written with one label,
+// such as `dc1.corp.example` for `dc1`. The server reads `dc1` as the name
+// `dc1.` at the root. Every other name gives null: an empty one, the apex itself, and a label that
+// is no host name label, such as `@`.
+export function oneLabel(name: string, apex: string): string | null {
+  const label = name.trim()
+  const zone = withoutFinalDot(apex.trim())
+  if (!HOST_LABEL.test(label) || zone === "" || label.toLowerCase() === zone.toLowerCase()) return null
+  return `${label}.${zone}`
 }
 
 const RECORD_LINE = /^(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S.*?)\s*$/s

@@ -1258,7 +1258,7 @@
       "server": "Server {{number}}",
       "serverHelp": "The full name, such as dc1.corp.example.",
       "serverAddresses": "Addresses",
-      "addressesHelp": "The server is inside the zone, so this server needs its addresses. One on each line, eight at most.",
+      "addressesHelp": "One address on each line, such as 10.0.0.53. No port.",
       "needsAddress": "{{name}} is inside the zone, so it needs an address.",
       "oneLabel": "{{name}} is a name of its own, outside the zone. For a server inside the zone, write {{inside}}.",
       "addServer": "Add a server",
