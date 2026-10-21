@@ -1750,8 +1750,15 @@ more. The applier counts the transactions at each update, from the reading that 
 makes, with the size of the zone carried from the update before, so no update counts the records of
 the zone one by one. A start counts them for every zone that it serves and does not stop, from the
 size of the zone served. A listed zone with no anchor takes no update and no trigger, so its
-checkpoint is made by hand: a person runs `tadoru zone checkpoint <zone-id>` with the server
-stopped (`ConfigManager::checkpoint_with_server_stopped`). The audit records the person, with the
+checkpoint is made by hand: a person runs `tadoru zone checkpoint <zone-id>`. While the server runs,
+the command sends `POST /api/zones/{id}/checkpoint` over the socket (ADR-098), with a key of its
+run. The route is `crates/api/src/zone_checkpoint.rs`. The server runs
+`ConfigManager::checkpoint_named`, or `checkpoint_keyed` for a request with a key, at once, under
+the lock of the applier. A repeat of the key answers what the ledger holds for its first try, so a
+retry after `still-writing` makes no second checkpoint. A frozen zone is a `409 zone-frozen`, and a
+stopped zone or an unsettled head a `409 zone-state`. It
+does not give way to the updates that wait, as the tick does. With the server stopped, the command
+runs `ConfigManager::checkpoint_with_server_stopped`. The audit records the person, with the
 origin `api`. Under the lock of the applier, and before any write, the command refuses four
 states that a start settles first:
 - an unfinished command of a revision or of the zone, which the checkpoint overtakes
