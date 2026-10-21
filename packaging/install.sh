@@ -5,7 +5,7 @@
 #
 # This is a draft because there is no release to install from. Every step below is the step the real
 # installer takes, and the step that fetches and checks a tarball is the one that cannot be written
-# yet. Phase 17 owns the release, and until then you pass the binary you built.
+# yet. Phase 18 owns the release, and until then you pass the binary you built.
 #
 #   sudo ./install.sh --binary ./target/release/tadoru
 #
