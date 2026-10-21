@@ -3916,3 +3916,103 @@ Decided 2026-10-20, with `tadoru zone import` against a running server
     later, with a limit of its own.
   - The task of `04-zone-files.md` for a larger body on the zone routes reads 16 MiB, for this route
     alone.
+
+## ADR-098: The kernel's word on the socket also proves an operator for the checkpoint of a zone (extends ADR-087)
+
+Decided 2026-10-20, with the task of `09-authoritative-zones/10-dynamic-updates-later.md` for
+`tadoru zone checkpoint`.
+
+- **Context:** ADR-087 admits the kernel's peer credential on the socket for nine zone routes, and
+  for no other route. A later route of the zones decides again. `tadoru zone checkpoint <zone-id>`
+  writes the updates of the journal of a zone into its `records.zone`, as a new revision. It is the
+  one way to bind a zone that the configuration lists as unmarked and keep the updates of its
+  journal. A remake binds it too, and drops them. Such a zone takes no update, and counts one whole
+  master file in the room of the set (ADR-096). With the server stopped, the command does it under
+  the lock of the state root. Against a running server, it needs a route,
+  `POST /api/zones/{id}/checkpoint`. Without the socket, the route needs an account. The question
+  is what the route gives the uid that the socket admits, which already owns the configuration root
+  and the state root.
+  - The uid can stop the server and run `tadoru zone checkpoint`, which does the same work.
+  - The tick of the server makes the same checkpoint on its own, for a zone past its limits or
+    quiet, or noted due for room (ADR-094, ADR-096). The route adds the zone that no tick takes, a
+    listed zone, and the time: now rather than at the next tick.
+  - A checkpoint changes no answer. The new files hold the zone at its head, which the server
+    already serves. It moves the base of the journal to that head.
+  - The route refuses what the tick refuses, and more states that a person meets:
+    - a frozen zone, a stopped zone and an unsettled head
+    - a zone with no journal, and a listed zone whose journal is not whole
+    - a command that waits for the start, and a zone that the configuration does not hold
+  - The command with the server stopped refuses three more states that a start settles first:
+    - an edit in the configuration root that the running revision lacks
+    - an `updates.jnl.new` that a writer left
+    - a revision that fails the checks of the machine
+
+    The route has a running server, which settles the last two itself. The watcher has not always
+    taken an edit of the root yet. The projection of the route then writes over it, and keeps a
+    copy of it, as every change of the configuration does (ADR-014).
+
+  So the route does what the uid can do with the server stopped, within the rules of every write of
+  a running server. It is the narrower form of that power, because the uid needs no stop of the
+  server and no lock of the state root.
+- **Decision:**
+  1. The peer credential proves a caller for `POST /api/zones/{id}/checkpoint`. The route takes
+     `writer_or_socket`. The list of ADR-087 point 1 gains this route, and no other.
+  2. ADR-025 and ADR-087 apply, but for what point 6 below says. Two uids count: the uid that the
+     server runs as, and root. The role is `operator`. A credential that arrives wins over the
+     kernel's word, in any `Authorization` header and in any `Cookie` header of the request.
+  3. The kernel's word counts on the socket alone. The extractor of a handler reads it only for a
+     request of the socket door, so a TCP door never carries it, behind the guard of the role or
+     not. On a network listener (ADR-088), the route answers an account with the role `operator` or
+     `admin`, as the freeze and the thaw do. A `viewer` is refused.
+  4. The checkpoint records its actor: `uid:<n>` of the peer on the socket, the name of the account
+     on a network listener, and the name of the user for the command with the server stopped, as
+     `tadoru zone journal cut` records it. The checkpoint of the tick keeps its origin, the zone.
+  5. A checkpoint by hand runs at once under the lock of the applier. It does not give way to the
+     updates that wait in the queue of the query path, as the tick does. A person asked for it, and
+     a tick that gives way for ten minutes is the reason that a person asks.
+  6. The route takes an `Idempotency-Key`, which names the checkpoint of that zone, as
+     `09-http-api.md` says of every change. A repeat of the key answers what the ledger holds for its
+     first try, though updates landed since: the revision of the checkpoint, the revision that had
+     the zone at its files already, or its refusal. A request
+     with no key is a command of its own, with an id of its own. The route does not derive the id
+     from the change and the revision, as ADR-025 point 6 and ADR-087 point 3 do. Such an id names
+     two checkpoints of one zone at one revision as one, and a checkpoint moves the revision. The
+     answer of a request that ran out of time names its command. The command line sends a key of its
+     run. Where the answer is lost, or says that the checkpoint has not settled, it asks again with
+     that key. The route takes no `If-Match`, as the freeze does: a checkpoint keeps the answers, so a
+     revision says nothing that a retry needs. It takes no body.
+  7. A frozen zone is a `409 zone-frozen`. A stopped zone and an unsettled head are a `409
+     zone-state`, and a command that waits for the start a `409 unfinished`. Each is a state that a
+     later change or the start settles, and not a configuration that the server refuses.
+- **Why not a token for this:** ADR-031 gave the reason. A token is right for a program and wrong
+  for a person at a shell. The workflow is "I am on the machine, and I want this zone written to its
+  files now". An account for that only moves the operator to stopping the server.
+- **Why not give way to waiting updates:** the tick gives way so that no update waits for a
+  checkpoint that nobody asked for. A person who runs the command waits for its answer, and a
+  checkpoint that gives way can wait up to ten minutes (`CHECKPOINT_WAIT_SECONDS`).
+- **Consequences:**
+  - `tadoru zone checkpoint` works against a running server with no account, and binds a listed
+    zone without a stop of the server.
+  - While a checkpoint by hand runs, every update and every generation waits for the lock of the
+    applier, of every zone. With the fold (ADR-097), a checkpoint of the largest zone of the
+    benchmark took about 6.8 s after one update. It took 7.9 s after 100 (`benchmarks.md`, on
+    3a700e61). An update in that time can pass its deadline and answer SERVFAIL. The client sends
+    it again. A freeze holds the lock the same way.
+  - A checkpoint by hand waits for the lock first, behind a checkpoint of the tick of another large
+    zone for example. On a slower machine it can then pass the write timeout of the route, which
+    answers `still-writing` with the command while the checkpoint still lands. A repeat with the
+    key gets its revision.
+  - A caller can ask for one checkpoint after each update of a zone. A second call with no update
+    between finds the zone at its files in the running revision, answers `already`, and writes
+    nothing. So repeated calls cost at most one checkpoint per update. An operator account can
+    already submit a generation at any time, which holds the same lock.
+  - Any program that runs as one of the two uids can use the route with no credential. That is
+    ADR-025's premise: such a program owns the roots already.
+  - A container that reaches the socket without the state root gains a durable revision that
+    converges on every node, the wider form of this power. ADR-036 keeps the runtime directory on
+    the image's own layer, so no second container mounts it.
+  - Clustering (phase 13) decides how a checkpoint of a secondary reaches the primary, as ADR-087
+    says for every socket route.
+  - `crates/api`, `crates/config`, `tadoru/src/cli.rs`, `03-config-store-and-api/09-http-api.md`,
+    `05-dynamic-updates.md`, `manual/api.md` and `manual/cli.md` change with this decision.
+    `ConfigManager::checkpoint` takes the origin of point 4, and `CommandError` gains `ZoneState`.

@@ -32,6 +32,7 @@ pub mod tcp;
 pub mod telemetry;
 pub mod tls;
 pub mod zone_changes;
+pub mod zone_checkpoint;
 pub mod zone_freeze;
 pub mod zone_import;
 pub mod zones;

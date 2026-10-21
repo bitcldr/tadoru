@@ -1506,6 +1506,7 @@ pub(crate) mod tests {
         for (method, path, body) in [
             ("POST", "/api/zones/corp-stub/freeze", ""),
             ("POST", "/api/zones/corp-stub/thaw", ""),
+            ("POST", "/api/zones/corp-stub/checkpoint", ""),
             ("PATCH", "/api/zones/corp-stub", r#"{"enabled": false}"#),
             ("DELETE", "/api/zones/corp-stub", ""),
         ] {
@@ -1523,6 +1524,7 @@ pub(crate) mod tests {
             ("/api/zones/{id}/export", "get"),
             ("/api/zones/{id}/freeze", "post"),
             ("/api/zones/{id}/thaw", "post"),
+            ("/api/zones/{id}/checkpoint", "post"),
             ("/api/zones/{id}", "patch"),
             ("/api/zones/{id}", "delete"),
         ] {

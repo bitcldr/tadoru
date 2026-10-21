@@ -34,7 +34,9 @@ the design of each stays in `05-dynamic-updates.md`.
       as the server counts it. It binds a listed zone with no anchor to its files, records the
       person who asked, and refuses an unfinished command, an unfinished restore, a config root that
       holds an edit and a revision that does not verify.
-- [ ] `tadoru zone checkpoint <zone>` through the socket, `POST /api/zones/{id}/checkpoint` (ADR-098).
+- [x] `tadoru zone checkpoint <zone>` through the socket, `POST /api/zones/{id}/checkpoint` (ADR-098).
+      The kernel's word on the socket proves an operator for it, and an account on a TCP door. A
+      key replays the first answer, so a slow checkpoint and its retry make one revision.
 - [ ] `bound` refuses an update onto an empty journal that the revision served does not mark and
       that the ledger does not hold as made under that revision, so the applier answers no update
       onto such a journal that the start would leave at the files (ADR-078). It reverses the rule

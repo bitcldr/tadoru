@@ -630,6 +630,18 @@ async fn run<T: Send + 'static>(
     deadline: tokio::time::Instant,
     work: impl FnOnce(&config::ConfigManager) -> T + Send + 'static,
 ) -> Result<T, axum::response::Response> {
+    run_as(state, deadline, None, work).await
+}
+
+/// [`run`] of the work of command `command`, which the answer of a request that ran out of time
+/// names. Where the command has a key, the answer says to ask again with it. Where it has none, it
+/// says where to read whether the command landed.
+pub(crate) async fn run_as<T: Send + 'static>(
+    state: &ApiState,
+    deadline: tokio::time::Instant,
+    command: Option<(&config::CommandId, bool)>,
+    work: impl FnOnce(&config::ConfigManager) -> T + Send + 'static,
+) -> Result<T, axum::response::Response> {
     if tokio::time::Instant::now() >= deadline {
         return Err(crate::routes::out_of_time().into_response());
     }
@@ -654,11 +666,26 @@ async fn run<T: Send + 'static>(
             StatusCode::SERVICE_UNAVAILABLE,
             "still-writing",
             "The change has not settled",
-            format!(
-                "the write path has held this for {} seconds, so it is neither applied nor refused \
-                 yet. Read the zone again to see where it stands",
-                WRITE_TIMEOUT.as_secs()
-            ),
+            match command {
+                None => format!(
+                    "the write path has held this for {} seconds, so it is neither applied nor \
+                     refused yet. Read the zone again to see where it stands",
+                    WRITE_TIMEOUT.as_secs()
+                ),
+                Some((command, true)) => format!(
+                    "the write path has held this for {} seconds, so it is neither applied nor \
+                     refused yet. It runs as command {command}. Send the request again with the \
+                     same Idempotency-Key, which answers what that command did",
+                    WRITE_TIMEOUT.as_secs()
+                ),
+                Some((command, false)) => format!(
+                    "the write path has held this for {} seconds, so it is neither applied nor \
+                     refused yet. It runs as command {command}. The revisions and the audit say \
+                     whether it landed. A request sent again with no key is a command of its \
+                     own",
+                    WRITE_TIMEOUT.as_secs()
+                ),
+            },
         )
         .into_response()),
     }
