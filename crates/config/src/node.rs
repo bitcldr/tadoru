@@ -404,8 +404,8 @@ impl Node {
     /// Where to serve the API alone over TLS, for a script on another host. Empty for none.
     ///
     /// The socket in the runtime directory is always served. These are the addresses of a door on
-    /// the network, and the preflight of the binary refuses them until the door carries TLS
-    /// (ADR-018). It refuses an address of [`Node::console_listen`] until it serves the console.
+    /// the network, which carries TLS (ADR-018). The preflight of the binary still refuses an
+    /// address of [`Node::console_listen`] until it serves the console.
     pub fn api_listen(&self) -> &[SocketAddr] {
         &self.api_listen
     }

@@ -81,7 +81,8 @@ credentials. The two have separate budgets, so bad tokens never use up the budge
 | Every failed token or session from one IPv6 `/48`     | 120            |
 
 An address is the whole IPv4 address, or the first 64 bits of an IPv6 address. The rows of an
-address apply to a network listener, which this release does not serve yet. On the socket, the
+address apply to `api_listen`. Behind a proxy of `api_trust`, the address is the client that the
+proxy names. On the socket, the
 server counts the first row and the fourth: a login counts under the uid of the caller and the
 name, and a setup token or a change of your own password under its token or its account. Past a
 limit, the answer is 429 and says

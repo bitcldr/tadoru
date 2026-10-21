@@ -28,7 +28,8 @@ RestartSec=2s
 # every accept. This number covers four listeners, of listen, tls_listen, https_listen,
 # http_listen and doh.sock together. A node with more than four needs it raised. An address of
 # quic_listen or http3_listen costs one descriptor, because QUIC serves every connection on one
-# UDP socket. A test holds the number above the budgets the code sets.
+# UDP socket. It also covers two addresses of api_listen and console_listen together, at 256
+# connections each. A test holds the number above the budgets the code sets.
 LimitNOFILE=8192
 
 # Port 53 without root. The binary starts unprivileged and never drops privileges: this one

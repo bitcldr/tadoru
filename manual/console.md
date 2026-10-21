@@ -1,0 +1,137 @@
+# Console and remote API
+
+`api_listen` serves the management API over TLS, so a script on another host can call it with an API token. The socket
+in the runtime directory keeps serving as before. This release does not serve the web console yet.
+
+## Turn on `api_listen`
+
+Name each address in `node.toml`, with a certificate. An address without a port takes port 8453:
+
+```toml
+api_listen = ["192.168.1.2:8453"]
+tls_certificate_file = "/etc/letsencrypt/live/dns.example.net/fullchain.pem"
+tls_private_key_file = "/etc/letsencrypt/live/dns.example.net/privkey.pem"
+```
+
+The door uses the certificate of DNS over TLS: the two files, or a certificate from ACME through `acme_names`.
+[Encrypted DNS](encrypted-dns.md) says how to get one, and [Configuration](configuration.md) gives the rules of each
+setting. Get a certificate for the host name that your scripts call, because a client checks that name. The door
+answers every name with that one certificate. With `acme_names`, the door closes each connection after its first TLS
+message until the first certificate arrives. `dns_api_tls_handshake_failures_total` counts those under `no_certificate`.
+
+Give the door a host name that no other web service shares. A browser sends the session cookie to every HTTPS service
+on that host name, whatever the port. `Secure`, `HttpOnly` and `SameSite` do not keep a cookie to one port.
+
+These lists are refused:
+
+- A list with no certificate source.
+- A wildcard address, such as `0.0.0.0`. A wildcard reaches every network of the machine, also one that you did not
+  mean.
+- An address and port that another TCP listener of this server holds, such as one of `tls_listen`.
+- With `acme_challenge = "tls-alpn-01"`, an address on port 443. The door answers no ACME challenge.
+
+The revision that adds an address starts to serve it, with no restart. An address that a revision removes
+stops taking connections at once. Its open connections then get 10 seconds at most to finish their requests, and then
+they close. A new certificate reaches the next connection.
+To move an address and port from `api_listen` to another list, use two revisions.
+
+## Make a token
+
+A token acts as the account that made it. On the server machine, log in over the socket and ask for a token. It is shown
+once, so keep it. The socket is `/run/tadoru/api.sock` under the systemd unit, and `./data/run/api.sock` in a checkout
+with the paths of [Install and run](install.md):
+
+```bash
+S=/run/tadoru/api.sock                      # or ./data/run/api.sock
+BODY=$(curl -s -D headers.txt -X POST --unix-socket $S \
+  -H 'content-type: application/json' \
+  -d '{"user":"alice","password":"a long enough passphrase"}' \
+  http://localhost/api/session)
+JAR=$(grep -i '^set-cookie:' headers.txt | sed 's/^[Ss]et-[Cc]ookie: //' | cut -d';' -f1)
+CSRF=$(printf '%s' "$BODY" | python3 -c 'import json,sys; print(json.load(sys.stdin)["csrf"])')
+curl -s -X POST --unix-socket $S \
+  -H "cookie: $JAR" -H "x-csrf-token: $CSRF" \
+  -H 'content-type: application/json' -d '{"label":"a script"}' \
+  http://localhost/api/tokens
+```
+
+The `token` field of the answer is the token. The token has the role of the account. Give a script an account with the
+lowest role that it needs, such as `viewer` for a script that only reads. [Accounts](accounts.md) has the roles and the
+first administrator, and [API Reference](api.md) has every route.
+
+## Call it
+
+From the other host:
+
+```bash
+TOK=7a9282af6cc6.9c459c458bee553bf742646574ac3299e0d29315c25230cfbabc28950e8c0f3a
+curl -s -H "authorization: Bearer $TOK" https://dns.example.net:8453/api/server
+curl -s https://dns.example.net:8453/api/health
+curl -s -H "authorization: Bearer $TOK" https://dns.example.net:8453/api/health
+```
+
+With no credential, `/api/health` answers `{"live":true}` alone, so a monitor can ask whether the server is up. With a
+token of any role, it answers the whole report. A revoked token gets 401, so a monitor with an old token fails loudly.
+
+## What the door refuses
+
+A caller on `api_listen` gets none of the trust that the socket gives its owner. A program on the same machine that
+connects to `127.0.0.1` gets no more than a program on another host. So every route that needs an account answers 401
+with no token or session. Four routes need no credential: `GET /api/health`, `GET /api/openapi.json`, `POST /api/setup`
+and `POST /api/session`.
+
+| Limit                              | What happens past it                                                     |
+| ---------------------------------- | ------------------------------------------------------------------------ |
+| TLS 1.3 alone                      | A client with TLS 1.2 alone fails the handshake                          |
+| ALPN `h2` or `http/1.1`, or none   | A client that offers only other protocols fails the handshake            |
+| 10 seconds for the handshake       | The connection closes                                                    |
+| 256 connections for one door       | A new connection closes at once                                          |
+| 16 connections for one client      | A new connection closes at once. A proxy of `api_trust` has no such cap  |
+| 30 seconds with no request         | The connection closes                                                    |
+| 16 KiB for the head of a request   | The request never reaches a route                                        |
+| The body limit of the route        | 413 `body-too-large`. [API Reference](api.md) gives the limit of a route |
+| 10 seconds for the body to arrive  | 408 `body-too-slow`                                                      |
+| The bodies in flight, together     | 503 `busy`, after a wait of 5 seconds                                    |
+| The failed attempts of one address | 429, with the seconds to wait                                            |
+
+A door is one address of `api_listen`. A client is the whole IPv4 address, or the first 64 bits of an IPv6 address. [Failed attempts](accounts.md#failed-attempts)
+gives the limits of failed logins and of bad tokens.
+
+No answer carries an `Access-Control-` header, and `OPTIONS` answers 405. So a page of another site cannot read an
+answer. No answer carries `Strict-Transport-Security`, so a plain HTTP service on another port of the same host name
+keeps working.
+
+## Behind a reverse proxy
+
+The proxy connects to `api_listen` over TLS. Put the address of the proxy in `api_trust`. The door then counts each
+request under the client that the proxy names, rather than under the proxy:
+
+```toml
+api_trust = ["192.168.1.10"]
+api_client_header = "X-Forwarded-For"
+```
+
+The door reads the last address of `api_client_header`, because the proxy adds the address that it saw at the end. A
+proxy of `api_trust` that sends no such address gets 400 `proxy-header`, and the server log names the proxy and the
+header. A header from a peer outside `api_trust` changes nothing. Without `api_trust`, every user has the address of the
+proxy. Then one stranger behind it can use up the failed attempts of every user.
+
+The door reads one proxy. Behind a chain of two proxies, every user counts under the address of the outer one. The door
+reads no PROXY protocol header.
+
+A change of `api_trust` counts from the next request. A proxy that a revision removes from `api_trust` loses its open
+connections at their next request.
+
+A login over `api_listen` sets the session cookie with `Secure`. [Logging in](accounts.md#logging-in) says what to set on
+a TLS proxy in front of the socket.
+
+## Metrics and logs
+
+Four metrics count the connections, the failed handshakes, the refused attempts and the bodies that waited, with the
+label `door`. [Logs and metrics](observability.md#the-doors-of-the-api) lists them. A failed login writes an `INFO`
+line with the client address and the name. No line carries a password, a token or a cookie.
+
+## The web console
+
+`console_listen` will serve the web console and the API on one address, port 8443 by default. This release refuses an
+address in it, and the message says so. Leave it empty.

@@ -15,6 +15,7 @@ neither one pretends to be the other.
 | [Configuration](configuration.md)               | Every setting, its default and its range                        |
 | [The command line](cli.md)                      | Every command and flag                                          |
 | [Accounts](accounts.md)                         | Roles, the setup token, passwords, tokens and sessions          |
+| [Console and remote API](console.md)            | The API over TLS for a script on another host, and a proxy      |
 | [API Reference](api.md)                         | Every route, with a call you can run                            |
 | [Blocking](blocking.md)                         | Name a blocklist, allow a name, and read the counts             |
 | [Clients](clients.md)                           | Name a client, and which entry wins                             |

@@ -897,7 +897,7 @@ tadoru: ./data/config, setting configuration: ./data/config/server.toml, setting
 
 The line names two settings, and the second one is yours. Every refusal from this stage reads that
 way, because the stage reports against the config root and the check inside it reports against the
-file. The `api_listen` refusal looks the same.
+file. The `console_listen` refusal looks the same.
 
 `forwarders` goes through the same check, and its refusal names the entry as `forwarders[0]`.
 An entry there that is this server is worse than one on a forward. Every name no zone holds
@@ -1160,6 +1160,23 @@ The three numbers are refused outside their ranges, as any setting is. For examp
 ```
 node.toml, setting quic_idle_timeout_seconds: 4 seconds is outside 5 to 300 seconds
 ```
+
+## A door of the API the server will not take
+
+`api_listen` and `console_listen` are refused for these reasons, and the message names the setting:
+
+```
+node.toml, setting api_listen: names an address, and the management API on the network needs a certificate. Name tls_certificate_file and tls_private_key_file, or acme_names
+node.toml, setting api_listen: 0.0.0.0:8453 listens on every address. Answering from an address the query did not arrive on makes a client discard the reply. Name each address instead
+node.toml, setting api_listen: 192.168.1.2:853 is also in tls_listen, and one TCP port serves one protocol
+tadoru: ./data/config, setting configuration: console_listen names 192.168.1.2:8443, and this release does not serve the console yet. Set console_listen = [] in node.toml. The management API answers on the socket in the runtime directory, and on api_listen for a script on another host
+```
+
+- Name the two certificate files, or `acme_names`, the same as for DNS over TLS.
+- Name each address that serves the API. A wildcard reaches every network of the machine, also
+  one that you did not mean.
+- Give the door a port that no other TCP listener of this server uses, 8453 by default.
+- Empty `console_listen`. This release serves the console on no address.
 
 ## A log setting the server will not take
 
