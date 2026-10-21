@@ -201,6 +201,17 @@ impl From<&CommandError> for Problem {
                     inner.problem.clone(),
                 )
             },
+            // The zone is stopped, or its last update did not settle: a later change or the next
+            // start settles it, so the same change can go through then.
+            CommandError::ZoneState(inner) => Self {
+                file: Some(inner.file.display().to_string()),
+                ..Self::new(
+                    StatusCode::CONFLICT,
+                    "zone-state",
+                    "The state of the zone is in the way",
+                    inner.problem.clone(),
+                )
+            },
             // A file that a change creates is there already, or one that it deletes is not. A route
             // that makes or deletes a whole zone says so in its own words.
             // A route that checked against a revision that moved checks again; this is its answer

@@ -216,6 +216,13 @@ pub enum CommandError {
     #[error("{0}")]
     Frozen(ConfigError),
 
+    /// The zone is in a state that a later change or the next start settles, so the change waits:
+    /// this process holds it stopped, or its last update did not settle. A conflict with the state
+    /// of the zone, as [`CommandError::Frozen`] is, and not a configuration that does not
+    /// validate.
+    #[error("{0}")]
+    ZoneState(ConfigError),
+
     /// The revision that runs is not the one that the caller checked the change against, and
     /// nothing was recorded ([`ConfigManager::submit_on`], [`ConfigManager::refuse_on`]). The caller
     /// reads the configuration again and checks again.
@@ -331,7 +338,8 @@ pub mod view;
 pub use checkpoint::JournalCount;
 pub use checkpoint::{
     CHECKPOINT_BYTES, CHECKPOINT_RETRY_SECONDS, CHECKPOINT_RETRY_TRANSACTIONS,
-    CHECKPOINT_TRANSACTIONS, CHECKPOINT_WAIT_SECONDS, Checkpointed, StoppedCheckpoint,
+    CHECKPOINT_TRANSACTIONS, CHECKPOINT_WAIT_SECONDS, Checkpointed, HandCheckpoint,
+    StoppedCheckpoint,
 };
 pub use cut::{Cut, CutDecision};
 pub use freeze::Freeze;

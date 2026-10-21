@@ -139,7 +139,18 @@ where
         parts: &mut axum::http::request::Parts,
         _state: &S,
     ) -> Result<Self, Self::Rejection> {
-        Ok(Self(parts.extensions.get::<crate::Local>().copied()))
+        // The kernel's word counts on the socket alone. A request of a TCP door, or of no door,
+        // never carries it, whatever its extensions hold, so a handler that a guard does not
+        // cover still refuses an anonymous caller there. Review found the handler trusting the
+        // extension on any door.
+        let socket = parts.extensions.get::<crate::Door>() == Some(&crate::Door::Socket);
+        Ok(Self(
+            parts
+                .extensions
+                .get::<crate::Local>()
+                .copied()
+                .filter(|_| socket),
+        ))
     }
 }
 
@@ -1097,6 +1108,35 @@ mod tests {
             );
         }
         headers
+    }
+
+    /// The kernel's word counts on the socket door alone. A request of a TCP door, or of no door,
+    /// that carries it as an extension reads as no kernel's word. Review found it read on any door.
+    #[tokio::test]
+    async fn the_kernels_word_counts_on_the_socket_door_alone() {
+        use axum::extract::FromRequestParts as _;
+        let read = |door: Option<crate::Door>| async move {
+            let mut request = axum::http::Request::builder()
+                .uri("/api/zones")
+                .body(())
+                .unwrap();
+            request.extensions_mut().insert(crate::Local {
+                uid: 998,
+                pid: None,
+            });
+            if let Some(door) = door {
+                request.extensions_mut().insert(door);
+            }
+            let (mut parts, ()) = request.into_parts();
+            FromSocket::from_request_parts(&mut parts, &())
+                .await
+                .unwrap()
+                .0
+        };
+        assert!(read(Some(crate::Door::Socket)).await.is_some());
+        for door in [Some(crate::Door::Api), Some(crate::Door::Console), None] {
+            assert!(read(door).await.is_none(), "{door:?}");
+        }
     }
 
     /// A bearer token is read out of the header, in either spelling, and anything

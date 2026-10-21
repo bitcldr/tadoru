@@ -27,6 +27,21 @@ pub enum Checkpointed {
     Already { revision: u64 },
 }
 
+/// The words of the ledger row of a keyed checkpoint that found its zone at its files, before the
+/// revision that had it there, so a repeat of the key reads the revision back.
+const ALREADY_IN: &str = ", already at its files in revision ";
+
+/// What a checkpoint by hand of a running server did ([`ConfigManager::checkpoint_named`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandCheckpoint {
+    /// The checkpoint, or that the zone was at its files already.
+    pub checkpointed: Checkpointed,
+    /// Whether the text of `records.zone` kept the layout of the file, where this try made the
+    /// checkpoint. `None` where it made none, or where a repeat of a key answers from the ledger,
+    /// which does not keep it.
+    pub layout_kept: Option<bool>,
+}
+
 /// What [`ConfigManager::checkpoint_with_server_stopped`] did, and what the person who asked is
 /// told.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,11 +100,134 @@ impl ConfigManager {
         origin: ChangeOrigin,
         now: i64,
     ) -> Result<Checkpointed, CommandError> {
+        self.checkpoint_by_hand(zone, None, false, origin, now)
+            .map(|done| done.checkpointed)
+    }
+
+    /// [`ConfigManager::checkpoint`] as command `id`, which the caller names, so the answer of a
+    /// request that ran out of time can say which command it waits for.
+    pub fn checkpoint_named(
+        &self,
+        zone: &zone::ZoneId,
+        id: CommandId,
+        origin: ChangeOrigin,
+        now: i64,
+    ) -> Result<HandCheckpoint, CommandError> {
+        self.checkpoint_by_hand(zone, Some(id), false, origin, now)
+    }
+
+    /// [`ConfigManager::checkpoint_named`] of a request that carries a key, so `id` names every try
+    /// of it. Where the ledger holds `id`, the try answers what the ledger says: the revision of
+    /// the checkpoint, that the zone was at its files already in a revision, its refusal, or that
+    /// it has not settled. A refusal and an answer of a zone at its files are recorded under `id`,
+    /// with no revision, so a retry of the key gets them again though the zone moved on.
+    pub fn checkpoint_keyed(
+        &self,
+        zone: &zone::ZoneId,
+        id: CommandId,
+        origin: ChangeOrigin,
+        now: i64,
+    ) -> Result<HandCheckpoint, CommandError> {
+        self.checkpoint_by_hand(zone, Some(id), true, origin, now)
+    }
+
+    /// The checkpoint by hand of a running server, as command `id` where one is named.
+    fn checkpoint_by_hand(
+        &self,
+        zone: &zone::ZoneId,
+        id: Option<CommandId>,
+        keyed: bool,
+        origin: ChangeOrigin,
+        now: i64,
+    ) -> Result<HandCheckpoint, CommandError> {
         let _applying = self.hold_applying()?;
-        self.nothing_unfinished(zone, "")?;
-        let current = self.verified_current()?;
-        self.checkpoint_kept(zone, now, current, Asked::Hand, origin)
-            .map(|(checkpointed, _)| checkpointed)
+        if keyed
+            && let Some(id) = &id
+            && let Some(row) = self.control.get(id)?
+        {
+            let already = row
+                .summary
+                .rsplit_once(ALREADY_IN)
+                .and_then(|(_, revision)| revision.parse::<u64>().ok());
+            return match (row.state, row.revision, already) {
+                (tadoru_core::CommandState::Activated, Some(revision), _) => Ok(HandCheckpoint {
+                    checkpointed: Checkpointed::Made(super::Applied {
+                        id: row.id,
+                        revision,
+                    }),
+                    layout_kept: None,
+                }),
+                (tadoru_core::CommandState::Activated, None, Some(revision)) => {
+                    Ok(HandCheckpoint {
+                        checkpointed: Checkpointed::Already { revision },
+                        layout_kept: None,
+                    })
+                }
+                (tadoru_core::CommandState::Failed, ..) => Err(CommandError::AlreadyFailed {
+                    id: row.id,
+                    problem: row
+                        .problem
+                        .unwrap_or_else(|| String::from("no reason was recorded")),
+                }),
+                (state, ..) => Err(CommandError::Unfinished { id: row.id, state }),
+            };
+        }
+        let decided = self.waiting_row(zone, None).and_then(|waiting| {
+            if let Some(waiting) = waiting {
+                return Err(CommandError::Unfinished {
+                    id: waiting.id,
+                    state: waiting.state,
+                });
+            }
+            let current = self.verified_current()?;
+            self.checkpoint_kept(zone, now, current, Asked::Hand, origin.clone(), id.clone())
+        });
+        match decided {
+            Ok((Checkpointed::Already { revision }, _)) if keyed => {
+                if let Some(id) = &id {
+                    let summary = format!("zone checkpoint {zone}{ALREADY_IN}{revision}");
+                    if let state::Outcome::Recorded(()) = self.control.record_without_revision(
+                        id,
+                        &origin,
+                        &summary,
+                        &[zone.as_str()],
+                        now,
+                    )? {
+                        self.control.set_state(
+                            id,
+                            tadoru_core::CommandState::Activated,
+                            None,
+                            now,
+                        )?;
+                    }
+                }
+                Ok(HandCheckpoint {
+                    checkpointed: Checkpointed::Already { revision },
+                    layout_kept: None,
+                })
+            }
+            Ok((checkpointed, layout_kept)) => Ok(HandCheckpoint {
+                layout_kept: matches!(checkpointed, Checkpointed::Made(_)).then_some(layout_kept),
+                checkpointed,
+            }),
+            Err(error) => match (&id, keyed, &error) {
+                (
+                    Some(id),
+                    true,
+                    CommandError::Invalid(_)
+                    | CommandError::Frozen(_)
+                    | CommandError::ZoneState(_)
+                    | CommandError::Unfinished { .. },
+                ) => {
+                    let summary = format!("zone checkpoint {zone}, refused");
+                    match self.keep_refused(id, &origin, &summary, &error.to_string(), now) {
+                        Ok(()) => Err(error),
+                        Err(kept) => Err(kept),
+                    }
+                }
+                _ => Err(error),
+            },
+        }
     }
 
     /// [`ConfigManager::checkpoint`] with the server stopped, for `tadoru zone checkpoint`. The
@@ -201,7 +339,7 @@ impl ConfigManager {
             }
         }
         let (checkpointed, layout_kept) =
-            self.checkpoint_kept(zone, now, current, Asked::Hand, origin)?;
+            self.checkpoint_kept(zone, now, current, Asked::Hand, origin, None)?;
         Ok(StoppedCheckpoint {
             checkpointed,
             layout_kept,
@@ -222,7 +360,7 @@ impl ConfigManager {
         let origin = ChangeOrigin::DynamicUpdate {
             zone: zone.as_str().to_string(),
         };
-        self.checkpoint_kept(zone, now, current, asked, origin)
+        self.checkpoint_kept(zone, now, current, asked, origin, None)
             .map(|(checkpointed, _)| checkpointed)
     }
 
@@ -235,6 +373,7 @@ impl ConfigManager {
         current: Option<u64>,
         asked: Asked,
         origin: ChangeOrigin,
+        named: Option<CommandId>,
     ) -> Result<(Checkpointed, bool), CommandError> {
         self.settled(zone)?;
         // A trigger never checkpoints a frozen zone, whatever path brought it here: the scans
@@ -279,7 +418,7 @@ impl ConfigManager {
         if let Ok(reading) = self.journal_reading(zone)
             && let Ok(zone::journal::Freezing::Frozen(frozen)) = zone::journal::state(&reading)
         {
-            return Err(refused(
+            return Err(frozen_refusal(
                 self,
                 zone,
                 &format!(
@@ -301,13 +440,18 @@ impl ConfigManager {
         }
         let checked = self.checkpoint_files(zone, head, current, asked)?;
         let (layout_kept, history) = (checked.layout_kept, checked.history);
-        let random: [u8; 16] = rand::random();
-        let random: String = random.iter().map(|octet| format!("{octet:02x}")).collect();
-        let id = CommandId::new(format!(
-            "checkpoint:{zone}:{revision}:{}:{random}",
-            head.sequence
-        ))
-        .ok_or_else(|| refused(self, zone, "the command of the checkpoint has no name"))?;
+        let id = match named {
+            Some(id) => id,
+            None => {
+                let random: [u8; 16] = rand::random();
+                let random: String = random.iter().map(|octet| format!("{octet:02x}")).collect();
+                CommandId::new(format!(
+                    "checkpoint:{zone}:{revision}:{}:{random}",
+                    head.sequence
+                ))
+                .ok_or_else(|| refused(self, zone, "the command of the checkpoint has no name"))?
+            }
+        };
         let command = Command {
             id,
             origin,
@@ -405,14 +549,14 @@ impl ConfigManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(zone)
         {
-            return Err(refused(
+            return Err(in_the_way(
                 self,
                 zone,
                 &format!("the zone is stopped: {reason}"),
             ));
         }
         if let Some(Head::Unsettled { .. }) = self.head(zone) {
-            return Err(refused(
+            return Err(in_the_way(
                 self,
                 zone,
                 "the last update of the zone did not settle, and the next update or start \
@@ -2122,6 +2266,23 @@ impl Failed {
 }
 
 /// The refusal of a checkpoint of `zone`, naming its `records.zone` in the config root.
+/// The refusal of a checkpoint of a frozen zone, whose files wait for its thaw: a conflict with the
+/// state of the zone, as for every change of a frozen zone.
+fn frozen_refusal(manager: &ConfigManager, zone: &zone::ZoneId, problem: &str) -> CommandError {
+    match refused(manager, zone, problem) {
+        CommandError::Invalid(error) => CommandError::Frozen(error),
+        other => other,
+    }
+}
+
+/// The refusal of a checkpoint of a zone whose state a later change or a start settles.
+fn in_the_way(manager: &ConfigManager, zone: &zone::ZoneId, problem: &str) -> CommandError {
+    match refused(manager, zone, problem) {
+        CommandError::Invalid(error) => CommandError::ZoneState(error),
+        other => other,
+    }
+}
+
 fn refused(manager: &ConfigManager, zone: &zone::ZoneId, problem: &str) -> CommandError {
     CommandError::Invalid(ConfigError::invalid(
         &manager
