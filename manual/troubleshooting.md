@@ -1172,6 +1172,7 @@ node.toml, setting quic_idle_timeout_seconds: 4 seconds is outside 5 to 300 seco
 node.toml, setting api_listen: names an address, and the management API on the network needs a certificate. Name tls_certificate_file and tls_private_key_file, or acme_names
 node.toml, setting api_listen: 0.0.0.0:8453 listens on every address. Answering from an address the query did not arrive on makes a client discard the reply. Name each address instead
 node.toml, setting api_listen: 192.168.1.2:853 is also in tls_listen, and one TCP port serves one protocol
+tadoru: ./data/config, setting configuration: console_listen names 192.168.1.2:8443, and this build holds no console. Build with the console feature, or use api_listen
 tadoru: ./data/config, setting configuration: console_listen names 192.168.1.2:8443, and this release does not serve the console yet. Set console_listen = [] in node.toml. The management API answers on the socket in the runtime directory, and on api_listen for a script on another host
 ```
 
@@ -1179,7 +1180,9 @@ tadoru: ./data/config, setting configuration: console_listen names 192.168.1.2:8
 - Name each address that serves the API. A wildcard reaches every network of the machine, also
   one that you did not mean.
 - Give the door a port that no other TCP listener of this server uses, 8453 by default.
-- Empty `console_listen`. This release serves the console on no address.
+- Empty `console_listen`. This release serves the console on no address. A build without the
+  feature `console` holds no console at all, and says so. A build with it holds the files and
+  still serves them on no address, and gives the second message.
 
 ## A log setting the server will not take
 

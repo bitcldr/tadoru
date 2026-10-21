@@ -3,11 +3,18 @@ name = "api"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "The management API: HTTP over a Unix socket, and the TLS handshake for its TCP listeners. Every configuration change is a command, and the OpenAPI document comes from the handlers. Actions that change no configuration, such as the blocking switch and a cache flush, go to the task that owns them."
+description = "The management API: HTTP over a Unix socket, and the TLS handshake for its TCP listeners. With the feature `console`, a door of console_listen also serves the files of the web console. Every configuration change is a command, and the OpenAPI document comes from the handlers. Actions that change no configuration, such as the blocking switch and a cache flush, go to the task that owns them."
 
 # Rule: maps requests to control-plane commands and never writes a file or a
 # database row itself (`docs/00-project/01-architecture.md`).
+[features]
+# Serve the files of the pinned console on a door of `console_listen`. Off by default, so a plain
+# build needs no unpacked console (`10-web-console/01-console-listener.md`).
+console = ["dep:console-files", "console-files/embed"]
+
 [dependencies]
+# The table of console files and the lookup of a path. A pure crate, so this adds no IO.
+console-files = { workspace = true, optional = true }
 axum.workspace = true
 tadoru-core.workspace = true
 # A name read from a request and a record written as text, for the cache routes. The pure leaf
@@ -45,6 +52,8 @@ metrics.workspace = true
 toml_edit.workspace = true
 
 [dev-dependencies]
+# The table of console files without `embed`, so the tests of `console` build a table by hand.
+console-files.workspace = true
 tempfile.workspace = true
 rcgen.workspace = true
 # The test that keeps ADR-008 from being reversed captures the log and asserts the
