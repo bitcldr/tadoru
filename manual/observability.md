@@ -460,8 +460,18 @@ These count the work of the recursive mode, which asks the authoritative servers
 | `dns_updates_total`               | counter | `result` | Dynamic updates: `applied`, `unchanged`, `refused` or `failed`    |
 | `dns_aname_refreshes_total`       | counter | `result` | Lookups that keep the addresses of an ANAME record fresh: `ok`, `failed` or `skipped` |
 | `dns_aname_sets`                  | gauge   | `state`  | ANAME owners by the state of their addresses: `fresh`, `stale` or `missing` |
+| `dns_journal_transactions`        | gauge   | `zone`   | Transactions of the journal of each zone past its base: what the next start replays, and what the limits of a checkpoint count. `zone` is the zone id, the name of its directory under `zones/` |
 | `dns_acme_orders_total`           | counter | `result` | Certificate orders that ended: `issued`, `failed` or `rate_limited` |
 | `dns_acme_next_attempt_seconds`   | gauge   |          | When the next certificate order or renewal check is planned       |
+
+`dns_journal_transactions` is sampled every ten seconds. Its label is the zone id, such as
+`home-arpa`, and not the name of the zone. A count that grows says that a zone takes updates and no
+checkpoint, and the next start replays that many. A frozen zone takes no checkpoint until its thaw,
+so its count grows with its updates by design. A zone with no journal reads 0. A count that the
+server cannot know keeps its last value, or has no series yet: a journal that does not read, one
+damaged before its end or written for another zone, a journal missing for a moment while it is
+replaced, and a zone that the running revision lists with no anchor. A zone that a revision deletes reads 0 until the server
+stops, because the exporter removes no series by name.
 
 ### The query log and the configuration
 

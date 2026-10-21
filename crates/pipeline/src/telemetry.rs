@@ -263,6 +263,13 @@ pub const ANAME_REFRESHES: &str = "dns_aname_refreshes_total";
 /// every ten seconds.
 pub const ANAME_SETS: &str = "dns_aname_sets";
 
+/// The transactions of the journal of each zone past its base, labelled by `zone`, the id of the
+/// zone: what the next start replays, and what the limits of a checkpoint count. The binary samples
+/// it every ten seconds (`09-authoritative-zones/10-dynamic-updates-later.md`). A zone that the
+/// running revision no longer holds reads 0 until the process ends, because the exporter removes no
+/// series by name.
+pub const JOURNAL_TRANSACTIONS: &str = "dns_journal_transactions";
+
 /// Bucket edges for [`QUERY_DURATION`], in seconds.
 ///
 /// The default buckets of most exporters start at a few milliseconds, which is
@@ -324,6 +331,7 @@ mod tests {
         TRUST_ANCHOR_KEYS,
         ANAME_REFRESHES,
         ANAME_SETS,
+        JOURNAL_TRANSACTIONS,
     ];
 
     /// Counters, named apart from the rest because only they end in `_total`.
@@ -384,6 +392,7 @@ mod tests {
         assert!(!TLS_CERTIFICATE_EXPIRY.ends_with("_total"));
         assert!(!ACME_NEXT_ATTEMPT.ends_with("_total"));
         assert!(!ANAME_SETS.ends_with("_total"));
+        assert!(!JOURNAL_TRANSACTIONS.ends_with("_total"));
         // A histogram carries its unit instead.
         assert!(QUERY_DURATION.ends_with("_seconds"));
     }

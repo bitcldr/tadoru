@@ -967,6 +967,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // On its own clock, because reading the size costs a read lock on every
     // shard and the query path must not pay for reporting.
     report_cache_size(runtime.handle(), Arc::clone(&cache));
+    report_journals(runtime.handle(), Arc::clone(&manager));
 
     // certbot renews the certificate without telling anybody, so the files are read again every
     // hour (`08-encrypted-transports/01-dot.md`).
@@ -1259,6 +1260,61 @@ fn report_switch(switch: Arc<arc_swap::ArcSwap<tadoru_core::Switch>>) {
             gauge!(telemetry::BLOCKING_DISABLED).set(f64::from(u8::from(off)));
         }
     });
+}
+
+/// Publish the transactions of the journal of each zone past its base, every ten seconds, as
+/// `dns_journal_transactions`.
+///
+/// The count comes from `ConfigManager::journal_transactions` on a blocking thread, because it can
+/// read a journal and the ledger. It reads a journal only where the file or the running revision
+/// moved since its last read, so an idle server reads none.
+fn report_journals(runtime: &tokio::runtime::Handle, manager: Arc<config::ConfigManager>) {
+    runtime.spawn(async move {
+        let mut every = tokio::time::interval(std::time::Duration::from_secs(10));
+        // A sample that takes longer than the interval, such as after a revision over many large
+        // journals, is followed by one sample, and not by a burst of the ticks that it missed.
+        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut shown = std::collections::BTreeSet::new();
+        loop {
+            every.tick().await;
+            let reading = Arc::clone(&manager);
+            let Ok(counts) =
+                tokio::task::spawn_blocking(move || reading.journal_transactions()).await
+            else {
+                continue;
+            };
+            publish_journal_counts(&counts, &mut shown);
+        }
+    });
+}
+
+/// Set `dns_journal_transactions` for each zone of `counts` with a count, and to 0 once for each
+/// zone of `shown` that the live snapshot no longer holds, which `counts` then lacks. A zone whose
+/// count is unknown this time keeps its last value, or has no series yet. A zone that a revision
+/// deletes reads 0 until the process ends: the exporter drops a series only on an idle timeout of a
+/// whole kind of metric, which would also drop the gauges that are set only when they change (see
+/// [`report_blocklists`]). Review found an unknown count shown as 0 (JG1-01).
+fn publish_journal_counts(
+    counts: &std::collections::BTreeMap<zone::ZoneId, config::JournalCount>,
+    shown: &mut std::collections::BTreeSet<String>,
+) {
+    let held: std::collections::BTreeSet<String> = counts
+        .keys()
+        .map(|zone| String::from(zone.as_str()))
+        .collect();
+    for (zone, count) in counts {
+        if let config::JournalCount::Count(count) = count {
+            #[allow(clippy::cast_precision_loss)]
+            gauge!(telemetry::JOURNAL_TRANSACTIONS, "zone" => String::from(zone.as_str()))
+                .set(*count as f64);
+            shown.insert(String::from(zone.as_str()));
+        }
+    }
+    let gone: Vec<String> = shown.difference(&held).cloned().collect();
+    for zone in gone {
+        gauge!(telemetry::JOURNAL_TRANSACTIONS, "zone" => zone.clone()).set(0.0);
+        shown.remove(&zone);
+    }
 }
 
 /// Publish what each blocklist source holds, every ten seconds.
@@ -2491,6 +2547,61 @@ fn refuse_a_lost_pointer(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// A sample sets the count of each zone. A zone whose count is unknown keeps its last value,
+    /// and a zone that left the snapshot reads 0, at that sample and after it (JG1-01).
+    #[test]
+    fn an_unknown_count_keeps_its_value_and_a_zone_that_left_reads_zero() {
+        use config::JournalCount::{Count, Unknown};
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let zone = |id: &str| zone::ZoneId::new(id).unwrap();
+        let line =
+            |id: &str, value: u64| format!(r#"dns_journal_transactions{{zone="{id}"}} {value}"#);
+        let mut shown = std::collections::BTreeSet::new();
+        let sample = |counts: Vec<(&str, config::JournalCount)>,
+                      shown: &mut std::collections::BTreeSet<String>| {
+            let counts = counts
+                .into_iter()
+                .map(|(id, count)| (zone(id), count))
+                .collect();
+            metrics::with_local_recorder(&recorder, || publish_journal_counts(&counts, shown));
+            handle.render()
+        };
+        let text = sample(
+            vec![("home-arpa", Count(3)), ("lab-test", Count(5))],
+            &mut shown,
+        );
+        assert!(
+            text.contains(&line("home-arpa", 3)) && text.contains(&line("lab-test", 5)),
+            "{text}"
+        );
+        let text = sample(
+            vec![("home-arpa", Count(4)), ("lab-test", Unknown)],
+            &mut shown,
+        );
+        assert!(text.contains(&line("home-arpa", 4)), "{text}");
+        assert!(
+            text.contains(&line("lab-test", 5)),
+            "an unknown count keeps its value: {text}"
+        );
+        for _ in 0..2 {
+            let text = sample(vec![("home-arpa", Count(4))], &mut shown);
+            assert!(
+                text.contains(&line("lab-test", 0)),
+                "a zone that left: {text}"
+            );
+        }
+        let text = sample(
+            vec![("home-arpa", Unknown), ("new-zone", Unknown)],
+            &mut shown,
+        );
+        assert!(text.contains(&line("home-arpa", 4)), "{text}");
+        assert!(
+            !text.contains("new-zone"),
+            "an unknown zone has no series yet: {text}"
+        );
+    }
 
     /// The handles of the zone routes read what the query path puts in force and what the
     /// flattening task publishes, through the same pointers: a stub route that a reload builds,
