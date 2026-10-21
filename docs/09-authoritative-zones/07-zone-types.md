@@ -740,6 +740,20 @@ triggers hold the rules of ADR-095 Decision 6 in the database:
   generation, to its one zone, to the witnesses of `applied`, and to no place of `failed` or
   `unknown`. A row past its window reads as none before any of that, so a row past it that does
   not read is new to the insert. The probes and the read share one snapshot.
+- The read holds the state and the problem of the command to the result, as the trigger of
+  migration 10 has them. `applied`, `failed` and `unknown` can also have their command at
+  `received` with no problem, which the repair moves on. A result that writes no journal settles
+  its command with its row, so it is never at `received`. Every other pairing, and a problem that
+  is not text of 4,096 octets at most, is unreadable.
+- The owed list, for the recovery of a start, reads every row. It holds each key id to its 16
+  octets first. It gives each row that is owed a result, pending or settled with a journal and its
+  command at `received`, and each row that does not read, as its error. So a damaged row hides no
+  other, and none is taken as done.
+- The repair names the command, and moves it from `received` alone, with a fixed problem: "the
+  ledger settled the change, and the start moved its command", after "the outcome is not known: "
+  for `unknown`. It says what the repair knows, and no more.
+- A start keeps a row past its window that waits for the repair, and is `RecoveryOwed`, because
+  the repair finds that row by its key.
 
 `POST /api/zones` follows the same rule. A primary without a `records.zone` in the request gets one
 with the SOA and the NS set of the defaults (`08-zone-defaults.md`). A static stub needs its NS set
@@ -973,10 +987,13 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       differs is `Otherwise`. Tests of each result, a place that another command holds, for
       `applied` and for `failed` and `unknown`, the highest raised, an abort at each statement, a
       second call, two stores, and a late settlement beside a start of its key.
-- [ ] The record change of ADR-095, task 2b3b: `state`: the list of owed record changes for the
-      recovery, and the repair of an `applied`, `failed` or `unknown` row whose command stayed at
-      `received`, with a fixed problem. A row that writes no journal with its command at
-      `received` is unreadable. Tests of each result, and of each row that the repair refuses.
+- [x] The record change of ADR-095, task 2b3b: `state`: the list of owed record changes for the
+      recovery, with each row that does not read as its error, and the repair of an `applied`,
+      `failed` or `unknown` row whose command stayed at `received`, by its key and its command,
+      with a fixed problem. The read holds the state and the problem of the command to the result.
+      A start of a key whose row waits for the repair is `RecoveryOwed`. Tests of each result, of
+      each pairing of a state and a problem, of each row that the repair refuses, of a damaged row
+      beside the others, and of the order.
 - [ ] The record change of ADR-095, task 2c1: `state`: migration 11, with `counts_shared_quotas`,
       the era of each row and the current era, and the indexes of the counts.
       `counts_shared_quotas` is `DEFAULT 1` for the rows of migration 10. The start sets it from

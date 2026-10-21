@@ -84,6 +84,12 @@ pub enum StoreError {
         "each of the {draws} command ids drawn for a change of records names a command already"
     )]
     IdsTaken { draws: usize },
+
+    /// The key of a record change has a row that waits for the recovery of the next start: a row
+    /// past its window, settled with a journal, whose command stayed at `received`. The route
+    /// answers 503 `recovery-owed` for it (ADR-095 Decision 10).
+    #[error("an earlier change with the key {key} waits for the server to start again")]
+    RecoveryOwed { key: String },
 }
 
 impl StoreError {

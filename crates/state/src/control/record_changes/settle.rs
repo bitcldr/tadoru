@@ -14,6 +14,10 @@ use crate::error::StoreError;
 /// failed (ADR-095 Decision 6).
 const NOT_KNOWN: &str = "the outcome is not known: ";
 
+/// The problem of a command that the repair of the start moves on: the ledger settled the change
+/// and its command stayed at `received`, which the repair says, and nothing more.
+const REPAIRED: &str = "the ledger settled the change, and the start moved its command";
+
 /// How a pending record change settles: the results that come after a pending row alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecordSettlement {
@@ -259,6 +263,145 @@ impl ControlStore {
     }
 }
 
+impl ControlStore {
+    /// Every row of `record_changes` that the recovery of a start has to see, in the order of its
+    /// key: each row that is owed a result, as it reads with every rule of the read but the
+    /// window, and each row that does not read, as its [`StoreError::Unreadable`]. A row is owed a
+    /// result where it is pending, or where it settled `applied`, `failed` or `unknown` and its
+    /// command stayed at `received`. The recovery and the try of an owed result read it.
+    ///
+    /// No row that does not read is passed over, and none is taken as done, so a damaged row
+    /// never hides the others: the recovery settles what reads and reports the rest. Each key id
+    /// is held to its 16 octets before it is read, and a row whose key id is not is named by its
+    /// row id, after the rows with a key. An error of SQL is the error of the whole list.
+    pub fn owed_record_changes(&self) -> Result<Vec<Result<RecordChange, StoreError>>, StoreError> {
+        let failed =
+            |error: rusqlite::Error| StoreError::failed("listing owed record changes", &error);
+        let mut connection = self.lock();
+        let transaction = connection.transaction().map_err(failed)?;
+        let ids: Vec<(i64, Option<Vec<u8>>)> = {
+            let mut statement = transaction
+                .prepare(
+                    "SELECT rowid, CASE WHEN typeof(key_id) = 'blob' AND octet_length(key_id) = 16
+                                        THEN key_id END
+                     FROM record_changes ORDER BY rowid",
+                )
+                .map_err(failed)?;
+            statement
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(failed)?
+                .collect::<Result<_, _>>()
+                .map_err(failed)?
+        };
+        let mut keys = Vec::with_capacity(ids.len());
+        let mut damaged = Vec::new();
+        for (rowid, key) in ids {
+            match key.and_then(|key| <[u8; 16]>::try_from(key).ok()) {
+                Some(key) => keys.push(RecordKey::new(key)),
+                None => damaged.push(rowid),
+            }
+        }
+        keys.sort_by_key(RecordKey::octets);
+        damaged.sort_unstable();
+        let mut owed = Vec::new();
+        for key in keys {
+            match raw_record_change(&transaction, &key) {
+                Ok(Some(row)) => {
+                    if owes(&transaction, &row)? {
+                        owed.push(Ok(row));
+                    }
+                }
+                Ok(None) => {}
+                Err(error @ StoreError::Unreadable { .. }) => owed.push(Err(error)),
+                Err(error) => return Err(error),
+            }
+        }
+        owed.extend(damaged.into_iter().map(|rowid| {
+            Err(StoreError::unreadable(
+                "record_changes",
+                format!("row {rowid}"),
+                "a key id that is not 16 octets",
+            ))
+        }));
+        Ok(owed)
+    }
+
+    /// Move the command `command` of the record change of `key` to the state that follows its
+    /// result, where the row settled as `applied`, `failed` or `unknown` and its command stayed at
+    /// `received`, in one IMMEDIATE transaction: `activated` for `applied`, `failed` with a fixed
+    /// problem for the others, which says what the repair knows and no more. The row must read,
+    /// its witnesses included. Any other row, a row of another command, and a key with no row,
+    /// are refused.
+    pub fn repair_record_change(
+        &self,
+        key: &RecordKey,
+        command: &CommandId,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        let failed =
+            |error: rusqlite::Error| StoreError::failed("repairing a record change", &error);
+        let refused = |problem: &str| StoreError::Refused {
+            problem: problem.to_string(),
+        };
+        let mut connection = self.lock();
+        let transaction = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(failed)?;
+        let row = match raw_record_change(&transaction, key)? {
+            Some(row) if row.command() == command => row,
+            _ => return Err(refused("the key holds no record change of the command")),
+        };
+        let (state, problem) = match row.result() {
+            RecordResult::Settled {
+                settled: RecordSettled::Applied { .. },
+                ..
+            } => (CommandState::Activated, None),
+            RecordResult::Settled {
+                settled: RecordSettled::Failed { .. },
+                ..
+            } => (CommandState::Failed, Some(REPAIRED.to_string())),
+            RecordResult::Settled {
+                settled: RecordSettled::Unknown { .. },
+                ..
+            } => (CommandState::Failed, Some(format!("{NOT_KNOWN}{REPAIRED}"))),
+            _ => return Err(refused("a record change that no repair moves")),
+        };
+        let changed = transaction
+            .execute(
+                "UPDATE commands SET state = ?2, problem = ?3, finished_at = ?4
+                 WHERE id = ?1 AND state = 'received'",
+                params![command.as_str(), state.label(), problem, now],
+            )
+            .map_err(failed)?;
+        if changed != 1 {
+            return Err(refused("a record change whose command is not at received"));
+        }
+        transaction.commit().map_err(failed)
+    }
+}
+
+/// Whether `row`, which reads, is owed a result: pending, or settled with a journal and its
+/// command still at `received`.
+fn owes(connection: &rusqlite::Connection, row: &RecordChange) -> Result<bool, StoreError> {
+    match row.result() {
+        RecordResult::Pending { .. } => Ok(true),
+        RecordResult::Settled {
+            settled:
+                RecordSettled::Applied { .. }
+                | RecordSettled::Failed { .. }
+                | RecordSettled::Unknown { .. },
+            ..
+        } => connection
+            .query_row(
+                "SELECT state = 'received' FROM commands WHERE id = ?1",
+                [row.command().as_str()],
+                |row| row.get(0),
+            )
+            .map_err(|error| StoreError::failed("listing owed record changes", &error)),
+        RecordResult::Settled { .. } => Ok(false),
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -271,8 +414,9 @@ mod tests {
     use super::super::super::{ControlStore, JournalPlace, MAX_TEXT};
     use super::super::insert::{RecordRequest, RecordStart, RecordStarted};
     use super::super::kinds::{
-        AnswerBody, ProblemStatus, RECORD_CHANGE_WINDOW, RecordKey, RecordList, RecordOutcome,
-        RecordOutcomes, RecordPlace, RecordResult, RecordSettled, RecordsVersion,
+        AnswerBody, ProblemStatus, RECORD_CHANGE_WINDOW, RecordChange, RecordKey, RecordList,
+        RecordOutcome, RecordOutcomes, RecordPlace, RecordRefusal, RecordResult, RecordSettled,
+        RecordsVersion,
     };
     use super::{RecordSettlement, SettledRecordChange};
     use crate::error::StoreError;
@@ -823,5 +967,474 @@ mod tests {
         assert_eq!(row.command(), &new);
         assert!(matches!(row.result(), RecordResult::Pending { .. }));
         assert_eq!(places(first, 2), (0, None));
+    }
+
+    /// The command of the record change of `key`.
+    fn command(store: &ControlStore, key: &RecordKey) -> CommandId {
+        store
+            .lock_for_tests()
+            .query_row(
+                "SELECT command FROM record_changes WHERE key_id = ?1",
+                [key.octets().as_slice()],
+                |row| row.get::<_, String>(0),
+            )
+            .map(|id| CommandId::new(id).unwrap())
+            .unwrap()
+    }
+
+    /// Run `damage` past the trigger that holds the state of a command to its result, then put
+    /// the trigger back from the text of migration 10, so what follows runs under it.
+    fn past_the_state_trigger(store: &ControlStore, damage: &str, params: impl rusqlite::Params) {
+        let connection = store.lock_for_tests();
+        connection
+            .execute_batch("DROP TRIGGER record_change_state_follows_result")
+            .unwrap();
+        connection.execute(damage, params).unwrap();
+        let migration = super::super::MIGRATION_10;
+        let start = migration
+            .find("CREATE TRIGGER record_change_state_follows_result")
+            .unwrap();
+        let length = migration[start..].find("END;").unwrap() + "END;".len();
+        connection
+            .execute_batch(&migration[start..start + length])
+            .unwrap();
+    }
+
+    /// Put the command of the record change of `key` back at `received`, as a writer that broke
+    /// the order would leave it.
+    fn left_received(store: &ControlStore, key: &RecordKey) {
+        let command = command(store, key);
+        past_the_state_trigger(
+            store,
+            "UPDATE commands SET state = 'received', problem = NULL, finished_at = NULL
+             WHERE id = ?1",
+            [command.as_str()],
+        );
+    }
+
+    fn owed_keys(store: &ControlStore) -> Vec<Result<RecordKey, String>> {
+        store
+            .owed_record_changes()
+            .unwrap()
+            .into_iter()
+            .map(|row| match row {
+                Ok(row) => Ok(row.key()),
+                Err(StoreError::Unreadable { id, .. }) => Err(id),
+                Err(error) => panic!("{error:?}"),
+            })
+            .collect()
+    }
+
+    /// The owed list holds each pending row and each `applied`, `failed` or `unknown` row whose
+    /// command stayed at `received`, in the order of its key. The repair moves each such command
+    /// to the state that follows its result, with a fixed problem, under the trigger of the
+    /// state, and refuses a pending row, a row whose command moved already, a row of another
+    /// command, and a key with no row.
+    #[test]
+    fn the_repair_moves_a_command_that_stayed_at_received() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::open(dir.path()).unwrap();
+        let (waiting, _) = pending(&store, 4);
+        let settlements = [
+            (
+                3,
+                unknown("the sync failed"),
+                "failed",
+                Some(
+                    "the outcome is not known: the ledger settled the change, and the start moved its command",
+                ),
+            ),
+            (1, applied(None), "activated", None),
+            (
+                2,
+                failed("the change is not in the zone"),
+                "failed",
+                Some("the ledger settled the change, and the start moved its command"),
+            ),
+        ];
+        for (octet, settlement, _, _) in &settlements {
+            let (key, command) = pending(&store, *octet);
+            store
+                .settle_record_change(&key, &command, 200, |_| settlement.clone())
+                .unwrap();
+        }
+        let [(octet, quiet), ..] = quiet_starts();
+        store
+            .start_record_change(&request(octet), 100, |_| quiet)
+            .unwrap();
+        assert_eq!(owed_keys(&store), [Ok(waiting)], "the pending row alone");
+        for octet in [2, 3, 1] {
+            left_received(&store, &RecordKey::new([octet; 16]));
+        }
+        let key = |octet: u8| RecordKey::new([octet; 16]);
+        assert_eq!(
+            owed_keys(&store),
+            [Ok(key(1)), Ok(key(2)), Ok(key(3)), Ok(waiting)]
+        );
+        let other = key(1).command([0xab; 16]).unwrap();
+        for other in [other.clone(), command(&store, &key(2))] {
+            let refused = store.repair_record_change(&key(1), &other, 300);
+            assert!(
+                matches!(refused, Err(StoreError::Refused { .. })),
+                "{refused:?}"
+            );
+        }
+        for (octet, _, state, problem) in &settlements {
+            let command = command(&store, &key(*octet));
+            store
+                .repair_record_change(&key(*octet), &command, 300)
+                .unwrap();
+            assert_eq!(
+                command_of(&store, &key(*octet)),
+                (state.to_string(), problem.map(str::to_string), Some(300))
+            );
+            let again = store.repair_record_change(&key(*octet), &command, 300);
+            assert!(
+                matches!(again, Err(StoreError::Refused { .. })),
+                "{again:?}"
+            );
+        }
+        assert_eq!(owed_keys(&store), [Ok(waiting)]);
+        let pending_refused = store.repair_record_change(&waiting, &command(&store, &waiting), 300);
+        assert!(
+            matches!(pending_refused, Err(StoreError::Refused { .. })),
+            "{pending_refused:?}"
+        );
+        let none = store.repair_record_change(&key(9), &other, 300);
+        assert!(matches!(none, Err(StoreError::Refused { .. })), "{none:?}");
+    }
+
+    /// A second settlement compares the state of the command too. For `applied`, `failed` and
+    /// `unknown`, the same settlement is `Already` while the command is at the state that follows
+    /// the result, and `Otherwise`, with nothing written, once the command is back at `received`.
+    #[test]
+    fn a_second_settlement_compares_the_state_of_its_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::open(dir.path()).unwrap();
+        for (octet, settlement) in [
+            (1, applied(None)),
+            (2, failed("the change is not in the zone")),
+            (3, unknown("the sync failed")),
+        ] {
+            let (key, command) = pending(&store, octet);
+            store
+                .settle_record_change(&key, &command, 200, |_| settlement.clone())
+                .unwrap();
+            let before = rows(&store);
+            let again = store.settle_record_change(&key, &command, 300, |_| settlement.clone());
+            assert!(
+                matches!(again, Ok(SettledRecordChange::Already(_))),
+                "{octet}: {again:?}"
+            );
+            assert_eq!(rows(&store), before);
+            left_received(&store, &key);
+            let before = rows(&store);
+            let again = store.settle_record_change(&key, &command, 300, |_| settlement.clone());
+            assert!(
+                matches!(again, Ok(SettledRecordChange::Otherwise(_))),
+                "{octet}: {again:?}"
+            );
+            assert_eq!(rows(&store), before);
+        }
+    }
+
+    fn quiet_starts() -> [(u8, RecordStart); 3] {
+        [
+            (
+                5,
+                RecordStart::Unchanged {
+                    outcomes: RecordOutcomes::new(
+                        vec![RecordOutcome {
+                            list: RecordList::Add,
+                            acted: false,
+                        }],
+                        1,
+                    )
+                    .unwrap(),
+                    version: RecordsVersion::new([5; 16]),
+                    body: body("{}"),
+                },
+            ),
+            (
+                6,
+                RecordStart::NotHeld {
+                    problem: "the zone is not held".into(),
+                    body: body("{}"),
+                },
+            ),
+            (
+                7,
+                RecordStart::Refused {
+                    refusal: RecordRefusal::new("cname-beside-data", None).unwrap(),
+                    status: ProblemStatus::new(422).unwrap(),
+                    problem: "a CNAME beside data".into(),
+                    body: body("{}"),
+                },
+            ),
+        ]
+    }
+
+    /// A row that writes no journal, `unchanged`, `not_held` or `refused`, with its command at
+    /// `received`, does not read: the read and the repair are `Unreadable`, and the owed list
+    /// names it as unreadable, beside the rows that read.
+    #[test]
+    fn a_quiet_row_at_received_does_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::open(dir.path()).unwrap();
+        let (waiting, _) = pending(&store, 1);
+        let mut named = vec![Ok(waiting)];
+        for (octet, start) in quiet_starts() {
+            let request = request(octet);
+            let started = store.start_record_change(&request, 100, |_| start);
+            let Ok(RecordStarted::New(command)) = started else {
+                panic!("{started:?}")
+            };
+            left_received(&store, &request.key);
+            let read = store.stored_record_change(&request.key, 100);
+            assert!(
+                matches!(read, Err(StoreError::Unreadable { .. })),
+                "{octet}: {read:?}"
+            );
+            let repaired = store.repair_record_change(&request.key, &command, 300);
+            assert!(
+                matches!(repaired, Err(StoreError::Unreadable { .. })),
+                "{octet}: {repaired:?}"
+            );
+            named.push(Err(format!("{:032x}", u128::from_be_bytes([octet; 16]))));
+        }
+        assert_eq!(owed_keys(&store), named);
+    }
+
+    /// The repair of an `applied` row whose place went is refused: the row does not read. The
+    /// owed list names it as unreadable and still lists the rows that read, and a row whose key
+    /// id is not 16 octets comes last, by its row id.
+    #[test]
+    fn a_damaged_row_hides_no_other_owed_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::open(dir.path()).unwrap();
+        let (key, command) = pending(&store, 2);
+        store
+            .settle_record_change(&key, &command, 200, |_| applied(None))
+            .unwrap();
+        left_received(&store, &key);
+        let (first, _) = pending(&store, 3);
+        let (last, _) = pending(&store, 1);
+        // An applied row whose command is activated, so it is owed nothing while it reads.
+        let (done, finished) = pending(&store, 4);
+        store
+            .settle_record_change(&done, &finished, 200, |_| applied(None))
+            .unwrap();
+        assert_eq!(owed_keys(&store), [Ok(last), Ok(key), Ok(first)]);
+        store
+            .lock_for_tests()
+            .execute_batch(
+                "DROP TRIGGER record_change_place_on_delete;
+                 DELETE FROM journal_places;",
+            )
+            .unwrap();
+        let repaired = store.repair_record_change(&key, &command, 300);
+        assert!(
+            matches!(repaired, Err(StoreError::Unreadable { .. })),
+            "{repaired:?}"
+        );
+        let damaged = format!("{:032x}", u128::from_be_bytes([2; 16]));
+        let also = format!("{:032x}", u128::from_be_bytes([4; 16]));
+        assert_eq!(
+            owed_keys(&store),
+            [Ok(last), Err(damaged.clone()), Ok(first), Err(also.clone())]
+        );
+        let rowid: i64 = {
+            let connection = store.lock_for_tests();
+            connection
+                .execute_batch(
+                    "DROP TRIGGER record_change_settles_once;
+                     PRAGMA ignore_check_constraints = ON;",
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "UPDATE record_changes SET key_id = ?1 WHERE key_id = ?2",
+                    [[3u8; 17].as_slice(), first.octets().as_slice()],
+                )
+                .unwrap();
+            connection
+                .query_row(
+                    "SELECT rowid FROM record_changes WHERE key_id = ?1",
+                    [[3u8; 17].as_slice()],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(
+            owed_keys(&store),
+            [
+                Ok(last),
+                Err(damaged),
+                Err(also),
+                Err(format!("row {rowid}"))
+            ]
+        );
+    }
+
+    /// The name of the result of `row`, as the table has it.
+    fn result_of(row: &RecordChange) -> &'static str {
+        match row.result() {
+            RecordResult::Pending { .. } => "pending",
+            RecordResult::Settled { settled, .. } => match settled {
+                RecordSettled::Applied { .. } => "applied",
+                RecordSettled::Unchanged { .. } => "unchanged",
+                RecordSettled::NotHeld => "not_held",
+                RecordSettled::Refused { .. } => "refused",
+                RecordSettled::Failed { .. } => "failed",
+                RecordSettled::Unknown { .. } => "unknown",
+            },
+        }
+    }
+
+    /// The read holds the state and the problem of the command to its result, every pairing
+    /// tried: `received` with no problem for `pending`, and for `applied`, `failed` and `unknown`
+    /// left behind; `activated` with none for `applied` and `unchanged`; `failed` with a problem
+    /// for the rest, of 4,096 octets at most, after "the outcome is not known" for `unknown`.
+    #[test]
+    fn the_read_holds_the_command_to_its_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::open(dir.path()).unwrap();
+        let mut keys = Vec::new();
+        let (key, _) = pending(&store, 1);
+        keys.push(("pending", key));
+        for (octet, settlement, result) in [
+            (2, applied(None), "applied"),
+            (3, failed("a problem"), "failed"),
+            (4, unknown("a problem"), "unknown"),
+        ] {
+            let (key, command) = pending(&store, octet);
+            store
+                .settle_record_change(&key, &command, 200, |_| settlement)
+                .unwrap();
+            keys.push((result, key));
+        }
+        for ((_, start), result) in
+            quiet_starts()
+                .into_iter()
+                .zip(["unchanged", "not_held", "refused"])
+        {
+            let request = request(10 + keys.len() as u8);
+            store.start_record_change(&request, 100, |_| start).unwrap();
+            keys.push((result, request.key));
+        }
+        let not_known = "the outcome is not known: a problem".to_string();
+        let long = format!("the outcome is not known: {}", "p".repeat(4096));
+        let pairings: [(&str, Option<String>, &[&str]); 9] = [
+            (
+                "received",
+                None,
+                &["pending", "applied", "failed", "unknown"],
+            ),
+            ("received", Some("a problem".into()), &[]),
+            ("activated", None, &["applied", "unchanged"]),
+            ("activated", Some("a problem".into()), &[]),
+            ("failed", None, &[]),
+            (
+                "failed",
+                Some("a problem".into()),
+                &["not_held", "refused", "failed"],
+            ),
+            (
+                "failed",
+                Some(not_known),
+                &["not_held", "refused", "failed", "unknown"],
+            ),
+            ("failed", Some(long), &[]),
+            ("staged", None, &[]),
+        ];
+        for (state, problem, readable) in pairings {
+            for (result, key) in &keys {
+                let command = command(&store, key);
+                let (old_state, old_problem): (String, Option<String>) = store
+                    .lock_for_tests()
+                    .query_row(
+                        "SELECT state, problem FROM commands WHERE id = ?1",
+                        [command.as_str()],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .unwrap();
+                past_the_state_trigger(
+                    &store,
+                    "UPDATE commands SET state = ?2, problem = ?3 WHERE id = ?1",
+                    rusqlite::params![command.as_str(), state, problem],
+                );
+                let read = store.stored_record_change(key, 200);
+                let shown = problem
+                    .as_ref()
+                    .map(|problem| &problem[..problem.len().min(30)]);
+                if readable.contains(result) {
+                    let Ok(Some(row)) = &read else {
+                        panic!("{result} with {state} {shown:?}: {read:?}")
+                    };
+                    assert_eq!(result_of(row), *result, "{state} {shown:?}");
+                } else {
+                    assert!(
+                        matches!(read, Err(StoreError::Unreadable { .. })),
+                        "{result} with {state} {shown:?}: {read:?}"
+                    );
+                }
+                past_the_state_trigger(
+                    &store,
+                    "UPDATE commands SET state = ?2, problem = ?3 WHERE id = ?1",
+                    rusqlite::params![command.as_str(), old_state, old_problem],
+                );
+            }
+        }
+        // A problem that is no text.
+        let (_, key) = keys[2];
+        past_the_state_trigger(
+            &store,
+            "UPDATE commands SET problem = x'61' WHERE id = ?1",
+            [command(&store, &key).as_str()],
+        );
+        let read = store.stored_record_change(&key, 200);
+        assert!(
+            matches!(read, Err(StoreError::Unreadable { .. })),
+            "{read:?}"
+        );
+    }
+
+    /// A start of a key whose row is past its window, `applied`, `failed` or `unknown`, with its
+    /// command at `received`, is `RecoveryOwed`, with its builder not called and nothing written:
+    /// the repair finds that row by its key. Once the command is repaired, a start replaces the
+    /// row.
+    #[test]
+    fn a_start_keeps_a_row_that_waits_for_the_repair() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::open(dir.path()).unwrap();
+        let later = 200 + RECORD_CHANGE_WINDOW;
+        for (octet, settlement) in [
+            (1, applied(None)),
+            (2, failed("the change is not in the zone")),
+            (3, unknown("the sync failed")),
+        ] {
+            let (key, command) = pending(&store, octet);
+            store
+                .settle_record_change(&key, &command, 200, |_| settlement)
+                .unwrap();
+            left_received(&store, &key);
+            let before = rows(&store);
+            let owed = store.start_record_change(&request(octet), later, |_| -> RecordStart {
+                panic!("the builder runs for a row that waits for the repair")
+            });
+            let hex = format!("{octet:02x}").repeat(16);
+            assert!(
+                matches!(&owed, Err(StoreError::RecoveryOwed { key }) if key == &hex),
+                "{octet}: {owed:?}"
+            );
+            assert_eq!(rows(&store), before);
+            store.repair_record_change(&key, &command, later).unwrap();
+            let started =
+                store.start_record_change(&request(octet), later, |_| RecordStart::Pending {
+                    place: place(octet + 10),
+                    outcomes: outcomes(),
+                });
+            assert!(matches!(started, Ok(RecordStarted::New(_))), "{started:?}");
+        }
     }
 }
