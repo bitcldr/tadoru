@@ -328,6 +328,7 @@ mod room;
 mod thaw;
 mod updates;
 pub mod view;
+pub use checkpoint::JournalCount;
 pub use checkpoint::{
     CHECKPOINT_BYTES, CHECKPOINT_RETRY_SECONDS, CHECKPOINT_RETRY_TRANSACTIONS,
     CHECKPOINT_TRANSACTIONS, CHECKPOINT_WAIT_SECONDS, Checkpointed, StoppedCheckpoint,

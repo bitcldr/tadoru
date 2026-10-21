@@ -7840,6 +7840,214 @@ pub(super) mod tests {
             .unwrap();
     }
 
+    /// The count of the gauge `dns_journal_transactions` follows the transactions past the base of
+    /// each zone, as the next start replays them: 0 with no journal, one for each update, 0 after a
+    /// checkpoint, which moves the base. A sample with nothing moved reads no journal, and a new
+    /// revision with the same file works out the base again and reads none either. A freeze
+    /// checkpoints the zone where an update sits past the base, so its own transaction is the one
+    /// past the new base, and a thaw is a base of its own. The values are written out, so a count
+    /// that goes wrong for every writer alike fails (JG1-09). A read settles at once here, so a
+    /// sample a few milliseconds after a write can keep it.
+    #[test]
+    fn the_gauge_counts_the_transactions_past_the_base() {
+        use super::super::JournalCount::Count;
+        let (_dir, manager, _live) = serving();
+        manager.set_gauge_settle_for_tests(std::time::Duration::ZERO);
+        let id = example_test();
+        let count = || manager.journal_transactions().get(&id).copied();
+        let reads = || super::super::checkpoint::GAUGE_READS.with(std::cell::Cell::get);
+        assert_eq!(count(), Some(Count(0)), "no journal yet");
+        for n in 0..3 {
+            update_n(&manager, n, 200 + i64::try_from(n).unwrap());
+        }
+        assert_eq!(count(), Some(Count(3)));
+        let before = reads();
+        assert_eq!(count(), Some(Count(3)), "a sample with nothing moved");
+        assert_eq!(reads(), before, "an idle sample reads no journal");
+        manager
+            .checkpoint(&id, crate::command::tests::by_hand(), 300)
+            .unwrap();
+        assert_eq!(count(), Some(Count(0)), "a checkpoint moves the base");
+        assert_eq!(
+            reads(),
+            before,
+            "a new revision reads no journal that did not move"
+        );
+        update_n(&manager, 9, 310);
+        assert_eq!(count(), Some(Count(1)));
+        manager
+            .freeze(
+                &id,
+                super::super::tests::id("freeze-count"),
+                operator(),
+                320,
+            )
+            .unwrap();
+        assert_eq!(count(), Some(Count(1)), "the freeze after its checkpoint");
+        manager
+            .thaw(
+                &id,
+                super::super::tests::id("thaw-count"),
+                operator(),
+                330,
+                crate::ThawSerial::AsWritten,
+            )
+            .unwrap();
+        assert_eq!(count(), Some(Count(0)), "a thaw is a base");
+    }
+
+    /// What the gauge cannot count is unknown, and not 0: a journal that does not read, one damaged
+    /// before its end, one of another zone, and a journal missing where the ledger knows of one. A short last frame, a
+    /// torn append, counts the whole transactions before it. A journal reached through a link is
+    /// read through the link, so its count moves with an update. A zone that a revision deletes
+    /// has no count (JG1-01, JG1-02, JG1-04, JG1-05).
+    #[test]
+    fn the_gauge_says_what_it_cannot_count() {
+        use super::super::JournalCount::{Count, Unknown};
+        let (dir, manager, _live) = serving();
+        let id = example_test();
+        let count = || manager.journal_transactions().get(&id).copied();
+        for n in 0..3 {
+            update_n(&manager, n, 200 + i64::try_from(n).unwrap());
+        }
+        let path = journal(&dir);
+        let whole = std::fs::read(&path).unwrap();
+        assert_eq!(count(), Some(Count(3)));
+
+        // Damage before the end, written in place at the same length. The journal changed a moment
+        // ago, so the gauge reads it again whatever its times.
+        let mut damaged = whole.clone();
+        let middle = damaged.len() / 2;
+        damaged[middle] ^= 0xff;
+        assert!(matches!(
+            zone::journal::read(&damaged).unwrap().end,
+            zone::journal::End::Damaged { .. }
+        ));
+        std::fs::write(&path, &damaged).unwrap();
+        assert_eq!(count(), Some(Unknown), "a journal damaged before its end");
+        // A torn append: the last frame short by one octet.
+        std::fs::write(&path, &whole[..whole.len() - 1]).unwrap();
+        assert_eq!(count(), Some(Count(2)), "a torn append");
+        // A whole journal whose header names another zone: a start stops the zone.
+        let (mut header, at) = zone::journal::Header::read(&whole).unwrap();
+        header.zone = zone::ZoneId::new("other-test").unwrap();
+        let mut other = Vec::new();
+        header.write(&mut other);
+        other.extend_from_slice(&whole[at..]);
+        assert_eq!(
+            zone::journal::read(&other).unwrap().end,
+            zone::journal::End::Whole
+        );
+        std::fs::write(&path, &other).unwrap();
+        assert_eq!(count(), Some(Unknown), "a journal of another zone");
+        std::fs::write(&path, b"not a journal").unwrap();
+        assert_eq!(count(), Some(Unknown), "a journal that does not read");
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(
+            count(),
+            Some(Unknown),
+            "a journal that the ledger knows, missing"
+        );
+
+        // Through a link: the count moves with an update that appends through it.
+        let aside = dir.path().join("aside.jnl");
+        std::fs::write(&aside, &whole).unwrap();
+        std::os::unix::fs::symlink(&aside, &path).unwrap();
+        assert_eq!(count(), Some(Count(3)));
+        update_n(&manager, 7, 260);
+        assert_eq!(count(), Some(Count(4)), "an update through the link");
+
+        let file = |name: &str| zone_file("example-test", name);
+        generation(
+            &manager,
+            "delete",
+            Payload::Batch(vec![
+                Payload::DeleteFile {
+                    path: file("zone.toml"),
+                },
+                Payload::DeleteFile {
+                    path: file("records.zone"),
+                },
+            ]),
+            300,
+        );
+        assert_eq!(count(), None, "a zone that the revision deletes");
+    }
+
+    /// A journal whose inode changed less than `GAUGE_SETTLE` before a read is read again at the
+    /// next sample, whatever its key. Two writes in one tick of the clock of the file system leave
+    /// the same times, so a write over the journal at its length can keep its key. Once a read
+    /// settles, a sample with nothing moved reads nothing. A test of the first half found a count
+    /// kept over such a write, once in three runs.
+    #[test]
+    fn the_gauge_reads_a_journal_that_changed_a_moment_ago_again() {
+        use super::super::JournalCount::{Count, Unknown};
+        let (dir, manager, _live) = serving();
+        let id = example_test();
+        let count = || manager.journal_transactions().get(&id).copied();
+        let reads = || super::super::checkpoint::GAUGE_READS.with(std::cell::Cell::get);
+        update_n(&manager, 0, 200);
+        let before = reads();
+        assert_eq!(count(), Some(Count(1)));
+        assert_eq!(count(), Some(Count(1)));
+        assert_eq!(
+            reads() - before,
+            2,
+            "a journal written a moment ago is read at each sample"
+        );
+        let path = journal(&dir);
+        let whole = std::fs::read(&path).unwrap();
+        let mut damaged = whole.clone();
+        let last = damaged.len() - 1;
+        damaged[last] ^= 0xff;
+        std::fs::write(&path, &damaged).unwrap();
+        assert_eq!(
+            count(),
+            Some(Unknown),
+            "a write over the journal at its length"
+        );
+        manager.set_gauge_settle_for_tests(std::time::Duration::ZERO);
+        let before = reads();
+        assert_eq!(count(), Some(Unknown));
+        assert_eq!(count(), Some(Unknown));
+        assert_eq!(reads() - before, 1, "a read that settled is kept");
+        // A write at the same length in a later tick: only the times of the file tell it apart.
+        std::fs::write(&path, &whole).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000))
+            .unwrap();
+        assert_eq!(count(), Some(Count(1)), "a write in a later tick");
+    }
+
+    /// A journal missing where the record of the running revision marks it is unknown, and not 0,
+    /// where the ledger holds no row of it in place either (JG1-05).
+    #[test]
+    fn the_gauge_does_not_count_a_marked_journal_that_is_missing() {
+        use super::super::JournalCount::{Count, Unknown};
+        let (dir, manager, _live) = serving();
+        let id = example_test();
+        let count = || manager.journal_transactions().get(&id).copied();
+        update_n(&manager, 0, 200);
+        update_n(&manager, 1, 201);
+        generation(&manager, "note", note(), 250);
+        let running = manager.generations.current().unwrap().unwrap();
+        assert!(
+            marks_at(&manager, running).0.is_some(),
+            "the record marks the zone"
+        );
+        assert_eq!(count(), Some(Count(2)));
+        std::fs::remove_file(journal(&dir)).unwrap();
+        manager
+            .control
+            .lock_for_tests()
+            .execute_batch("UPDATE journals SET in_place = 0")
+            .unwrap();
+        assert_eq!(count(), Some(Unknown), "a marked journal, missing");
+    }
+
     /// A manager that serves `example.test`, with a preflight that fails while `fail` is set.
     fn failing() -> (
         tempfile::TempDir,
@@ -13134,7 +13342,7 @@ pub(super) mod tests {
 
     /// A listed zone with no anchor takes no trigger, at the start or after: it is checkpointed by
     /// hand. A listed zone with the anchor of a remake under its revision takes updates, and keeps
-    /// its trigger.
+    /// its trigger. The gauge `dns_journal_transactions` counts the second and not the first.
     #[test]
     fn a_listed_zone_takes_a_trigger_only_with_an_anchor() {
         // The marks of the journal across a hand edit of a dynamic zone.
@@ -13180,6 +13388,11 @@ pub(super) mod tests {
             manager.set_checkpoint_limits_for_tests(2, u64::MAX)
         });
         assert!(!due(&manager), "a listed zone with no anchor");
+        assert_eq!(
+            manager.journal_transactions().get(&example_test()),
+            Some(&crate::JournalCount::Unknown),
+            "a listed zone with no anchor has no base to count from"
+        );
         drop(manager);
 
         // A remake under the revision that lists the zone.
@@ -13198,6 +13411,11 @@ pub(super) mod tests {
             update_n(&manager, n, 400);
         }
         assert!(due(&manager), "a listed zone with the anchor of a remake");
+        assert_eq!(
+            manager.journal_transactions().get(&example_test()),
+            Some(&crate::JournalCount::Count(3)),
+            "a listed zone with the anchor of a remake counts from it"
+        );
     }
 
     /// A generation that takes away the update policy of `example.test`.
