@@ -52,6 +52,8 @@ mod stub_set;
 mod update;
 
 pub use document::{Document, Rewrite};
+#[cfg(fuzzing)]
+pub use document::{MarksSeen, marks_for_fuzzing};
 pub use learned_stub::{
     LearnedStub, LearnedStubError, MAX_STUB_EXPIRE, MAX_STUB_REFRESH, MAX_STUB_RETRY,
     MIN_STUB_REFRESH, MIN_STUB_RETRY, RefreshField, StubState, StubTimers,

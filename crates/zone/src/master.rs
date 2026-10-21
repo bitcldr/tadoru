@@ -13,12 +13,13 @@
 //! of the file itself: the words, the directives, the owner, the lifetime and the class.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU64;
 use std::ops::Range;
 
 use dns_proto::text::{self, TextError, Word};
 use dns_proto::{Class, Name, RData, Record, RecordType, Ttl};
 
-use crate::document::{self, Comment, Document, Held, Lifetime};
+use crate::document::{self, Comment, Document, Held, Lifetime, Mark};
 
 /// The record types a zone of this build reads in a text form.
 ///
@@ -231,6 +232,22 @@ pub enum Problem {
     /// above the `;off` line, as in a tool that reads the mark as a comment, and a person reads it
     /// as a line of the record turned off (ADR-069).
     OwnerAfterOff,
+    /// A comment that opens with `;refreshed=` and holds no time after it of the one form
+    /// `YYYY-MM-DDTHH:MM:SSZ`, from 1970-01-01T00:00:01Z to 9999-12-31T23:59:59Z. `text` is the
+    /// word after the `=` (ADR-156).
+    RefreshedForm { text: String },
+    /// A comment that opens with a `;refreshed=` mark and holds a second one, right after the time
+    /// or at the start of a later word. A record has one time.
+    RefreshedTwice,
+    /// A `;refreshed=` mark on a line where no record ends: a line of its own, a line inside
+    /// parentheses, or a directive.
+    RefreshedPlace,
+    /// A `;refreshed=` mark on an `;off` line. A record turned off has no time.
+    RefreshedOff,
+    /// A `;refreshed=` mark on the SOA, which never ages.
+    RefreshedSoa,
+    /// A `;refreshed=` mark on an ANAME, which has no record on the wire and never ages.
+    RefreshedAname,
 }
 
 impl core::fmt::Display for Problem {
@@ -404,6 +421,35 @@ impl core::fmt::Display for Problem {
                 "it starts with a space after an ;off line, so it takes the owner of the line \
                  above the ;off line and not the owner of the record turned off. Write its owner"
             ),
+            Self::RefreshedForm { text } => write!(
+                out,
+                "the mark ;refreshed={text} holds no time of the form YYYY-MM-DDTHH:MM:SSZ in UTC, \
+                 from 1970-01-01T00:00:01Z to 9999-12-31T23:59:59Z"
+            ),
+            Self::RefreshedTwice => write!(
+                out,
+                "the comment holds a second ;refreshed= mark, and a record has one time. Keep one \
+                 mark"
+            ),
+            Self::RefreshedPlace => write!(
+                out,
+                "a ;refreshed= mark goes in the comment of the line where a record ends, outside \
+                 parentheses"
+            ),
+            Self::RefreshedOff => write!(
+                out,
+                "the ;off line holds a ;refreshed= mark, and a record turned off has no time. \
+                 Delete the mark"
+            ),
+            Self::RefreshedSoa => write!(
+                out,
+                "the SOA record holds a ;refreshed= mark, and the SOA never ages. Delete the mark"
+            ),
+            Self::RefreshedAname => write!(
+                out,
+                "the ANAME record holds a ;refreshed= mark, and an ANAME never ages. Delete the \
+                 mark"
+            ),
         }
     }
 }
@@ -468,7 +514,7 @@ struct Entry {
     words: Vec<Word>,
     /// The bytes of each word in its text, a quoted word with its quotes.
     places: Vec<Range<usize>>,
-    /// The comment on the line where the entry ends.
+    /// The comment on the line where the entry ends, with its `;refreshed=` mark (ADR-156).
     comment: Option<Comment>,
 }
 
@@ -479,6 +525,9 @@ pub struct File {
     pub anames: Vec<crate::Aname>,
     /// The records turned off, each written after the mark `;off ` (ADR-069).
     pub off: Vec<Record<'static>>,
+    /// The time of each record of `records` that a `;refreshed=` mark gives one, in seconds since
+    /// 1970, by its place in `records`, in the order of the text (ADR-156).
+    pub refreshed: Vec<(usize, NonZeroU64)>,
     /// The files of the map that no `$INCLUDE` reached, by name.
     pub unread: Vec<String>,
     /// Whether an `$INCLUDE` line read another file, so the records come from more than one file.
@@ -980,6 +1029,17 @@ impl<'a> Reader<'_, 'a, '_> {
         self.kept(entry, origin, in_start, words, || {
             Held::Record(record.clone())
         });
+        // The cut refused a mark on an `;off` line, a directive, a SOA and an ANAME, so a mark
+        // here is the time of a served record.
+        if let Some(mark) = entry
+            .comment
+            .as_ref()
+            .and_then(|comment| comment.mark.as_ref())
+        {
+            self.file
+                .refreshed
+                .push((self.file.records.len(), mark.time));
+        }
         self.file.records.push(record);
         Ok(None)
     }
@@ -1014,22 +1074,38 @@ impl<'a> Reader<'_, 'a, '_> {
 /// Whether the next word of `entry`, the entry the tokenizer is cutting, stands after the type
 /// SVCB or HTTPS: the one place that takes a key and a quoted value as one word (RFC 9460
 /// Appendix A).
+fn takes_paired(entry: Option<&Entry>) -> bool {
+    entry.and_then(type_word).is_some_and(|word| {
+        !word.quoted()
+            && matches!(
+                RecordType::parse(word.text()),
+                Some(RecordType::SVCB | RecordType::HTTPS)
+            )
+    })
+}
+
+/// Whether `entry` is a directive: a word that starts with `$`, at the start of its line.
+fn is_directive(entry: &Entry) -> bool {
+    !entry.indented
+        && entry
+            .words
+            .first()
+            .is_some_and(|word| word.text().starts_with('$'))
+}
+
+/// The word of `entry` in the place of its type, so far as the tokenizer has cut it.
 ///
 /// The type is the first word after the owner that is no lifetime and no class, as the reader of
-/// the entry finds it. A directive has no type, and neither has an entry that has not started.
-fn takes_paired(entry: Option<&Entry>) -> bool {
-    let Some(entry) = entry else {
-        return false;
-    };
-    let first = entry.words.first();
-    if !entry.indented && first.is_some_and(|word| word.text().starts_with('$')) {
-        return false;
+/// the entry finds it. A directive has no type, and neither has an entry that has not reached it.
+fn type_word(entry: &Entry) -> Option<&Word> {
+    if is_directive(entry) {
+        return None;
     }
     let owner = usize::from(!entry.indented);
     let before = entry.words.get(owner..).unwrap_or_default();
     // One lifetime and one class at most, as the loop of the entry reads them.
     let (mut lifetime, mut class) = (false, false);
-    let rtype = before.iter().find(|word| {
+    before.iter().find(|word| {
         if word.quoted() {
             return true;
         }
@@ -1042,13 +1118,6 @@ fn takes_paired(entry: Option<&Entry>) -> bool {
             return false;
         }
         true
-    });
-    rtype.is_some_and(|word| {
-        !word.quoted()
-            && matches!(
-                RecordType::parse(word.text()),
-                Some(RecordType::SVCB | RecordType::HTTPS)
-            )
     })
 }
 
@@ -1226,6 +1295,7 @@ impl<'a> Cut<'a> {
         for place in &mut entry.places {
             *place = place.start + from..place.end + from;
         }
+        // The cut refused a mark on the line, so a comment there is a comment alone.
         if let Some(comment) = &mut entry.comment {
             comment.span = comment.span.start + from..comment.span.end + from;
             comment.after_words += from;
@@ -1234,15 +1304,85 @@ impl<'a> Cut<'a> {
     }
 
     /// Note the comment of the bytes `range`, from its `;` to the end of its line, on the entry
-    /// that ends on that line: the entry is open, and no parenthesis is.
-    fn comment(&mut self, range: Range<usize>) {
+    /// that ends on that line: the entry is open, and no parenthesis is. Read the `;refreshed=`
+    /// mark that opens it (ADR-156).
+    ///
+    /// The mark is the exact text `;refreshed=` and a time of [`crate::civil::moment_of`], up to a
+    /// blank or the end of the line. It stands only in the comment of the line where a record
+    /// ends, outside parentheses, once, and never on an `;off` line, a directive, a SOA or an
+    /// ANAME. Each of those is refused at the line of the mark. Any other comment, `; refreshed=`
+    /// and `;REFRESHED=` among them, is a comment.
+    fn comment(&mut self, range: Range<usize>) -> Result<(), Refused> {
+        const MARK: &[u8] = b";refreshed=";
+        let line = self.line;
+        let refuse = |problem: Problem| Refused { line, problem };
         let text = self.raw.get(range.clone()).unwrap_or_default();
         let text = text.strip_suffix(b"\r").unwrap_or(text);
         let span = range.start..range.start + text.len();
         let after_words = self.after_words.max(self.line_start);
-        if let Some(entry) = self.current.as_mut().filter(|_| self.open == 0) {
-            entry.comment = Some(Comment { span, after_words });
+        let marked = text.starts_with(MARK);
+        if marked && self.nested {
+            return Err(refuse(Problem::RefreshedOff));
         }
+        let Some(entry) = self.current.as_mut().filter(|_| self.open == 0) else {
+            return match marked {
+                true => Err(refuse(Problem::RefreshedPlace)),
+                false => Ok(()),
+            };
+        };
+        if !marked {
+            entry.comment = Some(Comment {
+                span,
+                after_words,
+                mark: None,
+            });
+            return Ok(());
+        }
+        if is_directive(entry) {
+            return Err(refuse(Problem::RefreshedPlace));
+        }
+        if let Some(word) = type_word(entry).filter(|word| !word.quoted()) {
+            if word.text().eq_ignore_ascii_case("ANAME") {
+                return Err(refuse(Problem::RefreshedAname));
+            }
+            if RecordType::parse(word.text()) == Some(RecordType::SOA) {
+                return Err(refuse(Problem::RefreshedSoa));
+            }
+        }
+        let after = text.get(MARK.len()..).unwrap_or_default();
+        let blank = |byte: &u8| matches!(byte, b' ' | b'\t' | b'\r');
+        let word = after
+            .iter()
+            .position(blank)
+            .map_or(after, |end| after.get(..end).unwrap_or_default());
+        // A second mark stands right after the time, inside the word of the time, or at the start
+        // of a later word that blanks delimit. The text inside a later word, such as a URL that
+        // holds it, is comment (ADR-156).
+        let rest = after.get(word.len()..).unwrap_or_default();
+        if word.windows(MARK.len()).any(|window| window == MARK)
+            || rest.split(blank).any(|later| later.starts_with(MARK))
+        {
+            return Err(refuse(Problem::RefreshedTwice));
+        }
+        let time = core::str::from_utf8(word)
+            .ok()
+            .and_then(crate::civil::moment_of)
+            .and_then(NonZeroU64::new)
+            .ok_or_else(|| {
+                refuse(Problem::RefreshedForm {
+                    text: String::from_utf8_lossy(word).into_owned(),
+                })
+            })?;
+        let mark = Mark {
+            span: span.start..span.start + MARK.len() + word.len(),
+            time,
+        };
+        entry.comment = Some(Comment {
+            span,
+            after_words,
+            mark: Some(mark),
+        });
+        Ok(())
     }
 
     /// The next entry, or `None` at the end of the text.
@@ -1280,7 +1420,7 @@ impl<'a> Cut<'a> {
                     while self.pos < self.raw.len() && self.raw.get(self.pos) != Some(&b'\n') {
                         self.pos += 1;
                     }
-                    self.comment(start..self.pos);
+                    self.comment(start..self.pos)?;
                 }
                 b'(' => {
                     if self.current.is_none() && self.opened_at.is_none() {
@@ -1780,6 +1920,296 @@ mod tests {
         }
         let refused = file_of("nas IN A 192.168.1.10\n;off www IN A 300.1.1.1").expect_err("data");
         assert_eq!(refused.line, 3, "{refused}");
+    }
+
+    /// A time that the mark tests write, 2026-10-21T12:00:00Z, and its seconds since 1970.
+    const MARKED: &str = "2026-10-21T12:00:00Z";
+    const MARKED_AT: u64 = 1_792_584_000;
+
+    fn at(seconds: u64) -> NonZeroU64 {
+        NonZeroU64::new(seconds).unwrap()
+    }
+
+    /// The records of `text` with no mark, and the place and time of each mark, for a text after
+    /// a `$TTL` line.
+    fn marks(text: &str) -> (Vec<Record<'static>>, Vec<(usize, NonZeroU64)>) {
+        let file = file_of(text).unwrap_or_else(|refused| panic!("{text:?}: {refused}"));
+        (file.records, file.refreshed)
+    }
+
+    /// A comment that opens with `;refreshed=` and a time of the one form gives its record that
+    /// time, wherever the line where the record ends holds it: after a blank or none, after a
+    /// tab, before the rest of the comment, after a `)`, on an indented line, before CRLF and at
+    /// the end of a text with no line end. The records are those of the text without the mark
+    /// (ADR-156).
+    #[test]
+    fn a_refreshed_mark_gives_its_record_a_time() {
+        let mark = format!(";refreshed={MARKED}");
+        for (text, plain) in [
+            (
+                format!("nas IN A 192.168.1.10 {mark}"),
+                "nas IN A 192.168.1.10",
+            ),
+            (
+                format!("nas IN A 192.168.1.10{mark}"),
+                "nas IN A 192.168.1.10",
+            ),
+            (
+                format!("nas IN A 192.168.1.10\t{mark}\t"),
+                "nas IN A 192.168.1.10",
+            ),
+            (
+                format!("nas IN A 192.168.1.10 {mark} dhcp lease ; refreshed=x"),
+                "nas IN A 192.168.1.10",
+            ),
+            (
+                format!("nas IN A 192.168.1.10 {mark}\r"),
+                "nas IN A 192.168.1.10",
+            ),
+            (
+                format!("nas IN TXT ( \"a\" ; first\n \"b\" ) {mark}"),
+                "nas IN TXT ( \"a\"\n \"b\" )",
+            ),
+            (
+                format!("nas IN A 192.168.1.10\n  IN AAAA 2001:db8::1 {mark}"),
+                "nas IN A 192.168.1.10\n  IN AAAA 2001:db8::1",
+            ),
+        ] {
+            let (records, refreshed) = marks(&text);
+            let (plain_records, none) = marks(plain);
+            assert_eq!(records, plain_records, "{text:?}");
+            assert!(none.is_empty(), "{plain:?}");
+            assert_eq!(
+                refreshed,
+                vec![(records.len() - 1, at(MARKED_AT))],
+                "{text:?}"
+            );
+        }
+        // No line end after the mark, at the end of the text.
+        let file = read(
+            &format!("$TTL 300\nnas IN A 192.168.1.10 {mark}"),
+            &name("home.arpa"),
+        )
+        .unwrap();
+        assert_eq!(file.refreshed, vec![(0, at(MARKED_AT))]);
+        // The first and the last moment that the form writes, and a leap day.
+        for (time, seconds) in [
+            ("1970-01-01T00:00:01Z", 1),
+            ("2024-02-29T23:59:59Z", 1_709_251_199),
+            ("9999-12-31T23:59:59Z", 253_402_300_799),
+        ] {
+            let (_, refreshed) = marks(&format!("nas IN A 192.168.1.10 ;refreshed={time}"));
+            assert_eq!(refreshed, vec![(0, at(seconds))], "{time}");
+        }
+        // Each mark names the record of its own entry, in the order of the text.
+        let (_, refreshed) = marks(&format!(
+            "a IN A 192.0.2.1 {mark}\nb IN A 192.0.2.2 ; no mark\nc IN A 192.0.2.3 \
+             ;refreshed=1970-01-01T00:00:01Z"
+        ));
+        assert_eq!(refreshed, vec![(0, at(MARKED_AT)), (2, at(1))]);
+    }
+
+    /// A mark in an included file names the place of its record among the records of every file.
+    #[test]
+    fn a_mark_in_an_included_file_names_its_record() {
+        let file = with_files(
+            "$TTL 300\na IN A 192.0.2.1\n$INCLUDE b.zone\nc IN A 192.0.2.3 \
+             ;refreshed=1970-01-01T00:00:01Z\n",
+            &[(
+                "b.zone",
+                "b IN A 192.0.2.2 ;refreshed=2026-10-21T12:00:00Z\n",
+            )],
+        )
+        .unwrap();
+        assert_eq!(file.refreshed, vec![(1, at(MARKED_AT)), (2, at(1))]);
+    }
+
+    /// Only the exact text `;refreshed=` at the start of a comment is a mark. A comment with a
+    /// space, in another case, with no `=`, or with the text later in it is a comment, on a line
+    /// of its own as after a record.
+    #[test]
+    fn a_comment_that_is_no_mark_is_a_comment() {
+        for comment in [
+            "; refreshed=junk",
+            ";REFRESHED=junk",
+            ";Refreshed=2026-10-21T12:00:00Z",
+            ";refreshed",
+            ";refreshedjunk",
+            ";;refreshed=junk",
+            "; note ;refreshed=junk",
+        ] {
+            for text in [
+                format!("nas IN A 192.168.1.10 {comment}"),
+                format!("{comment}\nnas IN A 192.168.1.10"),
+            ] {
+                let (records, refreshed) = marks(&text);
+                assert_eq!(records.len(), 1, "{text:?}");
+                assert!(refreshed.is_empty(), "{text:?}");
+            }
+        }
+    }
+
+    /// A comment that opens with a mark and holds a second `;refreshed=` right after the time, or
+    /// at the start of a later word after a blank, a tab or other words, is refused at its line,
+    /// also before CRLF and at the end of a text with no line end. A record has one time. The text
+    /// inside a later word is comment: after other letters, after a backslash, or in a URL.
+    #[test]
+    fn a_second_mark_is_refused() {
+        let mark = format!(";refreshed={MARKED}");
+        for comment in [
+            format!("{mark}{mark}"),
+            format!("{mark} {mark}"),
+            format!("{mark}\t{mark}"),
+            format!("{mark} dhcp lease {mark}"),
+            format!("{mark} dhcp lease ;refreshed=x"),
+            format!("{mark} {mark}\r"),
+            String::from(";refreshed=;refreshed=x"),
+        ] {
+            let text = format!("nas IN A 192.168.1.10\nwww IN A 192.0.2.1 {comment}");
+            let refused = file_of(&text).expect_err(&comment);
+            assert_eq!(
+                (refused.line, refused.problem),
+                (3, Problem::RefreshedTwice),
+                "{comment:?}"
+            );
+            let refused =
+                read(&format!("$TTL 300\n{text}"), &name("home.arpa")).expect_err("no line end");
+            assert_eq!(refused.problem, Problem::RefreshedTwice, "{comment:?}");
+        }
+        for comment in [
+            format!("{mark} note;refreshed=x"),
+            format!("{mark} \\;refreshed=x"),
+            format!("{mark} see https://example.net/a;refreshed=b"),
+        ] {
+            let (_, refreshed) = marks(&format!("www IN A 192.0.2.1 {comment}"));
+            assert_eq!(refreshed, vec![(0, at(MARKED_AT))], "{comment:?}");
+        }
+    }
+
+    /// A mark whose time is not of the one form is refused at its line, with the word after the
+    /// `=`: no time, a time with no `Z`, an offset, a fraction, a lowercase letter, a blank inside,
+    /// a word after the time with no blank, a time of 0 or before it, a day that the month lacks,
+    /// and an hour, a minute or a second out of range.
+    #[test]
+    fn a_mark_that_does_not_read_is_refused() {
+        for (time, word) in [
+            ("", ""),
+            ("2026-10-21T12:00:00", "2026-10-21T12:00:00"),
+            ("2026-10-21T12:00:00+00:00", "2026-10-21T12:00:00+00:00"),
+            ("2026-10-21T12:00:00.5Z", "2026-10-21T12:00:00.5Z"),
+            ("2026-10-21t12:00:00z", "2026-10-21t12:00:00z"),
+            ("2026-10-21 12:00:00Z", "2026-10-21"),
+            ("2026-10-21T12:00:00Zjunk", "2026-10-21T12:00:00Zjunk"),
+            ("1970-01-01T00:00:00Z", "1970-01-01T00:00:00Z"),
+            ("1969-12-31T23:59:59Z", "1969-12-31T23:59:59Z"),
+            ("2025-02-29T00:00:00Z", "2025-02-29T00:00:00Z"),
+            ("2026-04-31T00:00:00Z", "2026-04-31T00:00:00Z"),
+            ("2026-06-31T00:00:00Z", "2026-06-31T00:00:00Z"),
+            ("2026-09-31T00:00:00Z", "2026-09-31T00:00:00Z"),
+            ("2026-11-31T00:00:00Z", "2026-11-31T00:00:00Z"),
+            ("2026-13-01T00:00:00Z", "2026-13-01T00:00:00Z"),
+            ("2026-10-21T24:00:00Z", "2026-10-21T24:00:00Z"),
+            ("2026-10-21T23:60:00Z", "2026-10-21T23:60:00Z"),
+            ("2026-10-21T23:59:60Z", "2026-10-21T23:59:60Z"),
+            ("+026-10-21T12:00:00Z", "+026-10-21T12:00:00Z"),
+            ("２026-10-21T12:00:00Z", "２026-10-21T12:00:00Z"),
+        ] {
+            let text = format!("nas IN A 192.168.1.10\nwww IN A 192.0.2.1 ;refreshed={time}");
+            let refused = file_of(&text).expect_err(time);
+            assert_eq!(
+                (refused.line, refused.problem),
+                (
+                    3,
+                    Problem::RefreshedForm {
+                        text: word.to_owned()
+                    }
+                ),
+                "{time:?}"
+            );
+        }
+    }
+
+    /// A mark stands only in the comment of the line where a record ends. A mark on a line of its
+    /// own, on a line inside parentheses or on a directive is refused at the line of the mark, and
+    /// so is a mark on an `;off` line, on a SOA in either form and on an ANAME. An ANAME has no
+    /// record on the wire, and an ANAME line with a mark that read before as a comment is refused
+    /// now (ADR-156).
+    #[test]
+    fn a_mark_where_no_record_ends_is_refused() {
+        let mark = format!(";refreshed={MARKED}");
+        for (text, line, problem) in [
+            (
+                format!("{mark}\nnas IN A 192.168.1.10"),
+                2,
+                Problem::RefreshedPlace,
+            ),
+            (format!("  {mark}"), 2, Problem::RefreshedPlace),
+            (
+                format!("nas IN A 192.168.1.10\n\n{mark}"),
+                4,
+                Problem::RefreshedPlace,
+            ),
+            (
+                format!("nas IN TXT ( \"a\" {mark}\n \"b\" )"),
+                2,
+                Problem::RefreshedPlace,
+            ),
+            (
+                format!("nas IN TXT (\n {mark}\n \"a\" )"),
+                3,
+                Problem::RefreshedPlace,
+            ),
+            (format!("( ) {mark}"), 2, Problem::RefreshedPlace),
+            (format!("$TTL 60 {mark}"), 2, Problem::RefreshedPlace),
+            (
+                format!("$ORIGIN home.arpa. {mark}"),
+                2,
+                Problem::RefreshedPlace,
+            ),
+            (
+                format!("nas IN A 192.168.1.10\n;off www IN A 192.0.2.1 {mark}"),
+                3,
+                Problem::RefreshedOff,
+            ),
+            (
+                format!("nas IN A 192.168.1.10\n;off {mark}"),
+                3,
+                Problem::RefreshedOff,
+            ),
+            (
+                format!("@ IN SOA ns admin 1 3600 600 604800 300 {mark}"),
+                2,
+                Problem::RefreshedSoa,
+            ),
+            (
+                format!("@ IN SOA ns admin (\n 1 3600 600 604800 300\n ) {mark}"),
+                4,
+                Problem::RefreshedSoa,
+            ),
+            (
+                format!(
+                    "@ 300 IN TYPE6 \\# 31 026E7300 0561646D696E00 00000002 00000E10 00000258 \
+                     00093A80 0000012C {mark}"
+                ),
+                2,
+                Problem::RefreshedSoa,
+            ),
+            (
+                format!("www IN aname lb.example.net. {mark}"),
+                2,
+                Problem::RefreshedAname,
+            ),
+        ] {
+            let refused = file_of(&text).expect_err(&text);
+            assert_eq!((refused.line, refused.problem), (line, problem), "{text:?}");
+        }
+        // A mark that is no time on a line where no mark goes is refused for its place.
+        let refused = file_of(";refreshed=junk").expect_err("a mark alone");
+        assert_eq!(refused.problem, Problem::RefreshedPlace);
+        // The same ANAME with a comment that is no mark reads, as it did before.
+        let file =
+            file_of("www IN ANAME lb.example.net. ; refreshed=2026-10-21T12:00:00Z").unwrap();
+        assert_eq!(file.anames.len(), 1);
     }
 
     /// A record turned off counts toward [`crate::MAX_RECORDS`] with the records of the file.
@@ -3230,6 +3660,13 @@ mod tests {
             "\u{1F600} IN A 1.2.3.4",
             "$TTL 1\n@ IN SOA . . 0 0 0 0 0\n",
             "$ORIGIN .\nnas IN A 1.2.3.4\n",
+            ";refreshed=",
+            "@ IN A 1.2.3.4 ;refreshed=",
+            "@ IN A 1.2.3.4 ;refreshed=\r",
+            "@ IN A 1.2.3.4 ;refreshed=\u{1F600}",
+            "@ IN A 1.2.3.4 ;refreshed=;refreshed=",
+            ";off ;refreshed=",
+            "( ;refreshed=",
         ] {
             let _ = records(text);
         }
