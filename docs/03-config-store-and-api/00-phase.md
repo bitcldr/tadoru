@@ -85,7 +85,7 @@ persistence hacks.
 8. `08-state-stores.md` - SQLite setup: `control`, `auth`, `telemetry`; WAL mode,
    per-database durability settings, schema migrations, concrete `ControlStore` /
    `AuthStore` / `TelemetryStore` types (no universal storage trait). `leases` and its
-   store wait for the DHCP engine in phase 14.
+   store wait for the DHCP engine in phase 15.
 9. `09-http-api.md` - axum, grouped REST resources (not one flat settings call),
    utoipa OpenAPI, Unix domain socket option, reverse-proxy real-IP handling.
    Built on the socket alone: a TCP address is refused until `10-auth-tokens.md`
@@ -146,7 +146,7 @@ reasoning and the open tasks.
    to get right.
 8. **State stores.** `control`, `auth` and `telemetry`, one SQLite database per
    concern, with their own durability and their own writers. `leases` arrives with
-   phase 14.
+   phase 15.
 9. **The HTTP API.** `/api` on a socket in the runtime directory, with an OpenAPI
    document generated from the handlers. Reads answer from the published snapshot and
    every change is a command.
@@ -196,6 +196,6 @@ queued rows went with it. Found by review.
 - Secrets never live in TOML (ADR-012), and neither do the accounts (ADR-021).
 - Blocklist *content* is state, not config; only source URLs are configured.
 - The `node.toml` / `server.toml` split makes the cluster replication boundary a file
-  boundary, ready for phase 13.
+  boundary, ready for phase 14.
 - Explainability is a schema requirement from day one: the query log records exactly
   why a response was what it was, which is what makes a future dashboard useful.

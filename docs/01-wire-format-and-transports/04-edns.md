@@ -107,12 +107,12 @@ rewritten as `TSIG, OPT` is invalid - every peer rejects it before checking the 
 An earlier version of this file claimed nothing broke yet because TSIG is not implemented.
 That was wrong, and a review caught it: TSIG is type 250, which parses today through the
 unknown-RDATA path, so the malformed output was already constructible. The defect was in
-the code the moment OPT was lifted out, not deferred to phase 11.
+the code the moment OPT was lifted out, not deferred to phase 12.
 
 `Message` therefore remembers how many ordinary additional records preceded OPT and puts
 it back there when writing. A message we compose ourselves has no remembered position and
 puts OPT last; a parsed one that gained or lost records has its position clamped to what
-the section can still hold. Phase 11 may still want signing to own message assembly, since
+the section can still hold. Phase 12 may still want signing to own message assembly, since
 it signs the bytes including OPT, but the wire format no longer depends on that happening.
 
 ### IP fragmentation (RFC 9715)
@@ -163,7 +163,7 @@ RFC index, at `partial`.
       (RFC 3225 section 3) and the payload size ours rather than the peer's.
 - [x] OPT keeps its position among the additional records, so a rewrite cannot move it
       behind a terminal TSIG or SIG(0).
-- [ ] Verify against a real signed message once TSIG lands in phase 11. The ordering is
+- [ ] Verify against a real signed message once TSIG lands in phase 12. The ordering is
       right by construction now, but nothing has checked it against a signature.
 
 ## Testing

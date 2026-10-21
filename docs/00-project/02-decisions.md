@@ -2959,6 +2959,8 @@ repository. It reached the end of its own phase 04, and its pages wait for the s
   - The GitHub milestones keep their numbers in the URL and change their titles. The issue of each
     moved phase changes its `NN.00` the same way.
   - Phase 08 stays the current phase. Phase 10 starts after phase 09, as the work order says.
+- **Superseded in part by ADR-101:** the reading of the numbers in older entries. ADR-101 moves
+  the phases after 10 up by one more, and its rule says how to read each older number.
 
 ## ADR-087: The kernel's word on the socket also proves an operator for the zone routes (extends ADR-025)
 
@@ -3664,3 +3666,58 @@ Decided 2026-10-20, with the replay that folds a journal of
     twice the limit.
   - The comment of `CHECKPOINT_REPLAY` and the text of the triggers in `05-dynamic-updates.md` give
     these two reasons.
+
+## ADR-101: Technitium parity is phase 11, and the phases after 10 move up by one (supersedes part of ADR-086)
+
+Decided 2026-10-21, at the maintainer's call. The maintainer compared the console of Technitium
+with the phase files, and asked that each of its functions work in the server and in
+`tadoru-console`. About 45 of them are in no phase.
+
+- **Context:**
+  - Most of the missing functions need no engine of a later phase. Examples are a comment on a
+    record, an import of a zone file through the API, the TCP timeouts as settings, a viewer of
+    the log, and a DNS client.
+  - Some functions are in ops polish, which comes last in the work order. It was phase 17 before
+    this entry, and it is phase 18 after it. Examples are
+    the DNS client, the proxy for outbound requests and the check for an update. They need no
+    engine of the phases before them.
+  - The console waits for each of them, because it calls nothing that the API does not serve.
+- **Decision:**
+  - A new phase 11, `11-technitium-parity/`, holds the functions of Technitium that no phase plans
+    and that need no later engine. It also holds the DNS client, the outbound proxy and the check
+    for an update, which leave ops polish.
+  - The phases after 10 move up by one, directories and milestones with them:
+
+    | Phase                               | Before | After |
+    | ----------------------------------- | ------ | ----- |
+    | Zone replication                    | 11     | 12    |
+    | DNSSEC signing                      | 12     | 13    |
+    | Clustering                          | 13     | 14    |
+    | DHCP                                | 14     | 15    |
+    | Authentication and authorization    | 15     | 16    |
+    | WASM plugins                        | 16     | 17    |
+    | Ops polish and stretch goals        | 17     | 18    |
+
+  - A missing function that needs the engine of a later phase goes to that phase. LDAP needs the
+    groups of authentication and authorization. A new TSIG secret needs the keys of zone
+    replication. A conversion of a zone to another kind needs the secondary kinds of zone
+    replication. The local root zone of RFC 8806 is a secondary zone, so it moves from ops polish
+    to zone replication.
+- **Why not one phase at the end:** the work order puts the last phase after DHCP and plugins. The
+  console then waits for both, and needs neither.
+- **Why not spread the functions over the phases that exist:** most of them fit no phase. A phase
+  that is done stays done, and its exit criteria do not grow.
+- **Consequences:**
+  - The entries above this one keep the numbers of their own date, because this log is
+    append-only. This rule replaces the rule of ADR-086 for reading them:
+    - In an entry before ADR-086, and in ADR-086 outside its table, a phase from 10 to 16 means
+      the phase two higher.
+    - In the table of ADR-086, the column "Before" holds numbers before ADR-086. The column
+      "After" holds numbers from 11 to 17 of the next rule.
+    - In an entry from ADR-087 to ADR-100, a phase from 11 to 17 means the phase one higher.
+    - A directory name in an older entry, such as `12-clustering/`, reads the same way as the
+      number at its start. A "Superseded" line added to an older entry uses the new numbers. Every other page of
+    `docs/` and the code comments use the new numbers.
+  - The GitHub milestones keep their numbers in the URL and change their titles. The issue of each
+    moved phase changes its `NN.00` the same way.
+  - Phase 11 starts after phase 10, as the work order says.

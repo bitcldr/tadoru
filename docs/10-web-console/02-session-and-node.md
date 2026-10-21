@@ -170,8 +170,8 @@ route a stranger learns whether the server is still unclaimed, and whether its t
 risk is low: the token is a secret in a file at mode 0600, so the answer gives no way in. Setup
 changes the answer, so the answer carries `Cache-Control: no-store`.
 
-When a cluster exists (phase 13), a node in it mints no setup token (ADR-023 point 4). There
-`needed` is false. `13-clustering/08-auth-replication.md` owns that rule, and this route then
+When a cluster exists (phase 14), a node in it mints no setup token (ADR-023 point 4). There
+`needed` is false. `14-clustering/08-auth-replication.md` owns that rule, and this route then
 follows it.
 
 The OpenAPI entry: `get` on `/api/setup`, tag `session`, `security()`, the 200 with `SetupState`
@@ -256,7 +256,7 @@ Feature 01 embeds a pinned console (`01-console-listener.md`). Once that feature
 ### `name` in `node.toml`
 
 The name of this node, as a person reads it: a label for the top bar of the console and for a list
-of nodes. It is not an identity. Phase 13 gives each node an identifier that does not move
+of nodes. It is not an identity. Phase 14 gives each node an identifier that does not move
 (ADR-022 rule 2), and a rename of a node changes this setting alone.
 
 - The raw field: `name: Option<String>` in `config::raw::Node`, with a doc comment that states the

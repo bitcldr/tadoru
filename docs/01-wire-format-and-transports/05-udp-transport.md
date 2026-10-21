@@ -128,7 +128,7 @@ stops restarting a unit after five tries.
 What that gives up is the one error a retry cannot fix. A closed descriptor fails
 every call, and this loop tries for ever rather than reporting it. Nothing closes
 the descriptor a loop owns, so the case needs a bug here to reach. The counter
-below is the report until phase 17 gives a watchdog something to read.
+below is the report until phase 18 gives a watchdog something to read.
 
 Every failure increments `dns_listener_errors_total`, which carries a `transport`
 label. A run of them writes one warning at the start and another every 10000

@@ -13,7 +13,7 @@ responses.
 
 TCP is not optional (RFC 7766 section 5: implementations MUST support it). It is the
 fallback for truncated UDP answers, the base for DoT (phase 08) and zone transfers
-(phase 11), and the reason review moved it into phase 01: a pipeline designed
+(phase 12), and the reason review moved it into phase 01: a pipeline designed
 UDP-only grows assumptions (one buffer, one response, fire-and-forget) that
 connection-oriented transports break.
 
@@ -37,7 +37,7 @@ Source: RFC 7766 (obsoletes RFC 5966 for these rules).
   server-side, configurable.
 - TC=1 never applies on TCP except the edge case of a >65535-byte answer (trim to
   fit; realistically only giant zone transfers hit this, and XFR has its own framing
-  rules in phase 11).
+  rules in phase 12).
 
 Resource limits (ours):
 

@@ -1891,7 +1891,7 @@ fn joined_verdict(
 /// Where one chain question goes ([`Policy::chain_route`]).
 #[derive(Debug)]
 enum ChainRoute<'p> {
-    /// A zone this server holds answers the name. It is unsigned until phase 12, and it takes the
+    /// A zone this server holds answers the name. It is unsigned until phase 13, and it takes the
     /// place of a signed parent, so the zone the question is about reads Insecure.
     Local,
     /// This route answers it.
@@ -5118,7 +5118,7 @@ impl DnsService {
         // NotAuth(9) instead for a zone the server does not hold. One code for every name is the
         // choice here, for two reasons. This server holds no transfer of any zone, so "ask the
         // server that has it" is not the reason it says no. And two codes tell an unauthenticated
-        // client which zones exist, which one code does not. Phase 11 builds transfers, and that
+        // client which zones exist, which one code does not. Phase 12 builds transfers, and that
         // is where the two codes earn their difference.
         //
         // It sits with the other protocol refusals above rather than with the zone lookup below,
@@ -7946,7 +7946,7 @@ impl Forwarder {
                 Chased::Done(verdict) => return Ok(verdict),
                 Chased::Unresolvable => return Err(Unjudged::Unknown),
             };
-            // A zone this server holds answers no chain question. It is unsigned until phase 12,
+            // A zone this server holds answers no chain question. It is unsigned until phase 13,
             // and it takes the place of a signed parent, so the zone the question is about reads
             // Insecure rather than unresolvable (`09-authoritative-zones/01-zone-lookup.md`). A
             // route with nobody to ask leaves the chain unbuilt.

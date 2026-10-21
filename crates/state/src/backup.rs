@@ -180,7 +180,7 @@ const SECRET_DIRECTORIES: &[&str] = &["secrets", "pki", "cluster"];
 /// `trust-anchors.toml` is left out too, because each machine tracks the root's keys for
 /// itself, and a copy from before a revocation trusts the revoked key again.
 ///
-/// `leases.sqlite` is not here. Phase 14 builds the DHCP engine that writes it, and
+/// `leases.sqlite` is not here. Phase 15 builds the DHCP engine that writes it, and
 /// this list grows with that phase. A file nothing writes cannot be backed up wrongly,
 /// and a row here for one is a promise this code cannot keep yet.
 const DATABASES: &[(&str, bool)] = &[

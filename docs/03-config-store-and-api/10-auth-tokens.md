@@ -88,7 +88,7 @@ What that ownership costs, which is the whole of what this phase has to know:
   node rather than a way to change the cluster. The way to change the cluster's accounts
   is the management API.
 
-How any of that happens is phase 13's, in `13-clustering/08-auth-replication.md`: what a
+How any of that happens is phase 14's, in `14-clustering/08-auth-replication.md`: what a
 joining node receives, how later changes travel, and what a restore onto a member does.
 Writing the protocol here would fix the details of machinery nobody has built.
 
@@ -319,7 +319,7 @@ and an outcome; an account change has neither until it happens.
 
 It records the field that changed and the value it changed to, not the value before.
 `GET /api/accounts` is the state, and the history is the sequence of changes to it.
-The full before-and-after of every field is `05-audit-log.md` in phase 15.
+The full before-and-after of every field is `05-audit-log.md` in phase 16.
 
 ### Somebody who can administer has to exist
 
@@ -499,7 +499,7 @@ browser automatically, and a bearer token is not.
       nothing.
 - [x] A token made and a token revoked are in that history too, with who asked, written
       in the transaction that makes them. Found by review.
-- [x] No `totp_seed` column until phase 15 builds two-factor login. A column nothing
+- [x] No `totp_seed` column until phase 16 builds two-factor login. A column nothing
       reads or writes is a shape that phase has to guess right with no caller to check
       it against. Found by review.
 - [x] The accounts' own history: who changed what, at `GET /api/accounts/history`. A
@@ -534,9 +534,9 @@ browser automatically, and a bearer token is not.
 - [x] A `Secret` type that redacts itself in `Debug` and `Display`.
 - [ ] A node that joins a cluster takes an authentication snapshot before its
       management API answers, and later account changes arrive as ordered secret
-      commands (phase 13, `13-clustering/08-auth-replication.md`).
+      commands (phase 14, `14-clustering/08-auth-replication.md`).
 - [ ] A node in a cluster writes no setup token and redeems none until that snapshot
-      lands (phase 13, the same file). Phase 03 has one node and no membership to ask,
+      lands (phase 14, the same file). Phase 03 has one node and no membership to ask,
       so the rule is written down here and built there.
 
 ## Testing
@@ -597,7 +597,7 @@ browser automatically, and a bearer token is not.
 - ADR-008 (setup token flow), ADR-012 rule 5 (no secret is configuration), ADR-021 (an
   account is one object in one store) and ADR-023 (accounts are cluster state, sessions
   are not) in `00-project/02-decisions.md`.
-- `13-clustering/00-phase.md` - the phase that builds the replication these rules
+- `14-clustering/00-phase.md` - the phase that builds the replication these rules
   describe.
 - `09-http-api.md` - what these protect.
 - `08-state-stores.md` - where the verifiers live.

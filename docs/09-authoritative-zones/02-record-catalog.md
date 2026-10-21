@@ -158,7 +158,7 @@ holds in the zone, within the bound of a chain. A DNAME on the way adds itself a
 makes, and two chains that end at one name add its records once.
 
 A signed answer carries the RRSIG of each set it adds here (RFC 9460 section 4.3). No zone of this
-build is signed yet, so the section adds none. The signer of phase 12 owns that part.
+build is signed yet, so the section adds none. The signer of phase 13 owns that part.
 
 ### A TLSA record from a certificate
 
@@ -325,7 +325,7 @@ ServiceMode leads to the addresses of its target, or of its owner for a target o
       `Dhcid` in `crates/dns-proto/src/catalog.rs` holds the bytes of any length, which RFC 4701
       section 3.1 tells a DNS server to treat as opaque. The base64 of DNSKEY and RRSIG moved to its own module,
       `base64.rs`, because DHCID reads and writes it too. A zone holds DHCID. RFC 4701 gains a row
-      in the RFC index, `partial`: this file holds the record, and phase 14 builds the DHCP server
+      in the RFC index, `partial`: this file holds the record, and phase 15 builds the DHCP server
       that writes it.
 - [x] MX and SRV in a zone, with the null MX rule. The variants of phase 01 gain their text forms,
       a zone holds both, and `ZoneError::NullMxBeside` refuses a null MX beside another MX at one

@@ -252,7 +252,7 @@ rollback checks it whole at its time. A start refuses a configuration that break
 refuses any other refused revision. Once a chain leaves locally known data, the set check cannot see
 later outside aliases. `Policy::may_flatten` repeats the rule for every name observed during each
 lookup, including a chain that leaves and later returns. In a cluster, one node can accept a
-generation that another refuses for its own `node.toml`. Phase 13 decides how a generation is
+generation that another refuses for its own `node.toml`. Phase 14 decides how a generation is
 judged.
 
 ### The flattening task
@@ -444,11 +444,11 @@ many ANAME owners cannot starve the clients.
 
 ### Transfers and signing (ADR-068)
 
-Phase 11 refuses to transfer a zone that holds an ANAME, and phase 12 refuses to sign one. A transfer
+Phase 12 refuses to transfer a zone that holds an ANAME, and phase 13 refuses to sign one. A transfer
 gives an external secondary the ANAME, which it cannot read, or a flattened set. That set goes stale
 without a change of serial. Signing needs a new signature at each refresh. Each phase can lift
-its refusal with a design of its own. `11-zone-replication/00-phase.md` and
-`12-dnssec-signing/00-phase.md` carry the note.
+its refusal with a design of its own. `12-zone-replication/00-phase.md` and
+`13-dnssec-signing/00-phase.md` carry the note.
 
 ## Tasks
 
@@ -479,7 +479,7 @@ its refusal with a design of its own. `11-zone-replication/00-phase.md` and
       or a gone one at its next turn, stores nothing from a lookup that started under an older
       revision, and looks every owner up again at once.
 - [x] The two metrics and the warning.
-- [x] The notes in `11-zone-replication/00-phase.md` and `12-dnssec-signing/00-phase.md`.
+- [x] The notes in `12-zone-replication/00-phase.md` and `13-dnssec-signing/00-phase.md`.
 - [x] `manual/zones.md`: ANAME, what it answers, what is refused, and that only this server reads
       it.
 - [x] The tests that read the log of the flattening task logged nothing in about one full run in

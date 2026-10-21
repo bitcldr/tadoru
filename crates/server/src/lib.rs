@@ -96,7 +96,7 @@ fn is_peer_error(error: &io::Error) -> bool {
 /// fails every call, and this loop tries for ever rather than reporting it.
 /// Nothing closes the descriptor a loop owns, so the case needs a bug here to
 /// reach. The counter and the warning every 10000 failures are the report until
-/// phase 17 gives a watchdog something to read.
+/// phase 18 gives a watchdog something to read.
 #[derive(Debug, Default)]
 struct Failures {
     /// Failures since the last success. An error about one peer does not count.

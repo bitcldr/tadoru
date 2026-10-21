@@ -170,7 +170,7 @@ listeners are up.
 What this unit therefore does not do is worth saying plainly. It restarts a process that exits, and
 it does not restart one that is running and unhealthy. `Restart=on-failure` cannot see health, and
 `tadoru health` is a command an operator or a container runs rather than something systemd watches.
-A watchdog that restarts on an unhealthy answer is phase 17's, with the notify protocol. Review found
+A watchdog that restarts on an unhealthy answer is phase 18's, with the notify protocol. Review found
 the first draft implying otherwise.
 
 `After=network-online.target` because a listener on a fixed address needs that address to exist. A
@@ -338,12 +338,12 @@ service. It prints the setup token path (`03-config-store-and-api/10-auth-tokens
 first thing an operator does after installing is make an administrator.
 
 A draft rather than a product, because there is no release yet and a script that installs from
-nowhere is a script nobody can test. Phase 17 owns the release process.
+nowhere is a script nobody can test. Phase 18 owns the release process.
 
 ### What is not here
 
 No package for a distribution, no Homebrew formula, and no Kubernetes manifest. Each needs a
-release to point at and a maintainer who cares about that platform, and phase 17 is where they
+release to point at and a maintainer who cares about that platform, and phase 18 is where they
 belong.
 
 ## Design
@@ -479,7 +479,7 @@ because the free minutes of GitHub Actions ran out, and it runs by hand from the
 - **The draft script creates what it says** and leaves the service stopped and disabled. It runs on
   the workflow runner rather than in a container with systemd, because the runner already is one.
 - **A checksum mismatch stops the install** (needs the release that `install.sh` has no fetch step
-  for, and phase 17 owns that). There is nothing to check a checksum against yet, so this is the one
+  for, and phase 18 owns that). There is nothing to check a checksum against yet, so this is the one
   test in the list with nothing to run.
 
 ## References

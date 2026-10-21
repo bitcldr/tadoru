@@ -214,7 +214,7 @@ impl<'a> Name<'a> {
   borrows the packet slice (`Cow::Borrowed`); with pointers it assembles into a small
   owned buffer (`Cow::Owned`). Most hot-path names (the question) are pointer-free.
 - Hashing/equality case-folds ASCII only; bytes 0x80+ pass through untouched (IDNA,
-  phase 17, works on the presentation layer, never the wire).
+  phase 18, works on the presentation layer, never the wire).
 - The writer keeps a `NameOffsets` table of the names already in the message
   (`compress.rs`). It stores offsets only, not name bytes, so it allocates
   nothing per name: a lookup compares the candidate against the bytes already in

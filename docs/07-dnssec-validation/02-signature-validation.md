@@ -372,7 +372,7 @@ was.
 HINFO is not on the list, which is the correction of RFC 6840 section 5.1. It is `Unknown` in this
 crate, and it holds no name, so it writes its bytes.
 
-This is in `dns-proto` because it is wire format with no crypto: the same function serves phase 12,
+This is in `dns-proto` because it is wire format with no crypto: the same function serves phase 13,
 which signs the same bytes this phase checks. The crate stays free of IO, async and panics.
 
 ### The signed data
@@ -994,11 +994,11 @@ The check is built and tested in `resolver`. The walk, the forwarder and the pri
 part named here, and the entry says what keeps it there. RFC 9905 is the exception, and it is
 `done`.
 
-- RFC 1982 section 3.2: `SerialTime` compares the times of a signature. Phase 11 uses the same
+- RFC 1982 section 3.2: `SerialTime` compares the times of a signature. Phase 12 uses the same
   arithmetic for zone serials, which is not built.
 - RFC 5702 and RFC 6605: the keys and the signatures of RSA with SHA-2 and of ECDSA are read and
   checked, against the published vectors and a root zone capture. RFC 5702 stays `partial` for the
-  deviation of the next entry. RFC 6605 stays `partial` because phase 12 signs zones with ECDSA.
+  deviation of the next entry. RFC 6605 stays `partial` because phase 13 signs zones with ECDSA.
 - RFC 3110: RSA keys are read by its layout, and RSA/SHA-1 signatures are checked against a set
   signed for the test, because the RFC prints no vector. RFC 3110 section 3 and RFC 5702 section 2
   allow an RSA key of 512 bits for algorithms 5 and 8. This server takes 1024 bits at the least. That deviation fails closed, as "An
@@ -1010,7 +1010,7 @@ part named here, and the entry says what keeps it there. RFC 9905 is the excepti
 - RFC 4509: the DS match with SHA-256, and the SHA-1 downgrade rule. The rule runs after the drop of
   unsupported algorithms. RFC 4509 section 3 says nothing about the algorithm, and the DS match
   section gives the reason for the order. The rule also drops SHA-1 where a SHA-384 DS is left,
-  which RFC 4509 does not ask for. The row stays `partial`, because phase 12 writes the DS record
+  which RFC 4509 does not ask for. The row stays `partial`, because phase 13 writes the DS record
   of a signed zone, which is RFC 4509 section 2.
 - RFC 6840: sections 5.2, 5.4 and 5.12. `per_set` can stop before every signature is tried, the
   deviation from section 5.4 that "The bounds" names. The row stays `partial` for that deviation.
@@ -1250,10 +1250,10 @@ part named here, and the entry says what keeps it there. RFC 9905 is the excepti
       done: the rows exist, and RFC 9905 is `done`. The plan moved RFC 3110, 4509, 5702, 6605 and
       6840 to `done` once the drivers of `01-chain-of-trust.md` checked answers. The drivers landed,
       and each of those rows still stays `partial`. RFC 3110 and 5702 allow a key of 512 bits, and
-      this server does not. RFC 4509 and 6605 have a signing part in phase 12. RFC 6840 has the
+      this server does not. RFC 4509 and 6605 have a signing part in phase 13. RFC 6840 has the
       deviation of `per_set`. RFC 9904 is `partial`, with Ed448 missing. RFC 4034 and 4035 also need
       the denials of `03-denial-of-existence.md`. RFC 8080 needs Ed448. RFC 5011 needs the state
-      machine of `04-trust-anchors.md`. RFC 1982 needs the zone serials of phase 11. "What landed"
+      machine of `04-trust-anchors.md`. RFC 1982 needs the zone serials of phase 12. "What landed"
       says why for each row. The IANA registry also lists algorithm 18, MLDSA44, which the table
       now lists.
 - [x] `docs/99-reference/glossary.md` gains the terms this file uses across the phase: DNSKEY, key
