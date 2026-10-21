@@ -54,7 +54,13 @@ the design of each stays in `05-dynamic-updates.md`.
 - [ ] The journal of a deleted zone kept while a kept generation holds the zone. A zone made again
       over a kept journal has history that no parent marked, which `journal::marks` lists as
       `unmarked`.
-- [ ] A rollback of a frozen zone refused, and the freeze state never changed by a rollback.
+- [x] A rollback of a frozen zone refused, and the freeze state never changed by a rollback. A
+      rollback that changes any file of a frozen zone, its deletion included, is refused with the
+      way out of a thaw (`ConfigManager::check_rollback`). The freeze is a transaction of the
+      journal, and a rollback appends none, so a rollback that passes leaves the zone frozen. The
+      test `a_rollback_leaves_a_frozen_zone_frozen` holds both: the zone stays frozen and its
+      journal keeps its bytes after a refused rollback and after one that passes. When the rows of
+      a rollback land, that test holds them to this rule.
 - [ ] The prune of the journal behind the kept generations. It keeps each frame past the floor of
       the current journal (ADR-079). It also keeps each frame that a mark of a kept generation
       needs, where the current journal holds that mark. It records the new header base and its
@@ -119,9 +125,13 @@ the design of each stays in `05-dynamic-updates.md`.
       running server has no point where the ledger, the generations and the journals hold still.
       A backup with the server stopped has one, but its restore needs a trial run that holds off
       every writer of the state root and keeps a way out after the replace.)
-- [ ] Each command that a sweep and an ACME record make gets an id with a random 128-bit part, as
-      an update does, so two of them never share the digest in the journal. (Needs the sweep of
-      aging and the ACME records, `09-acme-dns01.md`.)
+- [x] Each command that an ACME record makes gets an id with a random 128-bit part, as an update
+      does: `acme_id()` is `acme:` and 32 hex digits, `submit_acme_record` refuses any other form
+      before it reads anything, and the run takes a new id for each add and each removal. The
+      journal digest of the transaction binds the id and the record (`journal_digest`), so two of
+      them never share it. The test `each_acme_id_is_another` holds that two calls give two ids.
+- [ ] Each command that the sweep of aging makes gets an id with a random 128-bit part, as an update
+      does, so two of them never share the digest in the journal. (Needs the sweep of aging.)
 - [x] The `query_from` half: NOTAUTH and code 18 only for a sender that the zone also answers, and
       the same REFUSED for a frozen zone. Built with `query_from` (f86ea29c). The question path and
       the update path read the list through one helper with the address canonical, and a frozen

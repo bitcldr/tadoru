@@ -11598,6 +11598,45 @@ pub(super) mod tests {
         assert!(matches!(error, CommandError::Frozen(_)), "{error}");
     }
 
+    /// A rollback leaves the freeze of a zone as it was, whether the rollback is refused or passes:
+    /// the freeze is a transaction of the journal, and a rollback appends none. The journal keeps
+    /// its bytes. When the rows of a rollback land (ADR-079), this test holds them to the rule.
+    #[test]
+    fn a_rollback_leaves_a_frozen_zone_frozen() {
+        let (_dir, manager, _live) = serving();
+        let made = static_zone(&manager);
+        generation(&manager, "note", note(), 315);
+        let edited = manager.generations.current().unwrap().unwrap();
+        let id = zone::ZoneId::new("static-test").unwrap();
+        manager
+            .freeze(
+                &id,
+                super::super::tests::id("freeze-static"),
+                operator(),
+                320,
+            )
+            .unwrap();
+        let journal = std::fs::read(manager.journal_path(&id)).unwrap();
+        let frozen = || matches!(manager.files_held(&id), super::super::Held::Frozen(_));
+        assert!(frozen());
+
+        let text = refused_edit(&manager, "back", Payload::Rollback { to: made });
+        assert!(text.contains("is frozen"), "{text}");
+        assert!(frozen(), "a refused rollback thawed the zone");
+        assert_eq!(std::fs::read(manager.journal_path(&id)).unwrap(), journal);
+
+        generation(
+            &manager,
+            "back-note",
+            Payload::Rollback { to: edited - 1 },
+            330,
+        );
+        let passed = manager.generations.current().unwrap().unwrap();
+        assert!(passed > edited, "the rollback did not run");
+        assert!(frozen(), "a rollback that passed thawed the zone");
+        assert_eq!(std::fs::read(manager.journal_path(&id)).unwrap(), journal);
+    }
+
     /// Before a replay, a journal that does not read says nothing of a freeze, so a command that
     /// changes a file of its zone is refused with the reason.
     #[test]

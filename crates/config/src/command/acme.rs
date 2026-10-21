@@ -626,6 +626,16 @@ mod tests {
         manager.control.acme_entry(add).unwrap().unwrap().1
     }
 
+    /// Each call of `acme_id` gives another id of the form that `submit_acme_record` takes: 128
+    /// random bits, so two commands never share the digest of their journal transaction
+    /// (`10-dynamic-updates-later.md`).
+    #[test]
+    fn each_acme_id_is_another() {
+        let ids: std::collections::BTreeSet<CommandId> = (0..64).map(|_| acme_id()).collect();
+        assert_eq!(ids.len(), 64);
+        assert!(ids.iter().all(is_acme_id));
+    }
+
     /// A request to add is made from a name of `acme_names` with dns-01, placed as the preflight
     /// places it, with a value of 43 base64url characters. A removal is made from the data of its
     /// line alone. The update takes the apex it is given. A revision refuses the payload.
