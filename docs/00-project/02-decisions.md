@@ -4995,3 +4995,56 @@ for the files of a zone by kind in `POST /api/zones`.
     this ADR.
   - The deletion of a stub through `DELETE /api/zones/{id}` is a task of its own in
     `07-zone-types.md`. Its peer credential follows ADR-087, which lists the route.
+
+## ADR-153: The snapshot of the cache keeps the part of each validating forward at its trust epoch (extends ADR-040)
+
+Decided 2026-10-21 by the maintainer, with the task of `09-authoritative-zones/07-zone-types.md`
+for a trust epoch of a validating forward.
+
+- **Context:**
+  - ADR-040 keys a cache snapshot by the configuration that decides an answer. The snapshot holds
+    the shared part of the cache. The part of each stub zone stays out, because its trust epoch
+    is a number of one process, and the walk of the stub asks again after a start.
+  - The answers of a validating `[[forward]]` rest on the DS set of the route above its suffix.
+    They sat in the shared part, so a change of that route moved the cache generation and emptied
+    the whole cache: a zone or a cut over the suffix, and each refresh of a learned stub above it
+    that brings other servers (review FE2-003, a cost the maintainer accepted).
+  - Each validating forward now has a part of the cache of its own, at a trust epoch that its new
+    chain store moves, as a stub has. A change of the route above it empties that part alone.
+  - Today the answers of a forward are in the snapshot, because they sat in the shared part. Left
+    out like the parts of the stubs, the names of a forward would start cold after each restart,
+    such as the names of a private domain of the network behind a forward.
+- **Decision:**
+  1. The snapshot holds the shared part, and the part of each validating forward at its trust
+     epoch. Each name block says its route: 0 for the shared part, or 1 and the suffix of the
+     forward. The form goes to version 4, and a file of version 3 is refused until the next
+     snapshot write of the build replaces it, which costs a cold start.
+  2. A load files each name of a forward in the part of the same suffix, at the trust epoch that
+     runs in the new process. A name of a forward that does not validate there is not filed.
+  3. `AnswerIdentity` keeps the routes above each validating forward. A snapshot written under
+     other routes above does not load, as before. The identity holds no list for each forward, so
+     a snapshot written before a refresh that brought other servers loads nothing after it, as
+     before.
+  4. The parts of the stub zones stay out, as before.
+- **Why not leave the parts of the forwards out:** a restart would empty the names of every
+  validating forward, which the snapshot keeps today, and the reason of ADR-040 is a warm start.
+- **Why not the routes above each forward in the snapshot:** a load could then drop the names of
+  one forward and keep the rest. That is more work in the identity and the load for a restart
+  after a refresh, which is rare beside the refreshes that the running server now takes with no
+  cold cache. A later task can add it.
+- **Consequences:**
+  - A running server keeps the rest of the cache when the route above a validating forward
+    changes. Only the part of that forward goes, until its lifetime ends or the cache evicts it.
+  - A forward that does not validate keeps its answers in the shared part, as before.
+  - This build refuses a snapshot of version 3, and starts cold, until its next snapshot write
+    replaces the file. A stop before that write refuses it again at the next start.
+  - This is a second exception to the "same cost" of ADR-040, beside the switch of rebinding. A
+    change of the route above a validating forward costs the running server the part of that
+    forward, and the next start the whole snapshot, because `AnswerIdentity` keeps the routes
+    above whole. It is accepted because a restart after such a change is rare beside the changes
+    that the running server now takes with the rest of its cache, and the list of the routes above
+    each forward is left for later (above).
+  - The part of a forward holds every name of its answers, an alias out of its suffix and its
+    target included, so the reader takes a name of a forward part outside its suffix. Review found
+    such a name refused, which made every start cold while the entry lived (FN1-001).
+  - The fuzz seeds of `snapshot_decode` are written again (`cargo test -p cache seeds`).

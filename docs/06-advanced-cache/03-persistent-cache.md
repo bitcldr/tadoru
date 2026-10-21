@@ -81,7 +81,7 @@ inside keep DNS wire form, which is network byte order.
 
 ```text
 magic        4 bytes  "ARCS"
-version      u16      3
+version      u16      4
 written      i64      wall-clock seconds since the Unix epoch, taken once per write
 identity     u32 length, then that many bytes ("The configuration identity" below)
 anchors      u32 length, then that many bytes ("DNSSEC state" below)
@@ -89,6 +89,8 @@ names        u32      how many name blocks follow
 name block, repeated:
   name       the owner name in DNS wire form, uncompressed
   class      u16
+  route      u8       0 the shared part, 1 the part of a validating [[forward]]
+  suffix     for route 1 alone: the suffix of the forward in DNS wire form, uncompressed
   wanted     u8       the admission count of the name, as Cache::times_asked reads it
   idle       u32      seconds since any type at the name was last used
   values     u16      how many values follow, one at least
@@ -112,7 +114,11 @@ The records are in DNS wire form, written by `Record::write` and read by `Record
 the parser seven fuzz targets already test. A record type this build does not know round-trips as
 bytes. That is the rule of [RFC 3597](https://datatracker.ietf.org/doc/html/rfc3597).
 
-Version 2 is what phase 07 wrote first, and version 3 adds the `anchors` field. A set of kind 1
+Version 2 is what phase 07 wrote first, and version 3 adds the `anchors` field. Version 4 adds
+the route of each name: the shared part, or the part of a validating `[[forward]]` with its suffix
+(ADR-153, `09-authoritative-zones/07-zone-types.md`). A load files a name of a forward in the part
+of the same forward at the trust epoch that runs, and counts a name of a forward that no longer
+validates as not admitted. A set of kind 1
 writes its own records, and then the RRSIG records over it. A signature is part of the set it
 covers. The load splits them back. The state byte holds the states a load can keep. A Bogus entry is a failure entry, and no failure
 is written. An Indeterminate one is a fact about one moment of this server. An answer that a
@@ -130,7 +136,8 @@ The decoder keeps these rules, in this order:
    to memory. A test fills a cache with them and holds the file under half that limit.
 2. The checksum is tested before any length inside the file is believed, as in
    `blocklist::artifact::decode`.
-3. The version must be 3. A file of another version is refused, and that costs one cold start.
+3. The version must be 4. A file of another version is refused, and that costs a cold start at
+   each start until the next snapshot write replaces the file.
 4. Every count is tested against the bytes left. Nothing is allocated from a count before that
    test.
 5. Each name block, once read, is written again and compared with the bytes it came from. That one
@@ -141,8 +148,13 @@ The decoder keeps these rules, in this order:
 7. A `kind` other than 1 to 3 is refused, and so is a `validation` past the last state this build
    knows, which is 7.
 8. No byte follows the last block.
-9. No two blocks hold one name in one class. The decoder keeps a set of the names it read, which
-   borrows them and copies nothing. A second block is an encoder bug, and the file is refused.
+9. No two blocks hold one name in one class in one part. The decoder keeps a set of the names it
+   read. A second block is an encoder bug, and the file is refused. One name in the shared part
+   and in the part of a forward is two entries of the cache, and two blocks.
+10. A route other than 0 and 1 is refused. The suffix of a forward is not held to the name of its
+    block: the part of a forward holds every name of its answers, an alias out of its suffix and
+    its target included. Review found such a name refused, which made every start cold while the
+    entry lived (FN1-001).
 
 The phase file asks for a format that is versioned and forward-compatible. This design keeps the
 first half and refuses the second. Forward compatibility serves a downgrade, where an older build
@@ -152,7 +164,8 @@ blocklist artifact made the same choice ("A file of another version is not read"
 
 ### What is written, and what is not
 
-The encoder writes every name of the current cache generation that holds one value at least. A value
+The encoder writes every name of the current cache generation that holds one value at least, in
+the shared part and in the part of each validating forward at its trust epoch. A value
 is written while it is live, or inside the stale window that the running `StaleLimits` gives
 (`01-serve-stale.md`). These stay out:
 
@@ -335,8 +348,9 @@ answer changes:
 - The route of the DS question above each validating `[[forward]]`, and above each route it goes
   to, up to the ordinary route (`Policy::routes_above`): a zone of this server, nobody, the ordinary
   route, a forward by its suffix, or a stub with its servers. It comes from the routes built rather
-  than from the settings, so `Policy::identity` adds it, and `DnsService::settle_generation` moves
-  the generation for it where `cache_generation_after` does not.
+  than from the settings, so `Policy::identity` adds it. The running server moves the trust epoch
+  of the forward for it rather than the generation (ADR-153), and a snapshot with another list does
+  not load.
 
 Phase 07 added the validation switch and the `dnssec` word, and the form number went to 3. Phase 09
 added the stub zones, and the form number went to 5. The route above each validating forward took it
@@ -533,7 +547,7 @@ rest are warnings.
 | An SD card wears                                               | One file write per interval                                                                   | `cache_snapshot_minutes`                                                                              |
 | A write peaks in memory                                        | The write holds the cache, a copy of its entries and the file                                 | `cache_bytes`, because the copy and the file hold no more than the cache. The file is one buffer      |
 | A load peaks in memory                                         | The load holds the file and its entries together, then the entries and the cache             | `Cache::snapshot_limit` bounds the file. The bytes go before the restore fills the cache, and the sets move into it |
-| A new build refuses the old file                               | One cold start per upgrade that moves the version                                             | Nothing. That is the cost of refusing rather than guessing                                            |
+| A new build refuses the old file                               | A cold start for each upgrade that moves it, until a write                                    | Nothing. That is the cost of refusing rather than guessing                                            |
 
 ### The storage layout
 

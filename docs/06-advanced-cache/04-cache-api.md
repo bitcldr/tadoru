@@ -178,8 +178,9 @@ The answer, for a name the cache holds something at:
   stores, in the canonical order of [RFC 4034](https://datatracker.ietf.org/doc/html/rfc4034)
   section 6.1. `names` counts the names at or below that label. A name two stores hold counts once. `more` is the `after` value for the
   next page, or `null` for the last page.
-- `totals` covers each store whole. `older` counts names of an older cache generation. No query
-  reaches those, and they stay until eviction or their TTL removes them (ADR-004).
+- `totals` covers each store whole. `older` counts names of an older cache generation, and of an
+  older trust epoch of a stub or a validating forward. No query reaches those, and they stay until
+  eviction or their TTL removes them (ADR-004, ADR-153).
 - `stale` comes from `01-serve-stale.md`. That file decides what makes an entry stale and how long
   a stale entry lives. This route writes the flag and nothing else. A stale entry shows the stale
   answer TTL, which is what a client gets. Where stale data and a live failure of one type stand
@@ -372,7 +373,8 @@ not count in `dns_cache_evictions_total`, so that counter keeps meaning memory p
 
 A flush removes a name in every generation, because an entry of an older generation is memory that
 answers nobody. A browse shows the current generation alone, from `DnsService::cache_generation`,
-and counts the rest as `older`.
+and in it the part of each stub and validating forward at its trust epoch, and counts the rest as
+`older`.
 
 The shard of a name comes from a hash of the name alone, so every generation and class of a name
 lives in one shard. The key holds the generation, though, and the cache keeps no list of the
@@ -453,8 +455,8 @@ A browse shows what the cache holds for the current generation. A name that a st
 in the part of the cache of the stub, and the answer names the apex of the stub
 (`09-authoritative-zones/07-zone-types.md`). It hides:
 
-- Entries of an older generation, and entries of an older trust epoch of a stub, which no query
-  reaches. The totals count their names as `older`.
+- Entries of an older generation, and entries of an older trust epoch of a stub or a validating
+  forward, which no query reaches. The totals count their names as `older`.
 - Entries past their TTL that `01-serve-stale.md` does not keep as stale.
 - The admission counts and the questions in flight.
 - Blocked names and the names of this server's own zones. Neither is ever in the cache.
@@ -560,8 +562,8 @@ Two counters, under the `dns_cache_` prefix the cache already uses:
 Neither label carries a name. `dns_cache_entries` and `dns_cache_accounted_bytes` fall after a flush
 without a change of their own.
 
-A new route above a validating forward is no flush. It moves the cache generation, so neither
-counter counts it (`09-authoritative-zones/07-zone-types.md`).
+A new route above a validating forward is no flush. It moves the trust epoch of the forward
+(ADR-153), so neither counter counts it (`09-authoritative-zones/07-zone-types.md`).
 
 ## Tasks
 
@@ -626,7 +628,8 @@ counter counts it (`09-authoritative-zones/07-zone-types.md`).
 - **Pages join up.** Three labels with `limit=2` give two, then `more`, then the third with `more`
   null.
 - **An older generation is hidden.** Insert, move the generation with a reload, and browse. The
-  entry is absent and `older` counts it.
+  entry is absent and `older` counts it. The same holds for an older trust epoch of a validating
+  forward, with the generation unmoved (`a_browse_reads_the_part_of_a_validating_forward`).
 - **A tailored answer shows its network**, and the delegation cut shows its servers and addresses.
 - **An empty name is 200** with empty lists.
 - **A second browse at once is 429**, and a flush during a browse is not.

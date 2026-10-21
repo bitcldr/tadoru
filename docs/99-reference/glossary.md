@@ -122,6 +122,7 @@ abbreviations on first use; this is the quick lookup.
 | SRV                                   | Service: which host and port provide a named service, with priority and weight ([RFC 2782](https://datatracker.ietf.org/doc/html/rfc2782)). The only common record type carrying a port                 |
 | Stale window                          | How long past its TTL the cache keeps an answer for serve-stale, `stale_ttl` (RFC 8767). Zero turns serve-stale off                                                                                     |
 | Stub zone                             | A zone of which this server holds only the NS set and the server addresses, to start resolution below it |
+| Trust epoch                           | A number of one stub zone or validating `[[forward]]` that moves where its chain store is new. Its part of the cache and its spans carry it, so what an old store proved is not read (`09-authoritative-zones/07-zone-types.md`) |
 | TC                                    | Truncated flag: answer did not fit, retry over TCP                                                                                                                                                      |
 | Thaw                                  | The end of a freeze: the edited files are checked and served, and updates start again |
 | Trust anchor                          | A key or a DS record the server trusts without a proof, where a chain of trust starts. The root's is built in (`07-dnssec-validation/04-trust-anchors.md`) |
