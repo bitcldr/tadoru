@@ -85,14 +85,24 @@ export function runningRevision(revisions: readonly Revision[]): Revision | null
   return running
 }
 
+// The tag that a rollback sends in If-Match: the `tag` of the running row,
+// as the server gave it (ADR-026, ADR-029). With no running row, or a
+// running row with no tag, it is null, and no row offers a rollback.
+export function rollBackTag(revisions: readonly Revision[]): string | null {
+  const tag = runningRevision(revisions)?.tag
+  return tag === undefined || tag === null || tag === "" ? null : tag
+}
+
 // "Roll back to this" is for an `operator` or an `admin`, on one of the 10
 // newest `activated` rows below the running revision. The server keeps only
 // those generations. No route names them (C8), so this is a guess from the
-// list, and a 422 of the server stays the fallback (ADR-026).
+// list, and a 422 of the server stays the fallback (ADR-026). A running row
+// with no tag leaves the rollback nothing to send in If-Match, so no row
+// offers it (ADR-029).
 export function canRollBack(row: Revision, revisions: readonly Revision[], role: Role): boolean {
   if (!canWrite(role) || row.state !== "activated") return false
   const running = runningRevision(revisions)
-  if (running === null || row.revision >= running.revision) return false
+  if (running === null || rollBackTag(revisions) === null || row.revision >= running.revision) return false
   const newer = revisions.filter(
     (other) => other.state === "activated" && other.revision > row.revision && other.revision < running.revision,
   ).length

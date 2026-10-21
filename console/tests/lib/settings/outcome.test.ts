@@ -5,9 +5,11 @@ import type { Result } from "../../../lib/api/client.ts"
 import { consoleProblem, NETWORK_PROBLEM_TYPE, type Problem } from "../../../lib/api/problem.ts"
 import type { Applied, Guard, SettingsBody } from "../../../lib/api/settings.ts"
 import type { Conflict } from "../../../lib/settings/conflicts.ts"
-import { type Draft, editDraft, newDraft } from "../../../lib/settings/draft.ts"
+import { changesOf, type Draft, editDraft, newDraft } from "../../../lib/settings/draft.ts"
+import { afterRead, canSave } from "../../../lib/settings/form.ts"
 import { afterSave, type FormState, saveRequest, type Settled } from "../../../lib/settings/outcome.ts"
 import { sendGuarded } from "../../../lib/settings/save.ts"
+import { serverTag } from "../../helpers.ts"
 
 // Fills the bytes with 0, 1, 2, ... and then with the next number on each
 // call, so each key is known and each call gives another key.
@@ -25,7 +27,7 @@ const NETWORK = consoleProblem(NETWORK_PROBLEM_TYPE, "offline")
 const PROBLEM: Problem = { type: "/problems/invalid-configuration", title: "Invalid", status: 422 }
 
 function edited(edits: Record<string, string>): Draft {
-  let draft = newDraft(BASE, '"41"')
+  let draft = newDraft(BASE, serverTag(41))
   for (const [key, input] of Object.entries(edits)) draft = editDraft(draft, key, input)
   return draft
 }
@@ -38,13 +40,13 @@ test("saveRequest sends only the changes, with the ETag and a new key", () => {
   const request = saveRequest(edited({ max_retries: "4" }), [], counter())
   assert.ok(request)
   assert.deepEqual(request.pending, { key: "000102030405060708090a0b0c0d0e0f", body: { max_retries: 4 } })
-  assert.equal(request.etag, '"41"')
+  assert.equal(request.etag, serverTag(41))
   assert.equal(request.draft.pending, request.pending)
 })
 
 test("saveRequest refuses a draft that cannot save", () => {
   assert.equal(saveRequest(null, []), null)
-  assert.equal(saveRequest(newDraft(BASE, '"41"'), []), null)
+  assert.equal(saveRequest(newDraft(BASE, serverTag(41)), []), null)
   assert.equal(saveRequest({ ...edited({ max_retries: "4" }), etag: undefined }, []), null)
   assert.equal(saveRequest(edited({ max_retries: "4a" }), []), null)
 })
@@ -63,7 +65,7 @@ test("saveRequest keeps the key of the pending save while the body stays", () =>
   assert.notEqual(saveRequest(other, [], counter())?.pending.key, "first")
 })
 
-test("afterSave of saved shows the saved values and the new revision until the read again", () => {
+test("afterSave of saved shows the saved values and the new revision, with no tag, until the read again", () => {
   const request = saveRequest(edited({ max_retries: "4" }), [], counter())
   assert.ok(request)
   const picked: Conflict = { key: "max_retries", mine: "4", revision: 43, pick: "mine" }
@@ -73,7 +75,8 @@ test("afterSave of saved shows the saved values and the new revision until the r
     revision: 42,
     stillStored: [stored],
   })
-  assert.deepEqual(after.draft, newDraft({ ...BASE, max_retries: 4 }, '"42"'))
+  assert.deepEqual(after.draft, { ...newDraft({ ...BASE, max_retries: 4 }, undefined), revision: 42 })
+  assert.equal(after.draft.etag, undefined)
   assert.deepEqual(after.conflicts, [])
   assert.equal(after.unknown, false)
   assert.equal(after.refusal, null)
@@ -92,6 +95,35 @@ test("afterSave of saved keeps an edit that the user made during the save", () =
   assert.deepEqual(after.draft.edits, { resolution: "recurse" })
   assert.equal(after.draft.base.max_retries, 4)
   assert.equal(after.draft.pending, null)
+})
+
+test("after saved, the form cannot save until the read again gives the tag of the new revision", () => {
+  const request = saveRequest(edited({ max_retries: "4" }), [])
+  assert.ok(request)
+  const during = editDraft(request.draft, "resolution", "recurse")
+  const after = afterSave("server", state(during), request.pending, { kind: "saved", revision: 42, stillStored: [] })
+  // An edit made during the save waits: no tag of a read, so no save and no
+  // If-Match built from the revision of Applied (ADR-029).
+  assert.equal(canSave(after.draft, changesOf(after.draft)), false)
+  assert.equal(saveRequest(after.draft, []), null)
+  // The read again of the saved revision gives its tag, keeps the edit, and
+  // shows no toast of a merge.
+  const read = afterRead(after.draft, { ...BASE, max_retries: 4 }, serverTag(42))
+  assert.equal(read.draft.etag, serverTag(42))
+  assert.equal(read.draft.revision, 42)
+  assert.deepEqual(read.draft.edits, { resolution: "recurse" })
+  assert.deepEqual(read.notices, [])
+  assert.equal(saveRequest(read.draft, [])?.etag, serverTag(42))
+})
+
+test("after saved, a read again of a newer revision than the save gives the toast of the merge", () => {
+  const request = saveRequest(edited({ max_retries: "4" }), [])
+  assert.ok(request)
+  const during = editDraft(request.draft, "resolution", "recurse")
+  const after = afterSave("server", state(during), request.pending, { kind: "saved", revision: 42, stillStored: [] })
+  const read = afterRead(after.draft, { ...BASE, max_retries: 4 }, serverTag(43))
+  assert.equal(read.draft.revision, 43)
+  assert.equal(read.notices.length, 1)
 })
 
 test("afterSave of refused names a field of the form, and clears the key", () => {

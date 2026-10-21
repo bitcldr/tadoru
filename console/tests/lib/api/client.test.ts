@@ -74,6 +74,12 @@ test("a change without them sends no If-Match and no Idempotency-Key", async () 
   assert.equal(headers.has("content-type"), false)
 })
 
+test("an empty ETag comes back as no etag", async () => {
+  const { send } = stubFetch(() => json({ a: 1 }, 200, { etag: "" }))
+  const result = await request("GET", "/api/x", {}, send)
+  assert.deepEqual(result, { ok: true, data: { a: 1 }, etag: undefined })
+})
+
 test("the ETag of an answer comes back as etag", async () => {
   const { send } = stubFetch(() => json({ a: 1 }, 200, { etag: '"rev-8"' }))
   const result = await request("GET", "/api/config", {}, send)

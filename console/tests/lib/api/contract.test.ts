@@ -18,7 +18,12 @@ test("a matching info.version passes", () => {
 })
 
 test("a different info.version gives a mismatch with the number of the server", () => {
-  assert.deepEqual(readContract({ info: { version: "2" } }), { match: false, server: "2" })
+  assert.deepEqual(readContract({ info: { version: "1" } }), { match: false, server: "1" })
+  assert.deepEqual(readContract({ info: { version: "3" } }), { match: false, server: "3" })
+})
+
+test("the console supports contract 2, whose entity tags name the record of a revision", () => {
+  assert.equal(SUPPORTED_CONTRACT, "2")
 })
 
 test("a missing info.version gives a mismatch with no number of the server", () => {

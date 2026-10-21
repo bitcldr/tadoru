@@ -4,7 +4,7 @@
 // docs/04-server/01-forms.md, under "The merge after a conflict".
 
 import type { Phrase } from "../phrase.ts"
-import { type Draft, editDraft, revisionOf } from "./draft.ts"
+import { type Draft, editDraft } from "./draft.ts"
 import { FIELDS } from "./fields.ts"
 import type { Input } from "./values.ts"
 
@@ -33,7 +33,7 @@ const ORDER = new Map(FIELDS.map((field, index) => [field.key, index]))
 export function conflictsAfterRead(old: readonly Conflict[], keys: readonly string[], draft: Draft): Conflict[] {
   const edits = draft.edits
   if (Object.keys(edits).length === 0) return []
-  const revision = revisionOf(draft.etag)
+  const revision = draft.revision
   const fresh = keys
     .filter((key) => Object.hasOwn(edits, key))
     .map((key): Conflict => ({ key, mine: edits[key] as Input, revision, pick: null }))

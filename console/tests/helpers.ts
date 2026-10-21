@@ -34,6 +34,13 @@ export function problem(status: number, body: Record<string, unknown>): Response
   })
 }
 
+// The entity tag that a server of contract 2 gives a read of a revision:
+// "<revision>.<record>", with 32 hexadecimal digits of the record. Tests play
+// the server with it. The console itself never builds a tag (ADR-029).
+export function serverTag(revision: number): string {
+  return `"${revision}.${revision.toString(16).padStart(32, "0")}"`
+}
+
 // The headers of a call of the stub of fetch.
 export function headersOf(call: Call | undefined): Headers {
   assert.ok(call, "fetch was not called")

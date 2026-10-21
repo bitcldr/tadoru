@@ -17,7 +17,9 @@ import * as session from "../../../lib/session/store.ts"
 import { headersOf, json, problem, stubFetch } from "../../helpers.ts"
 
 const OPERATOR = { id: "1", user: "ada", role: "operator" as const }
-const GUARD = { ifMatch: '"7"', idempotencyKey: "key-1" }
+const TAG = '"7.0123456789abcdef0123456789abcdef"'
+const GUARD = { ifMatch: TAG, idempotencyKey: "key-1" }
+const KEY_GUARD = { idempotencyKey: "key-1" }
 const APPLIED = { revision: 8, command: "c-8" }
 
 afterEach(() => {
@@ -37,12 +39,18 @@ const ROWS: ZoneRow[] = [
   },
 ]
 
-test("readZones sends GET /api/zones and gives the rows with the ETag", async () => {
-  const { calls, send } = stubFetch(() => json(ROWS, 200, { etag: '"7"' }))
+test("readZones sends GET /api/zones and gives the rows, with no ETag", async () => {
+  const { calls, send } = stubFetch(() => json(ROWS))
   const result = await readZones(undefined, send)
   assert.equal(calls[0]?.url, "/api/zones")
   assert.equal(calls[0]?.init.method, "GET")
-  assert.deepEqual(result, { ok: true, data: ROWS, etag: '"7"' })
+  assert.deepEqual(result, { ok: true, data: ROWS, etag: undefined })
+})
+
+test("readZone gives the tag of the zone as it came", async () => {
+  const { send } = stubFetch(() => json(ROWS[0], 200, { etag: TAG }))
+  const result = await readZone("home-arpa", undefined, send)
+  assert.deepEqual(result, { ok: true, data: ROWS[0], etag: TAG })
 })
 
 test("readZone encodes the id in the path", async () => {
@@ -52,29 +60,39 @@ test("readZone encodes the id in the path", async () => {
   assert.equal(calls[0]?.init.method, "GET")
 })
 
-test("addZone sends POST /api/zones with the body, If-Match, the key and the forgery token", async () => {
+test("addZone sends POST /api/zones with the body, the key and the forgery token, and no If-Match", async () => {
   session.set({ identity: OPERATOR, csrf: "token-1" })
   const { calls, send } = stubFetch(() => json(APPLIED))
   const zone = { id: "home-arpa", name: "home.arpa", name_server: "ns.home.arpa", addresses: ["192.168.1.2"] }
-  const result = await addZone(zone, GUARD, send)
+  const result = await addZone(zone, KEY_GUARD, send)
   assert.equal(calls[0]?.url, "/api/zones")
   assert.equal(calls[0]?.init.method, "POST")
   const headers = headersOf(calls[0])
   assert.equal(headers.get("x-csrf-token"), "token-1")
-  assert.equal(headers.get("if-match"), '"7"')
+  assert.equal(headers.get("if-match"), null)
   assert.equal(headers.get("idempotency-key"), "key-1")
   assert.equal(headers.get("content-type"), "application/json")
   assert.deepEqual(JSON.parse(String(calls[0]?.init.body)), zone)
   assert.deepEqual(result, { ok: true, data: APPLIED, etag: undefined })
 })
 
-test("removeZone sends DELETE to the path of the zone with If-Match and no body", async () => {
+test("removeZone sends DELETE to the path of the zone with the tag in If-Match and no body", async () => {
   const { calls, send } = stubFetch(() => json(APPLIED))
   await removeZone("home-arpa", GUARD, send)
   assert.equal(calls[0]?.url, "/api/zones/home-arpa")
   assert.equal(calls[0]?.init.method, "DELETE")
-  assert.equal(headersOf(calls[0]).get("if-match"), '"7"')
+  assert.equal(headersOf(calls[0]).get("if-match"), TAG)
+  assert.equal(headersOf(calls[0]).get("idempotency-key"), "key-1")
   assert.equal(calls[0]?.init.body, undefined)
+})
+
+test("removeZone has no call shape without If-Match", () => {
+  const { send } = stubFetch(() => json(APPLIED))
+  // A KeyGuard has no ifMatch, so the type refuses it. The call never runs.
+  const call = () =>
+    // @ts-expect-error: removeZone takes a Guard, with ifMatch.
+    removeZone("home-arpa", KEY_GUARD, send)
+  assert.equal(typeof call, "function")
 })
 
 test("changeZone sends PATCH with enabled", async () => {
@@ -82,7 +100,7 @@ test("changeZone sends PATCH with enabled", async () => {
   await changeZone("home-arpa", { enabled: false }, GUARD, send)
   assert.equal(calls[0]?.url, "/api/zones/home-arpa")
   assert.equal(calls[0]?.init.method, "PATCH")
-  assert.equal(headersOf(calls[0]).get("if-match"), '"7"')
+  assert.equal(headersOf(calls[0]).get("if-match"), TAG)
   assert.deepEqual(JSON.parse(String(calls[0]?.init.body)), { enabled: false })
 })
 

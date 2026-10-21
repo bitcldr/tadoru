@@ -30,7 +30,7 @@ import {
   pickValue,
   waiting,
 } from "@/lib/settings/conflicts"
-import { changesOf, type Changes, type Draft, editDraft, newDraft, revisionOf } from "@/lib/settings/draft"
+import { changesOf, type Changes, type Draft, editDraft } from "@/lib/settings/draft"
 import type { SettingsFile } from "@/lib/settings/fields"
 import { afterRead, changeCount } from "@/lib/settings/form"
 import { afterSave, type Refusal, saveRequest } from "@/lib/settings/outcome"
@@ -157,7 +157,7 @@ export function useSettingsForm(file: SettingsFile): SettingsForm {
 
   const changes = useMemo(() => (draft ? changesOf(draft) : NO_CHANGES), [draft])
   const count = draft ? changeCount(draft) : 0
-  const revision = revisionOf(draft?.etag)
+  const revision = draft?.revision ?? null
   const header = useMemo(() => (revision === null ? null : headerPhrase(revision, revisions)), [revision, revisions])
   const waitingKeys = useMemo(() => waiting(conflicts), [conflicts])
   useUnsaved(count)
@@ -192,7 +192,7 @@ export function useSettingsForm(file: SettingsFile): SettingsForm {
   // with the edits, and so do the refusal and the line of no answer.
   const discard = useCallback(() => {
     const now = latest.current.draft
-    put(now ? newDraft(now.base, now.etag) : now)
+    put(now ? { ...now, edits: {}, pending: null } : now)
     putConflicts([])
     setMerged([])
     setRefusal(null)

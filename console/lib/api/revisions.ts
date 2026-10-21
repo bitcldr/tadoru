@@ -8,7 +8,8 @@ import type { Applied, Guard } from "./settings.ts"
 
 export type Revision = components["schemas"]["Revision"]
 
-// The newest first, at most 200. The answer has no ETag.
+// The newest first, at most 200. The answer has no ETag. Each row that made
+// a generation carries its tag in `tag`.
 export function readRevisions(signal?: AbortSignal, send?: typeof fetch): Promise<Result<Revision[]>> {
   return request<Revision[]>("GET", "/api/revisions", { signal }, send)
 }

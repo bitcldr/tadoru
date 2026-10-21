@@ -27,25 +27,30 @@ function zonePath(id: string): string {
   return `/api/zones/${encodeURIComponent(id)}`
 }
 
-// Each zone of an operator, sorted by id. The answer carries the revision in
-// its ETag.
+// Each zone of an operator, sorted by id. The answer carries no ETag,
+// because the states of the rows move with no new revision.
 export function readZones(signal?: AbortSignal, send?: typeof fetch): Promise<Result<ZoneRow[]>> {
   return request<ZoneRow[]>("GET", "/api/zones", { signal }, send)
 }
 
 // One zone, with `stub` for a stub zone and `anames` for a zone with ANAME
-// records. The answer carries the revision in its ETag.
+// records. The answer carries the tag of its revision in its ETag, which a
+// change of the zone sends back in If-Match.
 export function readZone(id: string, signal?: AbortSignal, send?: typeof fetch): Promise<Result<ZoneRow>> {
   return request<ZoneRow>("GET", zonePath(id), { signal }, send)
 }
 
-// Makes a primary zone with the defaults of [zones] in server.toml. request
-// sends the forgery token.
-export function addZone(zone: NewZone, guard: Guard, send?: typeof fetch): Promise<Result<Applied>> {
-  const { ifMatch, idempotencyKey, signal } = guard
-  return request<Applied>("POST", "/api/zones", { body: zone, ifMatch, idempotencyKey, signal }, send)
+// Makes a primary zone with the defaults of [zones] in server.toml. The list
+// has no tag, so the add sends a key and no If-Match. request sends the
+// forgery token.
+export function addZone(zone: NewZone, guard: KeyGuard, send?: typeof fetch): Promise<Result<Applied>> {
+  const { idempotencyKey, signal } = guard
+  return request<Applied>("POST", "/api/zones", { body: zone, idempotencyKey, signal }, send)
 }
 
+// A removal always sends the tag of a read of the zone in If-Match, so a
+// stale list never removes a zone that changed or came again under the same
+// id. The list has no tag, so a removal from the list reads the zone first.
 export function removeZone(id: string, guard: Guard, send?: typeof fetch): Promise<Result<Applied>> {
   const { ifMatch, idempotencyKey, signal } = guard
   return request<Applied>("DELETE", zonePath(id), { ifMatch, idempotencyKey, signal }, send)

@@ -6,12 +6,12 @@ import {
   changesOf,
   type Draft,
   editDraft,
-  etagOf,
   fieldOfProblem,
   newDraft,
   restartPhrase,
   revisionOf,
 } from "../../../lib/settings/draft.ts"
+import { serverTag } from "../../helpers.ts"
 
 const BASE = {
   resolution: "forward",
@@ -24,16 +24,16 @@ const BASE = {
 }
 
 function draftWith(edits: Record<string, string | boolean>): Draft {
-  let draft = newDraft(BASE, '"41"')
+  let draft = newDraft(BASE, serverTag(41))
   for (const [key, input] of Object.entries(edits)) draft = editDraft(draft, key, input)
   return draft
 }
 
 test("a new draft has no edits and no pending save", () => {
-  const draft = newDraft(BASE, '"41"')
+  const draft = newDraft(BASE, serverTag(41))
   assert.deepEqual(draft.edits, {})
   assert.equal(draft.pending, null)
-  assert.equal(draft.etag, '"41"')
+  assert.equal(draft.etag, serverTag(41))
   assert.equal(draft.base, BASE)
 })
 
@@ -83,7 +83,7 @@ test("changesOf keeps the order of the table and marks the restart settings", ()
     false,
   )
 
-  let node = newDraft({ listen: ["0.0.0.0:53"], udp_workers: 4, metrics_listen: null }, '"7"')
+  let node = newDraft({ listen: ["0.0.0.0:53"], udp_workers: 4, metrics_listen: null }, serverTag(7))
   node = editDraft(node, "metrics_listen", "127.0.0.1:9100")
   node = editDraft(node, "listen", "0.0.0.0:5353")
   node = editDraft(node, "udp_workers", "8")
@@ -145,16 +145,70 @@ test("fieldOfProblem finds only a field of the file of the form", () => {
   assert.equal(fieldOfProblem("server", { setting: "forwarders", file: "/etc/tadoru/node.toml" }), null)
 })
 
-test("etagOf gives the ETag of a revision, which revisionOf reads back", () => {
-  assert.equal(etagOf(43), '"43"')
-  assert.equal(revisionOf(etagOf(43)), 43)
+const RECORD = "9f86d081884c7d659a2feaa0c55ad015"
+
+test("a new draft takes the revision of the tag of its read", () => {
+  assert.equal(newDraft(BASE, `"41.${RECORD}"`).revision, 41)
+  assert.equal(newDraft(BASE, undefined).revision, null)
+  assert.equal(newDraft(BASE, '"41"').revision, null)
 })
 
-test("revisionOf reads the number of an ETag", () => {
-  assert.equal(revisionOf('"41"'), 41)
-  assert.equal(revisionOf("41"), 41)
-  assert.equal(revisionOf('"abc"'), null)
-  assert.equal(revisionOf('W/"41"'), null)
-  assert.equal(revisionOf('""'), null)
-  assert.equal(revisionOf(undefined), null)
+test("revisionOf reads the revision of a tag of contract 2", () => {
+  assert.equal(revisionOf(`"41.${RECORD}"`), 41)
+  assert.equal(revisionOf(`"0.${RECORD}"`), 0)
+  assert.equal(revisionOf(serverTag(9007199254740991)), 9007199254740991)
+})
+
+test("revisionOf gives null for a tag that is not of contract 2", () => {
+  for (const tag of [
+    '"41"',
+    "41",
+    `41.${RECORD}`,
+    `W/"41.${RECORD}"`,
+    `"041.${RECORD}"`,
+    `"41.${RECORD.toUpperCase()}"`,
+    `"41.${RECORD.slice(1)}"`,
+    `"41.${RECORD}0"`,
+    `"41.${RECORD.slice(1)}g"`,
+    `"-1.${RECORD}"`,
+    `".${RECORD}"`,
+    `"41.${RECORD}", "42.${RECORD}"`,
+    '"abc"',
+    '""',
+    "*",
+    "",
+    undefined,
+  ]) {
+    assert.equal(revisionOf(tag), null, String(tag))
+  }
+})
+
+test("revisionOf follows a change of one character of a tag of the server", () => {
+  const HEX = "0123456789abcdef"
+  let seed = 7
+  const next = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31)
+  for (let round = 0; round < 500; round += 1) {
+    const revision = 1 + (next() % 100000)
+    let record = ""
+    for (let digit = 0; digit < 32; digit += 1) record += HEX[next() % 16]
+    const tag = `"${revision}.${record}"`
+    assert.equal(revisionOf(tag), revision, tag)
+    // Another lowercase hexadecimal digit of the record keeps the revision.
+    const at = next() % 32
+    const other = HEX[(HEX.indexOf(record[at] ?? "0") + 1 + (next() % 15)) % 16] ?? "0"
+    const recordChanged = `"${revision}.${record.slice(0, at)}${other}${record.slice(at + 1)}"`
+    assert.equal(revisionOf(recordChanged), revision, recordChanged)
+    // A digit of the revision that keeps a canonical decimal gives that number.
+    const digits = String(revision)
+    const place = next() % digits.length
+    const digit = String((Number(digits[place]) + 1 + (next() % 9)) % 10)
+    const newDigits = `${digits.slice(0, place)}${digit}${digits.slice(place + 1)}`
+    const canonical = newDigits === "0" || !newDigits.startsWith("0")
+    assert.equal(revisionOf(`"${newDigits}.${record}"`), canonical ? Number(newDigits) : null, newDigits)
+    // Any other character in any place gives null: a capital, a sign, a space or a quote.
+    const bad = ["G", "A", "-", " ", '"', "x"][next() % 6] ?? "x"
+    const where = 1 + (next() % (tag.length - 2))
+    const broken = `${tag.slice(0, where)}${bad}${tag.slice(where + 1)}`
+    assert.equal(revisionOf(broken), null, broken)
+  }
 })

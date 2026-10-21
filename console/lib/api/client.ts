@@ -80,7 +80,8 @@ export async function request<T = unknown>(
     const detail = error instanceof Error ? error.message : String(error)
     return { ok: false, problem: consoleProblem(BAD_BODY_PROBLEM_TYPE, detail) }
   }
-  return { ok: true, data, etag: response.headers.get("etag") ?? undefined }
+  // An empty ETag is no tag, so a change never sends it as an empty If-Match.
+  return { ok: true, data, etag: response.headers.get("etag") || undefined }
 }
 
 // An empty body gives undefined, a JSON body gives its value, and any other

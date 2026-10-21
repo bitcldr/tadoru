@@ -27,9 +27,9 @@ test("an add refused with a 422 shows the words above the form", () => {
   }
 })
 
-test("a stale revision of an add, a remove or a turn reads the list again", () => {
+test("a stale tag of a remove or a turn on the page of one zone reads again", () => {
   const conflict: SentOutcome<unknown> = { kind: "conflict", problem: problem(409, "stale-revision") }
-  for (const action of ["add", "remove", "turnOff", "turnOn"] as const) {
+  for (const action of ["remove", "turnOff", "turnOn"] as const) {
     assert.deepEqual(zoneOutcome(action, conflict, NAME), { kind: "reload" })
   }
 })

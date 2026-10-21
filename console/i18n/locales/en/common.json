@@ -171,7 +171,7 @@
       "other": "The query log still holds {{column}} in some rows"
     },
     "unknown": "The server did not say whether it saved your changes. Save them again to ask. The same changes cannot apply twice.",
-    "noRevision": "The server sent no revision with this read, so the form cannot save. Click \"Read again\" first.",
+    "noRevision": "The form waits for a new read of the file before it can save. If the read does not come, click \"Read again\".",
     "merged": "Another change came first. Your changes are kept on top of revision {{revision}}.",
     "pickCount_one": "Pick a value for {{count, number}} setting.",
     "pickCount": "Pick a value for {{count, number}} settings.",

@@ -20,8 +20,8 @@ test("contractMessage shows nothing when the contract matches", () => {
 })
 
 test("contractMessage names both numbers on a mismatch", () => {
-  const text = contractMessage({ kind: "ready", spec: { info: { version: "2" } } }, t)
-  assert.equal(text, `contract.mismatch ${JSON.stringify({ supported: SUPPORTED_CONTRACT, actual: "2" })}`)
+  const text = contractMessage({ kind: "ready", spec: { info: { version: "1" } } }, t)
+  assert.equal(text, `contract.mismatch ${JSON.stringify({ supported: SUPPORTED_CONTRACT, actual: "1" })}`)
 })
 
 test("contractMessage says that the server sends no contract number", () => {

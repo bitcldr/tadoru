@@ -21,9 +21,8 @@ import {
   type PendingRollBack,
   revisionRows,
   rollBackQuestion,
-  runningRevision,
+  rollBackTag,
 } from "@/lib/revisions/view"
-import { etagOf } from "@/lib/settings/draft"
 import { keyFor } from "@/lib/settings/key"
 import { sendGuarded } from "@/lib/settings/save"
 
@@ -62,18 +61,19 @@ export function History() {
     document.getElementById(rowId(marked))?.scrollIntoView({ block: "center" })
   }, [marked, rows])
 
-  // The rollback sends the running revision of the list in If-Match, so the
-  // user rolls back from the list that they see. It uses the resend rule
-  // and the outcomes of a save of a form (ADR-023). Leaving the page stops
-  // it, and the key stays for nothing then, because the page has gone.
+  // The rollback sends the tag of the running row of the list in If-Match,
+  // so the user rolls back from the list that they see (ADR-029). It uses
+  // the resend rule and the outcomes of a save of a form (ADR-023). Leaving
+  // the page stops it, and the key stays for nothing then, because the page
+  // has gone.
   const run = async (target: number) => {
-    const running = revisions ? runningRevision(revisions) : null
-    if (running === null) return
+    const tag = revisions ? rollBackTag(revisions) : null
+    if (tag === null) return
     const sent = { key: keyFor(pending.current, target), body: target }
     pending.current = sent
     setRolling(target)
     const signal = alive()
-    const outcome = await sendGuarded((guard) => rollBack(target, guard), etagOf(running.revision), sent.key, {
+    const outcome = await sendGuarded((guard) => rollBack(target, guard), tag, sent.key, {
       signal,
     })
     if (outcome.kind === "aborted") return
