@@ -87,14 +87,14 @@ impl PruneLock {
     /// that holds it, and several backups share it. `None` where the server never made the file,
     /// which a backup with the lock of the state root does without, because no prune runs then.
     pub fn share(state_root: &Path) -> Result<Option<Self>, StoreError> {
-        hold(state_root, Hold::Shared)
+        hold(state_root, Hold::Shared, &mut || {})
     }
 
     /// Take the lock exclusive with no wait, as the prune does. `None` where a backup or a restore
     /// holds it, and the prune then skips its tick. A file that is missing is refused: the server
     /// made it at its start.
     pub fn try_take(state_root: &Path) -> Result<Option<Self>, StoreError> {
-        match hold(state_root, Hold::ExclusiveNow) {
+        match hold(state_root, Hold::ExclusiveNow, &mut || {}) {
             Ok(Some(held)) => Ok(Some(held)),
             Ok(None) => Err(missing(state_root)),
             Err(StoreError::Owned { .. }) => Ok(None),
@@ -103,9 +103,14 @@ impl PruneLock {
     }
 
     /// Take the lock exclusive, waiting for every hold before it, as a restore does after the lock
-    /// of the state root. `None` where the server never made the file, so no backup holds it.
-    pub fn take_waiting(state_root: &Path) -> Result<Option<Self>, StoreError> {
-        hold(state_root, Hold::Exclusive)
+    /// of the state root. `waiting` runs once where another process holds the lock, before the
+    /// wait, so the caller can say why it waits. `None` where the server never made the file, so
+    /// no backup holds it.
+    pub fn take_waiting(
+        state_root: &Path,
+        mut waiting: impl FnMut(),
+    ) -> Result<Option<Self>, StoreError> {
+        hold(state_root, Hold::Exclusive, &mut waiting)
     }
 }
 
@@ -121,9 +126,13 @@ fn directory(state_root: &Path) -> Result<OwnedFd, StoreError> {
 }
 
 /// Take the lock as `how` says. `None` where the file is missing, and [`StoreError::Owned`] where
-/// a hold with no wait finds it busy. A hold that finds another file under the name after its
-/// `flock` opens the file again, up to [`TRIES`] times.
-fn hold(state_root: &Path, how: Hold) -> Result<Option<PruneLock>, StoreError> {
+/// a hold with no wait finds it busy. A hold that waits runs `waiting` first. A hold that finds
+/// another file under the name after its `flock` opens the file again, up to [`TRIES`] times.
+fn hold(
+    state_root: &Path,
+    how: Hold,
+    waiting: &mut dyn FnMut(),
+) -> Result<Option<PruneLock>, StoreError> {
     use rustix::fs::{AtFlags, FlockOperation, Mode, OFlags};
     let path = state_root.join(FILE);
     let directory = directory(state_root)?;
@@ -155,15 +164,16 @@ fn hold(state_root: &Path, how: Hold) -> Result<Option<PruneLock>, StoreError> {
                         let _ = blocked.send(());
                     }
                 });
+                waiting();
                 tracing::info!(
                     path = %path.display(),
                     "waiting for the lock of the prune of a journal, which another process holds"
                 );
-                let waiting = match how {
+                let blocking = match how {
                     Hold::Shared => FlockOperation::LockShared,
                     _ => FlockOperation::LockExclusive,
                 };
-                rustix::fs::flock(&file, waiting)
+                rustix::fs::flock(&file, blocking)
                     .map_err(|error| StoreError::failed("taking the lock of the prune", &error))?;
             }
             Err(error) => return Err(StoreError::failed("taking the lock of the prune", &error)),
@@ -248,7 +258,9 @@ mod tests {
         let prune = PruneLock::try_take(dir.path()).unwrap().expect("free");
         assert!(PruneLock::try_take(dir.path()).unwrap().is_none());
         drop(prune);
-        let restore = PruneLock::take_waiting(dir.path()).unwrap().expect("made");
+        let restore = PruneLock::take_waiting(dir.path(), || {})
+            .unwrap()
+            .expect("made");
         assert!(PruneLock::try_take(dir.path()).unwrap().is_none());
         drop(restore);
         assert!(PruneLock::try_take(dir.path()).unwrap().is_some());
@@ -259,7 +271,9 @@ mod tests {
     #[test]
     fn a_backup_waits_for_a_restore() {
         let dir = made();
-        let restore = PruneLock::take_waiting(dir.path()).unwrap().expect("made");
+        let restore = PruneLock::take_waiting(dir.path(), || {})
+            .unwrap()
+            .expect("made");
         let root = dir.path().to_path_buf();
         let (sender, receiver) = std::sync::mpsc::channel();
         let backup = std::thread::spawn(move || {
@@ -287,7 +301,11 @@ mod tests {
     fn a_missing_file_is_made_by_the_server_alone() {
         let dir = tempfile::tempdir().unwrap();
         assert!(PruneLock::share(dir.path()).unwrap().is_none());
-        assert!(PruneLock::take_waiting(dir.path()).unwrap().is_none());
+        assert!(
+            PruneLock::take_waiting(dir.path(), || {})
+                .unwrap()
+                .is_none()
+        );
         let refused = PruneLock::try_take(dir.path()).expect_err("missing");
         assert!(refused.to_string().contains("is missing"), "{refused}");
         assert!(!dir.path().join(FILE).exists());
@@ -332,7 +350,9 @@ mod tests {
     #[test]
     fn a_hold_that_waited_locks_the_file_that_the_name_names() {
         let dir = made();
-        let first = PruneLock::take_waiting(dir.path()).unwrap().expect("made");
+        let first = PruneLock::take_waiting(dir.path(), || {})
+            .unwrap()
+            .expect("made");
         let root = dir.path().to_path_buf();
         let (blocked, told) = std::sync::mpsc::channel();
         let waiting = std::thread::spawn(move || {

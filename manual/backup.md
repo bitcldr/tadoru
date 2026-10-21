@@ -144,6 +144,11 @@ that is neither a file nor a directory, such as a link, in a directory that woul
 restore before it writes anything, and the preview names it under `this cannot remove`. The
 restore removes and writes each file relative to a directory it opened, and follows no link.
 
+With `--yes`, a restore takes `prune.lock` in the state root before it writes anything, and holds
+it until it is done. A backup that started beside the server and still copies holds that lock, so
+the restore waits for the backup to finish, and says so on standard error. The restore keeps
+`prune.lock` in place. A preview takes no such lock.
+
 A preview is not a read-only command. It makes the three roots if they are absent, and it
 takes the state root's lock, so a preview against an empty path leaves the directories
 behind.

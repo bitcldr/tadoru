@@ -2502,6 +2502,20 @@ fn restore_reporting(
     if let Some(problem) = frozen_at_restore(roots) {
         return Err(problem);
     }
+    // The lock of the prune of a journal, exclusive, after the lock of the state root and before
+    // anything is replaced, until the mark goes (ADR-151, point 6). A backup beside the server
+    // that still copies holds it shared, and a restore under it would replace the ledger, the
+    // generations and the journals while the backup reads them. So the restore waits for it, and
+    // says so. A file that the server never made is held by no backup.
+    let prune_lock = roots.state.path.join(state::prune_lock::FILE);
+    let _prune = state::prune_lock::PruneLock::take_waiting(&roots.state.path, || {
+        eprintln!(
+            "tadoru restore: a backup of this state root still copies it, and holds {}. The \
+             restore waits for the backup to finish",
+            prune_lock.display()
+        );
+    })
+    .map_err(|error| error.to_string())?;
 
     // Before anything is replaced. A restore is several durability domains and
     // cannot be one atomic step, so a failure halfway leaves configuration from the
@@ -9684,6 +9698,83 @@ mod tests {
         assert_eq!(
             before, after,
             "a sealed credentials database was written back over the existing one"
+        );
+    }
+
+    /// A state root with an archive of it, and the lock of the prune that the server makes at its
+    /// start.
+    fn archived_with_the_lock() -> (tempfile::TempDir, Roots, PathBuf) {
+        let (dir, roots) = adopted();
+        let archive = dir.path().join("backup.tar.gz");
+        backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+        state::prune_lock::PruneLock::make(&roots.state.path).unwrap();
+        (dir, roots, archive)
+    }
+
+    /// A restore waits for a backup beside the server that still holds the lock of the prune, and
+    /// writes nothing until the backup lets it go: no mark, no file (ADR-151, point 6).
+    #[test]
+    fn a_restore_waits_for_a_backup_that_holds_the_lock_of_the_prune() {
+        let (_dir, roots, archive) = archived_with_the_lock();
+        let backup = state::prune_lock::PruneLock::share(&roots.state.path)
+            .unwrap()
+            .expect("made");
+        let before = std::fs::read(roots.state.path.join(state::control::FILE)).unwrap();
+        let restoring = {
+            let roots = roots.clone();
+            std::thread::spawn(move || restore(&roots, &archive, None, true, "0.1.0"))
+        };
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        assert!(!restoring.is_finished(), "the restore did not wait");
+        assert!(!state::backup::unfinished(&roots.state.path));
+        assert_eq!(
+            std::fs::read(roots.state.path.join(state::control::FILE)).unwrap(),
+            before
+        );
+        drop(backup);
+        restoring.join().unwrap().unwrap();
+        assert!(!state::backup::unfinished(&roots.state.path));
+    }
+
+    /// A restore holds the lock of the prune from before its mark to after the mark goes, so no
+    /// prune and no backup meets a state root that a restore is replacing. The lock file keeps its
+    /// inode. Review asked for the hold through `mark_finished` (JPC2-001).
+    #[test]
+    fn a_restore_holds_the_lock_of_the_prune_until_its_mark_goes() {
+        let (_dir, roots, archive) = archived_with_the_lock();
+        let lock = roots.state.path.join(state::prune_lock::FILE);
+        let inode = std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&lock).unwrap());
+        let restoring = {
+            let roots = roots.clone();
+            std::thread::spawn(move || restore(&roots, &archive, None, true, "0.1.0"))
+        };
+        let (mut seen, mut free) = (0, 0);
+        while !restoring.is_finished() {
+            if state::backup::unfinished(&roots.state.path) {
+                match state::prune_lock::PruneLock::try_take(&roots.state.path).unwrap() {
+                    // Seen again after a drop: the mark can go between the two reads.
+                    Some(held) => {
+                        drop(held);
+                        if state::backup::unfinished(&roots.state.path) {
+                            free += 1;
+                        }
+                    }
+                    None => seen += 1,
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        restoring.join().unwrap().unwrap();
+        assert!(seen > 0, "no look came while the mark was there");
+        assert_eq!(free, 0, "the lock was free while the mark was there");
+        assert_eq!(
+            std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&lock).unwrap()),
+            inode
+        );
+        assert!(
+            state::prune_lock::PruneLock::try_take(&roots.state.path)
+                .unwrap()
+                .is_some()
         );
     }
 
