@@ -17,6 +17,13 @@ export function mapOutcome<T, U>(outcome: Outcome<T>, f: (data: T) => U): Outcom
   return outcome.ok ? { ok: true, data: f(outcome.data) } : outcome
 }
 
+// The data of a read with the time of the read, in epoch milliseconds. A
+// render cannot call Date.now, so the read takes the time. A failure stays
+// as it is.
+export function stampRead<T>(outcome: Outcome<T>, now: () => number = Date.now): Outcome<{ data: T; at: number }> {
+  return mapOutcome(outcome, (data) => ({ data, at: now() }))
+}
+
 export const EMPTY_PANEL: Panel<never> = { data: null, problem: null }
 
 export function nextPanel<T>(panel: Panel<T>, outcome: Outcome<T>): Panel<T> {

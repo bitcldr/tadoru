@@ -8,6 +8,7 @@ import {
   RiForbidLine,
   RiGlobalLine,
   RiHistoryLine,
+  RiNodeTree,
   RiServerLine,
   RiTeamLine,
   type RemixiconComponentType,
@@ -31,7 +32,7 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar"
 import { useLeaveGuard } from "@/contexts/unsaved"
-import { isCurrentPage, type PagePath, visibleNavigation } from "@/lib/navigation"
+import { isCurrentItem, isCurrentPage, type PagePath, visibleNavigation } from "@/lib/navigation"
 import type { Identity } from "@/lib/session/store"
 
 import { LogoMark } from "./logo"
@@ -46,6 +47,7 @@ const ICONS: Record<PagePath, RemixiconComponentType> = {
   "/cache/": RiDatabase2Line,
   "/blocklists/": RiForbidLine,
   "/devices/": RiComputerLine,
+  "/zones/": RiNodeTree,
   "/settings/dns/": RiGlobalLine,
   "/settings/node/": RiServerLine,
   "/settings/accounts/": RiTeamLine,
@@ -93,7 +95,7 @@ export function ShellSidebar({ identity }: { identity: Identity }) {
             <SidebarGroupContent>
               <SidebarMenu>
                 {group.items.map((item) => {
-                  const current = isCurrentPage(item.path, pathname)
+                  const current = isCurrentItem(item, pathname)
                   const Icon = ICONS[item.path]
                   return (
                     <SidebarMenuItem key={item.path}>
@@ -103,7 +105,7 @@ export function ShellSidebar({ identity }: { identity: Identity }) {
                         render={
                           <Link
                             href={item.path}
-                            aria-current={current ? "page" : undefined}
+                            aria-current={current ? (isCurrentPage(item.path, pathname) ? "page" : "true") : undefined}
                             onNavigate={guardLink(item.path, closeOnMobile)}
                           />
                         }

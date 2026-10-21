@@ -7,12 +7,13 @@ top bar is above the page. Use the sidebar to open a page, change the theme and 
 
 The top of the sidebar shows "Tadoru" and "DNS server". Click it to open the overview.
 
-The pages are in three groups:
+The pages are in four groups:
 
 | Group    | Pages                             |
 | -------- | --------------------------------- |
 | Monitor  | Overview, Query log, Cache        |
 | Filter   | Blocklists, Devices               |
+| Serve    | Zones                             |
 | Settings | DNS, This node, Accounts, History |
 
 The sidebar marks the page that is open. Only an administrator sees Accounts.

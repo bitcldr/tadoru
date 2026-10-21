@@ -1,0 +1,93 @@
+// Holds the words of the Zones pages to the table "Words on the screen" of
+// docs/06-serve/01-zones.md. Each key of the table has its text in
+// common.json, and each key that the helpers of lib/zones/ can give has a
+// text.
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { test } from "node:test"
+
+import type { ZoneRow } from "../../../lib/api/zones.ts"
+import { DAY_MS } from "../../../lib/hours.ts"
+import type { Phrase } from "../../../lib/phrase.ts"
+import { zoneRows } from "../../../lib/zones/view.ts"
+import { english, wordsTable } from "../../helpers.ts"
+
+const FEATURE = "docs/06-serve/01-zones.md"
+
+const NOW = Date.UTC(2026, 9, 21, 12, 0, 0)
+
+test("each key of the table has the text of the table", () => {
+  const rows = wordsTable(FEATURE)
+  assert.ok(rows.length >= 90, `the table gave only ${rows.length} rows`)
+  for (const [key, text] of rows) {
+    assert.equal(english(key), text, key)
+  }
+})
+
+test("no key of the table is both a text and the parent of other keys", () => {
+  const keys = wordsTable(FEATURE).map(([key]) => key)
+  for (const key of keys) {
+    assert.ok(!keys.some((other) => other.startsWith(`${key}.`)), key)
+  }
+})
+
+// The keys that the list page and its table name in their source.
+test("the page and the table use the keys of the table", () => {
+  const source = ["components/zones/page.tsx", "components/zones/table.tsx"]
+    .map((path) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8"))
+    .join("\n")
+  const used = [
+    "zones.title",
+    "zones.intro",
+    "zones.readAgain",
+    "zones.empty",
+    "zones.name",
+    "zones.kind",
+    "zones.state",
+    "zones.records",
+    "zones.serial",
+  ]
+  for (const key of used) {
+    assert.ok(source.includes(`"${key}"`), `the page does not use ${key}`)
+  }
+})
+
+// A state or a serving word that a newer server could send is not in the
+// type, so the parts are loose here.
+function zone(parts: Record<string, unknown>): ZoneRow {
+  return { id: "home-arpa", name: "home.arpa.", kind: "primary", enabled: true, state: "dynamic", ...parts } as ZoneRow
+}
+
+test("each key that the rows of the list give has a text", () => {
+  const frozen = { state: "frozen", frozen_since: (NOW - 2 * DAY_MS) / 1000 }
+  const rows = zoneRows(
+    [
+      zone({ id: "a", kind: "stub" }),
+      zone({ id: "b", kind: "mirror" }),
+      zone({ id: "c", state: "static" }),
+      zone({ id: "d", records: 9, records_off: 1 }),
+      zone({ id: "e", state: "something-new" }),
+      zone({ id: "f", ...frozen }),
+      zone({ id: "g", serving: "off" }),
+      zone({ id: "h", serving: "stopped" }),
+      zone({ id: "i", serving: "at_files" }),
+      zone({ id: "j", serving: "unsettled" }),
+      zone({ id: "k", serving: "off", ...frozen }),
+      zone({ id: "l", serving: "stopped", ...frozen }),
+      zone({ id: "m", serving: "at_files", ...frozen }),
+      zone({ id: "n", serving: "unsettled", ...frozen }),
+      zone({ id: "o", serving: "something-new" }),
+    ],
+    NOW,
+  )
+  const phrases: Phrase[] = rows.flatMap((row) => [
+    row.kind,
+    row.state.word,
+    ...(row.forgottenFreeze ? [row.forgottenFreeze] : []),
+    ...(typeof row.records === "object" && row.records !== null ? [row.records] : []),
+  ])
+  assert.equal(new Set(phrases.map((phrase) => phrase.key)).size, 18)
+  for (const phrase of phrases) {
+    assert.equal(typeof english(phrase.key), "string", phrase.key)
+  }
+})
