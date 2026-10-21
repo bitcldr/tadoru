@@ -21,6 +21,34 @@ pub mod prune;
 /// The name of the journal in the directory of its zone.
 pub const FILE: &str = "updates.jnl";
 
+/// How the header base of the file of a journal stands to the base that the ledger records for
+/// that journal (ADR-151, point 5). A prune writes the file first and the ledger after it, so a
+/// crash between the two leaves the file above the ledger.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BasePair {
+    /// The same sequence with the same checksum.
+    Same,
+    /// The file is above the ledger: a prune raised it, and the ledger did not take it yet. It
+    /// holds only where the file holds the floor and the marks that count, which the caller
+    /// checks.
+    Higher,
+    /// The file is below the ledger, or holds the same sequence with another checksum. Neither
+    /// base moves back, and one sequence has one checksum, so this is damage.
+    Broken,
+}
+
+/// The one rule of point 5 of ADR-151 for the base `file` of the header of a journal against the
+/// base `ledger` that the ledger records for it, each a sequence and its checksum. The start, the
+/// recovery, the cut and the prune all read the two through it.
+pub fn base_pair(ledger: (u64, [u8; 32]), file: (u64, [u8; 32])) -> BasePair {
+    match file.0.cmp(&ledger.0) {
+        std::cmp::Ordering::Less => BasePair::Broken,
+        std::cmp::Ordering::Equal if file.1 == ledger.1 => BasePair::Same,
+        std::cmp::Ordering::Equal => BasePair::Broken,
+        std::cmp::Ordering::Greater => BasePair::Higher,
+    }
+}
+
 /// A journal of the state root whose whole frames end in a freeze that stands ([`frozen_zones`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrozenJournal {
