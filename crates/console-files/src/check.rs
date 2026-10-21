@@ -580,7 +580,7 @@ mod tests {
     const SCRIPT: &str = "'sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='";
     const STYLE: &str = "'sha256-abc+/0123456789abcdefghijABCDEFGHIJ01234568='";
     const CHUNK: &str = "_next/static/chunks/app/(dashboard)/page-1a2b.js";
-    const URL: &str = "https://github.com/Tadoru-DNS/tadoru-console/releases/download/v0.1.0/tadoru-console-0.1.0.zip";
+    const URL: &str = "https://github.com/TadoruDNS/tadoru-console/releases/download/v0.1.0/tadoru-console-0.1.0.zip";
 
     fn hashes_json(script: &str, style: &str) -> String {
         format!(r#"{{"script-src": [{script}], "style-src": [{style}]}}"#)
@@ -1317,6 +1317,39 @@ mod tests {
         };
         assert_eq!(listed(4096), Ok(4096));
         assert_eq!(listed(4097), Err(Refusal::TooMany { count: 4097 }));
+    }
+
+    /// The pin at this path, or `None` where no file is there. Any other error of the read, such
+    /// as bytes that are not UTF-8, is a failure, like a refusal of the reader.
+    fn committed(path: &std::path::Path) -> Result<Option<Pin>, String> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => Pin::read(&text)
+                .map(Some)
+                .map_err(|refusal| format!("{}: {refusal}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
+    }
+
+    /// The pin in the repository, once there is one, is a pin that the reader takes, so no change
+    /// of it can wait for the build with the feature to fail.
+    #[test]
+    fn the_committed_pin_reads() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("console.toml");
+        if let Err(message) = committed(&path) {
+            panic!("{message}");
+        }
+    }
+
+    #[test]
+    fn only_a_missing_pin_is_no_pin() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let path = directory.path().join("console.toml");
+        assert!(matches!(committed(&path), Ok(None)));
+        std::fs::write(&path, b"version = \"0.1.0\xff\"\n").expect("the pin");
+        assert!(committed(&path).is_err(), "bytes that are not UTF-8 fail");
+        std::fs::write(&path, pin_text(&console())).expect("the pin");
+        assert!(matches!(committed(&path), Ok(Some(_))));
     }
 
     /// The pin and the hashes come from a release download, so no cut of them may panic. A cut of
