@@ -28,6 +28,7 @@ local server. [Running the Console from Its Source](manual/local-development.md)
 - The cache of one name and the names below it.
 - A switch that turns the blocking on and off for the whole server.
 - The blocklists and the devices with their groups, as read-only pages.
+- The local zones of the server, as a read-only list.
 - Forms for the DNS settings and the settings of this node. A save shows the changes first. If
   another person changed the same file, the form keeps your changes on top of theirs.
 - The history of every revision of the settings, with a rollback to an earlier one.
@@ -61,6 +62,7 @@ the console against a local server while you change it.
 | [The Cache](manual/cache.md)                                           | What the server keeps in its cache for one name                     |
 | [The Blocklists](manual/blocklists.md)                                 | Each blocklist, its state, its rules and its last read              |
 | [The Devices](manual/devices.md)                                       | Each device, its group, and what each group blocks                  |
+| [The Zones](manual/zones.md)                                           | The local zones of the server, with their state and records         |
 | [The Settings](manual/settings.md)                                     | The settings forms, a save, and changes made by another person      |
 | [The History](manual/history.md)                                       | Every revision of the settings, and a rollback                      |
 | [The Accounts](manual/accounts.md)                                     | Make, change and remove accounts, and their tokens                  |

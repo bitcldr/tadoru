@@ -5,6 +5,7 @@ import { test } from "node:test"
 import {
   canOpen,
   findPage,
+  isCurrentItem,
   isCurrentPage,
   navigation,
   type NavigationGroup,
@@ -56,7 +57,7 @@ function flatten(groups: readonly NavigationGroup[]): Row[] {
 
 test("navigation holds the groups, pages and paths of the page map, in order", () => {
   const rows = pageMapRows()
-  assert.equal(rows.length, 9)
+  assert.equal(rows.length, 10)
   assert.deepEqual(flatten(navigation), rows)
 })
 
@@ -83,7 +84,7 @@ test("visibleNavigation shows Accounts to an administrator only", () => {
   )
   for (const role of ROLES.filter((r) => r !== "admin")) {
     assert.ok(!paths(role).includes("/settings/accounts/"), role)
-    assert.equal(paths(role).length, 8, role)
+    assert.equal(paths(role).length, 9, role)
   }
 })
 
@@ -178,4 +179,53 @@ test("findPage gives the group and item of a page, with or without the last slas
 test("findPage answers null for a path that is not in navigation", () => {
   assert.equal(findPage("/account/"), null)
   assert.equal(findPage("/nothing/"), null)
+})
+
+test("findPage gives Serve and Zones for the page of one zone", () => {
+  for (const path of ["/zones/", "/zones/zone/", "/zones/zone"]) {
+    assert.deepEqual([findPage(path)?.group.label, findPage(path)?.item.label], ["nav.serve", "nav.zones"], path)
+  }
+})
+
+test("findPage keeps the overview to the root path alone", () => {
+  assert.equal(findPage("/")?.item.label, "nav.overview")
+  assert.equal(findPage("/zones/other/"), null)
+})
+
+test("isCurrentItem marks the item for its own path and for a child path", () => {
+  const item = { label: "nav.zones", path: "/zones/", children: ["/zones/zone/"] }
+  assert.equal(isCurrentItem(item, "/zones/"), true)
+  assert.equal(isCurrentItem(item, "/zones/zone"), true)
+  assert.equal(isCurrentItem(item, "/zones/keys/"), false)
+  assert.equal(isCurrentItem({ label: "nav.cache", path: "/cache/" }, "/zones/zone/"), false)
+})
+
+test("every child path of navigation ends in a slash and lies under its item", () => {
+  for (const group of navigation) {
+    for (const item of group.items) {
+      for (const child of "children" in item ? item.children : []) {
+        assert.ok(child.endsWith("/") && child.startsWith(item.path), child)
+      }
+    }
+  }
+})
+
+test("canOpen gives a child path the roles of its item", () => {
+  const groups = [
+    {
+      label: "nav.settings",
+      items: [
+        {
+          label: "nav.accounts",
+          path: "/settings/accounts/",
+          roles: ["admin"] as const,
+          children: ["/settings/accounts/one/"],
+        },
+      ],
+    },
+  ]
+  assert.equal(canOpen("viewer", "/settings/accounts/one/", groups), false)
+  assert.equal(canOpen("operator", "/settings/accounts/one", groups), false)
+  assert.equal(canOpen("admin", "/settings/accounts/one/", groups), true)
+  assert.equal(canOpen("viewer", "/elsewhere/", groups), true)
 })

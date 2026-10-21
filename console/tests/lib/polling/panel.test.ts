@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { Problem } from "../../../lib/api/problem.ts"
-import { EMPTY_PANEL, mapOutcome, nextPanel, pollFailure } from "../../../lib/polling/panel.ts"
+import { EMPTY_PANEL, mapOutcome, nextPanel, pollFailure, stampRead } from "../../../lib/polling/panel.ts"
 
 const PROBLEM: Problem = { type: "console/network", title: "No answer", status: 0 }
 const OTHER: Problem = { type: "about:blank", title: "Busy", status: 503 }
@@ -51,6 +51,20 @@ test("mapOutcome applies the function to the data of a read that worked", () => 
 
 test("mapOutcome keeps the problem of a failed read, and never calls the function", () => {
   const failure = mapOutcome({ ok: false, problem: PROBLEM }, (): number => {
+    throw new Error("called")
+  })
+  assert.deepEqual(failure, { ok: false, problem: PROBLEM })
+})
+
+test("stampRead adds the time of the read to the data of a read that worked", () => {
+  assert.deepEqual(
+    stampRead({ ok: true, data: 7 }, () => 1234),
+    { ok: true, data: { data: 7, at: 1234 } },
+  )
+})
+
+test("stampRead keeps the problem of a failed read, and never asks for the time", () => {
+  const failure = stampRead({ ok: false, problem: PROBLEM }, () => {
     throw new Error("called")
   })
   assert.deepEqual(failure, { ok: false, problem: PROBLEM })

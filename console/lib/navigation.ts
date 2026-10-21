@@ -17,6 +17,10 @@ export type NavigationItem<Path extends string = string> = {
   path: Path
   // The roles that see the item. An item without roles is for every role.
   roles?: readonly Role[]
+  // The paths of pages that belong to this item and are not in the sidebar,
+  // such as the page of one zone. findPage and isCurrentItem treat them as
+  // the item.
+  children?: readonly string[]
 }
 
 export type NavigationGroup<Path extends string = string> = {
@@ -39,6 +43,10 @@ export const navigation = [
       { label: "nav.blocklists", path: "/blocklists/" },
       { label: "nav.devices", path: "/devices/" },
     ],
+  },
+  {
+    label: "nav.serve",
+    items: [{ label: "nav.zones", path: "/zones/", children: ["/zones/zone/"] }],
   },
   {
     label: "nav.settings",
@@ -76,10 +84,12 @@ export function visibleNavigation(role: Role, from: readonly NavigationGroup[] =
 }
 
 // Tells whether the role can open the page at the path, with or without its
-// last slash. A path that is not in navigation, such as Your account, is
+// last slash. A child path has the roles of its item. A path that is not in navigation, such as Your account, is
 // open to every role.
-export function canOpen(role: Role, path: string): boolean {
-  const item = groups.flatMap((group) => group.items).find((entry) => isCurrentPage(entry.path, path))
+export function canOpen(role: Role, path: string): boolean
+export function canOpen(role: Role, path: string, from: readonly NavigationGroup[]): boolean
+export function canOpen(role: Role, path: string, from: readonly NavigationGroup[] = groups): boolean {
+  const item = from.flatMap((group) => group.items).find((entry) => isCurrentItem(entry, path))
   return !item || allowed(item, role)
 }
 
@@ -90,11 +100,17 @@ export function isCurrentPage(itemPath: string, pathname: string): boolean {
   return page === itemPath
 }
 
+// Tells whether the path is the page of the item or one of its children.
+export function isCurrentItem(item: NavigationItem, pathname: string): boolean {
+  return isCurrentPage(item.path, pathname) || (item.children?.some((child) => isCurrentPage(child, pathname)) ?? false)
+}
+
 // Finds the group and item of the page at the path, for the breadcrumb of
-// the top bar. It answers null for a path that is not in navigation.
+// the top bar. A child page gives the item of its parent. It answers null
+// for a path that is not in navigation.
 export function findPage(pathname: string): { group: NavigationGroup; item: NavigationItem } | null {
   for (const group of groups) {
-    const item = group.items.find((entry) => isCurrentPage(entry.path, pathname))
+    const item = group.items.find((entry) => isCurrentItem(entry, pathname))
     if (item) return { group, item }
   }
   return null

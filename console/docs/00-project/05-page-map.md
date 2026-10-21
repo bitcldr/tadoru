@@ -14,6 +14,7 @@ from the query string (ADR-001).
 | Monitor  | Cache      | `/cache/`             | Browse and flush                                             |
 | Filter   | Blocklists | `/blocklists/`        | Read sources, refresh one or all, accept held content        |
 | Filter   | Devices    | `/devices/`           | Read devices, names and groups                               |
+| Serve    | Zones      | `/zones/`             | Zones, their state and their records                         |
 | Settings | DNS        | `/settings/dns/`      | `server.toml`, shared by every node: resolver, cache, DNSSEC |
 | Settings | This node  | `/settings/node/`     | `node.toml` of this node: listeners, TLS, logging, privacy   |
 | Settings | Accounts   | `/settings/accounts/` | Accounts, roles, tokens and their history (administrator)    |
@@ -189,8 +190,7 @@ below. The panel of the path opens as a full screen.
 The server cannot read these yet, so they are not in the navigation (ADR-007):
 
 - Rules: `[[block]]`, `[[allow]]` and `[[regex]]`, in the Filter group.
-- Zones and DHCP, in a Serve group. The zone routes of server phase 09 are on `main`, and
-  `06-serve/01-zones.md` designs their pages. DHCP arrives with phase 15 of the server. Shared keys
+- DHCP, in the Serve group, with Zones. It arrives with phase 15 of the server. Shared keys
   (`/zones/keys/`), the TSIG keys of zone transfers and updates, arrive with its phase 12.
 - Cluster (`/settings/cluster/`), in the Settings group: start a cluster, and join, promote and
   remove a node. It arrives with phase 14 of the server.

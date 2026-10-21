@@ -1,7 +1,7 @@
 # The Zones Pages
 
-> This design is a draft for the review of the maintainer. The page map does not change until the
-> maintainer approves it.
+> The Zones row of the page map follows ADR-012. The rest of this design is a draft for the review
+> of the maintainer.
 
 ## What
 
@@ -400,7 +400,7 @@ breadcrumb then reads "Serve / Zones / home.arpa", and Zones is marked in the si
       `canChangeZone(row, role)` in `lib/zones/view.ts`, with their tests.
 - [x] Write `zoneOutcome` and `fieldOfZoneProblem` in `lib/zones/outcome.ts`, and
       `lib/zones/paging.ts`, with their tests.
-- [ ] Add the Serve group, Zones and the parent page rule to `lib/navigation.ts`, and Zones to the
+- [x] Add the Serve group, Zones and the parent page rule to `lib/navigation.ts`, and Zones to the
       table of the page map. Build the Zones page with the list and the loading, empty and error
       states. Write the words test and `manual/zones.md`, and add the page to `manual/README.md`.
 - [ ] Add "Add zone" and "Remove zone" to the Zones page. Update `manual/zones.md`.
