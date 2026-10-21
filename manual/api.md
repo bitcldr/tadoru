@@ -791,9 +791,10 @@ curl -s --unix-socket $S -H "$A" \
 
 ### POST /api/zones
 
-Make a primary zone: its `zone.toml` and a `records.zone` of the defaults, with the SOA, the
-NS set of one name server and the addresses of that server where it is inside the zone, in one
-revision.
+Make a zone in one revision. A primary gets its `zone.toml` and a `records.zone` of the
+defaults, with the SOA, the NS set of one name server and the addresses of that server where it
+is inside the zone. A stub with `servers` gets its `zone.toml` and a `records.zone` of those
+servers. A stub with `primaries` gets its `zone.toml` alone, and learns its servers from them.
 
 Role: `operator` or `admin`, or the server's own uid or root on the socket.
 
@@ -802,10 +803,13 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | header | `if-match` | string | no | The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409 |
 | header | `idempotency-key` | string | no | Names this change, so sending it again answers with the first outcome rather than applying it twice |
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
-| body | `addresses` | array of string | no | The addresses of the name server, where it is inside the zone, and only then. Sixteen at most. |
+| body | `addresses` | array of string | no | The addresses of the name server of a primary, where it is inside the zone, and only then. Sixteen at most. A stub takes no `addresses`, not even an empty list. |
 | body | `id` | string | yes | The id of the zone, the name of its directory under `zones/`: lower-case letters, digits and hyphens, 40 at most. |
-| body | `name` | string | yes | The apex of the zone. |
-| body | `name_server` | string | no | The name server of the NS set. Left out, `zones.name_server` of `server.toml`. |
+| body | `kind` | [`NewZoneKind`](#schema-newzonekind) | no | `primary`, the default, or `stub`. |
+| body | `name` | string | yes | The apex of the zone, an absolute name in ASCII. A label outside ASCII is written as its A-label, which starts with `xn--`. |
+| body | `name_server` | string | no | The name server of the NS set of a primary, an absolute name in ASCII. Left out, `zones.name_server` of `server.toml`. |
+| body | `primaries` | array of string | no | The primaries of a stub that learns its servers from them, as `primaries` of `zone.toml` takes them: an address, with a port after it or without one for 53. One to eight. A stub takes `primaries` or `servers`, not both, and a primary takes neither, not even an empty list. |
+| body | `servers` | array of [`NewStubServer`](#schema-newstubserver) | no | The servers of a static stub, which its `records.zone` keeps: the NS set of its apex, and the addresses of each server inside the zone. One to eight. |
 
 | Answer | Body | Means |
 | --- | --- | --- |
@@ -817,7 +821,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | A zone of this id exists (`zone-exists`), a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` |
-| 422 | [`Problem`](#schema-problem) as `application/problem+json` | The body names no zone this server can make (`invalid-zone`), the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | The body names no zone this server can make (`invalid-zone`): a name that does not read or is not in ASCII, a list past its bound, a key of a primary on a stub or of a stub on a primary (an empty list counts as a key), or a stub with both `primaries` and `servers`, with neither, or with an empty one. Or the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid, such as a primary that is no address or a server outside the zone with an address |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
@@ -2805,6 +2809,17 @@ What a password change is asked for.
 | `current` | string | no | The password being replaced. Required for your own password, and ignored for an administrator setting somebody else's. |
 | `password` | string | yes | The new password, at least 12 characters. |
 
+<a id="schema-newstubserver"></a>
+
+### NewStubServer
+
+One server of a new static stub.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `addresses` | array of string | no | Its addresses, where it is inside the zone, and only then. Eight at most. |
+| `name` | string | yes | The name of the server, as the NS set names it: an absolute name in ASCII, with an A-label for a label outside ASCII. It is never read under the apex, so `dc1` is the name `dc1.` and not a server of the zone. |
+
 <a id="schema-newtoken"></a>
 
 ### NewToken
@@ -2819,14 +2834,26 @@ What a new token is asked for.
 
 ### NewZone
 
-A new primary zone, whose `records.zone` comes from `[zones]` of `server.toml`.
+A new zone: a primary, whose `records.zone` comes from `[zones]` of `server.toml`, or a stub
+zone, whose servers the request names or whose primaries it learns them from.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `addresses` | array of string | no | The addresses of the name server, where it is inside the zone, and only then. Sixteen at most. |
+| `addresses` | array of string | no | The addresses of the name server of a primary, where it is inside the zone, and only then. Sixteen at most. A stub takes no `addresses`, not even an empty list. |
 | `id` | string | yes | The id of the zone, the name of its directory under `zones/`: lower-case letters, digits and hyphens, 40 at most. |
-| `name` | string | yes | The apex of the zone. |
-| `name_server` | string | no | The name server of the NS set. Left out, `zones.name_server` of `server.toml`. |
+| `kind` | [`NewZoneKind`](#schema-newzonekind) | no | `primary`, the default, or `stub`. |
+| `name` | string | yes | The apex of the zone, an absolute name in ASCII. A label outside ASCII is written as its A-label, which starts with `xn--`. |
+| `name_server` | string | no | The name server of the NS set of a primary, an absolute name in ASCII. Left out, `zones.name_server` of `server.toml`. |
+| `primaries` | array of string | no | The primaries of a stub that learns its servers from them, as `primaries` of `zone.toml` takes them: an address, with a port after it or without one for 53. One to eight. A stub takes `primaries` or `servers`, not both, and a primary takes neither, not even an empty list. |
+| `servers` | array of [`NewStubServer`](#schema-newstubserver) | no | The servers of a static stub, which its `records.zone` keeps: the NS set of its apex, and the addresses of each server inside the zone. One to eight. |
+
+<a id="schema-newzonekind"></a>
+
+### NewZoneKind
+
+What kind of zone `POST /api/zones` makes.
+
+One of `primary`, `stub`.
 
 <a id="schema-node"></a>
 

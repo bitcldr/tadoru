@@ -1,6 +1,6 @@
 //! The routes that change the zones of an operator (`09-authoritative-zones/07-zone-types.md`):
-//! the creation of a primary zone from the defaults, a change of its `zone.toml`, and the
-//! deletion of a zone.
+//! the creation of a primary zone from the defaults or of a stub zone, a change of its
+//! `zone.toml`, and the deletion of a zone.
 //!
 //! Each one is a command of the configuration, through the write path of every other file
 //! (`03-config-store-and-api/04-command-write-path.md`): `If-Match` as the revision,
@@ -32,7 +32,8 @@ use crate::routes::{Step, now_seconds};
 use crate::{ApiState, auth};
 
 // The defaults are those of `09-authoritative-zones/08-zone-defaults.md`.
-/// A new primary zone, whose `records.zone` comes from `[zones]` of `server.toml`.
+/// A new zone: a primary, whose `records.zone` comes from `[zones]` of `server.toml`, or a stub
+/// zone, whose servers the request names or whose primaries it learns them from.
 #[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NewZone {
@@ -40,23 +41,66 @@ pub struct NewZone {
     /// and hyphens, 40 at most.
     #[schema(example = "home-arpa")]
     pub id: String,
-    /// The apex of the zone.
+    /// The apex of the zone, an absolute name in ASCII. A label outside ASCII is written as its
+    /// A-label, which starts with `xn--`.
     #[schema(example = "home.arpa")]
     pub name: String,
-    /// The name server of the NS set. Left out, `zones.name_server` of `server.toml`.
+    /// `primary`, the default, or `stub`.
+    #[serde(default)]
+    pub kind: NewZoneKind,
+    /// The name server of the NS set of a primary, an absolute name in ASCII. Left out,
+    /// `zones.name_server` of `server.toml`.
     #[serde(default)]
     #[schema(example = "ns.home.arpa")]
     pub name_server: Option<String>,
-    /// The addresses of the name server, where it is inside the zone, and only then. Sixteen at
-    /// most.
+    /// The addresses of the name server of a primary, where it is inside the zone, and only then.
+    /// Sixteen at most. A stub takes no `addresses`, not even an empty list.
     #[serde(default)]
-    #[schema(value_type = Vec<String>, example = json!(["192.168.1.2"]))]
+    #[schema(value_type = Option<Vec<String>>, example = json!(["192.168.1.2"]))]
+    pub addresses: Option<Vec<std::net::IpAddr>>,
+    /// The primaries of a stub that learns its servers from them, as `primaries` of `zone.toml`
+    /// takes them: an address, with a port after it or without one for 53. One to eight. A stub
+    /// takes `primaries` or `servers`, not both, and a primary takes neither, not even an empty
+    /// list.
+    #[serde(default)]
+    #[schema(example = json!(["10.0.0.53"]))]
+    pub primaries: Option<Vec<String>>,
+    /// The servers of a static stub, which its `records.zone` keeps: the NS set of its apex, and
+    /// the addresses of each server inside the zone. One to eight.
+    #[serde(default)]
+    pub servers: Option<Vec<NewStubServer>>,
+}
+
+/// What kind of zone `POST /api/zones` makes.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum NewZoneKind {
+    /// A zone whose records this server holds.
+    #[default]
+    Primary,
+    /// A zone of another server, whose servers the walk starts at.
+    Stub,
+}
+
+/// One server of a new static stub.
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NewStubServer {
+    /// The name of the server, as the NS set names it: an absolute name in ASCII, with an A-label
+    /// for a label outside ASCII. It is never read under the apex, so `dc1` is the name `dc1.`
+    /// and not a server of the zone.
+    #[schema(example = "dc1.corp.example")]
+    pub name: String,
+    /// Its addresses, where it is inside the zone, and only then. Eight at most.
+    #[serde(default)]
+    #[schema(value_type = Vec<String>, example = json!(["10.0.0.53"]))]
     pub addresses: Vec<std::net::IpAddr>,
 }
 
-/// Make a primary zone: its `zone.toml` and a `records.zone` of the defaults, with the SOA, the
-/// NS set of one name server and the addresses of that server where it is inside the zone, in one
-/// revision.
+/// Make a zone in one revision. A primary gets its `zone.toml` and a `records.zone` of the
+/// defaults, with the SOA, the NS set of one name server and the addresses of that server where it
+/// is inside the zone. A stub with `servers` gets its `zone.toml` and a `records.zone` of those
+/// servers. A stub with `primaries` gets its `zone.toml` alone, and learns its servers from them.
 ///
 /// Role: `operator` or `admin`, or the server's own uid or root on the socket.
 #[utoipa::path(
@@ -80,7 +124,7 @@ pub struct NewZone {
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A zone of this id exists (`zone-exists`), a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
-        (status = 422, body = Problem, content_type = "application/problem+json", description = "The body names no zone this server can make (`invalid-zone`), the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "The body names no zone this server can make (`invalid-zone`): a name that does not read or is not in ASCII, a list past its bound, a key of a primary on a stub or of a stub on a primary (an empty list counts as a key), or a stub with both `primaries` and `servers`, with neither, or with an empty one. Or the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid, such as a primary that is no address or a server outside the zone with an address"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key"),
@@ -158,14 +202,6 @@ pub(crate) fn unpublished() -> axum::response::Response {
 /// that does not read, an id that a zone or a stub holds, and a refusal of the defaults of that
 /// revision.
 fn new_zone(asked: &NewZone, snapshot: &config::Snapshot) -> Result<config::Payload, Problem> {
-    // The bound of the list, before anything reads it.
-    if asked.addresses.len() > config::zone_defaults::MAX_ADDRESSES {
-        return Err(new_zone_refused(
-            &config::zone_defaults::NewZoneError::TooManyAddresses {
-                count: asked.addresses.len(),
-            },
-        ));
-    }
     let unusable = |detail: String| {
         Problem::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -174,17 +210,53 @@ fn new_zone(asked: &NewZone, snapshot: &config::Snapshot) -> Result<config::Payl
             detail,
         )
     };
+    // The kind first, from which keys are there, so each refusal speaks of the kind asked for.
+    let made = kind_of(asked).map_err(unusable)?;
+    // Then the bounds of the lists of that kind, before anything reads them.
+    match made {
+        Made::Primary { addresses } if addresses.len() > config::zone_defaults::MAX_ADDRESSES => {
+            return Err(new_zone_refused(
+                &config::zone_defaults::NewZoneError::TooManyAddresses {
+                    count: addresses.len(),
+                },
+            ));
+        }
+        Made::Learned(primaries) if primaries.len() > config::Server::MAX_DESTINATIONS => {
+            return Err(unusable(format!(
+                "it names {} primaries, and a stub holds {}",
+                primaries.len(),
+                config::Server::MAX_DESTINATIONS
+            )));
+        }
+        Made::Static(servers) => {
+            if servers.len() > zone::MAX_STUB_SERVERS {
+                return Err(unusable(format!(
+                    "it names {} servers, and a stub holds {}",
+                    servers.len(),
+                    zone::MAX_STUB_SERVERS
+                )));
+            }
+            if let Some(server) = servers
+                .iter()
+                .find(|server| server.addresses.len() > zone::MAX_STUB_ADDRESSES)
+            {
+                return Err(unusable(format!(
+                    "the server {:?} has {} addresses, and a server of a stub has {}",
+                    server.name,
+                    server.addresses.len(),
+                    zone::MAX_STUB_ADDRESSES
+                )));
+            }
+        }
+        Made::Primary { .. } | Made::Learned(_) => {}
+    }
     let id = zone::ZoneId::new(&asked.id)
         .map_err(|why| unusable(format!("{:?} is not the id of a zone: {why}", asked.id)))?;
-    let apex = dns_proto::Name::from_text(&asked.name)
-        .ok_or_else(|| unusable(format!("{:?} is not a domain name", asked.name)))?;
-    let name_server =
-        match asked.name_server.as_deref() {
-            None => None,
-            Some(text) => Some(dns_proto::Name::from_text(text).ok_or_else(|| {
-                unusable(format!("the name server {text:?} is not a domain name"))
-            })?),
-        };
+    let apex = name_of("", &asked.name).map_err(unusable)?;
+    let name_server = match asked.name_server.as_deref() {
+        None => None,
+        Some(text) => Some(name_of("the name server ", text).map_err(unusable)?),
+    };
     // A zone of this id, a primary or a stub. A race with another writer is decided under the
     // lock, where the file exists.
     let held = snapshot
@@ -195,34 +267,125 @@ fn new_zone(asked: &NewZone, snapshot: &config::Snapshot) -> Result<config::Payl
     if held {
         return Err(zone_exists(id.as_str()));
     }
-    let records = snapshot
-        .server
-        .zone_defaults()
-        .new_zone_text(
-            &apex,
-            name_server.as_ref(),
-            &asked.addresses,
-            std::time::SystemTime::now(),
-        )
-        .map_err(|error| new_zone_refused(&error))?;
     let directory = FilePath::new(config::zones::DIR).join(id.as_str());
-    Ok(config::Payload::Batch(vec![
-        config::Payload::CreateFile {
-            path: directory.join(config::zones::META),
-            content: meta_text(&asked.name),
-        },
-        config::Payload::CreateFile {
-            path: directory.join(config::zones::RECORDS),
-            content: records,
-        },
-    ]))
+    let file = |name: &str, content: String| config::Payload::CreateFile {
+        path: directory.join(name),
+        content,
+    };
+    let files = match made {
+        Made::Primary { addresses } => {
+            let records = snapshot
+                .server
+                .zone_defaults()
+                .new_zone_text(
+                    &apex,
+                    name_server.as_ref(),
+                    addresses,
+                    std::time::SystemTime::now(),
+                )
+                .map_err(|error| new_zone_refused(&error))?;
+            vec![
+                file(config::zones::META, meta_text(&asked.name, "primary")),
+                file(config::zones::RECORDS, records),
+            ]
+        }
+        // The applier checks each primary as `zone.toml` takes it, with the whole configuration.
+        Made::Learned(primaries) => vec![file(
+            config::zones::META,
+            format!(
+                "{}primaries = {}\n",
+                meta_text(&asked.name, "stub"),
+                toml_edit::Value::from(toml_edit::Array::from_iter(primaries.iter()))
+            ),
+        )],
+        Made::Static(servers) => {
+            let ttl = snapshot.server.zone_defaults().default_ttl();
+            let mut records = format!("$TTL {ttl}\n");
+            for server in servers {
+                let name = name_of("the server ", &server.name).map_err(unusable)?;
+                records.push_str(&format!("{apex} IN NS {name}\n"));
+                for address in &server.addresses {
+                    let rtype = if address.is_ipv4() { "A" } else { "AAAA" };
+                    records.push_str(&format!("{name} IN {rtype} {address}\n"));
+                }
+            }
+            vec![
+                file(config::zones::META, meta_text(&asked.name, "stub")),
+                file(config::zones::RECORDS, records),
+            ]
+        }
+    };
+    Ok(config::Payload::Batch(files))
 }
 
-/// The `zone.toml` of a new primary at `name`, the text of the request as one TOML string, so no
-/// text of the request becomes a key of the file.
-fn meta_text(name: &str) -> String {
+/// The name of `text`, absolute, or why it is none, its words after `what`. A name outside ASCII
+/// is refused rather than written as its octets: a label outside ASCII is an A-label in the DNS,
+/// and this server does not convert one.
+fn name_of(what: &str, text: &str) -> Result<dns_proto::Name<'static>, String> {
+    if !text.is_ascii() {
+        return Err(format!(
+            "{what}{text:?} holds a character outside ASCII. Write each label outside ASCII as \
+             its A-label, which starts with xn--"
+        ));
+    }
+    dns_proto::Name::from_text(text).ok_or_else(|| format!("{what}{text:?} is not a domain name"))
+}
+
+/// Which zone a request makes, from the keys it holds, with the lists of its kind.
+#[derive(Debug, Clone, Copy)]
+enum Made<'a> {
+    /// A primary, from the defaults, with the addresses of its name server.
+    Primary { addresses: &'a [std::net::IpAddr] },
+    /// A stub that learns its servers from these primaries.
+    Learned(&'a [String]),
+    /// A stub whose `records.zone` keeps these servers.
+    Static(&'a [NewStubServer]),
+}
+
+/// The zone that `asked` makes, or why its keys make none. A key counts where it is there, an
+/// empty list included: a key of a stub on a primary, a key of a primary on a stub, a stub with
+/// both `primaries` and `servers` or with neither, and an empty list of a stub.
+fn kind_of(asked: &NewZone) -> Result<Made<'_>, String> {
+    let stub_keys = asked.primaries.is_some() || asked.servers.is_some();
+    let primary_keys = asked.name_server.is_some() || asked.addresses.is_some();
+    match asked.kind {
+        NewZoneKind::Primary if stub_keys => Err(String::from(
+            "it names primaries or servers, the keys of a stub, and the zone is a primary. Set \
+             \"kind\": \"stub\", or leave them out",
+        )),
+        NewZoneKind::Primary => Ok(Made::Primary {
+            addresses: asked.addresses.as_deref().unwrap_or_default(),
+        }),
+        NewZoneKind::Stub if primary_keys => Err(String::from(
+            "it names name_server or addresses, the keys of a primary, and the zone is a stub. \
+             Write the servers of the stub in servers, or its primaries in primaries",
+        )),
+        NewZoneKind::Stub => match (asked.primaries.as_deref(), asked.servers.as_deref()) {
+            (Some([]), None) => Err(String::from(
+                "its primaries hold no address, and a stub that learns its servers needs one",
+            )),
+            (None, Some([])) => Err(String::from(
+                "its servers hold no server, and a static stub needs one",
+            )),
+            (Some(primaries), None) => Ok(Made::Learned(primaries)),
+            (None, Some(servers)) => Ok(Made::Static(servers)),
+            (Some(_), Some(_)) => Err(String::from(
+                "it names both primaries and servers, and a stub either learns its servers from \
+                 its primaries or keeps them in records.zone",
+            )),
+            (None, None) => Err(String::from(
+                "it names no primaries and no servers, and a stub needs one of them: the \
+                 primaries to learn its servers from, or the servers to keep",
+            )),
+        },
+    }
+}
+
+/// The `zone.toml` of a new zone of kind `kind` at `name`, the text of the request as one TOML
+/// string, so no text of the request becomes a key of the file.
+fn meta_text(name: &str, kind: &str) -> String {
     format!(
-        "name = {}\nkind = \"primary\"\n",
+        "name = {}\nkind = \"{kind}\"\n",
         toml_edit::Value::from(name)
     )
 }
@@ -232,19 +395,67 @@ fn meta_text(name: &str) -> String {
 /// serial of the defaults can come from the clock, and the same request with its key must be the
 /// same command. Each text is the text of the request, so a request that does not read has a
 /// command too, under which its refusal is recorded. Each address is in its standard form.
+///
+/// A request of a primary with none of the keys of a stub keeps form 2, the text it had before
+/// stubs, so a key sent before an upgrade names the same command after it. Every other request
+/// takes form 3, which holds every key that is there, an empty list included, whatever the kind.
+/// So a valid and an invalid request under one key are never one command. Review found a primary
+/// with `primaries` named as the primary without them.
 fn new_zone_identity(asked: &NewZone) -> config::Payload {
     fn field(text: &mut String, key: &str, value: &str) {
         text.push_str(&format!("{key} {} {value}\n", value.len()));
     }
-    let mut text = String::from("tadoru new zone, form 2\n");
+    fn count(text: &mut String, key: &str, list: Option<usize>) {
+        match list {
+            Some(length) => text.push_str(&format!("{key} {length}\n")),
+            None => text.push_str(&format!("no {key}\n")),
+        }
+    }
+    let legacy =
+        asked.kind == NewZoneKind::Primary && asked.primaries.is_none() && asked.servers.is_none();
+    let mut text = String::from(match legacy {
+        true => "tadoru new zone, form 2\n",
+        false => "tadoru new zone, form 3\n",
+    });
+    if !legacy {
+        text.push_str(match asked.kind {
+            NewZoneKind::Primary => "kind primary\n",
+            NewZoneKind::Stub => "kind stub\n",
+        });
+    }
     field(&mut text, "id", &asked.id);
     field(&mut text, "name", &asked.name);
     match asked.name_server.as_deref() {
         Some(server) => field(&mut text, "name_server", server),
         None => text.push_str("no name_server\n"),
     }
-    for address in &asked.addresses {
+    if !legacy {
+        count(
+            &mut text,
+            "addresses",
+            asked.addresses.as_ref().map(Vec::len),
+        );
+    }
+    for address in asked.addresses.iter().flatten() {
         field(&mut text, "address", &address.to_string());
+    }
+    if !legacy {
+        count(
+            &mut text,
+            "primaries",
+            asked.primaries.as_ref().map(Vec::len),
+        );
+        for primary in asked.primaries.iter().flatten() {
+            field(&mut text, "primary", primary);
+        }
+        count(&mut text, "servers", asked.servers.as_ref().map(Vec::len));
+        for server in asked.servers.iter().flatten() {
+            field(&mut text, "server", &server.name);
+            count(&mut text, "server_addresses", Some(server.addresses.len()));
+            for address in &server.addresses {
+                field(&mut text, "server_address", &address.to_string());
+            }
+        }
     }
     config::Payload::CreateFile {
         path: PathBuf::from(config::zones::DIR),
@@ -1212,6 +1423,446 @@ mod tests {
         assert!(!ids(&viewer).await.contains(&String::from("home-arpa")));
     }
 
+    /// The files of the zone `id` under the configuration root: `zone.toml`, and `records.zone`
+    /// where there is one.
+    fn files_of(manager: &config::ConfigManager, id: &str) -> (Option<String>, Option<String>) {
+        let directory = manager.roots().config.path.join("zones").join(id);
+        let read = |name: &str| std::fs::read_to_string(directory.join(name)).ok();
+        (read("zone.toml"), read("records.zone"))
+    }
+
+    /// A stub with `servers` gets a `zone.toml` of kind `stub` and a `records.zone` that holds the
+    /// NS set of its apex and the addresses of its servers inside the zone, in one revision. It is
+    /// served as a static stub, and the list shows it.
+    #[tokio::test]
+    async fn a_static_stub_is_made_with_its_servers() {
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        let before = manager.generations().current().unwrap().unwrap();
+        let body = r#"{"id": "corp-example", "name": "corp.example", "kind": "stub",
+                       "servers": [{"name": "dc1.corp.example", "addresses": ["10.0.0.53", "fd00::53"]},
+                                   {"name": "ns.example.net"}]}"#;
+        let (status, _, answer) = call(&router, post(body, &[])).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let applied: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(applied["revision"], before + 1);
+        let (meta, records) = files_of(&manager, "corp-example");
+        assert_eq!(
+            meta.as_deref(),
+            Some("name = \"corp.example\"\nkind = \"stub\"\n")
+        );
+        assert_eq!(
+            records.as_deref(),
+            Some(
+                "$TTL 3600\ncorp.example. IN NS dc1.corp.example.\n\
+                 dc1.corp.example. IN A 10.0.0.53\ndc1.corp.example. IN AAAA fd00::53\n\
+                 corp.example. IN NS ns.example.net.\n"
+            )
+        );
+        let snapshot = manager.live().unwrap().snapshot();
+        assert!(
+            snapshot
+                .stubs
+                .iter()
+                .any(|stub| stub.id().as_str() == "corp-example")
+        );
+        let (status, _, row) = call(&router, get("/api/zones/corp-example")).await;
+        assert_eq!(status, StatusCode::OK, "{row}");
+        let row: serde_json::Value = serde_json::from_str(&row).unwrap();
+        assert_eq!(row["kind"], "stub");
+        assert_eq!(row["stub"]["source"], "static", "{row}");
+    }
+
+    /// A stub with `primaries` gets a `zone.toml` alone, with its primaries, in one revision, and
+    /// it is a learned stub. Each primary goes in as one TOML string.
+    #[tokio::test]
+    async fn a_learned_stub_is_made_with_its_primaries() {
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        let before = manager.generations().current().unwrap().unwrap();
+        let body = r#"{"id": "corp-example", "name": "corp.example", "kind": "stub",
+                       "primaries": ["10.0.0.53", "10.0.0.54:5353"]}"#;
+        let (status, _, answer) = call(&router, post(body, &[])).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(manager.generations().current().unwrap(), Some(before + 1));
+        let (meta, records) = files_of(&manager, "corp-example");
+        assert_eq!(
+            meta.as_deref(),
+            Some(
+                "name = \"corp.example\"\nkind = \"stub\"\n\
+                 primaries = [\"10.0.0.53\", \"10.0.0.54:5353\"]\n"
+            )
+        );
+        assert_eq!(records, None, "a learned stub holds no records.zone");
+        let (status, _, row) = call(&router, get("/api/zones/corp-example")).await;
+        assert_eq!(status, StatusCode::OK, "{row}");
+        let row: serde_json::Value = serde_json::from_str(&row).unwrap();
+        assert_eq!(row["kind"], "stub");
+        assert_eq!(row["stub"]["source"], "learned", "{row}");
+    }
+
+    /// The keys of a request that make no zone are a 422 `invalid-zone`, and nothing is written:
+    /// a stub with neither list or with both, a key of a primary on a stub, a key of a stub on a
+    /// primary, a list past its bound, and a server that is no name. A stub that the
+    /// configuration refuses is a 422 too: a primary over TLS, and an address of a server outside
+    /// the zone.
+    #[tokio::test]
+    async fn a_request_that_makes_no_stub_is_refused_and_writes_nothing() {
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        let before = manager.generations().current().unwrap();
+        let primaries = |count: usize| {
+            let list: Vec<String> = (0..count).map(|n| format!("10.0.0.{n}")).collect();
+            serde_json::json!({"id": "corp", "name": "corp.example", "kind": "stub",
+                               "primaries": list})
+            .to_string()
+        };
+        let servers = |count: usize, addresses: usize| {
+            let addresses: Vec<String> = (0..addresses).map(|n| format!("10.0.0.{n}")).collect();
+            let list: Vec<serde_json::Value> = (0..count)
+                .map(|n| {
+                    serde_json::json!({"name": format!("ns{n}.corp.example"),
+                                            "addresses": addresses})
+                })
+                .collect();
+            serde_json::json!({"id": "corp", "name": "corp.example", "kind": "stub",
+                               "servers": list})
+            .to_string()
+        };
+        let one = r#"[{"name": "dc1.corp.example", "addresses": ["10.0.0.53"]}]"#;
+        for (body, kind) in [
+            (r#"{"id": "corp", "name": "corp.example", "kind": "stub"}"#.to_owned(), "invalid-zone"),
+            (
+                format!(r#"{{"id": "corp", "name": "corp.example", "kind": "stub", "primaries": ["10.0.0.53"], "servers": {one}}}"#),
+                "invalid-zone",
+            ),
+            (
+                r#"{"id": "corp", "name": "corp.example", "kind": "stub", "primaries": ["10.0.0.53"], "name_server": "ns.corp.example"}"#.to_owned(),
+                "invalid-zone",
+            ),
+            (
+                r#"{"id": "corp", "name": "corp.example", "kind": "stub", "primaries": ["10.0.0.53"], "addresses": ["10.0.0.1"]}"#.to_owned(),
+                "invalid-zone",
+            ),
+            (
+                r#"{"id": "corp", "name": "corp.example", "primaries": ["10.0.0.53"]}"#.to_owned(),
+                "invalid-zone",
+            ),
+            (
+                format!(r#"{{"id": "corp", "name": "corp.example", "kind": "primary", "servers": {one}}}"#),
+                "invalid-zone",
+            ),
+            (primaries(9), "invalid-zone"),
+            (servers(9, 1), "invalid-zone"),
+            (servers(1, 9), "invalid-zone"),
+            (
+                r#"{"id": "corp", "name": "corp.example", "kind": "stub", "servers": [{"name": "dc1..corp"}]}"#.to_owned(),
+                "invalid-zone",
+            ),
+            (
+                r#"{"id": "corp", "name": "corp.example", "kind": "stub", "primaries": ["tls://10.0.0.53"]}"#.to_owned(),
+                "",
+            ),
+            (
+                r#"{"id": "corp", "name": "corp.example", "kind": "stub", "servers": [{"name": "ns.example.net", "addresses": ["192.0.2.1"]}]}"#.to_owned(),
+                "",
+            ),
+            (
+                r#"{"id": "corp", "name": "corp.example", "kind": "secondary"}"#.to_owned(),
+                "",
+            ),
+            // An empty list is a key that is there (ZK1-003).
+            (
+                r#"{"id": "corp", "name": "corp.example", "kind": "stub", "primaries": ["10.0.0.53"], "servers": []}"#.to_owned(),
+                "invalid-zone",
+            ),
+            (
+                r#"{"id": "corp", "name": "corp.example", "kind": "stub", "primaries": ["10.0.0.53"], "addresses": []}"#.to_owned(),
+                "invalid-zone",
+            ),
+            (
+                r#"{"id": "corp", "name": "corp.example", "servers": []}"#.to_owned(),
+                "invalid-zone",
+            ),
+            (
+                r#"{"id": "corp", "name": "corp.example", "kind": "stub", "primaries": []}"#.to_owned(),
+                "invalid-zone",
+            ),
+            (
+                r#"{"id": "corp", "name": "corp.example", "kind": "stub", "servers": []}"#.to_owned(),
+                "invalid-zone",
+            ),
+        ] {
+            let (status, _, answer) = call(&router, post(&body, &[])).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}: {answer}");
+            assert!(answer.contains(&format!("/problems/{kind}")), "{body}: {answer}");
+            assert_eq!(files_of(&manager, "corp"), (None, None), "{body}");
+            assert_eq!(manager.generations().current().unwrap(), before, "{body}");
+        }
+        // The kind comes before the bounds, so each refusal speaks of the kind asked for
+        // (ZKN1-02): a stub with too many addresses names the keys of a primary, and a primary
+        // with too many primaries names the keys of a stub.
+        let addresses: Vec<String> = (0..17).map(|n| format!("10.0.0.{n}")).collect();
+        let list: Vec<String> = (0..9).map(|n| format!("10.0.0.{n}")).collect();
+        for (body, words) in [
+            (
+                serde_json::json!({"id": "corp", "name": "corp.example", "kind": "stub",
+                                   "primaries": ["10.0.0.53"], "addresses": addresses}),
+                "the keys of a primary",
+            ),
+            (
+                serde_json::json!({"id": "corp", "name": "corp.example", "primaries": list}),
+                "the keys of a stub",
+            ),
+        ] {
+            let (status, _, answer) = call(&router, post(&body.to_string(), &[])).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+            assert!(
+                answer.contains("/problems/invalid-zone") && answer.contains(words),
+                "{answer}"
+            );
+        }
+        // The bounds themselves pass.
+        // A refusal of the configuration spends the number of its revision, which runs nowhere.
+        let (status, _, answer) = call(&router, post(&primaries(8), &[])).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let applied: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(
+            manager.generations().current().unwrap(),
+            applied["revision"].as_u64()
+        );
+        assert!(files_of(&manager, "corp").0.is_some());
+    }
+
+    /// A primary over the text of `zone.toml` either is refused or reads back as the list of the
+    /// request: a quote, a backslash or a line break in a primary writes no key of the file.
+    #[tokio::test]
+    async fn a_primary_cannot_write_a_key_of_zone_toml() {
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        for (at, primary) in [
+            "10.0.0.53\"]\nkind = \"primary",
+            "10.0.0.53\", \"10.0.0.99",
+            "10.0.0.53\\",
+            "10.0.0.53\n",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = format!("odd-{at}");
+            let body = serde_json::json!({"id": id, "name": "corp.example", "kind": "stub",
+                                          "primaries": [primary]})
+            .to_string();
+            let (status, _, answer) = call(&router, post(&body, &[])).await;
+            let (meta, records) = files_of(&manager, &id);
+            assert_eq!(records, None, "{primary:?}");
+            match status {
+                StatusCode::OK => {
+                    let text = meta.unwrap();
+                    let table: toml_edit::DocumentMut = text.parse().unwrap();
+                    assert_eq!(table["kind"].as_str(), Some("stub"), "{text}");
+                    assert_eq!(table.len(), 3, "{text}");
+                    let written: Vec<&str> = table["primaries"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter_map(toml_edit::Value::as_str)
+                        .collect();
+                    assert_eq!(written, [primary], "{text}");
+                }
+                StatusCode::UNPROCESSABLE_ENTITY => assert_eq!(meta, None, "{answer}"),
+                other => panic!("{primary:?}: {other}: {answer}"),
+            }
+        }
+    }
+
+    /// A viewer may not make a stub, and a caller with no credential meets 401. Neither writes a
+    /// file, a revision or a row of the ledger.
+    #[tokio::test]
+    async fn a_stub_needs_a_writer_and_a_refusal_writes_nothing() {
+        let (_dir, viewer, manager) = four_zones_as(Role::Viewer);
+        let before = manager.generations().current().unwrap();
+        let rows = manager.audit(0, 1000).unwrap().len();
+        for body in [
+            r#"{"id": "corp", "name": "corp.example", "kind": "stub", "primaries": ["10.0.0.53"]}"#,
+            r#"{"id": "corp", "name": "corp.example", "kind": "stub", "servers": [{"name": "ns.example.net"}]}"#,
+        ] {
+            let keyed = [("idempotency-key", "make-corp")];
+            let (status, _, answer) = call(&viewer, post(body, &keyed)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+            let anonymous = Request::builder()
+                .method("POST")
+                .uri("/api/zones")
+                .header("content-type", "application/json")
+                .header("idempotency-key", "make-corp")
+                .body(Body::from(body))
+                .unwrap();
+            let (status, _, answer) = call(&viewer, anonymous).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{answer}");
+        }
+        assert_eq!(files_of(&manager, "corp"), (None, None));
+        assert_eq!(manager.generations().current().unwrap(), before);
+        assert_eq!(manager.audit(0, 1000).unwrap().len(), rows);
+    }
+
+    /// The command of a primary is named by the text it had before stubs, with `kind` or without
+    /// it, so a key sent before an upgrade names the same command after it. Every other request
+    /// takes form 3, with every key that is there, an empty list included, whatever the kind: a
+    /// primary with `primaries` is another command than the primary without them (ZK1-002).
+    #[test]
+    fn a_primary_keeps_the_identity_it_had() {
+        let read = |body: &str| -> super::NewZone { serde_json::from_str(body).unwrap() };
+        let text = |asked: &super::NewZone| match super::new_zone_identity(asked) {
+            config::Payload::CreateFile { content, .. } => content,
+            other => panic!("{other:?}"),
+        };
+        let bare = text(&read(
+            r#"{"id": "home-arpa", "name": "home.arpa", "addresses": ["192.168.1.2"]}"#,
+        ));
+        assert_eq!(
+            bare,
+            "tadoru new zone, form 2\nid 9 home-arpa\nname 9 home.arpa\nno name_server\n\
+             address 11 192.168.1.2\n"
+        );
+        let named = text(&read(
+            r#"{"id": "home-arpa", "name": "home.arpa", "kind": "primary", "addresses": ["192.168.1.2"]}"#,
+        ));
+        assert_eq!(named, bare);
+        let with_primaries = text(&read(
+            r#"{"id": "home-arpa", "name": "home.arpa", "addresses": ["192.168.1.2"], "primaries": []}"#,
+        ));
+        assert_eq!(
+            with_primaries,
+            "tadoru new zone, form 3\nkind primary\nid 9 home-arpa\nname 9 home.arpa\n\
+             no name_server\naddresses 1\naddress 11 192.168.1.2\nprimaries 0\nno servers\n"
+        );
+        let learned = text(&read(
+            r#"{"id": "corp", "name": "corp.example", "kind": "stub", "primaries": ["10.0.0.53"]}"#,
+        ));
+        assert_eq!(
+            learned,
+            "tadoru new zone, form 3\nkind stub\nid 4 corp\nname 12 corp.example\n\
+             no name_server\nno addresses\nprimaries 1\nprimary 9 10.0.0.53\nno servers\n"
+        );
+        let with_addresses = text(&read(
+            r#"{"id": "corp", "name": "corp.example", "kind": "stub", "primaries": ["10.0.0.53"], "addresses": []}"#,
+        ));
+        assert_ne!(with_addresses, learned);
+        let kept = text(&read(
+            r#"{"id": "corp", "name": "corp.example", "kind": "stub", "servers": [{"name": "ns.example.net", "addresses": []}]}"#,
+        ));
+        assert_eq!(
+            kept,
+            "tadoru new zone, form 3\nkind stub\nid 4 corp\nname 12 corp.example\n\
+             no name_server\nno addresses\nno primaries\nservers 1\nserver 14 ns.example.net\n\
+             server_addresses 0\n"
+        );
+    }
+
+    /// Under one key, a valid and an invalid request are two commands, in either order. The first
+    /// answer stands for its own request alone: the second gets the answer of its own body, a 422
+    /// after a success, and a success after a 422 (ZK1-002, ZKN1-01).
+    #[tokio::test]
+    async fn one_key_with_a_valid_and_an_invalid_body_is_two_commands() {
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        with_defaults(&manager, "increment");
+        // Each pair: a valid body, and the same body with a key that makes it invalid, for the
+        // id that takes the place of `{id}`.
+        let pairs = [
+            (
+                r#"{"id": "{id}", "name": "{id}.arpa"}"#,
+                r#"{"id": "{id}", "name": "{id}.arpa", "primaries": ["10.0.0.53"]}"#,
+            ),
+            (
+                r#"{"id": "{id}", "name": "{id}.example", "kind": "stub", "primaries": ["10.0.0.53"]}"#,
+                r#"{"id": "{id}", "name": "{id}.example", "kind": "stub", "primaries": ["10.0.0.53"], "servers": []}"#,
+            ),
+        ];
+        for (at, (valid, invalid)) in pairs.into_iter().enumerate() {
+            for (order, valid_first) in [("valid-first", true), ("invalid-first", false)] {
+                let id = format!("{order}-{at}");
+                let (valid, invalid) = (valid.replace("{id}", &id), invalid.replace("{id}", &id));
+                let keyed = [("idempotency-key", id.as_str())];
+                let mut sends = [
+                    (valid.as_str(), StatusCode::OK),
+                    (invalid.as_str(), StatusCode::UNPROCESSABLE_ENTITY),
+                ];
+                if !valid_first {
+                    sends.reverse();
+                }
+                for (body, expected) in sends {
+                    let (status, _, answer) = call(&router, post(body, &keyed)).await;
+                    assert_eq!(status, expected, "{order}: {body}: {answer}");
+                }
+            }
+        }
+    }
+
+    /// The kernel's word on the socket proves an operator for a stub of each kind too, and the
+    /// ledger records the uid of the peer as the actor (ADR-152). On a TCP door, the same request
+    /// with no credential is a 401 and writes nothing: an account alone proves a caller there.
+    #[tokio::test]
+    async fn the_socket_proves_an_operator_for_a_stub_and_a_tcp_door_does_not() {
+        let json = [("content-type", "application/json")];
+        let bodies = [
+            r#"{"id": "corp", "name": "corp.example", "kind": "stub", "primaries": ["10.0.0.53"]}"#,
+            r#"{"id": "lab", "name": "lab.example", "kind": "stub", "servers": [{"name": "ns.lab.example", "addresses": ["10.0.0.9"]}]}"#,
+        ];
+        let (_dir, state, manager) = crate::zones::tests::four_zones_state(Role::Viewer);
+        let tcp = crate::testing::router(state, crate::Door::Api);
+        let before = manager.generations().current().unwrap();
+        for body in bodies {
+            let (status, _, answer) =
+                call(&tcp, from_socket("POST", "/api/zones", &json, body)).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}: {answer}");
+        }
+        assert_eq!(manager.generations().current().unwrap(), before);
+        assert_eq!(files_of(&manager, "corp"), (None, None));
+
+        let (_dir, router, manager) = four_zones_as(Role::Viewer);
+        for body in bodies {
+            let (status, _, answer) =
+                call(&router, from_socket("POST", "/api/zones", &json, body)).await;
+            assert_eq!(status, StatusCode::OK, "{body}: {answer}");
+        }
+        let actors: Vec<String> = manager
+            .audit(0, 2)
+            .unwrap()
+            .into_iter()
+            .map(|row| row.origin.to_string())
+            .collect();
+        assert_eq!(actors.len(), 2);
+        assert!(
+            actors.iter().all(|actor| actor.contains("uid:998")),
+            "{actors:?}"
+        );
+        assert!(files_of(&manager, "corp").0.is_some() && files_of(&manager, "lab").1.is_some());
+    }
+
+    /// A name outside ASCII is a 422 that writes nothing, for the apex and for a server: a label
+    /// outside ASCII is an A-label in the DNS, and the route converts none (ZK1-004). The A-label
+    /// of the same server makes the stub.
+    #[tokio::test]
+    async fn a_name_outside_ascii_is_refused_and_its_a_label_is_taken() {
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        let before = manager.generations().current().unwrap();
+        for body in [
+            r#"{"id": "corp", "name": "münchen.example", "kind": "stub", "primaries": ["10.0.0.53"]}"#,
+            r#"{"id": "corp", "name": "corp.example", "kind": "stub", "servers": [{"name": "münchen.corp.example", "addresses": ["10.0.0.53"]}]}"#,
+        ] {
+            let (status, _, answer) = call(&router, post(body, &[])).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}: {answer}");
+            assert!(answer.contains("outside ASCII"), "{answer}");
+            assert_eq!(files_of(&manager, "corp"), (None, None), "{body}");
+        }
+        assert_eq!(manager.generations().current().unwrap(), before);
+        let body = r#"{"id": "corp", "name": "corp.example", "kind": "stub",
+                       "servers": [{"name": "xn--mnchen-3ya.corp.example", "addresses": ["10.0.0.53"]}]}"#;
+        let (status, _, answer) = call(&router, post(body, &[])).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let records = files_of(&manager, "corp").1.unwrap();
+        assert!(
+            records.contains("IN NS xn--mnchen-3ya.corp.example."),
+            "{records}"
+        );
+    }
+
     fn patch(zone: &str, body: &str, headers: &[(&str, &str)]) -> Request<Body> {
         let mut all = vec![("content-type", "application/json")];
         all.extend_from_slice(headers);
@@ -1545,10 +2196,13 @@ mod tests {
             id: String::from("home-arpa"),
             name: String::from("home.arpa"),
             name_server: Some(String::from("ns.home.arpa")),
-            addresses: vec![
+            addresses: Some(vec![
                 "192.168.1.2".parse().unwrap(),
                 "2001:db8::2".parse().unwrap(),
-            ],
+            ]),
+            kind: super::NewZoneKind::Primary,
+            primaries: None,
+            servers: None,
         });
         let config::Payload::CreateFile { content, .. } = &identity else {
             panic!("{identity:?}");

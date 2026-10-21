@@ -858,6 +858,19 @@ A stub with `enabled = false` keeps its `stub.zone` and its servers. It is not r
 answers no name, until it is turned on again. Then it serves those servers at once, and asks its
 primaries.
 
+`POST /api/zones` with `"kind": "stub"` makes a stub zone in one revision. With `servers`, each a
+name and its addresses where it is inside the zone, it writes `zone.toml` and a `records.zone` of
+those servers, a static stub. With `primaries`, it writes `zone.toml` alone, and the stub learns its
+servers. A request takes one of the two lists, and not an empty one. It takes no `name_server` and
+no `addresses`, not even an empty list, because they are for a primary. Each name in the request is
+absolute, so a server `dc1` is the name `dc1.` and not a server inside the zone: write
+`dc1.corp.example`. A name is in ASCII, and a label outside ASCII is written as its A-label, which
+starts with `xn--`. The route writes each name in its presentation form, in the case of the
+request. Over the socket, the server's own uid and root make a stub with no account, as they make a
+primary. On a TCP door, an account with the role `operator` or `admin` is needed. `tadoru zone
+create` makes primary zones alone. [The API](api.md) has the request, and
+[When something is refused](troubleshooting.md) has its refusals.
+
 ## What this build does not do
 
 - No zone transfers, in or out. A query of type AXFR or IXFR is refused.

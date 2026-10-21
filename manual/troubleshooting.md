@@ -1397,6 +1397,20 @@ The blocking routes have six of their own. The `type` in the document says which
 `202` from a refresh or an accept means the pass is taking longer than the request waits. It
 carries on, and `tadoru blocklist status` says what it did.
 
+`POST /api/zones` answers `invalid-zone` for a body that makes no zone. The `detail` starts with
+these words:
+
+| `detail` starts with                                                           | Means                                                       | Do                                                                 |
+| ------------------------------------------------------------------------------ | ----------------------------------------------------------- | ------------------------------------------------------------------ |
+| `it names primaries or servers, the keys of a stub`                            | A primary with `primaries` or `servers`, an empty list too  | Set `"kind": "stub"`, or leave both keys out                       |
+| `it names name_server or addresses, the keys of a primary`                     | A stub with `name_server` or `addresses`, an empty list too | Leave them out, and name the servers in `servers`                  |
+| `it names both primaries and servers`                                          | A stub with both lists                                      | Send `primaries` for a learned stub, or `servers` for a static one |
+| `it names no primaries and no servers`                                         | A stub with neither list                                    | Send one of them                                                   |
+| `its primaries hold no address`, `its servers hold no server`                  | An empty list of a stub                                     | Send one entry at least                                            |
+| `it names 9 primaries`, `it names 9 servers`, `the server ... has 9 addresses` | A list past its bound of eight                              | Send eight at most                                                 |
+| `... holds a character outside ASCII`                                          | A name with a label outside ASCII                           | Write the label as its A-label, which starts with `xn--`           |
+| `... is not a domain name`                                                     | A name that does not read                                   | Write an absolute name, such as `dc1.corp.example`                 |
+
 Every failure a handler raises is a problem document, as `application/problem+json`. It
 carries a stable `type`, a `title` that is the same for every failure of that kind, and a
 `detail` about this one. [API Reference](api.md) lists the answers each route gives.
