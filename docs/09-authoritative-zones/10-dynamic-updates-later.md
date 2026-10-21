@@ -63,19 +63,40 @@ the design of each stays in `05-dynamic-updates.md`.
       test `a_rollback_leaves_a_frozen_zone_frozen` holds both: the zone stays frozen and its
       journal keeps its bytes after a refused rollback and after one that passes. When the rows of
       a rollback land, that test holds them to this rule.
-- [ ] The prune of the journal behind the kept generations. It keeps each frame past the floor of
-      the current journal (ADR-079). It also keeps each frame that a mark of a kept generation
-      needs, where the current journal holds that mark. It records the new header base and its
-      checksum in the ledger. The prune runs under the lock of the applier, and it moves the
-      `Head::At` of each journal it rewrites to the history of the pruned journal, or drops it and
-      keeps a missing journal of the zone lost another way, because the head binds the header that
-      it rewrites. A listed zone without an anchor is not pruned. The ledger records the new base of
-      a journal before the file with that base takes its place, because the start stops a journal
-      whose file does not hold the floor that the ledger records.
-      (Needs the checkpoint above: until it moves a base past a header base, the prune has nothing
-      to drop. A first cut of its decision was reviewed and put aside. It needs a gate for waiting
-      commands and for a stopped or lost zone, and a cut must still work after a crash between the
-      ledger write and the file.)
+- [ ] The prune of the journal behind the kept revisions (ADR-151), 1 of 4: the ledger and the
+      lock, in `crates/state`. `ControlStore::record_pruned_base` raises the base and the checksum
+      of a journal in place, and refuses a lower base and a journal not in place.
+      `ControlStore::record_replacement` takes, for a cut, a file base at or above the base of the
+      row, and raises the row to it in the same transaction. The state root gets `prune.lock`,
+      opened with no link followed and made where it is missing, and in no archive. A live backup
+      holds it shared from before its copy of `control.sqlite` to after its last journal.
+      `05-storage-layout.md` gets its row.
+- [ ] The prune, 2 of 4: the choice of the new base and the skip rules (ADR-151 points 1 to 3). B'
+      is the lowest floor of the chain of the journal under each kept revision, as `chain()` gives
+      it, and the lowest base mark that counts. The kept revisions are the directories on the disk
+      but for those of revisions that never ran, and a record that does not read stops the tick.
+      The gates of point 2, the due rule of 1,000 frames or 4 MiB, the yield of ADR-081, and the
+      fair order, where a zone that gave up goes behind the others. With a test of the first
+      journal of a zone, whose floor is below every mark.
+- [ ] The prune, 3 of 4: the rewrite (ADR-151 points 4 and 5). The copy to `updates.jnl.prune`
+      outside the lock of the applier, up to a whole end, with the bounded rounds. The last append,
+      the rename, the sync, the ledger and the move of the head and of the cached bound under one
+      hold of the lock. The base rule of the start, the recovery and `cut_of`: a file base at or
+      above the ledger base, where the file holds the floor and the marks that count. Crash tests
+      after each step: a cut and the recovery of a command at `received` work after a crash
+      between the rename and the ledger, and an update is refused after a failed sync of the
+      directory, though the new file reads.
+- [ ] The prune, 4 of 4: the restore takes `prune.lock` exclusive after the lock of the state root,
+      and holds it until `mark_finished`. Where a backup holds it, the restore says so and waits.
+      The restore keeps the file in place, and puts back nothing over it.
+- [ ] The deletion of the journal of a deleted zone, once no kept revision holds the zone. It needs
+      a terminal state of the ledger for a journal that is gone, whose meaning each reader and
+      writer of ADR-079 knows: `journals_of`, `successor`, `replacement`, `zones_with_journals`,
+      `record_in_place`, `record_replacement`, the recovery and `chain()`. Such a journal is never
+      an anchor, a current journal or a target to append to. It also needs one hold of the lock of
+      the applier for the check of the kept set and the gates, the record of that state, and the
+      deletion, so that no rollback or new zone takes the journal in between. The maintainer split
+      it from ADR-151 on 2026-10-20, so that the prune lands first.
 - [ ] Aging: the refresh time, `refresh_after`, the hourly sweep, and `;refreshed=` in the file. The
       sweep goes through `submit_update`, or moves the head of the applier, because a head of the
       live revision reads any other append as a lost journal. The sweep passes over a frozen zone

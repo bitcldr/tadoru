@@ -1414,7 +1414,7 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   ledger in the order of recording (`Recorded`), and the header of the file. It gives the anchor,
   the journals of the chain from the journal of the anchor to the current one, and the floor, or
   `None` where the zone has no anchor. The floor of a remake is its header base as the ledger keeps
-  it, because the prune moves it.
+  it. The prune never moves the floor of a kept revision (ADR-151).
 - A header link counts only where the ledger records no link out of the journal it names and no
   link into the journal of the file, and where it closes no circle with the links of the ledger. A
   file, a link or a journal of another zone is no part of the zone, and the walk visits each journal
@@ -1946,21 +1946,25 @@ generation that adds a zone id whose journal is kept appends a base transaction,
 generation takes it as its base. So the
 transactions of the deleted zone never replay onto the new file.
 
-The prune drops the transactions at or below the base of every kept generation that holds the zone.
-A freeze is never pruned while the zone is frozen, because a frozen zone gets no checkpoint and no
-kept base passes the freeze. A pruned thaw leaves a zone that is thawed, which is its state. So the
-prune keeps the sequence of the journal whole, and the frozen state needs no rule of its own.
-It writes the rest to a new file and syncs it. It renames the new file over the old one and syncs the
-directory. Only then does the zone accept the next append. So a crash cannot bring back the old file
-under updates that the new one already holds.
+The prune (ADR-151) drops the transactions at or below the lowest floor of the chain of the journal
+under each kept revision, and the lowest base mark that counts. A freeze is never pruned while the
+zone is frozen, because a frozen zone gets no checkpoint and no kept base passes the freeze. A
+pruned thaw leaves a zone that is thawed, which is its state. So the prune keeps the sequence of the
+journal whole, and the frozen state needs no rule of its own. It copies the rest to
+`updates.jnl.prune` outside the lock of the applier, and appends the last frames under it. It
+renames the new file over the old one and syncs the directory, and only then records the new base
+in the ledger. Where that sync fails, the zone takes no update until the next start. So a crash
+cannot bring back the old file under updates that the new one already holds.
 
 ### Backup and restore
 
 A backup beside a running server (ADR-027) is another process, and it takes no lock that a command
 wants (`03-config-store-and-api/14-backup-restore.md`). So the order of its copies keeps them
-consistent: `control.sqlite` first, then the generation, then the journals. A journal only grows
-between two prunes, and the prune keeps every transaction that a kept generation needs. So every
-number that the copied ledger or the copied generation names is in the later copy of the journal.
+consistent: `control.sqlite` first, then the generation, then the journals. The backup holds
+`prune.lock` shared from before its copy of `control.sqlite` to after its last journal, and the
+prune takes it exclusive, so no prune runs while a backup copies (ADR-151). A journal only grows
+while the backup copies. So every number that the copied ledger or the copied generation names is
+in the later copy of the journal.
 The order of today copies the journals before `control.sqlite`. The ledger can then name N + 5
 while the copied journal ends at N, and a restore loses those five updates without a word.
 
@@ -2049,7 +2053,8 @@ they run one after another in the first lane.
       into a journal it recorded before, and a link between two zones. For a journal row with no
       zone, the writer of the link gives the zone, and the ledger records it. It refuses a remake
       that keeps a base, a checksum or a point. The rule on the base and the checksum belongs to
-      the writer. The prune moves both, so no check of the table can hold it. Two reads give the
+      the writer. The prune raises both, the file first (ADR-151), so no check of the table can
+      hold it. Two reads give the
       journal that replaced another and the journal that another replaced.
 - [x] The flag of a remake in the header of `zone::journal` (ADR-079), with its fuzz seeds and the
       doc comment of `Header::base`. A header says whether its journal is a cut or a remake, and of

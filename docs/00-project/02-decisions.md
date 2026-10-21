@@ -4729,3 +4729,227 @@ so. The tasks are in `07-zone-types.md`.
   - `manual/api.md`, `manual/cli.md`, `manual/troubleshooting.md` and `manual/backup.md` gain the
     route, the command, the refusals, the window, the quotas, the bound of the audit and the
     restore.
+
+## ADR-151: The prune of a journal raises its header base in place, behind the floors of the kept revisions (adds to ADR-079, and supersedes part of it)
+
+Decided 2026-10-20, with the prune of the journal of
+`09-authoritative-zones/10-dynamic-updates-later.md`. The maintainer chose the prune alone. The
+journal of a deleted zone waits for a task of its own. The maintainer took the fixes of the last
+check of the draft (JPC3-001 to JPC3-004) with no further review. The bounds of the last append
+in point 4, 256 frames and 1 MiB, and its three rounds, are proposals that the build can move.
+
+- **Context:**
+  - A journal only grows. A checkpoint moves the base mark of the next generation forward (ADR-070,
+    ADR-081), but it keeps every frame of the file. So a zone with updates keeps every transaction
+    that it ever took. The file grows, and so does the read of it at a start.
+  - ADR-079 names the prune among the readers of the marks. It says that the ledger records the
+    base and checksum of the header of each journal, "which the prune keeps up to date". It leaves
+    three things open: the time of the prune, what it keeps, and the order of its writes.
+  - No replacement of ADR-079 can prune. A cut keeps the header base of the journal it replaces,
+    and `ControlStore::record_replacement` holds it to that. A remake starts at 0, resets the
+    floor, and makes every kept mark stop counting, which breaks each kept rollback. So the prune
+    keeps the journal and its id, and only raises its header base.
+  - A revision replays a zone from its floor: the anchor, or the header base of the last remake of
+    its chain after the journal of the anchor (`config::journal::chain::chain`). The anchor of a
+    revision that neither marks nor lists the zone is the header base of a journal made under it.
+    So a kept revision can need frames below every base mark.
+  - The start stops a journal whose file does not hold the floor (ADR-079). So the ledger and the
+    file must agree at every step of a prune and after a crash.
+  - A live backup copies `control.sqlite` and the generations, and it takes no lock that a command
+    wants (ADR-027). Its archive carries no journal yet. The backup task of
+    `10-dynamic-updates-later.md` adds the journals after `control.sqlite`, and a prune can then
+    run between those copies. A restore runs with the server stopped, under the lock of the state
+    root, and a live backup can still be copying then.
+- **Decision:**
+  1. **What it keeps.** The prune takes the current journal J of a zone.
+     - The kept revisions are every revision directory on the disk under `generations/`, but for
+       a directory whose ledger row says that its revision never ran, such as a refused stage.
+       The running revision is one of them.
+     - For each kept revision R, the prune reads the chain of the zone under R with the standing
+       of the zone in R, the ledger, and the header of the file, as `chain()` does. Where J is in
+       that chain, the floor of R counts.
+     - The new header base B' is the lowest sequence of the floors that count, and of each base
+       mark of a kept revision that counts for J by ADR-079. B' is never past the floor of the
+       running revision.
+     - Where the record of any kept revision does not read, a read error included, the prune
+       stops for that tick, with one warning. This is the rule of `ConfigManager::prune`: every
+       way of not knowing what to keep deletes nothing.
+     - The prune keeps every frame past B' byte for byte, and writes B' and the checksum of frame
+       B' into the header.
+     So every kept revision whose chain holds J still finds its floor and its marks in J. A kept
+     revision whose marks a cut or a remake already stopped counting does not get them back. Its
+     rollback stays refused, as before.
+  2. **Which zones it takes.** The prune leaves these zones alone:
+     - a listed zone with no anchor
+     - a zone held stopped, lost or at its files
+     - a zone whose head did not settle
+     - a zone that a command at `received` names, and every zone while a command at `received`
+       names no zone
+     - a zone with `pending.jnl`
+     - a zone whose journal the ledger does not record in place
+     - a zone whose chain under a kept revision does not read
+
+     A remake after the anchor of a kept revision needs no rule of its own. The floor of that
+     revision is the header base of the remake, so B' is that base, and nothing is dropped. A
+     frozen zone needs no rule of its own either, because no kept base passes its freeze.
+  3. **When it runs.** The timer of the binary that runs the checkpoints runs at most one prune in
+     each tick of a minute, after the checkpoint of that tick.
+     - A zone is due where the frames at or below B' are more than 1,000, or take more than 4 MiB,
+       the numbers of ADR-070.
+     - It gives way to waiting updates as a checkpoint does (ADR-081): for up to ten minutes, and
+       no longer once its dropped part passes twice the bound.
+     - Of the zones that are due, the tick takes the one that has been due longest. A zone whose
+       prune gave up its tick goes behind every other due zone, and keeps the time it became due
+       for the order among those that gave up. So a zone that a stream of updates outruns does
+       not hold off the prune of the others.
+     - The prune of generations after a command runs no prune of a journal.
+  4. **The order of a prune.** It is an exception to the order of a replacement of ADR-079,
+     because the journal keeps its id and gets no link. The file comes first, and the ledger after
+     it.
+     1. Take the lock of point 6, exclusive, with no wait. Where a backup or a restore holds it,
+        skip the tick. Keep it to the end of step 5.
+     2. Under a short hold of the lock of the applier: check the gates of point 2, read B', and
+        take the id and the header of J, and a whole end E with the checksum of its frame.
+     3. Without the lock of the applier: write the header with B', and the frames past B' up to E,
+        to `updates.jnl.prune`. The copy reads the file a frame at a time, and it syncs once, at
+        its end. Where the frames past E are then more than 256, or take more than 1 MiB, the
+        prune takes the new whole end as E, and copies the frames to it the same way. After three
+        such rounds, it gives up the tick, deletes `updates.jnl.prune`, and a later tick tries
+        again.
+     4. Under one hold of the lock of the applier, from its check to its end:
+        1. Check that J is still current, that its frame at E has the checksum of step 3, that the
+           gates hold, and that the lowest floor that counts is still at or past B'.
+        2. Measure the frames past E again. Where they are more than 256, or take more than 1 MiB,
+           let the lock of the applier go, and go back to step 3 for another round, which counts
+           toward its three. Otherwise append them, and sync the file and the directory of the
+           zone.
+        3. Rename `updates.jnl.prune` over `updates.jnl`, and sync the directory again.
+        4. Only where that sync succeeded, record the new base and checksum of J in the ledger.
+           The ledger refuses a base below the one it records, and a journal that it does not
+           record in place.
+        5. Where that sync failed, set `Head::Unsettled { known }` with the place of the old head,
+           whether or not the new file reads. No update lands on the zone until the next start
+           reads the file that the disk kept.
+        6. Where that sync succeeded, open the journal again. Move the `Head::At` of the zone to the
+           history of the new file, at the same place and revision, and move the key of the cached
+           text bound of ADR-094 with it. Where the new file does not read, set
+           `Head::Unsettled { known }` with the place of the old head. The room and the gates
+           already treat that state as held back.
+     5. Let the lock of point 6 go.
+
+     The commit point of a prune is the rename together with the sync of the directory after it.
+     A failure before the rename deletes `updates.jnl.prune`, keeps the old file, and logs a
+     warning, and a later tick tries again. Where the sync after the rename fails, the disk can
+     hold either file after a power loss, so an update that the new file took can be lost with
+     it. Step 4.5 keeps every update off the zone until the next start. Review found a new file
+     that read taking `Head::At` after such a failure (JPC3-001). A test fails that sync, reopens
+     the new file, and holds that an update is refused. After a sync that succeeded, step 4.6
+     runs whatever step 4.4 did. No update sees the new header with the old head, because the one
+     hold of the lock covers both.
+
+     A stray `updates.jnl.prune` is deleted by the start and by the next prune, and no writer reads
+     it as a journal. Its name is not `updates.jnl.new`, so the finisher of a replacement of
+     ADR-079 never takes it.
+  5. **The base of the file and the base of the ledger.** A crash between the sync after the
+     rename and step 4.4 leaves a file whose header base is above the base that the ledger
+     records. One rule reads the two: the file base is at or above the ledger base, and the file
+     holds the floor and every mark that counts. An equal sequence with another checksum is
+     damage, and neither base moves back. These readers take the rule:
+     - The start compares the floor with the file, not the bases. It then records the base of the
+       file for each zone that it runs. A zone that it stops keeps the ledger base, and the cut
+       below takes it as it is.
+     - The recovery of a command at `received` (ADR-079) accepts a file base at or above the ledger
+       base, where the file holds the floor and the marks that count. It does not refuse the scan
+       for that alone. It can run before the start raised the row.
+     - `cut_of` (`command/cut.rs`) accepts a file base at or above the ledger base, where the file
+       holds the floor and the marks. Today it refuses any other base.
+     - `ControlStore::record_replacement` (`crates/state`) takes the base of the file for a cut,
+       and raises the row of the journal that it cuts to that base, in the same transaction.
+       Today it refuses a cut whose base is not the base of the row.
+     - `chain::base_of`, and the anchor of a listed zone or of a zone that is neither marked nor
+       listed, read the ledger base of J. Point 1 keeps B' at or below each such floor of a kept
+       revision, so a prune never passes what they read.
+     - `journal::marks`, `bound`, `zone_states`, the check of a generation and the rollback each
+       compare a mark or the floor with what the file holds. Point 1 keeps those in the file.
+  6. **The lock of a backup and a restore.** A file `prune.lock` in the state root carries an
+     advisory lock (`flock`).
+     - A live backup holds it shared from before its copy of `control.sqlite` to after its copy of
+       the last journal.
+     - A restore takes it exclusive after the lock of the state root, and holds it until
+       `mark_finished`. Where a backup holds it, the restore says so on standard error, and
+       waits. So a restore never replaces the ledger, the generations or the
+       journals under a backup that is still copying.
+     - The prune takes it exclusive with no wait, from step 1 to step 5 of point 4. Where it is
+       busy, the prune skips the tick.
+     - No configuration command takes it, so ADR-027 holds for them.
+
+     The kernel lets the lock go where a backup or a restore is killed, so nothing stays behind.
+     A lock holds an inode and not a name, so the file is never replaced while it is in use:
+     - The server makes it at its start, as its own user, with mode 0644 whatever the umask. No
+       other process makes it. A backup beside a running server refuses where it is missing, and
+       a backup or a restore with the lock of the state root does without it.
+     - Each process opens it with no link followed, and refuses a file that is not a regular one.
+       A hold that waited checks that the name still names the inode that it locked.
+     - It belongs to this node alone. No backup writes its archive into the state root, and a
+       restore refuses an archive that names it or `owner.sqlite`.
+     - A restore keeps it in place, and puts back nothing over it.
+
+     So the copy of a backup never meets a prune or a restore. Until the backup task copies the
+     journals, the hold only orders a backup against the prune. Once it does, the ledger of an
+     archive records the base of its journals.
+  7. **What it records.** A prune writes no audit row, because it changes no record, no answer and
+     no configuration. It logs one line at `info`: the zone, the old base, the new base, and the
+     frames and octets that it dropped. A failure logs a warning.
+  8. **What this supersedes.**
+     - ADR-079, "the base and checksum of its header, which the prune keeps up to date": the file
+       comes first, and the ledger after it, so after a crash the ledger records a base at or
+       below the file (point 5).
+     - ADR-079, "A cut keeps the header base of the journal it replaces" and "A remake … Its header
+       base and its point are 0": both stay true at the time that the journal is made. A prune
+       raises the base later, and a cut of a pruned journal takes the base of its file (point 5).
+     - `05-dynamic-updates.md`, "The floor of a remake is its header base as the ledger keeps it,
+       because the prune moves it": the prune never moves the floor of a kept revision (point 1).
+     - `05-dynamic-updates.md`, "The prune moves both, so no check of the table can hold it": the
+       prune raises both, and `record_replacement` takes the base of the file (point 5).
+     - `05-dynamic-updates.md`, "It writes the rest to a new file and syncs it. It renames the new
+       file over the old one and syncs the directory. Only then does the zone accept the next
+       append.": the order of point 4.
+     - `05-dynamic-updates.md`, "A journal only grows between two prunes, and the prune keeps every
+       transaction that a kept generation needs.": the lock of point 6 keeps a prune out of a
+       backup.
+     - The task "The prune of the journal behind the kept generations" of
+       `10-dynamic-updates-later.md`, "The ledger records the new base of a journal before the file
+       with that base takes its place": the file comes first.
+- **Why not a new kind of replacement with a link:** a replacement can carry the kept frames and
+  their pairs to a new journal. It needs a kind of its own in ADR-079, and a row and a link at each
+  prune. The chain then grows with each prune. The walk of each chain then reads one more journal
+  at each prune, until something compacts the links. The prune of the same journal needs none of
+  that.
+- **Why not in the prune of generations:** that runs after every command, under the lock of the
+  applier. The rewrite of a journal of some MiB there holds every command and update.
+- **Why not option (a) alone, a ledger below the file for a backup:** a backup that copies an old
+  generation before a prune keeps it in the archive. The live server can then prune past the floor
+  of that generation, because it left the kept set. The archive offers a rollback that its
+  journals cannot replay. The lock of point 6 keeps the prune out of the backup.
+- **Consequences:**
+  - A journal holds about the frames of its kept revisions, plus the frames past B' that are not
+    due yet. The 1,000 frames or 4 MiB of point 3 are the usual threshold, not a bound. The part
+    past them grows beyond twice that threshold where updates keep the prune waiting, where a
+    backup holds the lock of point 6 for long, and where the prune of a zone gives up tick after
+    tick.
+  - The lock of the applier holds for the frames that land during the copy, not for the copy.
+  - A rollback to a kept revision whose chain holds J finds its frames. A rollback to a generation
+    that the prune of generations deleted is refused, as before.
+  - The pairs of the ledger that name frames below B' stay. The lost rule reads them against the
+    end of the file alone, so they count as held.
+  - A backup that runs for an hour holds the prune off for that hour, and a restore waits for it.
+    No configuration command waits for it.
+  - The state root holds one more file, `prune.lock`. It is empty, it belongs to one node, and no
+    archive holds it. It is deleted only with no server, backup or restore running, because a
+    process that makes it again then locks another file. `05-storage-layout.md` gets its row.
+  - A prune that a stream of updates outruns gives up its tick. The zone goes behind the others,
+    and a later tick tries it again.
+  - The journal of a deleted zone stays, as today. Its deletion is a task of its own in
+    `10-dynamic-updates-later.md`. It needs a terminal state of the ledger that each reader and
+    writer of ADR-079 knows, and a hold of the lock of the applier for the check and the deletion.
+    The maintainer moved it out of this ADR on 2026-10-20.
