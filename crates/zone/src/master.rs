@@ -18,7 +18,7 @@ use std::ops::Range;
 use dns_proto::text::{self, TextError, Word};
 use dns_proto::{Class, Name, RData, Record, RecordType, Ttl};
 
-use crate::document::{self, Document, Held, Lifetime};
+use crate::document::{self, Comment, Document, Held, Lifetime};
 
 /// The record types a zone of this build reads in a text form.
 ///
@@ -468,6 +468,8 @@ struct Entry {
     words: Vec<Word>,
     /// The bytes of each word in its text, a quoted word with its quotes.
     places: Vec<Range<usize>>,
+    /// The comment on the line where the entry ends.
+    comment: Option<Comment>,
 }
 
 /// What the master files of a zone hold: the records, and the ANAME records apart from them.
@@ -882,6 +884,7 @@ impl<'a> Reader<'_, 'a, '_> {
             after_owner: place(after_owner).start,
             // A SOA names two servers before its serial.
             serial: Some(place(at_word + 3)).filter(|range| !range.is_empty()),
+            comment: entry.comment.clone(),
         };
         let ttl = stated
             .or(self.every_ttl)
@@ -1144,6 +1147,9 @@ struct Cut<'a> {
     blank_before_paren: bool,
     /// Whether this cuts the record of an `;off` line, where no mark is read again.
     nested: bool,
+    /// The byte after the last word, `(` or `)` that the cut read, where the blanks before a
+    /// comment on its line start.
+    after_words: usize,
 }
 
 impl<'a> Cut<'a> {
@@ -1159,6 +1165,7 @@ impl<'a> Cut<'a> {
             indented: false,
             blank_before_paren: false,
             nested: false,
+            after_words: 0,
         }
     }
 
@@ -1176,6 +1183,7 @@ impl<'a> Cut<'a> {
             indented: false,
             blank_before_paren: false,
             nested: true,
+            after_words: 0,
         }
     }
 
@@ -1218,7 +1226,23 @@ impl<'a> Cut<'a> {
         for place in &mut entry.places {
             *place = place.start + from..place.end + from;
         }
+        if let Some(comment) = &mut entry.comment {
+            comment.span = comment.span.start + from..comment.span.end + from;
+            comment.after_words += from;
+        }
         Ok(Some((entry, end)))
+    }
+
+    /// Note the comment of the bytes `range`, from its `;` to the end of its line, on the entry
+    /// that ends on that line: the entry is open, and no parenthesis is.
+    fn comment(&mut self, range: Range<usize>) {
+        let text = self.raw.get(range.clone()).unwrap_or_default();
+        let text = text.strip_suffix(b"\r").unwrap_or(text);
+        let span = range.start..range.start + text.len();
+        let after_words = self.after_words.max(self.line_start);
+        if let Some(entry) = self.current.as_mut().filter(|_| self.open == 0) {
+            entry.comment = Some(Comment { span, after_words });
+        }
     }
 
     /// The next entry, or `None` at the end of the text.
@@ -1252,9 +1276,11 @@ impl<'a> Cut<'a> {
                         self.pos = end;
                         continue;
                     }
+                    let start = self.pos;
                     while self.pos < self.raw.len() && self.raw.get(self.pos) != Some(&b'\n') {
                         self.pos += 1;
                     }
+                    self.comment(start..self.pos);
                 }
                 b'(' => {
                     if self.current.is_none() && self.opened_at.is_none() {
@@ -1263,6 +1289,7 @@ impl<'a> Cut<'a> {
                     }
                     self.open += 1;
                     self.pos += 1;
+                    self.after_words = self.pos;
                 }
                 b')' => {
                     self.open = self.open.checked_sub(1).ok_or(Refused {
@@ -1270,6 +1297,7 @@ impl<'a> Cut<'a> {
                         problem: Problem::UnmatchedParenthesis,
                     })?;
                     self.pos += 1;
+                    self.after_words = self.pos;
                 }
                 b'"' => {
                     let (bytes, next) = quoted(self.raw, self.pos, self.line)?;
@@ -1279,6 +1307,7 @@ impl<'a> Cut<'a> {
                     let indent = self.indent();
                     push_word(&mut self.current, at, indent, (word, place))?;
                     self.pos = next;
+                    self.after_words = next;
                     separated(self.raw, self.pos, self.line)?;
                 }
                 _ => {
@@ -1304,6 +1333,7 @@ impl<'a> Cut<'a> {
                     let indent = self.indent();
                     push_word(&mut self.current, at, indent, (word, place))?;
                     self.pos = next;
+                    self.after_words = next;
                     separated(self.raw, self.pos, self.line)?;
                 }
             }
@@ -1486,6 +1516,7 @@ fn push_word(
         off: false,
         words: Vec::new(),
         places: Vec::new(),
+        comment: None,
     });
     if entry.words.len() >= MAX_WORDS {
         return Err(Refused {
