@@ -19,6 +19,11 @@ test("an add with an id in use shows the words under Id", () => {
   assert.deepEqual(zoneOutcome("add", failed(p), NAME), { kind: "field", field: "id", problem: p })
 })
 
+test("an add that fails otherwise shows the words above the form", () => {
+  const p = problem(500, "internal")
+  assert.deepEqual(zoneOutcome("add", failed(p), NAME), { kind: "form", problem: p })
+})
+
 test("an add refused with a 422 shows the words above the form", () => {
   for (const type of ["invalid-zone", "new-zone"]) {
     const p = problem(422, type)
@@ -85,14 +90,14 @@ test("a 422 of a thaw shows the words of the server in the dialog", () => {
 
 test("an unknown outcome of every action gives the line of a form", () => {
   const p = problem(503, "still-writing")
-  for (const action of ["add", "remove", "turnOff", "turnOn", "freeze", "thaw"] as const satisfies ZoneAction[]) {
+  for (const action of ["remove", "turnOff", "turnOn", "freeze", "thaw"] as const satisfies ZoneAction[]) {
     assert.deepEqual(zoneOutcome(action, { kind: "unknown", problem: p }, NAME), { kind: "unknown", problem: p })
   }
 })
 
-test("a failure of every action gives the failed toast with the words of the server", () => {
+test("a failure of every other action gives the failed toast with the words of the server", () => {
   const p = problem(500, "internal")
-  for (const action of ["add", "remove", "turnOff", "turnOn", "freeze", "thaw"] as const satisfies ZoneAction[]) {
+  for (const action of ["remove", "turnOff", "turnOn", "freeze", "thaw"] as const satisfies ZoneAction[]) {
     assert.deepEqual(zoneOutcome(action, failed(p), NAME), {
       kind: "toast",
       notice: { kind: "failed", problem: p },

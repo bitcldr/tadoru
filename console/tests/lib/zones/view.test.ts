@@ -5,6 +5,7 @@ import type { ZoneRow } from "../../../lib/api/zones.ts"
 import { DAY_MS, HOUR_MS } from "../../../lib/hours.ts"
 import {
   canChangeZone,
+  rowMenu,
   forgottenFreeze,
   idFromName,
   needsAddresses,
@@ -287,4 +288,22 @@ test("canChangeZone is for an operator and an admin on a primary zone that is no
   assert.equal(canChangeZone(zone(), "admin"), true)
   assert.equal(canChangeZone(zone({ kind: "stub" }), "admin"), false)
   assert.equal(canChangeZone(zone({ state: "frozen" }), "admin"), false)
+})
+
+test("a row keeps its kind and state for the menu", () => {
+  const [stub] = zoneRows([zone({ kind: "stub", state: "static" })], NOW)
+  assert.deepEqual([stub?.rawKind, stub?.rawState], ["stub", "static"])
+})
+
+test("the menu of a row follows the role, the kind and the freeze", () => {
+  const plain = { kind: "primary", state: "dynamic" } as const
+  const frozen = { kind: "primary", state: "frozen" } as const
+  const stub = { kind: "stub", state: "static" } as const
+  assert.equal(rowMenu(plain, "operator"), "remove")
+  assert.equal(rowMenu(plain, "admin"), "remove")
+  assert.equal(rowMenu(plain, "viewer"), "none")
+  assert.equal(rowMenu(plain, null), "none")
+  assert.equal(rowMenu(stub, "admin"), "none")
+  assert.equal(rowMenu(frozen, "admin"), "thawFirst")
+  assert.equal(rowMenu(frozen, "viewer"), "none")
 })

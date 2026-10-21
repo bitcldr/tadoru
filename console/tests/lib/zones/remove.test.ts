@@ -1,0 +1,31 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+
+import type { ZoneRow } from "../../../lib/api/zones.ts"
+import { afterZoneRead } from "../../../lib/zones/remove.ts"
+
+const ZONE = { id: "home-arpa", name: "home.arpa." } as ZoneRow
+
+test("a read with a tag opens the question", () => {
+  assert.deepEqual(afterZoneRead({ ok: true, data: ZONE, etag: '"3.ab"' }, "home.arpa"), {
+    kind: "ask",
+    tag: '"3.ab"',
+  })
+})
+
+test("a 404 says the zone is gone and reads the list again", () => {
+  const problem = { type: "/problems/not-found", title: "x", status: 404 }
+  assert.deepEqual(afterZoneRead({ ok: false, problem }, "home.arpa"), {
+    kind: "toast",
+    notice: { kind: "info", phrase: { key: "zones.gone", values: { name: "home.arpa" } } },
+    reload: true,
+  })
+})
+
+test("another failure and an answer with no tag show the failed toast", () => {
+  const problem = { type: "/problems/x", title: "x", status: 500 }
+  const failure = afterZoneRead({ ok: false, problem }, "home.arpa")
+  assert.deepEqual(failure, { kind: "toast", notice: { kind: "failed", problem }, reload: false })
+  const untagged = afterZoneRead({ ok: true, data: ZONE, etag: undefined }, "home.arpa")
+  assert.equal(untagged.kind, "toast")
+})

@@ -33,7 +33,13 @@ test("no key of the table is both a text and the parent of other keys", () => {
 
 // The keys that the list page and its table name in their source.
 test("the page and the table use the keys of the table", () => {
-  const source = ["components/zones/page.tsx", "components/zones/table.tsx"]
+  const source = [
+    "components/zones/page.tsx",
+    "components/zones/table.tsx",
+    "components/zones/add-dialog.tsx",
+    "components/zones/row-menu.tsx",
+    "hooks/use-remove-zone.ts",
+  ]
     .map((path) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8"))
     .join("\n")
   const used = [
@@ -46,6 +52,23 @@ test("the page and the table use the keys of the table", () => {
     "zones.state",
     "zones.records",
     "zones.serial",
+    "zones.add",
+    "zones.addTitle",
+    "zones.id",
+    "zones.idHelp",
+    "zones.nameServer",
+    "zones.nameServerHelp",
+    "zones.addresses",
+    "zones.addressesHelp",
+    "zones.addUnknown",
+    "zones.added",
+    "zones.remove",
+    "zones.removeTitle",
+    "zones.removeDescription",
+    "zones.removed",
+    "zones.thawFirst",
+    "zones.rowActions",
+    "zones.actions",
   ]
   for (const key of used) {
     assert.ok(source.includes(`"${key}"`), `the page does not use ${key}`)

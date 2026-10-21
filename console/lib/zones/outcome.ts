@@ -70,7 +70,9 @@ function refused(action: ZoneAction, problem: Problem): ZoneResult {
 
 // A 409 or a 404 that the sequence does not know, and any other failure.
 function failed(action: ZoneAction, problem: Problem, name: string): ZoneResult {
-  if (action === "add" && problem.type === ZONE_EXISTS) return { kind: "field", field: "id", problem }
+  if (action === "add") {
+    return problem.type === ZONE_EXISTS ? { kind: "field", field: "id", problem } : { kind: "form", problem }
+  }
   const turn = action === "remove" || action === "turnOff" || action === "turnOn"
   if (turn && problem.status === 409 && problem.type === ZONE_FROZEN) {
     return {
@@ -79,7 +81,7 @@ function failed(action: ZoneAction, problem: Problem, name: string): ZoneResult 
       reload: false,
     }
   }
-  if (problem.status === 404 && action !== "add") {
+  if (problem.status === 404) {
     return { kind: "toast", notice: { kind: "info", phrase: { key: "zones.gone", values: { name } } }, reload: true }
   }
   if (action === "freeze" && problem.status === 409 && problem.type === ZONE_FROZEN) {

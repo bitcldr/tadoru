@@ -3,7 +3,7 @@
 > This page is a first draft. The maintainer has not yet approved the design of the Zones page, so
 > the page and this text are not final.
 
-The Zones page lists the local zones of the server. A local zone is a name that the server answers
+The Zones page lists the local zones of the server, and adds and removes them. A local zone is a name that the server answers
 for itself, such as `home.arpa` for the machines of a house. For each zone, the page shows its kind,
 its state, how many records it holds and its serial. To open the page, click "Zones" in the
 sidebar, under "Serve". Every role reads it.
@@ -15,7 +15,8 @@ read.
 ## The header
 
 The header says "Zones" and "The names this server answers for itself." On the right is "Read
-again". Click it to read the list again.
+again". Click it to read the list again. An operator and an admin also see "Add zone" there.
+A viewer sees neither "Add zone" nor the menus of the rows.
 
 ## The table
 
@@ -63,7 +64,55 @@ error above it.
 If the server has no zone yet, the page says "No zones yet. A zone holds the names of your network,
 such as home.arpa."
 
+## Add a zone
+
+An operator and an admin click "Add zone". A dialog opens with these fields:
+
+- "Name": the name of the zone, such as `home.arpa`. The server checks it.
+- "Id": the name of the folder of the zone on the server. It fills in as you type the name. For
+  `home.arpa` it is `home-arpa`. You can change it. If you edit the id, the name stops filling
+  it. If the name of the zone changes later, the id stays the same.
+- "Name server": the name of the main name server of the zone. Leave it empty to use the name
+  server of the DNS settings.
+- "Addresses of the name server": one address on each line, 16 at most. If "Name server" is empty
+  or inside the zone, this field shows. An example is `ns.home.arpa` in `home.arpa`. A name server
+  inside the zone needs its addresses on the server. A name server outside the zone needs none, so
+  leave the field empty.
+
+Click "Add zone" in the dialog. The page then shows the toast "Zone home.arpa added" with "Show in
+History", closes the dialog and reads the list again.
+
+If the id is in use, the words of the server show under "Id". If the server refuses something
+else, such as a name that is not valid, its words show above the fields. The dialog stays open,
+and you can fix the field and click "Add zone" again.
+
+If the server does not say whether it added the zone, the dialog stays open and says so. Click
+"Add zone" again to send it again. The same request cannot add the zone twice.
+
+## Remove a zone
+
+An operator and an admin see a menu button at the end of each primary row. Its name for a screen
+reader is "More actions for home.arpa". Click it, then click "Remove zone".
+
+- A stub zone has no menu.
+- A frozen zone shows the line "Thaw the zone first." in its menu, and no "Remove zone".
+
+The page first reads the zone, so that the question is about the zone you saw. Then it asks "Remove the zone
+home.arpa?" The server stops answering for the zone. It deletes the files of the zone and keeps
+its journal. Click "Remove zone" to go on, or "Cancel".
+
+After the removal, the page shows the toast "Zone home.arpa removed" with "Show in History", and
+reads the list again.
+
+- If somebody else removed the zone first, the page shows "home.arpa is gone. Another change
+  removed it." and reads the list again.
+- If somebody changed the zone after the page read it, the question closes and the page reads the
+  list again. Look at the zone, then remove it again.
+- If the server does not say whether it removed the zone, the page shows a toast with the words of
+  the server. Click "Remove zone" again to send the same request. It cannot remove the zone twice.
+- If the zone is frozen, the toast shows "Thaw the zone first."
+
 ## What the page cannot do yet
 
-The page only reads. It has no button to add, remove, turn off or freeze a zone yet. Later
-versions of the console add them.
+The page does not turn a zone off, freeze it or thaw it yet. It does not show the records of a
+zone yet. Later versions of the console add them.

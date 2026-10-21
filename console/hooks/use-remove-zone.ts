@@ -1,0 +1,102 @@
+"use client"
+
+import { useRouter } from "next/navigation"
+import { useRef, useState } from "react"
+import { useTranslation } from "react-i18next"
+
+import { useUnmountSignal } from "@/hooks/use-unmount-signal"
+import { removeZone, readZone } from "@/lib/api/zones"
+import { failed, notify, saved } from "@/lib/feedback/toast"
+import { historyHref } from "@/lib/settings/form"
+import { sendKeyed } from "@/lib/settings/save"
+import { keepPending, sentFor, startPending, type ZonePending } from "@/lib/zones/add"
+import { zoneOutcome } from "@/lib/zones/outcome"
+import { afterZoneRead } from "@/lib/zones/remove"
+
+// The zone that the question asks about, with the tag of its read.
+export type AskedZone = { id: string; name: string; tag: string }
+
+// The toast of a change that landed, with the link to its revision.
+export function useSavedToast(readAgain: () => void) {
+  const { t } = useTranslation()
+  const router = useRouter()
+  return (key: string, name: string, revision: number) => {
+    saved(t(key, { name }), {
+      label: t("settings.showInHistory"),
+      onClick: () => router.push(historyHref(revision)),
+    })
+    readAgain()
+  }
+}
+
+// "Remove zone" from the list: read the zone for its tag, ask, then send the
+// removal. `pendingRef` keeps the key of a removal with no known outcome.
+export function useRemoveZone(pendingRef: React.RefObject<ZonePending>, readAgain: () => void) {
+  const { t } = useTranslation()
+  const alive = useUnmountSignal()
+  const savedToast = useSavedToast(readAgain)
+  const [asked, setAsked] = useState<AskedZone | null>(null)
+  const [open, setOpen] = useState(false)
+  // A second click while the zone reads does nothing.
+  const reading = useRef(false)
+
+  async function start(id: string, name: string) {
+    if (reading.current) return
+    reading.current = true
+    const signal = alive()
+    const result = await readZone(id, signal)
+    // A page that closed shows nothing, also not a network failure.
+    if (signal.aborted) {
+      reading.current = false
+      return
+    }
+    const after = afterZoneRead(result, name)
+    reading.current = false
+    if (after.kind === "ask") {
+      setAsked({ id, name, tag: after.tag })
+      setOpen(true)
+      return
+    }
+    notify([after.notice], t)
+    if (after.reload) readAgain()
+  }
+
+  async function confirm() {
+    if (asked === null) return
+    const { id, name, tag } = asked
+    const sent = sentFor(pendingRef.current, "remove", id, tag)
+    pendingRef.current = startPending(pendingRef.current, "remove", id, sent)
+    const outcome = await sendKeyed((guard) => removeZone(id, guard), tag, sent.key, { signal: alive() })
+    pendingRef.current = keepPending(pendingRef.current, "remove", id, sent, outcome)
+    if (outcome.kind === "saved") {
+      savedToast("zones.removed", name, outcome.answer.revision)
+      return
+    }
+    const result = zoneOutcome("remove", outcome, name)
+    switch (result.kind) {
+      case "toast":
+        notify([result.notice], t)
+        if (result.reload) readAgain()
+        break
+      case "reload":
+        readAgain()
+        break
+      case "unknown":
+      case "field":
+      case "form":
+        failed(result.problem, t)
+        break
+      case "saved":
+      case "aborted":
+        break
+    }
+  }
+
+  return {
+    asked,
+    open,
+    setOpen,
+    start: (id: string, name: string) => void start(id, name),
+    confirm: () => void confirm(),
+  }
+}
