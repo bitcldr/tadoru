@@ -1,6 +1,6 @@
 # The crates
 
-The Tadoru workspace has 13 crates and one binary, and each one has one job. The binary, `tadoru`, wires the crates
+The Tadoru workspace has 14 crates and one binary, and each one has one job. The binary, `tadoru`, wires the crates
 together. This page says what each crate holds.
 
 The direction of dependencies is a rule. A crate that parses or decides, such as `dns-proto`,
@@ -23,6 +23,7 @@ plain bytes.
 | `crates/pipeline`          | The request pipeline that every transport shares                                         |
 | `crates/server`            | The transport adapters: UDP, TCP, DNS over TLS, DNS over HTTPS and DNS over QUIC         |
 | `crates/acme`              | The certificate client: orders, challenges and renewal                                   |
+| `crates/console-files`     | The pin of the web console, the rules of a name and the table of types. Pure             |
 | `crates/api`               | The management API. It turns requests into commands and writes nothing itself            |
 | `tadoru`                   | The binary. It wires the crates together, runs, and carries the command line             |
 
