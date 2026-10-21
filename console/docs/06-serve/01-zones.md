@@ -135,19 +135,21 @@ the rollback wraps it, and keeps its behavior and its tests.
 in `lib/zones/outcome.ts` then gives what the page shows. `name` is the name of the zone, for the
 toasts:
 
-| Action                     | Answer                                 | What the page shows                                                                             |
-| -------------------------- | -------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| Add                        | 409 `zone-exists`                      | The words of the server under Id                                                                |
-| Add                        | 422 `invalid-zone` or `new-zone`       | The words of the server above the fields                                                        |
-| Remove, Turn               | 409 `stale-revision`                   | The question closes, and the list or the zone reads again                                       |
-| Remove, Turn               | 409 `zone-frozen`                      | The `failed` toast "Thaw the zone first."                                                       |
-| Remove, Turn, Freeze, Thaw | 404                                    | The list or the zone reads again, with the toast "{{name}} is gone. Another change removed it." |
-| Remove, Turn               | 422                                    | The `failed` toast with the words of the server                                                 |
-| Freeze, Thaw               | 409 `zone-frozen` or `zone-not-frozen` | The zone reads again, with the info toast "Another change froze {{name}} first", or "thawed"    |
-| Freeze                     | 422                                    | The `failed` toast with the words of the server. The zone stays as it was                       |
-| Thaw                       | 422                                    | The words of the server in the dialog. The zone stays frozen                                    |
-| Every action               | `unknown`                              | The line of a form: the same action sends the same key                                          |
-| Every action               | `failed`                               | The `failed` toast with the words of the server                                                 |
+| Action                     | Answer                                 | What the page shows                                                                               |
+| -------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Add                        | 409 `zone-exists`                      | The words of the server under Id                                                                  |
+| Add                        | 422 `invalid-zone` or `new-zone`       | The words of the server above the fields                                                          |
+| Remove, Turn               | 409 `stale-revision`                   | The question closes, and the list or the zone reads again                                         |
+| Remove, Turn               | 409 `zone-frozen`                      | The `failed` toast "Thaw the zone first."                                                         |
+| Remove, Turn, Freeze, Thaw | 404                                    | The list or the zone reads again, with the toast "{{name}} is gone. Another change removed it."   |
+| Remove, Turn               | 422                                    | The `failed` toast with the words of the server                                                   |
+| Freeze, Thaw               | 409 `zone-frozen` or `zone-not-frozen` | The zone reads again, with the info toast "Another change froze {{name}} first", or "thawed"      |
+| Freeze                     | 422                                    | The `failed` toast with the words of the server. The zone stays as it was                         |
+| Thaw                       | 422                                    | The words of the server in the dialog. The zone stays frozen                                      |
+| Add, Thaw                  | `unknown`                              | The line of a form in the dialog: the same action sends the same key                              |
+| Remove, Turn, Freeze       | `unknown`                              | The `failed` toast with the words of the server. The next try of the same zone sends the same key |
+| Add                        | `failed`                               | The words of the server above the fields, and the dialog stays open                               |
+| Every other action         | `failed`                               | The `failed` toast with the words of the server                                                   |
 
 The console always sends a key. So a resend after a lost answer gets the 200 of the first try, not
 a 409. An add sends no `If-Match`, so it never gets a 409 `stale-revision`. A 409 `zone-frozen` of
@@ -161,6 +163,12 @@ one `pending` for each zone and action, such as the freeze of `home-arpa`. After
 same action of the same zone sends the same key, and the server answers with the first outcome.
 
 ### Add a zone
+
+The code is in `lib/zones/add.ts`: `withName` and `withId` keep Id in step with Name, `addBody`
+builds the body, and `sentFor`, `startPending` and `keepPending` keep the key. `startPending` sets
+the pending change before the send, so a second click during the first try sends the same key. The
+dialog shows no toast of its own: a failure of the server, `zone-exists` excepted, shows above the
+fields, and a refusal moves the focus to Id or to those lines.
 
 "Add zone" opens a dialog with one column:
 
@@ -184,6 +192,10 @@ same action of the same zone sends the same key, and the server answers with the
   reads again.
 
 ### Remove a zone
+
+The code is in `lib/zones/remove.ts` (`afterZoneRead`), `hooks/use-remove-zone.ts` and, for who sees
+the menu, `rowMenu` of `lib/zones/view.ts`, which builds on `canChangeZone`. A frozen primary row
+shows "Thaw the zone first." as a disabled menu item.
 
 - "Remove zone" is in the menu of a primary row, and in the menu of the page of the zone. A stub
   has no "Remove zone", because the route refuses it.
@@ -350,6 +362,9 @@ breadcrumb then reads "Serve / Zones / home.arpa", and Zones is marked in the si
 | `zones.addresses`            | Addresses of the name server                                                                                                                          |
 | `zones.addressesHelp`        | If the name server is inside the zone, the server needs its addresses. When the name server is outside the zone, leave it empty.                      |
 | `zones.added`                | Zone {{name}} added                                                                                                                                   |
+| `zones.addUnknown`           | The server did not say whether it added the zone. Click "Add zone" to ask again. The same request cannot apply twice.                                 |
+| `zones.rowActions`           | More actions for {{name}}                                                                                                                             |
+| `zones.actions`              | Actions                                                                                                                                               |
 | `zones.remove`               | Remove zone                                                                                                                                           |
 | `zones.removeTitle`          | Remove the zone {{name}}?                                                                                                                             |
 | `zones.removeDescription`    | The server stops answering for {{name}}. The server deletes the files of the zone and keeps its journal.                                              |
@@ -416,7 +431,7 @@ breadcrumb then reads "Serve / Zones / home.arpa", and Zones is marked in the si
 - [x] Add the Serve group, Zones and the parent page rule to `lib/navigation.ts`, and Zones to the
       table of the page map. Build the Zones page with the list and the loading, empty and error
       states. Write the words test and `manual/zones.md`, and add the page to `manual/README.md`.
-- [ ] Add "Add zone" and "Remove zone" to the Zones page. "Remove zone" reads the zone first for its
+- [x] Add "Add zone" and "Remove zone" to the Zones page. "Remove zone" reads the zone first for its
       tag. Update `manual/zones.md`.
 - [ ] Build the page of one zone: the header, the records table with its pages, and "Download zone
       file". Update `manual/zones.md`.
@@ -449,6 +464,11 @@ breadcrumb then reads "Serve / Zones / home.arpa", and Zones is marked in the si
   five fields. `canChangeZone` of each role, of a stub and of a frozen zone.
 - `tests/lib/zones/outcome.test.ts`: each row of the table of outcomes, and `fieldOfZoneProblem`
   of `zone-exists`, and of an `invalid-zone` and a `new-zone`, which show above the fields.
+- `tests/lib/zones/add.test.ts`: Id follows the name until the user edits it. An empty name server and
+  an empty list are left out of the body. A name server outside the zone drops the addresses. The same body of the same zone and action keeps its key, and a different one does not.
+  A second `sentFor` during flight gives the same key. A known outcome drops the key.
+- `tests/lib/zones/remove.test.ts`: `afterZoneRead` with a tag, with a 404, with another failure and
+  with no tag. `rowMenu` is in `view.test.ts`: each role, a stub and a frozen zone.
 - `tests/lib/zones/paging.test.ts`: the first page, the next page with `from` and `version`, no
   next page without `next`, and a 409 that starts again from the first page.
 - `tests/lib/navigation.test.ts`: `findPage("/zones/zone/")` gives Serve and Zones.

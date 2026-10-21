@@ -4,8 +4,10 @@ import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-tab
 import { useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
+import { ZoneRowMenu } from "@/components/zones/row-menu"
 import { textOf } from "@/lib/phrase"
-import type { StateWord, ZoneListRow } from "@/lib/zones/view"
+import { canWrite, type Role } from "@/lib/session/store"
+import { rowMenu, type StateWord, type ZoneListRow } from "@/lib/zones/view"
 
 // A zone with no state color is gray: nothing is wrong, and nothing runs.
 const STATE_CLASS: Readonly<Record<NonNullable<StateWord["color"]>, string>> = {
@@ -14,7 +16,7 @@ const STATE_CLASS: Readonly<Record<NonNullable<StateWord["color"]>, string>> = {
   ochre: "text-ochre",
 }
 
-type ColumnId = "name" | "kind" | "state" | "records" | "serial"
+type ColumnId = "name" | "kind" | "state" | "records" | "serial" | "actions"
 
 // The class of the header and of the cells of each column. On a phone, the
 // header goes and each row stacks in two lines: the name and the state, then
@@ -26,6 +28,7 @@ const COLUMN_CLASS: Readonly<Record<ColumnId, { head: string; cell: string }>> =
   state: { head: "", cell: "font-medium whitespace-nowrap max-md:order-1" },
   records: { head: "text-right", cell: "text-right font-mono whitespace-nowrap tabular-nums max-md:order-4" },
   serial: { head: "text-right", cell: "text-right font-mono whitespace-nowrap tabular-nums max-md:order-5" },
+  actions: { head: "w-px", cell: "w-px text-right whitespace-nowrap max-md:order-1" },
 }
 
 const features = tableFeatures({})
@@ -45,8 +48,18 @@ function Labeled({ label, children }: { label: string; children: React.ReactNode
 
 // The zones, sorted by name. A zone that is not served as usual shows the
 // words of the server under it, and a forgotten freeze shows its line.
-export function ZoneTable({ rows }: { rows: ZoneListRow[] }) {
+// A cell of its own holds the menu, for an operator and an admin.
+export function ZoneTable({
+  rows,
+  role,
+  onRemove,
+}: {
+  rows: ZoneListRow[]
+  role: Role | null
+  onRemove: (row: ZoneListRow) => void
+}) {
   const { t } = useTranslation()
+  const writer = role !== null && canWrite(role)
   const columns = useMemo(
     () =>
       helper.columns([
@@ -89,8 +102,22 @@ export function ZoneTable({ rows }: { rows: ZoneListRow[] }) {
             <Labeled label={t("zones.serial")}>{row.original.serial === null ? DASH : row.original.serial}</Labeled>
           ),
         }),
+        ...(writer
+          ? [
+              helper.display({
+                id: "actions" satisfies ColumnId,
+                header: () => <span className="sr-only">{t("zones.actions")}</span>,
+                cell: ({ row }) => {
+                  const zone = row.original
+                  const menu = rowMenu({ kind: zone.rawKind, state: zone.rawState }, role)
+                  if (menu === "none") return null
+                  return <ZoneRowMenu menu={menu} name={zone.name} onRemove={() => onRemove(zone)} />
+                },
+              }),
+            ]
+          : []),
       ]),
-    [t],
+    [t, writer, role, onRemove],
   )
   const table = useTable({ features, columns, data: rows, getRowId: (row) => row.id })
   return (

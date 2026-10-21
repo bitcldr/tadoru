@@ -21,6 +21,8 @@ type TextFieldProps = {
   // The problem of the field, under it: a check of the console, or the
   // words of the server as they come.
   error?: Phrase | string | null
+  // For a dialog that moves the focus to the field after a refusal.
+  inputRef?: React.Ref<HTMLInputElement>
 }
 
 // One field of an account dialog: the label, the input, the help and the
@@ -34,6 +36,7 @@ export function TextField({
   autoComplete,
   required = false,
   error,
+  inputRef,
 }: TextFieldProps) {
   const { t } = useTranslation()
   const id = useId()
@@ -44,6 +47,7 @@ export function TextField({
     <Field data-invalid={error ? true : undefined}>
       <FieldLabel htmlFor={id}>{t(label)}</FieldLabel>
       <Input
+        ref={inputRef}
         id={id}
         type={type}
         value={value}

@@ -30,6 +30,9 @@ export type ZoneListRow = {
   serial: number | null
   reason: string | null
   forgottenFreeze: Phrase | null
+  // The kind and the state as the server gave them, for the menu of the row.
+  rawKind: ZoneRow["kind"]
+  rawState: ZoneRow["state"]
 }
 
 // The parts of one record line. The owner is relative to the apex, and the
@@ -59,6 +62,8 @@ export function zoneRows(zones: readonly ZoneRow[], now: number, lang = "en"): Z
       serial: zone.serial ?? null,
       reason: zone.reason ?? null,
       forgottenFreeze: forgottenFreeze(zone, now) ? { key: "zones.forgottenFreeze", values: {} } : null,
+      rawKind: zone.kind,
+      rawState: zone.state,
     }))
     .sort((a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" }))
 }
@@ -194,6 +199,16 @@ function relativeOwner(owner: string, apex: string): string {
 // on a primary zone that is not frozen, because the routes refuse a stub and a
 // frozen zone. Freeze and thaw have their own rule: the page offers one of the
 // two to a primary zone.
-export function canChangeZone(row: ZoneRow, role: Role): boolean {
+export function canChangeZone(row: Pick<ZoneRow, "kind" | "state">, role: Role): boolean {
   return canWrite(role) && row.kind === "primary" && row.state !== "frozen"
+}
+
+// What the menu of a row offers: "Remove zone" where canChangeZone holds, the
+// line "Thaw the zone first." for a frozen primary zone, and no menu for a stub
+// and for a viewer.
+export type RowMenu = "remove" | "thawFirst" | "none"
+
+export function rowMenu(row: Pick<ZoneRow, "kind" | "state">, role: Role | null): RowMenu {
+  if (role === null || !canWrite(role) || row.kind !== "primary") return "none"
+  return canChangeZone(row, role) ? "remove" : "thawFirst"
 }
