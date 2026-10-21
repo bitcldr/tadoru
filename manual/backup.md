@@ -133,11 +133,18 @@ the files. A restore of an older archive over a state root with later revisions 
 and the revision that records it is the one after the last revision of the archive. An entry
 that is neither a file nor a directory, such as a link, in a directory that would go stops the
 restore before it writes anything, and the preview names it under `this cannot remove`. The
-restore removes each entry relative to a directory it opened, and follows no link.
+restore removes and writes each file relative to a directory it opened, and follows no link.
 
 A preview is not a read-only command. It makes the three roots if they are absent, and it
 takes the state root's lock, so a preview against an empty path leaves the directories
 behind.
+
+Run a restore as the user of the server, with the server stopped, as `tadoru zone export` runs.
+The files that a restore writes belong to the user that runs it, and the server cannot open files
+that root owns. So a restore as root over a state root that another user owns is refused. A
+restore follows no link that is in the state root, and no link put in place of a directory that
+it opened. It does not guard against another writer in the state root or its parent while it
+runs. A restore as the user of the server, with the server stopped, has no such writer.
 
 After it writes, the restored configuration becomes a revision of its own, which is also
 what writes your config root.

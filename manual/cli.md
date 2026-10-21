@@ -927,6 +927,10 @@ tadoru restore tadoru-backup.tar.gz --data-dir ./data \
 server running and says so in its output. Such an archive carries the revisions it
 checked, rather than every one on disk. [Backup and restore](backup.md) has the difference.
 
+Run `restore` as the user of the server. Run as root, it refuses a state root that another user
+owns, before it makes a root or takes the lock, because the files it writes would be root's and the
+server could not open them.
+
 `restore` without `--yes` lists the files it replaces and the files it deletes, and
 replaces nothing. That is the preview, and reading it is the point of having one. It does
 make the three roots and take the state root's lock before it prints, so a preview against

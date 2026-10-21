@@ -168,13 +168,25 @@ the restore writes it from the generation instead. `owner.sqlite` is left alone,
 it is the lock the restore is holding, and so is anything the server rebuilds for
 itself.
 
-The restore opens the state root once, right after its claim, with no link followed, and refuses a
-state root that is a link. The sweep works from that handle. Below it, it opens each directory from
+The restore opens the state root once, with no link followed, and refuses a state root that is a
+link. A state root that is there is opened before the restore makes a root or takes its claim, and
+one that the restore makes is opened after its claim. The sweep works from that handle. Below it, it opens each directory from
 the one above, with no link followed, and removes each entry relative to the directory that
 holds it. So a link put in place of a directory after the listing fails its open, and nothing
 behind it goes. It flushes each directory that stays once its entries are settled, at each run.
 A removal that a run made before a crash is then made durable by the next run, which no longer
 finds it, before the mark goes.
+
+The restore runs as the user of the server, with the server stopped, as `tadoru zone export` does.
+Run as root, it refuses a state root that another user owns, before it makes a root or takes the
+lock, because the files it writes would be root's. It writes the restored files through the handle
+of the state root too, with no link followed and the mode of the layout set on each open file.
+Each directory on the way to a file gets the mode of the layout before it is opened, so a narrow
+umask or a run that stopped after a `mkdir` leaves no directory that the next run cannot open. It
+does not guard against another writer in the state root or its parent while it runs. That writer
+is outside the model, because a restore run by the user of the server, with the server stopped,
+has none. The checks before the sweep and the databases after the files go by the path, so the
+restore stops where the path no longer names the directory that it opened.
 
 A directory that the archive does not carry goes too, once its files are gone, the deepest
 first, and the preview names it. Such a directory is mostly that of a generation after the
@@ -403,10 +415,18 @@ Review was right that the layout and the first version of this file disagreed.
       archive's last, and the same archive finishes a restore that stopped. Review of the records
       version found the directories left empty, and review of the fix found the removal by path,
       the flush that a crash could lose, and the stop after the sweep.
-- [ ] The restore writes the restored files relative to the state root it opened too, so a swap of
-      the state root for a link after its last check writes nothing into the target of the link.
-      The writes go by path today, after the restore makes sure that the path still names the root
-      it opened (review of the fix of the sweep, RRC1-001).
+- [x] The restore writes the restored files relative to the state root it opened too. Each
+      directory on the way to a file is made or found from the one above with no link followed,
+      gets the mode of the layout before it is opened, and the file is created, flushed and
+      renamed relative to it. The mode of a file follows its path, and an archive whose manifest
+      marks a secret as plain is refused. The path is checked before the sweep, because the checks
+      before it read the state root by the path, and after the last file, because the databases
+      open by the path (review of the fix of the sweep, RRC1-001, RW1-004, RW1-006).
+- [x] A restore that runs as root refuses a state root that another user owns, before it makes a
+      root or takes the lock, because the files it writes would be root's (decided by the
+      maintainer on 2026-10-20, RW1-003, RWC2-001).
+- [ ] Write, read and clear the mark of a restore relative to the state root it opened, so the mark
+      and the files it guards are always in one directory (RWN1-01).
 - [x] Say what will be replaced, and require `--yes`.
 - [x] Mark the state root while a restore is replacing files, and refuse a start
       that finds the mark. A mixture of two installations starts and looks like a

@@ -2164,15 +2164,31 @@ fn restore_reporting(
     version: &str,
     report: &mut dyn std::io::Write,
 ) -> Result<(), String> {
+    // A state root that is there is opened first, with no link followed, before a root is made or
+    // the lock is taken. As root, it refuses a state root that another user owns, and so it makes
+    // nothing there: a lock file or a root that root made would be root's, and the server could
+    // not open it. Review found the lock made before the refusal (RWC2-001).
+    let pinned = match std::fs::symlink_metadata(&roots.state.path) {
+        Ok(_) => Some(
+            state::backup::PinnedRoot::open(&roots.state.path)
+                .map_err(|error| error.to_string())?,
+        ),
+        Err(_) => None,
+    };
     // The directories first, then the lock. A restore is the one command whose
     // whole point is that the state root may not be there, and the lock lives in it.
     config::make_roots(roots).map_err(|error| error.to_string())?;
     let _claim = claim(roots, RESTORE_WAY_OUT)?;
-    // The state root, opened once with no link followed, right after the claim. The preflight,
-    // the sweep and its flushes go through it, so a state root swapped for a link since the claim
-    // sends nothing of the restore into the link's target (RRC1-001).
-    let pinned =
-        state::backup::PinnedRoot::open(&roots.state.path).map_err(|error| error.to_string())?;
+    // The state root, held open with no link followed. The preflight, the sweep and the restored
+    // files go through it, so a state root swapped for a link since it was opened sends none of
+    // them into the link's target (RRC1-001). A state root that the restore made is opened now,
+    // after its claim.
+    let pinned = match pinned {
+        Some(pinned) => pinned,
+        None => {
+            state::backup::PinnedRoot::open(&roots.state.path).map_err(|error| error.to_string())?
+        }
+    };
 
     let passphrase = read_passphrase(passphrase_file)?;
     let staged = state::backup::stage(archive, version, passphrase.as_ref())
@@ -6324,6 +6340,35 @@ mod tests {
             state: decided(&dir.join("state")),
             runtime: decided(dir),
         }
+    }
+
+    /// As root, a restore over a state root that another user owns refuses before it makes a root
+    /// or takes the lock: the state root stays as it was, with no `owner.sqlite`, and no other root
+    /// is made (RWC2-001). It runs only as root, because only root makes a directory that another
+    /// user owns, and another user returns at once. The rule itself has its test in
+    /// `state::backup` (`root_is_refused_over_a_state_root_of_another_user`).
+    #[test]
+    fn root_refuses_a_state_root_of_another_user_before_it_writes() {
+        if !rustix::process::geteuid().is_root() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let roots = fake_roots(dir.path());
+        std::fs::create_dir(&roots.state.path).unwrap();
+        std::os::unix::fs::chown(&roots.state.path, Some(65534), Some(65534)).unwrap();
+        let mut report = Vec::new();
+        let refused = restore_reporting(
+            &roots,
+            &dir.path().join("backup.tar.gz"),
+            None,
+            true,
+            "0.1.0",
+            &mut report,
+        )
+        .expect_err("root over the state root of another user");
+        assert!(refused.contains("belongs to user 65534"), "{refused}");
+        assert_eq!(std::fs::read_dir(&roots.state.path).unwrap().count(), 0);
+        assert!(!roots.config.path.exists(), "a root was made");
     }
 
     /// `zone disable` sends the revision that its read gave as `If-Match`, with `enabled` false and
