@@ -189,7 +189,8 @@ below. The panel of the path opens as a full screen.
 The server cannot read these yet, so they are not in the navigation (ADR-007):
 
 - Rules: `[[block]]`, `[[allow]]` and `[[regex]]`, in the Filter group.
-- Zones and DHCP, in a Serve group. They arrive with phases 09 and 15 of the server. Shared keys
+- Zones and DHCP, in a Serve group. The zone routes of server phase 09 are on `main`, and
+  `06-serve/01-zones.md` designs their pages. DHCP arrives with phase 15 of the server. Shared keys
   (`/zones/keys/`), the TSIG keys of zone transfers and updates, arrive with its phase 12.
 - Cluster (`/settings/cluster/`), in the Settings group: start a cluster, and join, promote and
   remove a node. It arrives with phase 14 of the server.

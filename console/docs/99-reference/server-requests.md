@@ -32,7 +32,10 @@ maintainer decides where each request goes there. This file only tracks what the
 | Queries per hour by record type                                            | D9      | The overview                          |
 | Queries per hour by transport: UDP, TCP, DoT, DoH, DoQ                     | none    | The overview                          |
 | Queries per hour by source: authoritative, resolved, forwarded             | none    | The overview                          |
-| Zone routes (09.07)                                                        | C2      | Phase 06                              |
+| A change of the records of a zone, `POST /api/zones/{id}/records` (09.07)  | C2      | The page of one zone                  |
+| The settings of `zone.toml` in `GET /api/zones/{id}`                       | none    | The page of one zone                  |
+| A filter of the records of a zone by name and by type                      | none    | The page of one zone                  |
+| A stub zone in `POST /api/zones`                                           | none    | The Zones page                        |
 | The current hour in `GET /api/stats/hourly` and `GET /api/stats/top`       | none    | The overview                          |
 | A comment, an expiry time and a replace flag of a record (11.01)           | none    | Phase 06                              |
 | A zone file in `POST /api/zones`, and an import into a zone (11.01)        | none    | Phase 06                              |

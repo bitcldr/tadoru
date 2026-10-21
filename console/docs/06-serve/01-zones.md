@@ -1,0 +1,439 @@
+# The Zones Pages
+
+> This design is a draft for the review of the maintainer. The page map does not change until the
+> maintainer approves it.
+
+## What
+
+The Zones page lists the local zones of the server, with their kind, their state, their serial and
+the count of their records. An `operator` or an `admin` adds a primary zone, removes a zone, turns
+a zone off and on, and freezes and thaws it. The page of one zone shows its records, page by page,
+and downloads them as a zone file. A `viewer` reads both pages.
+
+## Why
+
+A local zone is a name that this server answers for itself, such as `home.arpa` for the machines
+of a house. Without these pages, the user makes a zone with `curl` or edits its files on the
+server, and cannot see which records the server serves.
+
+## Routes
+
+Each route is on `main` of the server, from `09-authoritative-zones/07-zone-types.md`.
+
+| Route                         | Role                  | What the page does with the answer        |
+| ----------------------------- | --------------------- | ----------------------------------------- |
+| `GET /api/zones`              | Any role              | Shows the rows, and keeps the `ETag`      |
+| `POST /api/zones`             | `operator` or `admin` | Adds a primary zone, then reads the list  |
+| `DELETE /api/zones/{id}`      | `operator` or `admin` | Removes the zone, then reads the list     |
+| `GET /api/zones/{id}`         | Any role              | Shows the zone, and keeps the `ETag`      |
+| `PATCH /api/zones/{id}`       | `operator` or `admin` | Turns the zone off or on with `enabled`   |
+| `GET /api/zones/{id}/records` | Any role              | Shows the records, one page after another |
+| `GET /api/zones/{id}/export`  | Any role              | Saves the zone file to the computer       |
+| `POST /api/zones/{id}/freeze` | `operator` or `admin` | Freezes the zone, then reads it again     |
+| `POST /api/zones/{id}/thaw`   | `operator` or `admin` | Thaws the zone, then reads it again       |
+
+- `lib/api/zones.ts` holds `readZones`, `readZone`, `addZone`, `removeZone`, `changeZone`,
+  `readRecords`, `exportZone`, `freezeZone` and `thawZone`. The id goes in the path with
+  `encodeURIComponent`.
+- `addZone`, `removeZone` and `changeZone` take the `Guard` of `04-server/01-forms.md`:
+  `{ ifMatch, idempotencyKey, signal? }`. They answer `Applied`.
+- `freezeZone` and `thawZone` send an `Idempotency-Key` and no `If-Match`, because the two routes
+  refuse `If-Match` with 400. They take `{ idempotencyKey, signal? }`. A freeze answers `Frozen`,
+  `{ zone, serial, since }`. A thaw answers `Thawed`, `{ zone, revision, command }`.
+- When the user asks for it, a thaw sends `{ "serial_bump": true }`. Otherwise it sends no body.
+- A `ZoneRow` has `id`, `name`, `kind`, `enabled` and `state`. It can also have `serial`,
+  `records`, `records_off`, `serving`, `reason` and `frozen_since`. `GET /api/zones/{id}` adds
+  `stub` for a stub zone and `anames` for a zone with ANAME records.
+- `kind` is `primary` or `stub`. `state` is `dynamic`, `static` or `frozen`. `serving` is `off`,
+  `stopped`, `at_files` or `unsettled`, and it is absent for a zone that serves as usual.
+- `POST /api/zones` takes `{ id, name, name_server?, addresses? }`. It makes a primary zone with
+  the defaults of the `[zones]` table of `server.toml`.
+- `GET /api/zones/{id}/records` gives at most 1000 lines a page. A page after the first sends
+  `from` and `version` of the page before. A 409 says that the records moved. A line is the text
+  of a master file, such as `www.home.arpa. 300 IN A 192.168.1.10`, and `off` marks a line that
+  `;off` turns off.
+- `exportZone` asks for `text/dns` and gives the text. `request` of `lib/api/client.ts` already
+  gives the text of a body that is not JSON.
+
+These functions have no route yet. Each stays out of the pages until its route lands (ADR-007).
+`docs/99-reference/server-requests.md` names each one:
+
+- A change of the records of a zone: `POST /api/zones/{id}/records` of `09.07`. The comment, the
+  expiry time and the flag that replaces the records of the same name and type come with server
+  feature `11.01`.
+- A read of the settings of `zone.toml`: `default_ttl`, `serial`, `query_from` and the rules of
+  `[[update.allow]]`. `PATCH` writes them, but no route reads them. A form with values that it
+  cannot read shows the user wrong values. So the page offers `enabled` alone, which `ZoneRow`
+  carries.
+- A filter of the records by name and by type. ADR-015.2 forbids a filter of the loaded rows in
+  the browser. Such a filter gives an answer that looks complete, and it is not.
+- A new stub zone. `POST /api/zones` makes a primary alone.
+- A zone file in `POST /api/zones`, and an import into a zone (`11.01`).
+
+## Design
+
+```
++----------------------------------------------------------------------------+
+| Zones                                              [Read again] [Add zone] |
+| The names this server answers for itself.                                  |
++----------------------------------------------------------------------------+
+| Name             Kind      State                 Records   Serial          |
+| home.arpa        Primary   Takes updates         14        2026102103  ... |
+| lab.test         Primary   Frozen for 2 days     3         7           ... |
+|                  A forgotten freeze refuses every update of the zone.      |
+| corp.example     Stub      Stub                  -         -               |
+| old.lan          Primary   Off                   9, 1 off  12          ... |
++----------------------------------------------------------------------------+
+```
+
+### The list
+
+- `zoneRows(zones, now)` in `lib/zones/view.ts` gives the rows, sorted by name. The server sorts
+  by id, and the user looks for a name. Each text is a `Phrase`.
+- The name is a link to the page of the zone, in the mono font, without its final dot. The menu
+  of the row is a cell of its own, beside the link and not inside it.
+- Kind: "Primary" or "Stub". Another kind shows the word of the server.
+- Records: `records`, and "9, 1 off" where `records_off` is more than 0. A dash where the server
+  gives no count. A zone that is stopped for its journal has no count until a restart.
+- Serial: the number, with tabular figures, or a dash for a stub.
+- On a phone, each row stacks in two lines: the name and the state, then the kind, the records
+  and the serial.
+- An empty list says "No zones yet. A zone holds the names of your network, such as
+  home.arpa." An `operator` or an `admin` gets "Add zone" there too.
+
+`zoneState(row, now)` gives the State column, by the first rule that holds:
+
+1. `kind` is `stub`: "Stub", in gray. A stub holds no records here, and its `state` of `static`
+   does not mean that it serves files. Its page shows the state of its servers.
+2. `serving` is set: "Off" for `off`, in gray. "Stopped" for `stopped`, and "Journal failed" for
+   `at_files`, in `crimson`. "Unsettled" for `unsettled`, in `ochre`. The `reason` of the server
+   goes under the row. A zone that is frozen too adds ", frozen for 2 days" to the word.
+3. `state` is `frozen`: "Frozen for 2 days", from `frozen_since`, in `ochre`.
+4. `state` is `dynamic`: "Takes updates", in `pine`. `static`: "Serves its files", in `pine`.
+5. Another value shows the word of the server, in `ochre`.
+
+A freeze of more than 24 hours adds a line under the row, in rule 2 or 3. The line says "A
+forgotten freeze refuses every update of the zone." `GET /api/health` gives the same note.
+
+### The outcome of a change
+
+Each change goes through `sendGuarded` of `lib/settings/save.ts` (ADR-023), with its resend rule
+and its key. Task 1 makes it generic over the answer: the `saved` outcome carries the answer of the
+server, and the `etag` is optional, for the freeze and the thaw. The forms and the rollback keep
+their behavior, and their tests hold it.
+
+`settled` gives `failed` for a 409 or a 404 that it does not know. `zoneOutcome(action, outcome)`
+in `lib/zones/outcome.ts` then gives what the page shows:
+
+| Action       | Answer                                 | What the page shows                                                                             |
+| ------------ | -------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| Add          | 409 `zone-exists`                      | The words of the server under Id                                                                |
+| Add          | 422 `invalid-zone` or `new-zone`       | The words under the field of `setting`, or above the form                                       |
+| Add, Remove  | 409 `stale-revision`                   | The list reads again, and the dialog keeps its values                                           |
+| Remove, Turn | 409 `zone-frozen`                      | The `failed` toast "Thaw the zone first."                                                       |
+| Remove, Turn | 404                                    | The list or the zone reads again, with the toast "{{name}} is gone. Another change removed it." |
+| Remove, Turn | 422                                    | The `failed` toast with the words of the server                                                 |
+| Freeze, Thaw | 409 `zone-frozen` or `zone-not-frozen` | The zone reads again, with the info toast "Another change froze {{name}} first", or "thawed"    |
+| Freeze       | 422                                    | The `failed` toast with the words of the server. The zone stays as it was                       |
+| Thaw         | 422                                    | The words of the server in the dialog. The zone stays frozen                                    |
+| Every action | `unknown`                              | The line of a form: the same action sends the same key                                          |
+| Every action | `failed`                               | The `failed` toast with the words of the server                                                 |
+
+The console always sends a key. So a resend after a lost answer gets the 200 of the first try, not
+a 409. A 409 `zone-frozen` of a freeze means that another change froze the zone first.
+
+`fieldOfZoneProblem(problem)` gives the field of the Add dialog: Id for `zone-exists`, and Name,
+Name server or Addresses by the `setting` of a 422. A problem with no field shows above the
+fields.
+
+The key of each action follows `keyFor` and `pendingAfter` of `lib/settings/key.ts`. The page keeps
+one `pending` for each zone and action, such as the freeze of `home-arpa`. After `unknown`, the
+same action of the same zone sends the same key, and the server answers with the first outcome.
+
+### Add a zone
+
+"Add zone" opens a dialog with one column:
+
+- Name: the apex, such as `home.arpa`. The dialog sends what the user typed, and the server checks
+  it.
+- Id: `idFromName(name)` fills it as the user types the name. It is lower case. Dots become
+  hyphens, other characters go, a hyphen at either end goes, and it stops at 40. `home.arpa.`
+  gives `home-arpa`. The user can change it. Help text: "The name of its folder on the server. If
+  the name changes, the id stays the same."
+- Name server: help text "Leave it empty to use the name server of the DNS settings."
+- Addresses of the name server: up to 16 lines, one address on each.
+  `needsAddresses(name, nameServer)` shows the field for an empty Name server, and for a name
+  server inside the zone. The console cannot read the default name server, and it can be inside
+  the zone. Help text: "If the name server is inside the zone, the server needs its addresses.
+  When the name server is outside the zone, leave it empty."
+- The final dot of each name goes first. Then inside the zone means the name of the zone, or a
+  name that ends with a dot and the name of the zone. So `ns.home.arpa` is inside `home.arpa`, and
+  `myhome.arpa` is not.
+- The action "Add zone" sends `addZone` with `If-Match` of the list and the key. `saved`: the
+  toast "Zone home.arpa added" links to the revision in History, and the list reads again.
+
+### Remove a zone
+
+- "Remove zone" is in the menu of a primary row, and in the menu of the page of the zone. A stub
+  has no "Remove zone", because the route refuses it.
+- It asks with `Ask`: "Remove the zone home.arpa?" The description says "The server stops
+  answering for home.arpa. The server deletes the files of the zone and keeps its journal." The
+  action is "Remove zone".
+- A frozen zone has no "Remove zone". Its menu shows the line "Thaw the zone first." in its place.
+- The removal sends `removeZone` with the key and `If-Match` of the read that shows the zone: the
+  list, or the zone on its page. The toast says "Zone
+  home.arpa removed" and links to the revision.
+
+### The page of one zone
+
+The page is `/zones/zone/?id=home-arpa`, because the export has no dynamic route segments
+(ADR-001). It reads the id with `useSearchParams` inside a `Suspense` boundary.
+
+```
++----------------------------------------------------------------------------+
+| home.arpa                               [Download zone file] [Read again] [...] |
+| Primary. Takes updates. Serial 2026102103. 14 records, 1 off.              |
++----------------------------------------------------------------------------+
+| Name        Type    TTL     Data                                           |
+| @           SOA     3600    ns.home.arpa. hostmaster.home.arpa. 20261...   |
+| @           NS      3600    ns.home.arpa.                                  |
+| ns          A       3600    192.168.1.2                                    |
+| printer     A       300     192.168.1.40                         Off       |
+|                                          [Load the next 1000 records]      |
++----------------------------------------------------------------------------+
+```
+
+- The header line: the kind, the state of the list, the serial, and the count of records. A stub
+  has its own header, such as "Stub, learned from its primaries.", with no state and no serial.
+- `splitRecord(line, apex)` in `lib/zones/view.ts` gives `{ owner, ttl, type, data }`. The first
+  four fields are the owner, the TTL, the class and the type. The data is the rest of the line
+  after the type, as the server wrote it, with its quotes and its spaces. A line with fewer than
+  five fields shows whole in the Data column.
+- The owner is relative to the apex: `@` for the apex, `ns` for `ns.home.arpa.`. A name outside
+  the zone stays absolute. The class `IN` is left out. A line of another class keeps it in the
+  Type column, such as `CH TXT`.
+- An off record shows "Off" in gray at the end of its row, and its text in `muted-foreground`.
+- On a phone, each record stacks in two lines: the owner and the type, then the TTL and the data.
+  The data wraps, and the page does not scroll sideways.
+- The table is a virtual table (`lib/virtual.ts`), because a zone can hold 100,000 records.
+- "Download zone file" saves the text of `exportZone` as `home.arpa.zone`, the name without its
+  final dot.
+
+### The pages of the records
+
+`lib/zones/paging.ts` holds the rule of the pages, as pure functions:
+
+- `firstPage()` asks with no `from` and no `version`.
+- `nextPage(page)` asks with `from` of `page.next` and `version` of `page.version`. Where `next`
+  is absent, it gives `null`, and "Load the next 1000 records" goes.
+- `afterPage(loaded, result)` adds the lines of a page. A 409 gives an empty list and the first
+  page again, with the line "The records changed while they loaded. They are read again from the
+  start."
+
+### Turn off, freeze, thaw
+
+The menu of the page holds "Turn off" or "Turn on", "Freeze" or "Thaw", and "Remove zone". A
+`viewer` sees no menu. A stub has no menu, because the routes refuse a stub.
+
+- "Turn off" asks: "Turn off home.arpa?" The description says "The server stops answering for
+  home.arpa, and keeps its records. The names go to the next zone or to the upstream." It sends
+  `changeZone({ enabled: false })` with `If-Match` of the zone.
+- "Turn on" sends `enabled: true` with no question. The server checks the zone against the other
+  zones then, and a 422 shows its words in a toast.
+- The toast of each says "Zone home.arpa turned off" or "turned on", and links to the revision.
+- "Freeze" asks: "Freeze home.arpa?" The description says "The server writes the updates of the
+  zone into its files and takes no update until you thaw it. Use this to edit the files of the
+  zone on the server." It sends `freezeZone`. The toast says "Zone home.arpa frozen at serial
+  2026102103".
+- "Thaw" opens a dialog: "Thaw home.arpa?", with the text "The server reads the files of the zone
+  again and serves them." It has one checkbox, "Move the serial forward". Its help text says "When
+  you changed the records and not the serial, turn this on." It sends `thawZone`. The toast says
+  "Zone home.arpa thawed as revision 44".
+
+### A stub zone
+
+A stub zone sends the questions under its name to other servers, and this server knows their
+names. Its page has no records table, no download and no menu. It shows the panel of `stub`:
+
+- Source: "Learned from its primaries" for `learned`, "From its files" for `static`.
+- Primaries: the addresses in `primaries`, for a learned stub.
+- Servers: each name with its addresses. An empty list says "No servers yet."
+- Last refresh: the time of `refreshed`, or "Not yet".
+- State: the word of the server in `state`, where it is present.
+- Timers: refresh, retry and expire, in minutes, hours or days.
+
+### ANAME records
+
+An ANAME is a record that puts the addresses of another name at a name. It has no standard, and
+only this server reads it. A zone with ANAME records has `anames` on `GET /api/zones/{id}`. The
+page shows a small table under the header: the owner, the state in the word of the server, "Last
+looked at" from `checked`, and "Last found" from `succeeded`. A time that is absent shows a dash.
+
+### The states of the pages
+
+- Both pages read on open, on "Read again", and after a change. They do not poll (ADR-009). A
+  freeze or a thaw on the server shows at the next read.
+- Loading: gray rows. An error: the words of the server and "Try again".
+- A 404 or a 400 of the page of a zone: "No zone has the id home-arpa." and a link "Back to
+  zones". A 400 is an id that the server cannot read, so "Try again" cannot help.
+
+### The sidebar and the breadcrumb
+
+A Serve group comes after Filter, with Zones (`/zones/`), as ADR-012 says: "Serve returns with
+zones and DHCP". DHCP joins the group with server phase 15.
+
+The page of one zone is not in the sidebar. An item of `lib/navigation.ts` gets an optional
+`children` list of paths, and Zones lists `/zones/zone/`. `findPage` gives the item for a path of
+its `children`. `/` and `/account/` stay as they are. The
+breadcrumb then reads "Serve / Zones / home.arpa", and Zones is marked in the sidebar.
+
+### Words on the screen
+
+| Key                          | Text                                                                                                                                                  |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `nav.serve`                  | Serve                                                                                                                                                 |
+| `nav.zones`                  | Zones                                                                                                                                                 |
+| `zones.title`                | Zones                                                                                                                                                 |
+| `zones.intro`                | The names this server answers for itself.                                                                                                             |
+| `zones.readAgain`            | Read again                                                                                                                                            |
+| `zones.add`                  | Add zone                                                                                                                                              |
+| `zones.empty`                | No zones yet. A zone holds the names of your network, such as home.arpa.                                                                              |
+| `zones.name`                 | Name                                                                                                                                                  |
+| `zones.id`                   | Id                                                                                                                                                    |
+| `zones.kind`                 | Kind                                                                                                                                                  |
+| `zones.state`                | State                                                                                                                                                 |
+| `zones.records`              | Records                                                                                                                                               |
+| `zones.serial`               | Serial                                                                                                                                                |
+| `zones.kindWord.primary`     | Primary                                                                                                                                               |
+| `zones.kindWord.stub`        | Stub                                                                                                                                                  |
+| `zones.stateWord.stub`       | Stub                                                                                                                                                  |
+| `zones.stateWord.dynamic`    | Takes updates                                                                                                                                         |
+| `zones.stateWord.static`     | Serves its files                                                                                                                                      |
+| `zones.stateWord.frozen`     | Frozen for {{time}}                                                                                                                                   |
+| `zones.stateWord.alsoFrozen` | {{state}}, frozen for {{time}}                                                                                                                        |
+| `zones.stateWord.off`        | Off                                                                                                                                                   |
+| `zones.stateWord.stopped`    | Stopped                                                                                                                                               |
+| `zones.stateWord.atFiles`    | Journal failed                                                                                                                                        |
+| `zones.stateWord.unsettled`  | Unsettled                                                                                                                                             |
+| `zones.forgottenFreeze`      | A forgotten freeze refuses every update of the zone.                                                                                                  |
+| `zones.recordsOff`           | {{records}}, {{off}} off                                                                                                                              |
+| `zones.header`               | {{kind}}. {{state}}. Serial {{serial}}.                                                                                                               |
+| `zones.headerStub`           | Stub, {{source}}.                                                                                                                                     |
+| `zones.headerRecords_one`    | {{count}} record.                                                                                                                                     |
+| `zones.headerRecords`        | {{count}} records.                                                                                                                                    |
+| `zones.headerRecordsOff`     | {{records}}, {{off}} off.                                                                                                                             |
+| `zones.addTitle`             | Add a zone                                                                                                                                            |
+| `zones.idHelp`               | The name of its folder on the server. If the name changes, the id stays the same.                                                                     |
+| `zones.nameServer`           | Name server                                                                                                                                           |
+| `zones.nameServerHelp`       | Leave it empty to use the name server of the DNS settings.                                                                                            |
+| `zones.addresses`            | Addresses of the name server                                                                                                                          |
+| `zones.addressesHelp`        | If the name server is inside the zone, the server needs its addresses. When the name server is outside the zone, leave it empty.                      |
+| `zones.added`                | Zone {{name}} added                                                                                                                                   |
+| `zones.remove`               | Remove zone                                                                                                                                           |
+| `zones.removeTitle`          | Remove the zone {{name}}?                                                                                                                             |
+| `zones.removeDescription`    | The server stops answering for {{name}}. The server deletes the files of the zone and keeps its journal.                                              |
+| `zones.removed`              | Zone {{name}} removed                                                                                                                                 |
+| `zones.thawFirst`            | Thaw the zone first.                                                                                                                                  |
+| `zones.gone`                 | {{name}} is gone. Another change removed it.                                                                                                          |
+| `zones.download`             | Download zone file                                                                                                                                    |
+| `zones.loadMore_one`         | Load the next {{count}} record                                                                                                                        |
+| `zones.loadMore`             | Load the next {{count}} records                                                                                                                       |
+| `zones.recordsMoved`         | The records changed while they loaded. They are read again from the start.                                                                            |
+| `zones.off`                  | Off                                                                                                                                                   |
+| `zones.owner`                | Name                                                                                                                                                  |
+| `zones.type`                 | Type                                                                                                                                                  |
+| `zones.ttl`                  | TTL                                                                                                                                                   |
+| `zones.data`                 | Data                                                                                                                                                  |
+| `zones.turnOff`              | Turn off                                                                                                                                              |
+| `zones.turnOn`               | Turn on                                                                                                                                               |
+| `zones.turnOffTitle`         | Turn off {{name}}?                                                                                                                                    |
+| `zones.turnOffDescription`   | The server stops answering for {{name}}, and keeps its records. The names go to the next zone or to the upstream.                                     |
+| `zones.turnedOff`            | Zone {{name}} turned off                                                                                                                              |
+| `zones.turnedOn`             | Zone {{name}} turned on                                                                                                                               |
+| `zones.freeze`               | Freeze                                                                                                                                                |
+| `zones.freezeTitle`          | Freeze {{name}}?                                                                                                                                      |
+| `zones.freezeDescription`    | The server writes the updates of the zone into its files and takes no update until you thaw it. Use this to edit the files of the zone on the server. |
+| `zones.frozen`               | Zone {{name}} frozen at serial {{serial}}                                                                                                             |
+| `zones.frozenFirst`          | Another change froze {{name}} first                                                                                                                   |
+| `zones.thaw`                 | Thaw                                                                                                                                                  |
+| `zones.thawTitle`            | Thaw {{name}}?                                                                                                                                        |
+| `zones.thawDescription`      | The server reads the files of the zone again and serves them.                                                                                         |
+| `zones.serialBump`           | Move the serial forward                                                                                                                               |
+| `zones.serialBumpHelp`       | When you changed the records and not the serial, turn this on.                                                                                        |
+| `zones.thawed`               | Zone {{name}} thawed as revision {{revision}}                                                                                                         |
+| `zones.thawedFirst`          | Another change thawed {{name}} first                                                                                                                  |
+| `zones.notFound`             | No zone has the id {{id}}.                                                                                                                            |
+| `zones.backToZones`          | Back to zones                                                                                                                                         |
+| `zones.stub.source`          | Source                                                                                                                                                |
+| `zones.stub.learned`         | Learned from its primaries                                                                                                                            |
+| `zones.stub.static`          | From its files                                                                                                                                        |
+| `zones.stub.primaries`       | Primaries                                                                                                                                             |
+| `zones.stub.servers`         | Servers                                                                                                                                               |
+| `zones.stub.noServers`       | No servers yet.                                                                                                                                       |
+| `zones.stub.refreshed`       | Last refresh                                                                                                                                          |
+| `zones.stub.notYet`          | Not yet                                                                                                                                               |
+| `zones.stub.state`           | State                                                                                                                                                 |
+| `zones.stub.timers`          | Timers                                                                                                                                                |
+| `zones.stub.refresh`         | Refresh                                                                                                                                               |
+| `zones.stub.retry`           | Retry                                                                                                                                                 |
+| `zones.stub.expire`          | Expire                                                                                                                                                |
+| `zones.aname.title`          | ANAME records                                                                                                                                         |
+| `zones.aname.owner`          | Name                                                                                                                                                  |
+| `zones.aname.state`          | State                                                                                                                                                 |
+| `zones.aname.checked`        | Last looked at                                                                                                                                        |
+| `zones.aname.succeeded`      | Last found                                                                                                                                            |
+
+## Tasks
+
+- [ ] Write the API types from the OpenAPI document of the server on `main`, and `lib/api/zones.ts`
+      with its tests. Make `sendGuarded` generic over the answer, with an optional `etag`, and keep
+      the tests of the forms and the rollback. Change its signature in `04-server/01-forms.md`,
+      and add a note under ADR-023.
+- [ ] Write `zoneRows`, `zoneState`, `idFromName`, `needsAddresses`, `splitRecord` and
+      `canChangeZone(row, role)` in `lib/zones/view.ts`. Write `zoneOutcome` and
+      `fieldOfZoneProblem` in `lib/zones/outcome.ts`, and `lib/zones/paging.ts`. Each with its
+      tests.
+- [ ] Add the Serve group, Zones and the parent page rule to `lib/navigation.ts`, and Zones to the
+      table of the page map. Build the Zones page with the list and the loading, empty and error
+      states. Write the words test and `manual/zones.md`, and add the page to `manual/README.md`.
+- [ ] Add "Add zone" and "Remove zone" to the Zones page. Update `manual/zones.md`.
+- [ ] Build the page of one zone: the header, the records table with its pages, and "Download zone
+      file". Update `manual/zones.md`.
+- [ ] Add the stub panel and the ANAME table to the page of one zone. Update `manual/zones.md`.
+- [ ] Add "Turn off", "Turn on", "Freeze" and "Thaw" to the page of one zone. Update
+      `manual/zones.md`.
+- [ ] Check both pages in Chrome against a scratch Tadoru, and write what the check found under
+      Testing.
+
+## Testing
+
+- `tests/lib/api/zones.test.ts`: each function sends its method and its path, with the id
+  encoded. A change sends `If-Match`, `Idempotency-Key` and the forgery token. A freeze and a thaw
+  send a key and no `If-Match`. When the user asks for it, a thaw sends `serial_bump`. Otherwise it
+  sends no body. `readRecords` sends `from` and `version` for a page after the first.
+  `exportZone` asks for `text/dns` and gives the text. A 404, a 409 and a 422 each give the
+  problem of the server.
+- `tests/lib/settings/save.test.ts`: the `saved` outcome carries the answer, and a change with no
+  `etag` sends no `If-Match`. The tests of the forms and the rollback still pass.
+- `tests/lib/zones/view.test.ts`: `zoneState` of a stub, of each `serving`, of each `state`, of an
+  unknown word, and of a zone that is off and frozen. A freeze of 23 hours has no line, and one of
+  25 hours has the line of a forgotten freeze. The sort by name. `idFromName` of `home.arpa`, of
+  `home.arpa.` and of a name with capitals. `idFromName` of a name with characters that an id
+  refuses, of one with no character that an id takes, and of one longer than 40. `needsAddresses`
+  of an empty name server, of `ns.home.arpa`, of `myhome.arpa`, and of names with and without a
+  final dot. `splitRecord` of the apex, of a name in the zone and of a name outside it.
+  `splitRecord` of an SOA line, of a TXT line with quotes and spaces, and of a generic line of RFC
+  3597 (`\# 4 0a000001`). `splitRecord` of a line of the class `CH`, and of a line with fewer than
+  five fields. `canChangeZone` of each role, of a stub and of a frozen zone.
+- `tests/lib/zones/outcome.test.ts`: each row of the table of outcomes, and `fieldOfZoneProblem`
+  of `zone-exists`, of a 422 with each `setting`, and of a 422 with none.
+- `tests/lib/zones/paging.test.ts`: the first page, the next page with `from` and `version`, no
+  next page without `next`, and a 409 that starts again from the first page.
+- `tests/lib/navigation.test.ts`: `findPage("/zones/zone/")` gives Serve and Zones.
+  `findPage("/account/")` stays `null`, and `/` matches itself alone.
+- `tests/lib/zones/words.test.ts`: holds `common.json` to the table above.
+- By hand: add a zone with and without a name server, add one with an id in use, remove one, and
+  remove a frozen one. Turn a zone off and on, freeze it, edit its file on the server, and thaw it
+  with and without "Move the serial forward". Load a zone of more than 1000 records, and change it
+  from a second tab while the pages load. A `viewer` with no "Add zone" and no menu. Both pages at
+  360 px and wide, in both themes, and with the keyboard only.

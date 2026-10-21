@@ -25,4 +25,7 @@ that order, so the zone editor does not wait for DHCP.
 
 ## Features
 
-Written at the start of the phase.
+1. `01-zones.md`: the Zones page and the page of one zone, on the zone routes of server phase 09.
+   The change of records waits for its route.
+
+The other features are written when their server routes land.
