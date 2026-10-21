@@ -1,0 +1,662 @@
+//! The read of a row of `record_changes` (ADR-095, Decision 6).
+//!
+//! The ledger is the node's own file, but the read does not take its `CHECK`s on trust: it bounds
+//! each column before it reads it, takes the exact columns that the result needs and no other, and
+//! holds each value to its type. A row that breaks any of these is unreadable, never a guess.
+
+use rusqlite::types::ValueRef;
+use rusqlite::{Connection, OptionalExtension as _};
+use tadoru_core::CommandId;
+
+use super::super::{ControlStore, JournalPlace, hex};
+use super::kinds::{
+    AnswerBody, Excerpt, ProblemStatus, RecordChange, RecordKey, RecordList, RecordOutcome,
+    RecordOutcomes, RecordPlace, RecordRefusal, RecordResult, RecordSettled, RecordsVersion,
+    RefusedLine, answers_at, is_caller, is_precondition,
+};
+use crate::error::StoreError;
+
+impl ControlStore {
+    /// The row of the key `key`, where it answers at `now` ([`super::RECORD_CHANGE_WINDOW`]). A
+    /// row past its window is `None` before any other column of it is read, so a row past its
+    /// window that does not read is `None` too. A row inside it that does not read, or whose
+    /// command, zone or witnesses break the rules of migration 10, is
+    /// [`StoreError::Unreadable`]. The probes and the read share one snapshot.
+    pub fn stored_record_change(
+        &self,
+        key: &RecordKey,
+        now: i64,
+    ) -> Result<Option<RecordChange>, StoreError> {
+        let mut connection = self.lock();
+        let transaction = connection
+            .transaction()
+            .map_err(|error| StoreError::failed("reading a record change", &error))?;
+        stored(&transaction, key, now)
+    }
+}
+
+/// The octets that each column of a row can hold at most, by the bounds of migration 9. Each is
+/// measured without the value being read.
+const BOUNDED: &str = "coalesce(octet_length(r.command), 0) <= 73
+    AND coalesce(octet_length(r.caller), 0) <= 255
+    AND coalesce(octet_length(r.fingerprint), 0) <= 32
+    AND coalesce(octet_length(r.precondition), 0) <= 1024
+    AND coalesce(octet_length(r.result), 0) <= 9
+    AND coalesce(octet_length(r.journal), 0) <= 16
+    AND coalesce(octet_length(r.outcomes), 0) <= 1000
+    AND coalesce(octet_length(r.version), 0) <= 16
+    AND coalesce(octet_length(r.rule), 0) <= 64
+    AND coalesce(octet_length(r.list), 0) <= 8
+    AND coalesce(octet_length(r.excerpt), 0) <= 200
+    AND coalesce(octet_length(r.body), 0) <= 16384";
+
+/// The rules of migration 10 between a row and the tables beside it that stay true once the row
+/// is written: its command, of origin `api` with no revision and no generation, its one zone, and
+/// its places: `applied` exactly its own place with the highest sequence at or past it, `pending`
+/// none but its own, and every other result none. The state of the command is not among them,
+/// because a settlement can commit before it.
+const RELATED: &str = "EXISTS (SELECT 1 FROM commands c
+                  WHERE c.id = r.command AND c.origin = 'api'
+                    AND c.revision IS NULL AND c.generation IS NULL)
+    AND (SELECT count(*) FROM command_zones z WHERE z.command = r.command) = 1
+    AND CASE r.result
+          WHEN 'applied' THEN
+            (SELECT count(*) FROM journal_places p WHERE p.command = r.command) = 1
+            AND EXISTS (SELECT 1 FROM journal_places p
+                         WHERE p.command = r.command AND p.journal = r.journal
+                           AND p.sequence = r.sequence)
+            AND EXISTS (SELECT 1 FROM journal_highest h
+                         WHERE h.journal = r.journal AND h.sequence >= r.sequence)
+          WHEN 'pending' THEN
+            NOT EXISTS (SELECT 1 FROM journal_places p
+                         WHERE p.command = r.command
+                           AND (p.journal IS NOT r.journal OR p.sequence IS NOT r.sequence))
+          ELSE NOT EXISTS (SELECT 1 FROM journal_places p WHERE p.command = r.command)
+        END";
+
+/// Which columns past the request `result` needs (`y`), refuses (`n`) or takes or leaves (`o`), in
+/// the order `settled_at`, `journal`, `sequence`, `outcomes`, `serial`, `version`, `rule`,
+/// `list`, `line`, `excerpt`, `status`, `body`. The list, the index and the excerpt of a refusal
+/// come together.
+fn shape_of(result: &str) -> Option<&'static str> {
+    Some(match result {
+        "pending" => "nyyyynnnnnnn",
+        "applied" => "yyyyyonnnnyy",
+        "unchanged" => "ynnyyynnnnyy",
+        "not_held" => "ynnnnnnnnnyy",
+        "refused" => "ynnnnnyoooyy",
+        "failed" | "unknown" => "yyynnnnnnnyy",
+        _ => return None,
+    })
+}
+
+/// The row of `key` where it answers at `now`, read through `connection` in the transaction that
+/// the caller holds, so the probes and the read share one snapshot.
+pub(super) fn stored(
+    connection: &Connection,
+    key: &RecordKey,
+    now: i64,
+) -> Result<Option<RecordChange>, StoreError> {
+    stored_between(connection, key, now, &mut || {})
+}
+
+/// [`stored`], with `between` run after the probe of the window, so a test writes through another
+/// connection there.
+fn stored_between(
+    connection: &Connection,
+    key: &RecordKey,
+    now: i64,
+    between: &mut dyn FnMut(),
+) -> Result<Option<RecordChange>, StoreError> {
+    let broken =
+        |problem: &str| StoreError::unreadable("record_changes", hex(&key.octets()), problem);
+    let failed = |error: rusqlite::Error| StoreError::failed("reading a record change", &error);
+    let id = key.octets();
+    let settled = connection
+        .query_row(
+            "SELECT settled_at FROM record_changes WHERE key_id = ?1",
+            [id.as_slice()],
+            |row| Ok(row.get_ref(0)?.as_i64_or_null()),
+        )
+        .optional()
+        .map_err(failed)?;
+    let Some(settled) = settled else {
+        return Ok(None);
+    };
+    let settled = settled.map_err(|_| broken("a time of settlement that is no number"))?;
+    if !answers_at(settled, now) {
+        return Ok(None);
+    }
+    between();
+    // The bounds first, alone: a column past its bound is never read, and the probe of the
+    // relations below reads columns of the row.
+    let bounded = connection
+        .query_row(
+            &format!("SELECT {BOUNDED} FROM record_changes r WHERE r.key_id = ?1"),
+            [id.as_slice()],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(failed)?;
+    if !bounded {
+        return Err(broken("a column past its bound"));
+    }
+    let related = connection
+        .query_row(
+            &format!("SELECT {RELATED} FROM record_changes r WHERE r.key_id = ?1"),
+            [id.as_slice()],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(failed)?;
+    if !related {
+        return Err(broken(
+            "a command, a zone or a witness that its row does not have",
+        ));
+    }
+    let row = connection
+        .query_row(
+            "SELECT command, caller, fingerprint, precondition, revision, result, settled_at,
+                    journal, sequence, outcomes, serial, version, rule, list, line, excerpt,
+                    status, body
+             FROM record_changes WHERE key_id = ?1",
+            [id.as_slice()],
+            |row| Ok(Raw::of(row)),
+        )
+        .map_err(failed)?
+        .map_err(broken)?;
+    row.read(key).map(Some).map_err(broken)
+}
+
+/// A column as the read takes it.
+#[derive(Debug)]
+enum Value {
+    Text(String),
+    Blob(Vec<u8>),
+    Integer(i64),
+}
+
+/// The columns of a row, each held to text, blob or integer as the table has it.
+struct Raw {
+    command: String,
+    caller: String,
+    fingerprint: Vec<u8>,
+    precondition: Option<String>,
+    revision: i64,
+    result: String,
+    /// The columns past the request, in the order of [`shape_of`].
+    rest: [Option<Value>; 12],
+}
+
+impl Raw {
+    fn of(row: &rusqlite::Row<'_>) -> Result<Self, &'static str> {
+        let value = |index: usize| -> Result<Option<Value>, &'static str> {
+            Ok(
+                match row
+                    .get_ref(index)
+                    .map_err(|_| "a column that does not read")?
+                {
+                    ValueRef::Null => None,
+                    ValueRef::Integer(number) => Some(Value::Integer(number)),
+                    ValueRef::Text(text) => Some(Value::Text(
+                        std::str::from_utf8(text)
+                            .map_err(|_| "a text that is not UTF-8")?
+                            .to_string(),
+                    )),
+                    ValueRef::Blob(octets) => Some(Value::Blob(octets.to_vec())),
+                    ValueRef::Real(_) => return Err("a column of a type that the table has not"),
+                },
+            )
+        };
+        let text = |index: usize| match value(index)? {
+            Some(Value::Text(text)) => Ok(text),
+            _ => Err("a text column that holds no text"),
+        };
+        let precondition = match value(3)? {
+            None => None,
+            Some(Value::Text(text)) => Some(text),
+            Some(_) => return Err("a precondition that is no text"),
+        };
+        let fingerprint = match value(2)? {
+            Some(Value::Blob(octets)) => octets,
+            _ => return Err("a fingerprint that is no blob"),
+        };
+        let revision = match value(4)? {
+            Some(Value::Integer(number)) => number,
+            _ => return Err("a revision that is no number"),
+        };
+        let mut rest: [Option<Value>; 12] = Default::default();
+        for (slot, index) in rest.iter_mut().zip(6..) {
+            *slot = value(index)?;
+        }
+        Ok(Self {
+            command: text(0)?,
+            caller: text(1)?,
+            fingerprint,
+            precondition,
+            revision,
+            result: text(5)?,
+            rest,
+        })
+    }
+
+    fn read(self, key: &RecordKey) -> Result<RecordChange, &'static str> {
+        let shape = shape_of(&self.result).ok_or("a result that this build does not know")?;
+        for (value, want) in self.rest.iter().zip(shape.bytes()) {
+            match (value, want) {
+                (Some(_), b'n') => return Err("a column that its result does not hold"),
+                (None, b'y') => return Err("a result without a column that it needs"),
+                _ => {}
+            }
+        }
+        if !key.names(&self.command) {
+            return Err("a command id that does not name its key");
+        }
+        if !is_caller(&self.caller) {
+            return Err("a caller that a row does not keep");
+        }
+        if self
+            .precondition
+            .as_deref()
+            .is_some_and(|text| !is_precondition(text))
+        {
+            return Err("a precondition that a row does not keep");
+        }
+        let [
+            settled_at,
+            journal,
+            sequence,
+            outcomes,
+            serial,
+            version,
+            rule,
+            list,
+            line,
+            excerpt,
+            status,
+            body,
+        ] = self.rest;
+        let integer = |value: Option<Value>| match value {
+            Some(Value::Integer(number)) => Ok(number),
+            _ => Err("an integer column that holds no number"),
+        };
+        let blob = |value: Option<Value>| match value {
+            Some(Value::Blob(octets)) => Ok(octets),
+            _ => Err("a blob column that holds no blob"),
+        };
+        let text = |value: Option<Value>| match value {
+            Some(Value::Text(text)) => Ok(text),
+            _ => Err("a text column that holds no text"),
+        };
+        let place = |journal, sequence| -> Result<RecordPlace, &'static str> {
+            JournalPlace::from_row(&blob(journal)?, integer(sequence)?)
+                .ok()
+                .and_then(RecordPlace::new)
+                .ok_or("a broken place")
+        };
+        let counted = |outcomes, serial| -> Result<RecordOutcomes, &'static str> {
+            let lines = blob(outcomes)?
+                .into_iter()
+                .map(RecordOutcome::from_octet)
+                .collect::<Option<Vec<_>>>()
+                .ok_or("an outcome that no line has")?;
+            let serial = u32::try_from(integer(serial)?).map_err(|_| "a serial past its range")?;
+            RecordOutcomes::new(lines, serial).ok_or("outcomes past their bound")
+        };
+        let version_of = |value: Option<Value>| -> Result<RecordsVersion, &'static str> {
+            let octets: [u8; 16] = blob(value)?
+                .try_into()
+                .map_err(|_| "a version that is not 16 octets")?;
+            Ok(RecordsVersion::new(octets))
+        };
+        let result = if self.result == "pending" {
+            RecordResult::Pending {
+                place: place(journal, sequence)?,
+                outcomes: counted(outcomes, serial)?,
+            }
+        } else {
+            let status = integer(status)?;
+            let fixed = |want: i64, settled: RecordSettled| {
+                (status == want)
+                    .then_some(settled)
+                    .ok_or("a status that its result does not have")
+            };
+            let problem = || {
+                u16::try_from(status)
+                    .ok()
+                    .and_then(ProblemStatus::new)
+                    .ok_or("a status that a refusal does not have")
+            };
+            let settled = match self.result.as_str() {
+                "applied" => fixed(
+                    200,
+                    RecordSettled::Applied {
+                        place: place(journal, sequence)?,
+                        outcomes: counted(outcomes, serial)?,
+                        version: version
+                            .map(|version| version_of(Some(version)))
+                            .transpose()?,
+                    },
+                )?,
+                "unchanged" => fixed(
+                    200,
+                    RecordSettled::Unchanged {
+                        outcomes: counted(outcomes, serial)?,
+                        version: version_of(version)?,
+                    },
+                )?,
+                "not_held" => fixed(404, RecordSettled::NotHeld)?,
+                "unknown" => fixed(
+                    500,
+                    RecordSettled::Unknown {
+                        place: place(journal, sequence)?,
+                    },
+                )?,
+                "failed" => RecordSettled::Failed {
+                    place: place(journal, sequence)?,
+                    status: problem()?,
+                },
+                _ => {
+                    let line = match (list, line, excerpt) {
+                        (None, None, None) => None,
+                        (Some(list), Some(index), Some(excerpt)) => {
+                            let list = RecordList::from_label(&text(Some(list))?)
+                                .ok_or("a list that this build does not know")?;
+                            let index = u16::try_from(integer(Some(index))?)
+                                .map_err(|_| "an index past its range")?;
+                            let raw = text(Some(excerpt))?;
+                            let excerpt = Excerpt::new(&raw).filter(|cut| cut.as_str() == raw);
+                            let excerpt = excerpt.ok_or("an excerpt that a row does not keep")?;
+                            Some(
+                                RefusedLine::new(list, index, excerpt)
+                                    .ok_or("an index past its range")?,
+                            )
+                        }
+                        _ => return Err("a part of the line of a refusal and not the rest"),
+                    };
+                    RecordSettled::Refused {
+                        refusal: RecordRefusal::new(&text(rule)?, line)
+                            .ok_or("a rule that is no token")?,
+                        status: problem()?,
+                    }
+                }
+            };
+            RecordResult::Settled {
+                at: integer(settled_at)?,
+                body: AnswerBody::new(blob(body)?).ok_or("a body past its bound")?,
+                settled,
+            }
+        };
+        Ok(RecordChange {
+            key: *key,
+            command: CommandId::new(self.command).ok_or("an empty command id")?,
+            caller: self.caller,
+            fingerprint: self
+                .fingerprint
+                .try_into()
+                .map_err(|_| "a fingerprint that is not 32 octets")?,
+            precondition: self.precondition,
+            revision: u64::try_from(self.revision)
+                .ok()
+                .filter(|revision| *revision >= 1)
+                .ok_or("a revision below 1")?,
+            result,
+        })
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::super::super::{ControlStore, JournalPlace};
+    use super::super::kinds::{
+        AnswerBody, Excerpt, ProblemStatus, RECORD_CHANGE_WINDOW, RecordKey, RecordList,
+        RecordOutcome, RecordOutcomes, RecordPlace, RecordRefusal, RecordResult, RecordSettled,
+        RecordsVersion, RefusedLine,
+    };
+    use super::super::tests::{command_of, insert_command, key, row_sql, whole};
+
+    /// Write the row of `octet` at `result` through SQL, after its command, as the triggers let
+    /// it in: a result past pending goes in pending, then settles with its witnesses in one
+    /// transaction. `extra` are columns beside those that the result needs.
+    fn written(store: &ControlStore, octet: u8, result: &str, extra: &[(&str, &str)]) {
+        let id = command_of(key(octet));
+        let (state, problem) = match result {
+            "pending" | "applied" | "failed" | "unknown" => ("received", None),
+            "unchanged" => ("activated", None),
+            _ => ("failed", Some("refused")),
+        };
+        insert_command(store, &id, state, problem);
+        let start = if state == "received" {
+            "pending"
+        } else {
+            result
+        };
+        let journal = format!("{octet:02x}").repeat(16);
+        let mut columns = whole(start);
+        if start == "pending" {
+            columns.push(("journal", format!("x'{journal}'")));
+        }
+        let late: Vec<(&str, String)> = extra
+            .iter()
+            .map(|(name, value)| (*name, value.to_string()))
+            .collect();
+        if start != "pending" {
+            columns.extend(late.iter().cloned());
+        }
+        let mut connection = store.lock_for_tests();
+        let transaction = connection.transaction().unwrap();
+        transaction
+            .execute(&row_sql(octet, start, &columns), [])
+            .unwrap();
+        let answer = "settled_at = 100, body = x'7b7d'";
+        let more: String = late
+            .iter()
+            .map(|(name, value)| format!(", {name} = {value}"))
+            .collect();
+        let (settle, state, problem) = match result {
+            "applied" => {
+                transaction
+                    .execute_batch(&format!(
+                        "INSERT INTO journal_places VALUES ('{id}', x'{journal}', 3);
+                         INSERT OR REPLACE INTO journal_highest VALUES (x'{journal}', 3);"
+                    ))
+                    .unwrap();
+                let settle = format!("result = 'applied', status = 200, {answer}{more}");
+                (settle, "activated", None)
+            }
+            "failed" | "unknown" => (
+                format!(
+                    "result = '{result}', outcomes = NULL, serial = NULL, status = 500, {answer}"
+                ),
+                "failed",
+                Some("the outcome is not known: a test"),
+            ),
+            _ => (String::new(), "", None),
+        };
+        if !settle.is_empty() {
+            transaction
+                .execute(
+                    &format!("UPDATE record_changes SET {settle} WHERE command = ?1"),
+                    [&id],
+                )
+                .unwrap();
+            transaction
+                .execute(
+                    "UPDATE commands SET state = ?2, problem = ?3, finished_at = 100 WHERE id = ?1",
+                    rusqlite::params![id, state, problem],
+                )
+                .unwrap();
+        }
+        transaction.commit().unwrap();
+    }
+
+    fn record_key(octet: u8) -> RecordKey {
+        RecordKey::new(key(octet))
+    }
+
+    /// Each result reads back as the ledger holds it, with the request of its row: `applied`
+    /// with a version and with none, a refusal with its line and one at `409` with none. A settled
+    /// row answers inside its window and not past it, a pending row has no end, and a key with no
+    /// row reads as none.
+    #[test]
+    fn each_result_reads_back_in_its_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::open(dir.path()).unwrap();
+        let place = |octet: u8| {
+            RecordPlace::new(JournalPlace {
+                journal: [octet; 16],
+                sequence: 3,
+            })
+            .unwrap()
+        };
+        let outcomes = || {
+            let lines = vec![
+                RecordOutcome {
+                    list: RecordList::Add,
+                    acted: false,
+                },
+                RecordOutcome {
+                    list: RecordList::Add,
+                    acted: true,
+                },
+            ];
+            RecordOutcomes::new(lines, 2026102001).unwrap()
+        };
+        let settled = |settled| RecordResult::Settled {
+            at: 100,
+            body: AnswerBody::new(b"{}".to_vec()).unwrap(),
+            settled,
+        };
+        let problem = |status| ProblemStatus::new(status).unwrap();
+        let version = RecordsVersion::new([5; 16]);
+        let line = RefusedLine::new(
+            RecordList::SetTtl,
+            999,
+            Excerpt::new("www IN A 192.0.2.1").unwrap(),
+        );
+        let refusal = |line| RecordRefusal::new("lifetime-differs", line).unwrap();
+        let five = format!("x'{}'", "05".repeat(16));
+        type Case<'a> = (u8, &'a str, Vec<(&'a str, &'a str)>, RecordResult);
+        let cases: Vec<Case<'_>> = vec![
+            (
+                1,
+                "pending",
+                vec![],
+                RecordResult::Pending {
+                    place: place(1),
+                    outcomes: outcomes(),
+                },
+            ),
+            (
+                2,
+                "applied",
+                vec![],
+                settled(RecordSettled::Applied {
+                    place: place(2),
+                    outcomes: outcomes(),
+                    version: None,
+                }),
+            ),
+            (
+                3,
+                "applied",
+                vec![("version", &five)],
+                settled(RecordSettled::Applied {
+                    place: place(3),
+                    outcomes: outcomes(),
+                    version: Some(version),
+                }),
+            ),
+            (
+                4,
+                "unchanged",
+                vec![],
+                settled(RecordSettled::Unchanged {
+                    outcomes: outcomes(),
+                    version,
+                }),
+            ),
+            (5, "not_held", vec![], settled(RecordSettled::NotHeld)),
+            (
+                6,
+                "refused",
+                vec![
+                    ("list", "'set_ttl'"),
+                    ("line", "999"),
+                    ("excerpt", "'www IN A 192.0.2.1'"),
+                ],
+                settled(RecordSettled::Refused {
+                    refusal: refusal(line),
+                    status: problem(422),
+                }),
+            ),
+            (
+                7,
+                "refused",
+                vec![("status", "409")],
+                settled(RecordSettled::Refused {
+                    refusal: refusal(None),
+                    status: problem(409),
+                }),
+            ),
+            (
+                8,
+                "failed",
+                vec![],
+                settled(RecordSettled::Failed {
+                    place: place(8),
+                    status: problem(500),
+                }),
+            ),
+            (
+                9,
+                "unknown",
+                vec![],
+                settled(RecordSettled::Unknown { place: place(9) }),
+            ),
+        ];
+        let end = 100 + RECORD_CHANGE_WINDOW;
+        for (octet, result, extra, expected) in cases {
+            written(&store, octet, result, &extra);
+            let row = store
+                .stored_record_change(&record_key(octet), 100)
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.result(), &expected, "{result} {extra:?}");
+            assert_eq!(row.command().as_str(), command_of(key(octet)));
+            assert_eq!(
+                (
+                    row.caller(),
+                    row.fingerprint(),
+                    row.precondition(),
+                    row.revision()
+                ),
+                ("account-1", [0x11; 32], None, 4)
+            );
+            let late = store
+                .stored_record_change(&record_key(octet), end - 1)
+                .unwrap();
+            assert!(late.is_some(), "{result}");
+            let past = store.stored_record_change(&record_key(octet), end).unwrap();
+            assert_eq!(past.is_some(), result == "pending", "{result}");
+        }
+        assert_eq!(
+            store.stored_record_change(&record_key(10), 100).unwrap(),
+            None
+        );
+
+        // A precondition reads back as the row keeps it.
+        let id = command_of(key(11));
+        insert_command(&store, &id, "activated", None);
+        let mut columns = whole("unchanged");
+        columns.push(("precondition", "'\"5f0c\", \"77aa\"'".to_string()));
+        store
+            .lock_for_tests()
+            .execute(&row_sql(11, "unchanged", &columns), [])
+            .unwrap();
+        let row = store
+            .stored_record_change(&record_key(11), 100)
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.precondition(), Some("\"5f0c\", \"77aa\""));
+    }
+}

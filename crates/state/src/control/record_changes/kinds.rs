@@ -13,8 +13,17 @@ use super::super::{JournalPlace, truncated};
 /// the wall clock, as the decision has it. A row whose settlement is past `now`, as after the
 /// clock steps back, answers too. That fails safe: it brings back the first answer of the same
 /// key, and never applies a change twice. A settlement so late that the end of its window passes
-/// the range of the time answers at every time. A pending row has no end.
+/// the range of the time answers at every time. A pending row has no end. The read, the insert and
+/// the prune take [`answers_at`] alone.
 pub const RECORD_CHANGE_WINDOW: i64 = 24 * 60 * 60;
+
+/// Whether a row settled at `settled`, or pending where it is `None`, still answers at `now`.
+pub(crate) fn answers_at(settled: Option<i64>, now: i64) -> bool {
+    match settled.map(|at| at.checked_add(RECORD_CHANGE_WINDOW)) {
+        None | Some(None) => true,
+        Some(Some(end)) => now < end,
+    }
+}
 
 /// The most octets of the excerpt of a refused line (ADR-095 Decision 2).
 pub const MAX_EXCERPT: usize = 200;
@@ -42,6 +51,16 @@ impl RecordKey {
     /// `CommandId::MAX_LEN` rules out.
     pub fn command(&self, drawn: [u8; 16]) -> Option<CommandId> {
         CommandId::new(format!("records:{}:{}", hex(&self.0), hex(&drawn)))
+    }
+
+    /// Whether `command` is a command id of this key.
+    pub(super) fn names(&self, command: &str) -> bool {
+        let prefix = format!("records:{}:", hex(&self.0));
+        command.len() == 73
+            && command.starts_with(&prefix)
+            && command[prefix.len()..]
+                .bytes()
+                .all(|octet| matches!(octet, b'0'..=b'9' | b'a'..=b'f'))
     }
 }
 
@@ -120,6 +139,17 @@ impl RecordList {
 pub struct RecordOutcome {
     pub list: RecordList,
     pub acted: bool,
+}
+
+impl RecordOutcome {
+    /// The outcome that the octet `octet` of a row encodes, or `None` for an octet past 9.
+    pub(super) fn from_octet(octet: u8) -> Option<Self> {
+        let list = *RecordList::ALL.get(usize::from(octet / 2))?;
+        Some(Self {
+            list,
+            acted: octet % 2 == 1,
+        })
+    }
 }
 
 /// The outcome of each line of a change, 1 to [`MAX_RECORD_LINES`], in the order sent, and the
@@ -358,6 +388,25 @@ impl RecordChange {
     }
 }
 
+/// Whether `caller` is a caller id that a row keeps: 1 to 255 octets, with no NUL.
+pub(super) fn is_caller(caller: &str) -> bool {
+    (1..=255).contains(&caller.len()) && !caller.contains('\0')
+}
+
+/// Whether `precondition` is one that a row keeps: the field lines of `If-Match` joined with `, `,
+/// 1 to 1,024 octets of visible ASCII with a space or a tab between the tags, and a visible octet
+/// first and last.
+pub(super) fn is_precondition(precondition: &str) -> bool {
+    let octets = precondition.as_bytes();
+    let visible = |octet: &u8| (0x21..=0x7e).contains(octet);
+    (1..=1024).contains(&octets.len())
+        && octets
+            .iter()
+            .all(|octet| visible(octet) || *octet == b' ' || *octet == b'\t')
+        && octets.first().is_some_and(visible)
+        && octets.last().is_some_and(visible)
+}
+
 fn hex(octets: &[u8]) -> String {
     octets.iter().map(|octet| format!("{octet:02x}")).collect()
 }
@@ -378,6 +427,31 @@ mod tests {
         let inside = format!("{}é", "a".repeat(MAX_EXCERPT - 2));
         assert_eq!(Excerpt::new(&inside).unwrap().as_str(), inside);
         assert_eq!(Excerpt::new("a\0b"), None);
+    }
+
+    /// Each octet of 0 to 9 reads as the outcome it encodes: the index of its list times two, plus
+    /// one where it acted. No other octet does.
+    #[test]
+    fn an_outcome_is_the_octet_of_its_list_and_its_act() {
+        let known = [
+            (0, RecordList::Add, false),
+            (1, RecordList::Add, true),
+            (2, RecordList::Remove, false),
+            (3, RecordList::Remove, true),
+            (4, RecordList::TurnOff, false),
+            (5, RecordList::TurnOff, true),
+            (6, RecordList::TurnOn, false),
+            (7, RecordList::TurnOn, true),
+            (8, RecordList::SetTtl, false),
+            (9, RecordList::SetTtl, true),
+        ];
+        for (octet, list, acted) in known {
+            let outcome = RecordOutcome { list, acted };
+            assert_eq!(RecordOutcome::from_octet(octet), Some(outcome), "{octet}");
+        }
+        for octet in 10..=u8::MAX {
+            assert_eq!(RecordOutcome::from_octet(octet), None, "{octet}");
+        }
     }
 
     /// Each type holds its bounds at its constructor.
@@ -420,5 +494,50 @@ mod tests {
         };
         assert!(at(i64::MAX.unsigned_abs()).is_some());
         assert!(at(i64::MAX.unsigned_abs() + 1).is_none());
+        for (text, kept) in [
+            ("*", true),
+            ("\"a\", \"b\"", true),
+            ("\"a\",\t\"b\"", true),
+            (" \"a\"", false),
+            ("\"a\" ", false),
+            ("\"a\"\n", false),
+            ("\"é\"", false),
+            ("", false),
+        ] {
+            assert_eq!(is_precondition(text), kept, "{text:?}");
+        }
+        assert!(is_precondition(&format!("\"{}\"", "a".repeat(1022))));
+        assert!(!is_precondition(&format!("\"{}\"", "a".repeat(1023))));
+        assert!(is_caller(&"a".repeat(255)) && !is_caller(&"a".repeat(256)));
+        assert!(!is_caller("") && !is_caller("a\0b"));
+    }
+
+    /// The command of a key names it, and no other key.
+    #[test]
+    fn the_command_of_a_key_names_it() {
+        let key = RecordKey::new([1; 16]);
+        let command = key.command([0xab; 16]).unwrap();
+        assert_eq!(command.as_str().len(), 73);
+        assert!(key.names(command.as_str()));
+        assert!(!RecordKey::new([2; 16]).names(command.as_str()));
+        assert!(!key.names(&command.as_str().to_uppercase()));
+        assert!(!key.names(&command.as_str()[..72]));
+    }
+
+    /// A settled row answers before the end of its window and not at it. A settlement past now
+    /// answers, and so does one so late that the end of its window passes the range of the time.
+    #[test]
+    fn a_row_answers_inside_its_window() {
+        assert!(answers_at(None, i64::MAX));
+        assert!(answers_at(Some(100), 100 + RECORD_CHANGE_WINDOW - 1));
+        assert!(!answers_at(Some(100), 100 + RECORD_CHANGE_WINDOW));
+        assert!(answers_at(Some(500), 100), "a settlement past now");
+        assert!(answers_at(Some(i64::MAX), i64::MAX));
+        assert!(answers_at(
+            Some(i64::MAX - RECORD_CHANGE_WINDOW + 1),
+            i64::MAX
+        ));
+        assert!(!answers_at(Some(i64::MAX - RECORD_CHANGE_WINDOW), i64::MAX));
+        assert!(answers_at(Some(i64::MIN), i64::MIN));
     }
 }

@@ -6,6 +6,7 @@
 //! holds each column to the result that needs it.
 
 mod kinds;
+mod stored;
 
 pub use kinds::{
     AnswerBody, Excerpt, MAX_ANSWER, MAX_EXCERPT, MAX_RECORD_LINES, ProblemStatus,
