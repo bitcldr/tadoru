@@ -41,18 +41,21 @@ the design of each stays in `05-dynamic-updates.md`.
       that the ledger does not hold as made under that revision, so the applier answers no update
       onto such a journal that the start would leave at the files (ADR-078). It reverses the rule
       that an empty journal needs no first revision. (Needs an ADR of its own first.)
-- [ ] The rollback: the six rows of the table, the base transaction, the generation as the commit,
-      the transaction appended at the start where it is missing, and the refusal where the journal
-      no longer reaches. The rows will keep the serial that the rollback already moves forward from
-      the served serials (`08-zone-defaults.md`): the base transaction of a row, and a zone that a
-      row writes out, will carry that serial rather than G's. The current journal must hold the
-      marks of the generation (ADR-079).
-      Otherwise the rollback is refused, and the refusal names the cut or the remake that dropped
-      the mark, where one replaced the journal. The rollback records the marks of its generation.
-      Until then, `journal::marks` lists as `unmarked` each zone that the parent marked or listed,
-      each zone that the parent does not hold and whose journal exists, each other zone whose
-      journal holds history, and each zone whose journal it finds where the running record cannot be
-      read. It also lists each zone whose current journal is lost (ADR-079).
+- [ ] The rollback rows (parked). A rollback to generation G would write each zone with a journal
+      back to the zone at the head of G, with a transaction in its journal that binds the new files
+      to it, so the zone takes updates at once. A zone whose journal no longer reaches G would keep
+      today's path. The table of `05-dynamic-updates.md` and the transaction that the start writes
+      again (`pending.jnl`) belong to this task. The maintainer parked it on 2026-10-21. Three
+      drafts of a decision went to review, and each review found a new layer: the restore of a
+      backup taken during the rollback, a record of the running revision that does not read, a
+      replacement of the journal that a crash left half done, a zone whose kind changed between the
+      revisions, and a stored answer that names the zones that fell back. Today a rolled-back zone
+      with a journal serves the files of G and refuses updates until a checkpoint, a thaw or a
+      remake binds its journal to them (ADR-079). `tadoru zone checkpoint` binds it, through the
+      route or with the server stopped. `journal::marks` lists as `unmarked` each zone that the
+      parent marked or listed, each zone that the parent does not hold and whose journal exists,
+      each other zone whose journal holds history, and each zone whose journal it finds where the
+      running record cannot be read. It also lists each zone whose current journal is lost.
 - [ ] The journal of a deleted zone kept while a kept generation holds the zone. A zone made again
       over a kept journal has history that no parent marked, which `journal::marks` lists as
       `unmarked`.
@@ -183,14 +186,6 @@ the design of each stays in `05-dynamic-updates.md`.
       running generation, which is the thaw, so it read the journal of the zone as lost and kept a
       command of that zone at `received` for one more start
       (`the_recovery_appends_a_waiting_thaw_before_it_scans`).
-- [ ] `STATE_ROOT/zones/<zone-id>/pending.jnl` for the change transaction of a rollback, row 2 of
-      the table of `05-dynamic-updates.md`: the applier writes and syncs it before it activates
-      the generation, the start appends it before the scan of the waiting commands and deletes
-      it, and the remake takes and deletes it. A thaw carries its transaction in its `ThawRecord`,
-      and the base transaction of a rollback is to carry its own in the generation the same way,
-      so neither needs the file. (Needs the rollback rows above, and an ADR of its own, which is
-      to supersede the refusal of the remake while the file exists in ADR-079 and to decide the
-      cut and the form of the base. The plan is in `/tmp/tadoru-review/pending-jnl/report.txt`.)
 - [ ] The check of a restore reads no journal while the archive carries none. The restore lists
       each zone that has one, and the start serves its files (ADR-079). The backup task that
       copies the journals replays them here.

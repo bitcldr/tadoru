@@ -1864,8 +1864,8 @@ zone at this point of the journal. Its sequence number is the base of that gener
 starts after it. Without it, a restored zone replays the changes that the journal holds after G's
 head. Those changes came before the delete or the rename, and the zone is then not G.
 
-The third row exists because ANAME has no wire form, so no transaction can carry its change. The
-fourth row exists because a zone id survives a change of its apex. The current records then sit
+The fourth row exists because ANAME has no wire form, so no transaction can carry its change. The
+fifth row exists because a zone id survives a change of its apex. The current records then sit
 outside the apex of G, and no difference of records turns one into the other.
 
 A row that writes the zone out takes G's own files instead where G's zone was static. Static here
