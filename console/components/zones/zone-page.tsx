@@ -8,7 +8,9 @@ import { useTranslation } from "react-i18next"
 
 import { Failure, Loading, StaleProblem } from "@/components/feedback/states"
 import { Button, buttonVariants } from "@/components/ui/button"
+import { AnameTable } from "@/components/zones/aname-table"
 import { RecordsTable } from "@/components/zones/records-table"
+import { StubPanel } from "@/components/zones/stub-panel"
 import { useRead } from "@/hooks/use-read"
 import { useZoneRecords } from "@/hooks/use-zone-records"
 import { exportZone, readZone } from "@/lib/api/zones"
@@ -18,6 +20,7 @@ import { textOf } from "@/lib/phrase"
 import { zoneFileName } from "@/lib/zones/download"
 import { zoneHeader } from "@/lib/zones/header"
 import { loadMoreCount } from "@/lib/zones/paging"
+import { anameLines, stubPanel } from "@/lib/zones/stub"
 import { zoneGone, zoneIdOf } from "@/lib/zones/view"
 
 // The page of one zone: its header, its records page by page, and "Download
@@ -59,6 +62,7 @@ function ZoneBody({ id }: { id: string }) {
   }
 
   const stub = zone.data.kind === "stub"
+  const { stub: stubRow, anames } = zone.data
   return (
     <Shell>
       <header className="flex flex-wrap items-start justify-between gap-3">
@@ -85,7 +89,10 @@ function ZoneBody({ id }: { id: string }) {
           </Button>
         </div>
       </header>
+      {header.reason ? <p className="text-muted-foreground text-sm">{header.reason}</p> : null}
       <StaleProblem problem={panel.problem} />
+      {stub && stubRow ? <StubPanel panel={stubPanel(stubRow, i18n.language)} /> : null}
+      {anames && anames.length > 0 ? <AnameTable lines={anameLines(anames, zone.data.name)} /> : null}
       {stub ? null : <Records key={round} id={id} apex={zone.data.name} />}
     </Shell>
   )

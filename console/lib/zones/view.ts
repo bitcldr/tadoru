@@ -6,7 +6,7 @@
 // `now` is in milliseconds.
 import type { Problem } from "../api/problem.ts"
 import type { ZoneRow } from "../api/zones.ts"
-import { DAY_MS, HOUR_MS, SECOND_MS } from "../hours.ts"
+import { DAY_MS, HOUR_MS, MINUTE_MS, SECOND_MS } from "../hours.ts"
 import type { Phrase } from "../phrase.ts"
 import { canWrite, type Role } from "../session/store.ts"
 
@@ -39,8 +39,6 @@ export type ZoneListRow = {
 // The parts of one record line. The owner is relative to the apex, and the
 // type carries a class other than IN, such as "CH TXT".
 export type RecordParts = { owner: string; ttl: string; type: string; data: string }
-
-const MINUTE_MS = 60_000
 
 // The longest id that the server takes.
 const ID_LENGTH = 40
@@ -187,7 +185,7 @@ export function splitRecord(line: string, apex: string): RecordParts {
 
 // "@" for the apex, "ns" for ns.home.arpa. in home.arpa. A name outside the
 // zone stays absolute.
-function relativeOwner(owner: string, apex: string): string {
+export function relativeOwner(owner: string, apex: string): string {
   const bare = withoutFinalDot(owner)
   const name = bare.toLowerCase()
   const zone = withoutFinalDot(apex).toLowerCase()

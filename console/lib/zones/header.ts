@@ -8,8 +8,9 @@ import { kindWord, withoutFinalDot, zoneState } from "./view.ts"
 
 // `name` has no final dot. `line` is "Primary. Takes updates. Serial 7." or
 // "Stub, learned from its primaries.", or "Stub." `records` is the count line, or null
-// where the server gives no count or the zone is a stub.
-export type ZoneHeader = { name: string; line: string; records: string | null }
+// where the server gives no count or the zone is a stub. `reason` is the words
+// of the server for a zone that is not served as usual, or null.
+export type ZoneHeader = { name: string; line: string; records: string | null; reason: string | null }
 
 export function zoneHeader(zone: ZoneRow, now: number, lang: string, t: Translate): ZoneHeader {
   const name = withoutFinalDot(zone.name)
@@ -20,14 +21,14 @@ export function zoneHeader(zone: ZoneRow, now: number, lang: string, t: Translat
         : zone.stub?.source === "static"
           ? "zones.headerStatic"
           : "zones.headerStub"
-    return { name, line: t(key), records: null }
+    return { name, line: t(key), records: null, reason: zone.reason ?? null }
   }
   const line = t("zones.header", {
     kind: textOf(kindWord(zone.kind), t),
     state: textOf(zoneState(zone, now, lang).word, t),
     serial: zone.serial ?? "–",
   })
-  return { name, line, records: recordsLine(zone, t) }
+  return { name, line, records: recordsLine(zone, t), reason: zone.reason ?? null }
 }
 
 function recordsLine(zone: ZoneRow, t: Translate): string | null {

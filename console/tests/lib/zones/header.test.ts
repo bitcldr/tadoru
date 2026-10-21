@@ -29,6 +29,7 @@ test("a primary zone gives the kind, the state, the serial and the records", () 
     name: "home.arpa",
     line: "Primary. Takes updates. Serial 2026102103.",
     records: "14 records.",
+    reason: null,
   })
 })
 
@@ -49,6 +50,7 @@ test("a stub zone has its own header, with its source and no records", () => {
     name: "home.arpa",
     line: "Stub, learned from its primaries.",
     records: null,
+    reason: null,
   })
   assert.equal(
     zoneHeader(zone({ kind: "stub", stub: { ...stub, source: "static" } }), NOW, "en", t).line,
@@ -82,4 +84,18 @@ test("zoneGone is true for a 404 and a 400 only", () => {
   assert.equal(zoneGone(problem(400)), true)
   assert.equal(zoneGone(problem(500)), false)
   assert.equal(zoneGone(problem(409)), false)
+})
+
+test("the reason of the server shows for an off stub and for a stopped primary", () => {
+  const off = zone({
+    kind: "stub",
+    serving: "off",
+    reason: "turned off in zone.toml",
+    stub: { servers: [], source: "static" },
+  })
+  assert.equal(zoneHeader(off, NOW, "en", t).reason, "turned off in zone.toml")
+  assert.equal(
+    zoneHeader(zone({ serving: "stopped", reason: "journal failed" }), NOW, "en", t).reason,
+    "journal failed",
+  )
 })
