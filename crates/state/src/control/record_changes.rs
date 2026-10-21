@@ -7,9 +7,11 @@
 
 mod insert;
 mod kinds;
+mod settle;
 mod stored;
 
 pub use insert::{RecordRequest, RecordStart, RecordStarted};
+pub use settle::{RecordSettlement, SettledRecordChange};
 
 pub use kinds::{
     AnswerBody, Excerpt, MAX_ANSWER, MAX_EXCERPT, MAX_RECORD_LINES, ProblemStatus,

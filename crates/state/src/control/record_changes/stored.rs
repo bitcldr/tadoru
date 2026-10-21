@@ -130,6 +130,20 @@ pub(super) fn stored_between(
         return Ok(None);
     }
     between();
+    raw_record_change(connection, key)
+}
+
+/// The row of `key` whatever its window, read through `connection` in the transaction that the
+/// caller holds, with every rule of the read but the window: for the settlement and the repair,
+/// which reach a row that no longer answers. `None` where the key has no row.
+pub(super) fn raw_record_change(
+    connection: &Connection,
+    key: &RecordKey,
+) -> Result<Option<RecordChange>, StoreError> {
+    let broken =
+        |problem: &str| StoreError::unreadable("record_changes", hex(&key.octets()), problem);
+    let failed = |error: rusqlite::Error| StoreError::failed("reading a record change", &error);
+    let id = key.octets();
     // The bounds first, alone: a column past its bound is never read, and the probe of the
     // relations below reads columns of the row.
     let bounded = connection
@@ -138,7 +152,11 @@ pub(super) fn stored_between(
             [id.as_slice()],
             |row| row.get::<_, bool>(0),
         )
+        .optional()
         .map_err(failed)?;
+    let Some(bounded) = bounded else {
+        return Ok(None);
+    };
     if !bounded {
         return Err(broken("a column past its bound"));
     }

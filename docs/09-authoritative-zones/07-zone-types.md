@@ -710,6 +710,18 @@ triggers hold the rules of ADR-095 Decision 6 in the database:
   `unknown` need none there. A row takes no place but its own, and the place of `applied` stays.
 - A settled row is frozen. A settlement that comes again reads the row and compares, and a restore
   closes the window of a row by a delete or by a mark outside the row.
+- The settlement reads the row with every rule of the read but the window, so it reaches a row past
+  its window. It names the command as well as the key. A key names a later command once the row of
+  an earlier one left its window, so a key with no row of the command is `Gone`, before the builder
+  of the settlement runs, and a late settlement never settles the row of another command.
+- A second settlement compares the canonical one: the result, its witnesses, the answer, and the
+  state and the problem of the command. The problem is prefixed and cut to 4,096 octets, as the
+  ledger keeps it. The time is not compared, because a settled row is frozen. The same is
+  `Already`, and another is `Otherwise`, which carries the row, so the caller logs both.
+- `applied` reads the holder of its place first. Another command there is `PlaceHeld`, with nothing
+  written. The place of the command itself stays, and the highest sequence of the journal still
+  rises to the place, and never goes down. `failed` and `unknown` take no place, so another command
+  at the place does not stop them.
 - The state of the command follows the result in one direction alone, because SQLite checks no rule
   at a commit. So `settle_record_change` writes the result and the state in one transaction, and the
   start finds a settled row whose command stayed at `received` and moves the command on.
@@ -952,19 +964,45 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       row of the same key, with its row of `commands` where it was `unchanged`. A new draw of a
       command id that is taken, with an injected collision. The cut of texts at a character
       boundary.
-- [ ] The record change of ADR-095, task 2b3: `state`: `settle_record_change`, with the witness of
-      `applied` in `journal_places` and `journal_highest`, then the result and the answer, then the
-      state of the command, in one transaction. It succeeds where the row holds the same
-      settlement, which it reads and compares, because a settled row is frozen. The start finds a
-      settled row whose command stayed at `received`, and moves the command to the state that
-      follows its result. Tests of each result after a pending row, a place that another command
-      holds, a second call after a commit, and the repair at the start.
-- [ ] The record change of ADR-095, task 2c: `state`: the counts of the quotas by time, the prune of
-      the window, the bound of the audit and the pinned rows, and the lines of `manual/backup.md`,
-      with the restore that closes the window. A settled row is frozen and a pending row cannot be
-      deleted, so the prune deletes settled rows alone, and the restore closes a window by a
-      delete or by a mark outside the row, such as the time of the restore, that the window rule
-      compares with the settlement.
+- [x] The record change of ADR-095, task 2b3a: `state`: `settle_record_change` of a key and its
+      command, with a builder of the settlement from the pending row read in its transaction, the
+      holder of the place read first, the witness of `applied` in `journal_places` and
+      `journal_highest`, then the result and the answer, then the state of the command, in one
+      transaction. A key with no row of the command is `Gone` before the builder runs. A second
+      call compares the canonical settlement, problem included, and writes nothing, and one that
+      differs is `Otherwise`. Tests of each result, a place that another command holds, for
+      `applied` and for `failed` and `unknown`, the highest raised, an abort at each statement, a
+      second call, two stores, and a late settlement beside a start of its key.
+- [ ] The record change of ADR-095, task 2b3b: `state`: the list of owed record changes for the
+      recovery, and the repair of an `applied`, `failed` or `unknown` row whose command stayed at
+      `received`, with a fixed problem. A row that writes no journal with its command at
+      `received` is unreadable. Tests of each result, and of each row that the repair refuses.
+- [ ] The record change of ADR-095, task 2c1: `state`: migration 11, with `counts_shared_quotas`,
+      the era of each row and the current era, and the indexes of the counts.
+      `counts_shared_quotas` is `DEFAULT 1` for the rows of migration 10. The start sets it from
+      config, and it never changes. The start copies the current era into its row, and the era of
+      a row never changes. Triggers refuse a change of either on a row, an insert at an era that
+      is not current, and a move of the current era down. A pending row of an earlier era stays,
+      and a start of its key is `RecoveryOwed`. A settled row of an earlier era neither answers
+      nor counts, and a start replaces it. The quotas by time inside the start, with `OverQuota`
+      of the latest release and nothing written. The window in SQL equal to `answers_at`, and the
+      era in every answering read. The as-built text says that no clock watermark is kept,
+      because a change is a desired-state edit. Tests at each limit, of the query plans, of two
+      stores, and of migration 10 to 11 with its rows kept.
+- [ ] The record change of ADR-095, task 2c2: `state`: the prune of the window, in batches,
+      settled rows alone, each `unchanged` with its command, and the settled rows of an earlier
+      era too. Tests of what goes and what stays, of the order, and of a prune beside a start of
+      one key.
+- [ ] The record change of ADR-095, task 2c3: `state`: the bound of the audit, 90 days or 200,000
+      rows, and the pinned rows from a snapshot of the floors that config takes under the lock.
+      The start prunes one room or answers `AuditFull`, and holds the bounds of pinned rows of a
+      zone and of the server in its transaction. Tests at each bound, of pinning at and below the
+      base, and of two stores.
+- [ ] The record change of ADR-095, task 2c4: `state` and `tadoru`: the era that a restore moves
+      up after its files are in place and before its mark clears, refused before the replace of
+      the files where it would overflow, the lines of `manual/backup.md`, and the writer rule of `control.sqlite` in
+      `05-storage-layout.md`. Tests of a restored settled key and a restored pending key, of two
+      restores, and of a crash before the era.
 - [ ] The record change of ADR-095, task 3: `zone`: `Edit` and `Zone::edit`, with the off list,
       `set_ttl` and the six steps of the engine. A property test that every order of one request
       gives one change, and that it replays.
@@ -1000,7 +1038,11 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       with `Retry-After`, and the socket rule. `manual/api.md` and `manual/troubleshooting.md`.
       The route answers `StoreError::IdsTaken` of `start_record_change` with `503` by name, and a
       `Refused` of the start with `500`, because the route checks the request first. A test holds
-      both. Needs the checkpoint route `/api/zones/{id}/checkpoint` on main, which the way out of
+      both. It maps `OverQuota` to `429` with `Retry-After`, one day where none is known.
+      It maps `AuditFull` to `503` `audit-full`, and `PinnedZone` and `PinnedServer` to `503`,
+      each with `Retry-After`, one tick of 60 seconds where none is known. It maps `RecoveryOwed` to `503` `recovery-owed` with no
+      `Retry-After`, and the detail "An earlier change with this key waits for the server to start
+      again. Restart the server, then send the change again with the same key." Needs the checkpoint route `/api/zones/{id}/checkpoint` on main, which the way out of
       `zone-listed` names.
 - [ ] `ZoneView::records_version` gives no version to a zone that the snapshot stops. A zone that
       `zone.toml` turns off and the start stops for its journal is named `Off` in its state, which
