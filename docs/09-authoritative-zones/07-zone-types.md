@@ -830,7 +830,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
 - [x] The record change of ADR-095, task 0: Documents: ADR-095 in the ADR log, the texts of this
       file that ADR-095 replaces, the notes of `09-http-api.md`, the prune of
       `10-dynamic-updates-later.md`, and the exit criteria of phases 12 and 14.
-- [ ] The record change of ADR-095, task 1: `config` and `api`: the version of the inputs of a zone
+- [x] The record change of ADR-095, task 1: `config` and `api`: the version of the inputs of a zone
       (Decision 7). The digests of the files of its directory, the base, and the head with its
       history. The base is the base of the marks where they name the journal, else the base of its
       header. The `ETag` of `GET /api/zones/{id}/records` and the cursor of its pages carry it. The

@@ -931,6 +931,221 @@ mod tests {
         assert_eq!(read_now(&manager).unwrap(), before);
     }
 
+    /// A generator of the property test, xorshift, so each seed gives one run.
+    struct Draws(u64);
+
+    impl Draws {
+        fn below(&mut self, bound: u64) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0 % bound
+        }
+    }
+
+    /// The text of `zone.toml` of `example-test`: on or off, with `edits` comments.
+    fn meta_of(off: bool, edits: u64) -> String {
+        let switch = if off { "enabled = false\n" } else { "" };
+        let comments: String = (0..edits).map(|edit| format!("# edit {edit}\n")).collect();
+        format!("{switch}{ZONE_META}{comments}")
+    }
+
+    /// A journal command of the command line, as `tadoru zone journal` records it.
+    fn journal_command<'a>(
+        id: &'a tadoru_core::CommandId,
+        origin: &'a ChangeOrigin,
+        summary: &'a str,
+    ) -> state::JournalCommand<'a> {
+        state::JournalCommand {
+            id,
+            origin,
+            summary,
+            now: 500,
+        }
+    }
+
+    /// The kinds of step of [`one_version_names_one_set_of_records`], by the number it draws.
+    const STEPS: [&str; 11] = [
+        "an update",
+        "an update of another zone",
+        "a revision of another file",
+        "an edit of zone.toml",
+        "a checkpoint",
+        "a rollback",
+        "a freeze and a thaw",
+        "turning the zone off or on",
+        "a start",
+        "a cut and a start",
+        "a remake and a start",
+    ];
+
+    /// Two states of one zone with one version serve the same records (ADR-095 Decision 7), over
+    /// random runs of every change that the version names or passes over: an update of the zone
+    /// and of another zone, a revision of another file, an edit of `zone.toml`, a checkpoint, a
+    /// rollback, a start, a freeze and a thaw, turning the zone off and on, and a cut and a remake
+    /// with the server stopped. A start that serves the same records keeps the version. Each kind
+    /// of step lands at least once, so a run of refusals cannot pass.
+    #[test]
+    fn one_version_names_one_set_of_records() {
+        // How many steps of each kind landed, the starts that compared a version, and the pairs of
+        // states with one version.
+        let mut landed = [0usize; STEPS.len()];
+        let (mut starts, mut pairs) = (0, 0);
+        for seed in 1..=16u64 {
+            let mut draws = Draws(0x9e37_79b9_7f4a_7c15 ^ seed);
+            let (dir, first) = serving();
+            crate::command::updates::tests::add_room_zone(&first);
+            let mut seen: Vec<(String, String, String)> = Vec::new();
+            seen.extend(
+                read_now(&first)
+                    .map(|(version, text)| (version, text, format!("seed {seed} at first"))),
+            );
+            let mut manager = Some(first);
+            let (mut off, mut edits) = (false, 0);
+            for step in 0..16u64 {
+                let now = 1_000 + i64::try_from(step).unwrap() * 10;
+                let name = |kind: &str| format!("{kind}-{seed}-{step}");
+                let last = u8::try_from(step + 1).unwrap();
+                let running = manager.as_ref().unwrap();
+                let before = read_now(running);
+                let kind = usize::try_from(draws.below(11)).unwrap();
+                let done = match kind {
+                    0 => running
+                        .submit_update(command(&name("u"), add(&name("h"), last)), now)
+                        .is_ok(),
+                    1 => {
+                        let other = crate::command::updates::tests::other_command(&name("o"), last);
+                        running.submit_update(other, now).is_ok()
+                    }
+                    2 => running
+                        .submit(set_retries(&name("r"), &step.to_string()), now)
+                        .is_ok(),
+                    3 | 7 => {
+                        let (now_off, now_edits) = match kind {
+                            3 => (off, edits + 1),
+                            _ => (!off, edits),
+                        };
+                        let meta = Command {
+                            id: id(&name("meta")),
+                            origin: ChangeOrigin::Filesystem,
+                            revision: None,
+                            payload: Payload::ReplaceFile {
+                                path: std::path::PathBuf::from("zones/example-test/zone.toml"),
+                                content: meta_of(now_off, now_edits),
+                            },
+                        };
+                        let done = running.submit(meta, now).is_ok();
+                        if done {
+                            (off, edits) = (now_off, now_edits);
+                        }
+                        done
+                    }
+                    4 => matches!(
+                        running.checkpoint(&example_test(), crate::command::tests::by_hand(), now),
+                        Ok(crate::Checkpointed::Made(_))
+                    ),
+                    5 => {
+                        let current = running.generations.current().unwrap().unwrap();
+                        let to = 1 + draws.below(current);
+                        let back = Command {
+                            id: id(&name("back")),
+                            origin: ChangeOrigin::Filesystem,
+                            revision: None,
+                            payload: Payload::Rollback { to },
+                        };
+                        let done = running.submit(back, now).is_ok();
+                        if done {
+                            // The zone.toml put back is not known here, so the next edit of it
+                            // writes the whole text again.
+                            (off, edits) = (false, 0);
+                        }
+                        done
+                    }
+                    6 => {
+                        let by_hand = crate::command::tests::by_hand();
+                        let frozen = running
+                            .freeze(&example_test(), id(&name("f")), by_hand.clone(), now)
+                            .is_ok();
+                        let thawed = running
+                            .thaw(
+                                &example_test(),
+                                id(&name("t")),
+                                by_hand,
+                                now + 1,
+                                crate::ThawSerial::AsWritten,
+                            )
+                            .is_ok();
+                        frozen && thawed
+                    }
+                    _ => {
+                        // A start, alone or after a cut or a remake with the server stopped.
+                        drop(manager.take());
+                        let path = crate::command::updates::tests::journal(&dir);
+                        let stopped =
+                            ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
+                        let origin = crate::command::tests::by_hand();
+                        let command_id = id(&name("journal"));
+                        let mut done = kind == 8;
+                        if kind == 9 && path.exists() {
+                            let mut bytes = std::fs::read(&path).unwrap();
+                            *bytes.last_mut().unwrap() ^= 1;
+                            std::fs::write(&path, &bytes).unwrap();
+                            if let Ok(crate::CutDecision::Cut(cut)) =
+                                stopped.decide_cut(&example_test(), None)
+                            {
+                                let command = journal_command(&command_id, &origin, "cut");
+                                done = stopped.make_cut(cut, &command).is_ok();
+                            }
+                        }
+                        if kind == 10 && path.exists() {
+                            std::fs::remove_file(&path).unwrap();
+                            if let Ok(crate::RemakeDecision::Remake(remake)) =
+                                stopped.decide_remake(&example_test())
+                            {
+                                let command = journal_command(&command_id, &origin, "remake");
+                                done = stopped.make_remake(remake, &command).is_ok();
+                            }
+                        }
+                        drop(stopped);
+                        let (restarted, _live, _) = restarted(&dir);
+                        let after = read_now(&restarted);
+                        if kind == 8
+                            && let (Some(before), Some(after)) = (&before, &after)
+                            && before.1 == after.1
+                        {
+                            assert_eq!(before.0, after.0, "seed {seed} step {step}: a start");
+                            starts += 1;
+                        }
+                        manager = Some(restarted);
+                        done
+                    }
+                };
+                landed[kind] += usize::from(done);
+                if let Some((version, text)) = read_now(manager.as_ref().unwrap()) {
+                    let at = format!("seed {seed} step {step}: {}", STEPS[kind]);
+                    seen.push((version, text, at));
+                }
+            }
+            for (index, (version, text, at)) in seen.iter().enumerate() {
+                for (other, other_text, other_at) in &seen[index + 1..] {
+                    if version == other {
+                        assert_eq!(text, other_text, "{at} and {other_at}: one version");
+                        pairs += 1;
+                    }
+                }
+            }
+        }
+        let report: Vec<String> = STEPS
+            .iter()
+            .zip(landed)
+            .map(|(step, count)| format!("{step}: {count}"))
+            .collect();
+        assert!(
+            landed.iter().all(|count| *count > 0) && starts > 0 && pairs > 0,
+            "{report:?}, starts compared {starts}, pairs {pairs}"
+        );
+    }
+
     /// The identity of the record of the running revision comes from the view, and it is the one
     /// that the ledger gives. A record that changed under the view, which no code writes, is read
     /// again only by a view built again. A revision with no record has none (ADR-099).
