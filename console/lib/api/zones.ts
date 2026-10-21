@@ -1,0 +1,98 @@
+// The zone routes: list, read, add, remove and change a zone, read its
+// records in pages, export it as a zone file, and freeze and thaw it. The
+// design is in docs/06-serve/01-zones.md. Tests give their own fetch as the
+// last parameter.
+import { type Result, request } from "./client.ts"
+import { withQuery } from "./query-string.ts"
+import type { components } from "./schema.d.ts"
+import type { Applied, Guard, KeyGuard } from "./settings.ts"
+
+export type ZoneRow = components["schemas"]["ZoneRow"]
+export type NewZone = components["schemas"]["NewZone"]
+export type RecordsPage = components["schemas"]["RecordsPage"]
+export type RecordLine = components["schemas"]["RecordLine"]
+export type Frozen = components["schemas"]["Frozen"]
+export type Thawed = components["schemas"]["Thawed"]
+export type ThawAsked = components["schemas"]["ThawAsked"]
+
+// The body of a change of zone.toml. The pages change `enabled` alone, the
+// one setting that a read of the zone gives (06-serve/01-zones.md).
+export type ZoneChange = { enabled: boolean }
+
+// Where a page of records starts: nothing for the first page, and `next` and
+// `version` of the page before for the rest.
+export type RecordsCursor = { from?: number; version?: string }
+
+function zonePath(id: string): string {
+  return `/api/zones/${encodeURIComponent(id)}`
+}
+
+// Each zone of an operator, sorted by id. The answer carries the revision in
+// its ETag.
+export function readZones(signal?: AbortSignal, send?: typeof fetch): Promise<Result<ZoneRow[]>> {
+  return request<ZoneRow[]>("GET", "/api/zones", { signal }, send)
+}
+
+// One zone, with `stub` for a stub zone and `anames` for a zone with ANAME
+// records. The answer carries the revision in its ETag.
+export function readZone(id: string, signal?: AbortSignal, send?: typeof fetch): Promise<Result<ZoneRow>> {
+  return request<ZoneRow>("GET", zonePath(id), { signal }, send)
+}
+
+// Makes a primary zone with the defaults of [zones] in server.toml. request
+// sends the forgery token.
+export function addZone(zone: NewZone, guard: Guard, send?: typeof fetch): Promise<Result<Applied>> {
+  const { ifMatch, idempotencyKey, signal } = guard
+  return request<Applied>("POST", "/api/zones", { body: zone, ifMatch, idempotencyKey, signal }, send)
+}
+
+export function removeZone(id: string, guard: Guard, send?: typeof fetch): Promise<Result<Applied>> {
+  const { ifMatch, idempotencyKey, signal } = guard
+  return request<Applied>("DELETE", zonePath(id), { ifMatch, idempotencyKey, signal }, send)
+}
+
+export function changeZone(
+  id: string,
+  change: ZoneChange,
+  guard: Guard,
+  send?: typeof fetch,
+): Promise<Result<Applied>> {
+  const { ifMatch, idempotencyKey, signal } = guard
+  return request<Applied>("PATCH", zonePath(id), { body: change, ifMatch, idempotencyKey, signal }, send)
+}
+
+// At most 1000 lines a page. A 409 says that the records moved since the
+// page before, and the reader starts again from the first page.
+export function readRecords(
+  id: string,
+  { from, version }: RecordsCursor,
+  signal?: AbortSignal,
+  send?: typeof fetch,
+): Promise<Result<RecordsPage>> {
+  const path = withQuery(`${zonePath(id)}/records`, { from, version })
+  return request<RecordsPage>("GET", path, { signal }, send)
+}
+
+// The zone as the text of a master file. request gives the text of a body
+// that is not JSON.
+export function exportZone(id: string, signal?: AbortSignal, send?: typeof fetch): Promise<Result<string>> {
+  return request<string>("GET", `${zonePath(id)}/export`, { accept: "text/dns", signal }, send)
+}
+
+export function freezeZone(id: string, guard: KeyGuard, send?: typeof fetch): Promise<Result<Frozen>> {
+  const { idempotencyKey, signal } = guard
+  return request<Frozen>("POST", `${zonePath(id)}/freeze`, { idempotencyKey, signal }, send)
+}
+
+// With serialBump, the server moves the serial of the edited file first.
+// Without it, the thaw sends no body.
+export function thawZone(
+  id: string,
+  serialBump: boolean,
+  guard: KeyGuard,
+  send?: typeof fetch,
+): Promise<Result<Thawed>> {
+  const { idempotencyKey, signal } = guard
+  const body: ThawAsked | undefined = serialBump ? { serial_bump: true } : undefined
+  return request<Thawed>("POST", `${zonePath(id)}/thaw`, { body, idempotencyKey, signal }, send)
+}

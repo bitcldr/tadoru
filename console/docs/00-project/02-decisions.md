@@ -419,6 +419,9 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - Note, from the second review of phase 04: `saveSettings` is now `sendGuarded`. It takes one
     change function that holds the body, so a rollback (ADR-026) sends no stand-in body. The rule
     of this ADR stays the same.
+  - Note, from the zones pages of phase 06: `sendGuarded` wraps `sendKeyed`, which takes any
+    answer and sends `If-Match` only where it gets an `etag`. A freeze and a thaw of a zone send
+    no `If-Match`. The rule of this ADR stays the same.
 
 ## ADR-024: The settings pages group their sections into tabs
 

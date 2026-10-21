@@ -3,8 +3,8 @@ import { test } from "node:test"
 
 import type { Result } from "../../../lib/api/client.ts"
 import { consoleProblem, NETWORK_PROBLEM_TYPE, type Problem } from "../../../lib/api/problem.ts"
-import type { Applied, Guard, SettingsBody } from "../../../lib/api/settings.ts"
-import { type SaveOptions, sendGuarded } from "../../../lib/settings/save.ts"
+import type { Applied, Guard, KeyGuard, SettingsBody } from "../../../lib/api/settings.ts"
+import { type SaveOptions, sendGuarded, sendKeyed } from "../../../lib/settings/save.ts"
 
 const BODY: SettingsBody = { max_retries: 4, "zones.retry": 600 }
 const ETAG = '"41"'
@@ -275,4 +275,28 @@ test("with no page signal, each try still has the deadline", async () => {
   })
   controller.abort()
   assert.equal(tries[0]?.guard.signal?.aborted, true)
+})
+
+test("sendKeyed gives the answer of the server, and sends no If-Match without an etag", async () => {
+  const frozen = { zone: "home-arpa", serial: 7, since: 1_792_317_600 }
+  const tries: KeyGuard[] = []
+  const change = (guard: KeyGuard): Promise<Result<typeof frozen>> => {
+    tries.push(guard)
+    return Promise.resolve({ ok: true, data: frozen, etag: undefined })
+  }
+  const outcome = await sendKeyed(change, undefined, KEY, options().options)
+  assert.deepEqual(outcome, { kind: "saved", answer: frozen })
+  assert.equal(tries.length, 1)
+  assert.equal("ifMatch" in (tries[0] ?? {}), false)
+  assert.equal(tries[0]?.idempotencyKey, KEY)
+})
+
+test("sendKeyed sends If-Match when it gets an etag, and resends after a 503 still-writing", async () => {
+  const { change, tries } = changes(STILL_WRITING, ok({ revision: 42, command: "c1" }))
+  const { waits, options: opts } = options()
+  const outcome = await sendKeyed((guard) => change(BODY, guard), ETAG, KEY, opts)
+  assert.deepEqual(outcome, { kind: "saved", answer: { revision: 42, command: "c1" } })
+  assert.equal(tries.length, 2)
+  assert.ok(tries.every((one) => one.guard.ifMatch === ETAG && one.guard.idempotencyKey === KEY))
+  assert.deepEqual(waits, [2_000])
 })

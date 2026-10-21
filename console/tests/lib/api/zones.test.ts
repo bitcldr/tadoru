@@ -1,0 +1,153 @@
+import assert from "node:assert/strict"
+import { afterEach, test } from "node:test"
+
+import {
+  addZone,
+  changeZone,
+  exportZone,
+  freezeZone,
+  readRecords,
+  readZone,
+  readZones,
+  removeZone,
+  thawZone,
+  type ZoneRow,
+} from "../../../lib/api/zones.ts"
+import * as session from "../../../lib/session/store.ts"
+import { headersOf, json, problem, stubFetch } from "../../helpers.ts"
+
+const OPERATOR = { id: "1", user: "ada", role: "operator" as const }
+const GUARD = { ifMatch: '"7"', idempotencyKey: "key-1" }
+const APPLIED = { revision: 8, command: "c-8" }
+
+afterEach(() => {
+  session.clear()
+})
+
+const ROWS: ZoneRow[] = [
+  {
+    enabled: true,
+    id: "home-arpa",
+    kind: "primary",
+    name: "home.arpa.",
+    records: 14,
+    records_off: 1,
+    serial: 2026102103,
+    state: "dynamic",
+  },
+]
+
+test("readZones sends GET /api/zones and gives the rows with the ETag", async () => {
+  const { calls, send } = stubFetch(() => json(ROWS, 200, { etag: '"7"' }))
+  const result = await readZones(undefined, send)
+  assert.equal(calls[0]?.url, "/api/zones")
+  assert.equal(calls[0]?.init.method, "GET")
+  assert.deepEqual(result, { ok: true, data: ROWS, etag: '"7"' })
+})
+
+test("readZone encodes the id in the path", async () => {
+  const { calls, send } = stubFetch(() => json(ROWS[0]))
+  await readZone("a b/c", undefined, send)
+  assert.equal(calls[0]?.url, "/api/zones/a%20b%2Fc")
+  assert.equal(calls[0]?.init.method, "GET")
+})
+
+test("addZone sends POST /api/zones with the body, If-Match, the key and the forgery token", async () => {
+  session.set({ identity: OPERATOR, csrf: "token-1" })
+  const { calls, send } = stubFetch(() => json(APPLIED))
+  const zone = { id: "home-arpa", name: "home.arpa", name_server: "ns.home.arpa", addresses: ["192.168.1.2"] }
+  const result = await addZone(zone, GUARD, send)
+  assert.equal(calls[0]?.url, "/api/zones")
+  assert.equal(calls[0]?.init.method, "POST")
+  const headers = headersOf(calls[0])
+  assert.equal(headers.get("x-csrf-token"), "token-1")
+  assert.equal(headers.get("if-match"), '"7"')
+  assert.equal(headers.get("idempotency-key"), "key-1")
+  assert.equal(headers.get("content-type"), "application/json")
+  assert.deepEqual(JSON.parse(String(calls[0]?.init.body)), zone)
+  assert.deepEqual(result, { ok: true, data: APPLIED, etag: undefined })
+})
+
+test("removeZone sends DELETE to the path of the zone with If-Match and no body", async () => {
+  const { calls, send } = stubFetch(() => json(APPLIED))
+  await removeZone("home-arpa", GUARD, send)
+  assert.equal(calls[0]?.url, "/api/zones/home-arpa")
+  assert.equal(calls[0]?.init.method, "DELETE")
+  assert.equal(headersOf(calls[0]).get("if-match"), '"7"')
+  assert.equal(calls[0]?.init.body, undefined)
+})
+
+test("changeZone sends PATCH with enabled", async () => {
+  const { calls, send } = stubFetch(() => json(APPLIED))
+  await changeZone("home-arpa", { enabled: false }, GUARD, send)
+  assert.equal(calls[0]?.url, "/api/zones/home-arpa")
+  assert.equal(calls[0]?.init.method, "PATCH")
+  assert.equal(headersOf(calls[0]).get("if-match"), '"7"')
+  assert.deepEqual(JSON.parse(String(calls[0]?.init.body)), { enabled: false })
+})
+
+test("readRecords asks for the first page with no cursor", async () => {
+  const page = { records: [], version: "v1", zone: "home-arpa" }
+  const { calls, send } = stubFetch(() => json(page))
+  const result = await readRecords("home-arpa", {}, undefined, send)
+  assert.equal(calls[0]?.url, "/api/zones/home-arpa/records")
+  assert.deepEqual(result, { ok: true, data: page, etag: undefined })
+})
+
+test("readRecords sends from and version for a page after the first", async () => {
+  const { calls, send } = stubFetch(() => json({ records: [], version: "v1", zone: "home-arpa" }))
+  await readRecords("home-arpa", { from: 1000, version: "v1" }, undefined, send)
+  assert.equal(calls[0]?.url, "/api/zones/home-arpa/records?from=1000&version=v1")
+})
+
+test("exportZone asks for text/dns and gives the text", async () => {
+  const text = "home.arpa. 3600 IN SOA ns.home.arpa. hostmaster.home.arpa. 1 3600 900 1209600 300\n"
+  const { calls, send } = stubFetch(() => new Response(text, { headers: { "content-type": "text/dns" } }))
+  const result = await exportZone("home-arpa", undefined, send)
+  assert.equal(calls[0]?.url, "/api/zones/home-arpa/export")
+  assert.equal(headersOf(calls[0]).get("accept"), "text/dns")
+  assert.deepEqual(result, { ok: true, data: text, etag: undefined })
+})
+
+test("freezeZone sends POST with the key and no If-Match and no body", async () => {
+  const frozen = { zone: "home-arpa", serial: 7, since: 1_792_317_600 }
+  const { calls, send } = stubFetch(() => json(frozen))
+  const result = await freezeZone("home-arpa", { idempotencyKey: "key-2" }, send)
+  assert.equal(calls[0]?.url, "/api/zones/home-arpa/freeze")
+  assert.equal(calls[0]?.init.method, "POST")
+  const headers = headersOf(calls[0])
+  assert.equal(headers.get("idempotency-key"), "key-2")
+  assert.equal(headers.get("if-match"), null)
+  assert.equal(calls[0]?.init.body, undefined)
+  assert.deepEqual(result, { ok: true, data: frozen, etag: undefined })
+})
+
+test("thawZone sends serial_bump when asked, and no body otherwise", async () => {
+  const thawed = { zone: "home-arpa", revision: 9, command: "c-9" }
+  const { calls, send } = stubFetch(() => json(thawed))
+  await thawZone("home-arpa", true, { idempotencyKey: "key-3" }, send)
+  await thawZone("home-arpa", false, { idempotencyKey: "key-4" }, send)
+  assert.equal(calls[0]?.url, "/api/zones/home-arpa/thaw")
+  assert.equal(headersOf(calls[0]).get("if-match"), null)
+  assert.equal(headersOf(calls[0]).get("idempotency-key"), "key-3")
+  assert.equal(headersOf(calls[1]).get("idempotency-key"), "key-4")
+  assert.deepEqual(JSON.parse(String(calls[0]?.init.body)), { serial_bump: true })
+  assert.equal(calls[1]?.init.body, undefined)
+  assert.equal(headersOf(calls[1]).get("content-type"), null)
+})
+
+const PROBLEMS = [
+  [404, { type: "/problems/not-found", title: "No such zone" }],
+  [409, { type: "/problems/zone-frozen", title: "The zone is frozen" }],
+  [422, { type: "/problems/invalid-zone", title: "No zone this server can make" }],
+] as const
+
+for (const [status, body] of PROBLEMS) {
+  test(`removeZone gives the problem of a ${status}`, async () => {
+    const { send } = stubFetch(() => problem(status, body))
+    const result = await removeZone("home-arpa", GUARD, send)
+    assert.ok(!result.ok)
+    assert.equal(result.problem.status, status)
+    assert.equal(result.problem.type, body.type)
+  })
+}

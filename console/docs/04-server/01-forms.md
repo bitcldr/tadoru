@@ -345,7 +345,10 @@ at the side.
 ### When the server refuses
 
 `sendGuarded(change, etag, key, options)` in `lib/settings/save.ts` gives one outcome (ADR-023).
-The change function holds the body, so each resend sends the same body:
+The change function holds the body, so each resend sends the same body. `sendGuarded` wraps
+`sendKeyed(change, etag, key, options)`, which takes any answer and an optional `etag`. Its
+`saved` outcome carries the answer of the server. The zones pages use it
+(`06-serve/01-zones.md`):
 
 | Outcome    | When                                                                         |
 | ---------- | ---------------------------------------------------------------------------- |

@@ -117,10 +117,10 @@ forgotten freeze refuses every update of the zone." `GET /api/health` gives the 
 
 ### The outcome of a change
 
-Each change goes through `sendGuarded` of `lib/settings/save.ts` (ADR-023), with its resend rule
-and its key. Task 1 makes it generic over the answer: the `saved` outcome carries the answer of the
-server, and the `etag` is optional, for the freeze and the thaw. The forms and the rollback keep
-their behavior, and their tests hold it.
+Each change goes through `sendKeyed` of `lib/settings/save.ts`, with the resend rule and the key
+of ADR-023. `sendKeyed` takes any answer, and its `saved` outcome carries it. It sends `If-Match`
+only where it gets an `etag`, so the freeze and the thaw send none. `sendGuarded` of the forms and
+the rollback wraps it, and keeps its behavior and its tests.
 
 `settled` gives `failed` for a 409 or a 404 that it does not know. `zoneOutcome(action, outcome)`
 in `lib/zones/outcome.ts` then gives what the page shows:
@@ -385,10 +385,9 @@ breadcrumb then reads "Serve / Zones / home.arpa", and Zones is marked in the si
 
 ## Tasks
 
-- [ ] Write the API types from the OpenAPI document of the server on `main`, and `lib/api/zones.ts`
-      with its tests. Make `sendGuarded` generic over the answer, with an optional `etag`, and keep
-      the tests of the forms and the rollback. Change its signature in `04-server/01-forms.md`,
-      and add a note under ADR-023.
+- [x] Write the API types from the OpenAPI document of the server on `main`, and `lib/api/zones.ts`
+      with its tests. Add `sendKeyed` under `sendGuarded`, with its tests, and keep the tests of the
+      forms and the rollback. Name it in `04-server/01-forms.md` and in a note under ADR-023.
 - [ ] Write `zoneRows`, `zoneState`, `idFromName`, `needsAddresses`, `splitRecord` and
       `canChangeZone(row, role)` in `lib/zones/view.ts`. Write `zoneOutcome` and
       `fieldOfZoneProblem` in `lib/zones/outcome.ts`, and `lib/zones/paging.ts`. Each with its
@@ -413,8 +412,8 @@ breadcrumb then reads "Serve / Zones / home.arpa", and Zones is marked in the si
   sends no body. `readRecords` sends `from` and `version` for a page after the first.
   `exportZone` asks for `text/dns` and gives the text. A 404, a 409 and a 422 each give the
   problem of the server.
-- `tests/lib/settings/save.test.ts`: the `saved` outcome carries the answer, and a change with no
-  `etag` sends no `If-Match`. The tests of the forms and the rollback still pass.
+- `tests/lib/settings/save.test.ts`: the `saved` outcome of `sendKeyed` carries the answer, and a
+  change with no `etag` sends no `If-Match`. The tests of the forms and the rollback still pass.
 - `tests/lib/zones/view.test.ts`: `zoneState` of a stub, of each `serving`, of each `state`, of an
   unknown word, and of a zone that is off and frozen. A freeze of 23 hours has no line, and one of
   25 hours has the line of a forgotten freeze. The sort by name. `idFromName` of `home.arpa`, of
