@@ -955,7 +955,8 @@ of `files.rs` are in `crates/console-files/src/walk.rs`. `build.rs` takes both f
 joins them.
 
 The library compiles `check.rs` and `walk.rs` only for its tests, so it opens no file. With the
-feature `embed`, it includes `files.rs` in a private module, which part three turns into `Files`.
+feature `embed`, it includes `files.rs` in a private module. `files.rs` holds one `File` per row,
+and `Files::embedded` reads it.
 The crates of the checks and the walk, `sha2`, `toml`, `serde`, `serde_json`, `thiserror` and
 `rustix`, are build-dependencies and dev-dependencies both. Part one A holds the reader of the pin,
 the rules of a name and the table of types. Part one B adds the match of the files with the list,
@@ -1004,11 +1005,14 @@ pub enum Lookup<'a> {
     Missing(&'a File),
     /// Any other path. The body is `index.html`.
     Page(&'a File),
-    /// A path whose escapes do not decode to a name that the table can hold.
+    /// A path that does not decode, or that holds what no name of the table can hold.
     Refused,
 }
 
 impl Files {
+    /// A table sorted by path, with no path twice, that holds `index.html` and `404.html`.
+    /// Any other table is `None`.
+    pub const fn new(files: &'static [File], policy: &'static str) -> Option<Files>;
     /// Every file of the pinned build. Only with the feature `embed`.
     pub fn embedded() -> &'static Files;
     pub fn lookup(&self, path: &str) -> Lookup<'_>;
@@ -1018,7 +1022,13 @@ impl Files {
 ```
 
 `Files` is a table that a test can also build by hand. So the rules of `lookup` have tests with no
-unpacked console and no feature.
+unpacked console and no feature. `lookup` searches the table by halves, so `Files::new` refuses a
+table that is out of order rather than sorting it, and one that lacks a fallback file, because
+`Missing` and `Page` need both. `new` is `const`. `Files::embedded` is a `static` built by it, so
+the check runs as the crate compiles. A `files.rs` that it refuses fails the build, and a call
+allocates nothing. At the bounds of the build, 4096 names of 512 bytes that share a long prefix,
+the check takes some seconds and passes the step count of the lint `long_running_const_eval`. So
+the `static` allows that lint. 4096 names that share 64 bytes stay under it.
 
 `api` gains the feature `console`, which turns on `dep:console-files` and `console-files/embed`.
 The binary gains the feature `console`, which turns on `api/console`. The feature is off by
@@ -1042,6 +1052,18 @@ decode, or that decodes to a byte that no name can hold, answers 400. Those byte
 `%2F`, `\`, `%`, a control character, `?` and `#`. The decoded path then matches a name of the
 table. A browser writes `(` and `)` as they are, and a client that escapes them as `%28` and `%29`
 reaches the same file. The lookup never touches a file system, so no path can leave the table.
+
+The same bytes are refused when the path holds them as they are, with no escape: no name holds
+them, whichever way they are written. A path that does not start with `/` is refused too. So is a
+path with a `.` segment or a `..` segment anywhere, written as it is or as escapes, and a path with
+an empty segment other than the one after its last `/`. `//`, `/..`, `/a/.`, `/a/../b` and
+`/a/%2E%2E/b` are refused. No name of the table holds one, and a
+browser removes the dot segments before it sends a path. So the lookup refuses them, rather than
+remove them itself and reach a file by another spelling. A format character, such as U+200B, is
+not refused. No name holds one either, so such a path falls to the rows below.
+
+A path that ends in `/` never answers 404. When `<path>index.html` is not a file, it answers
+`index.html`, as `/x.js/` does.
 
 | Request                                                  | Answer                           |
 | -------------------------------------------------------- | -------------------------------- |
@@ -1439,7 +1461,7 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       `thiserror` as build-dependencies. A build with the feature and no directory fails, and its
       message names the script. A build over the unpacked pinned release prints the size of the
       policy. Exit criteria 1 and 2 need it.
-- [ ] `console-files`, part three: `Files`, `lookup` with the decoding of escapes, and a property
+- [x] `console-files`, part three: `Files`, `lookup` with the decoding of escapes, and a property
       test. For any string, `lookup` never panics. It returns a file of the table, a fallback file,
       `AddSlash` or `Refused`. It never returns `AddSlash` for a path that ends in `/`. A test holds
       each row of "Serving a console file" with a table built by hand, and `%28dashboard%29` to the

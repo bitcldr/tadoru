@@ -27,7 +27,7 @@ tadoru/
 │   ├── acme/         # ACME client: gets and renews the listeners' certificate. Off the query path.
 │   ├── cluster/      # Replication: config generations, primary/secondary, gossip purge hints.
 │   ├── dhcpd/        # DHCP engine: scopes, leases. Emits DNS updates through a coordinator, not into zone directly.
-│   ├── console-files/ # The pinned web console: the pin, the checks of each file, the types, the policy. Pure.
+│   ├── console-files/ # The pinned web console: the pin, the checks of each file, the types, the policy, the lookup of a path. Pure.
 │   └── api/          # HTTP API (axum). Maps DTOs to control-plane commands. Never writes files or databases directly.
 └── tadoru/           # Thin binary crate: read bootstrap.toml, wire crates together, CLI subcommands.
 ```

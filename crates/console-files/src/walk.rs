@@ -502,24 +502,25 @@ pub fn write(checked: &Checked<'_>, out: &Path) -> Result<(), Refusal> {
     fs::write(&files, table(checked, text)).map_err(|e| write_error(&files, &e))
 }
 
-/// The text of `files.rs`: the policy, and one row per file in the order of `checked`, which is
-/// by path. A row is the path, the body, the type and the tag. The tag is the first 16 hex digits
-/// of the SHA-256, in double quotes, as the value of `ETag`. The debug format of a `str` is a
-/// valid string literal of Rust, so each value goes in with `{:?}`.
+/// The text of `files.rs`: the policy, and one `File` per file in the order of `checked`, which
+/// is by path, as `Files::new` needs it. A row is the path, the body, the type and the tag. The
+/// tag is the first 16 hex digits of the SHA-256, in double quotes, as the value of `ETag`. The
+/// debug format of a `str` is a valid string literal of Rust, so each value goes in with `{:?}`.
 pub fn table(checked: &Checked<'_>, copies: &str) -> String {
     let mut text = String::from("// Written by build.rs from the checked console files.\n");
     text.push_str(&format!(
         "pub(crate) const POLICY: &str = {:?};\n",
         checked.policy.as_str()
     ));
-    text.push_str("pub(crate) static FILES: &[(&str, &[u8], &str, &str)] = &[\n");
+    text.push_str("pub(crate) const FILES: &[crate::File] = &[\n");
     for (index, file) in checked.files.iter().enumerate() {
         let hex: String = file.sha256[..8]
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
         text.push_str(&format!(
-            "    ({:?}, include_bytes!({:?}), {:?}, {:?}),\n",
+            "    crate::File {{ path: {:?}, body: include_bytes!({:?}), content_type: {:?}, \
+             etag: {:?} }},\n",
             file.path,
             format!("{copies}/{index}"),
             file.content_type,
@@ -967,11 +968,11 @@ mod tests {
         // `printf '%s' home | shasum -a 256`, and the same for each body.
         let expected = r#"// Written by build.rs from the checked console files.
 pub(crate) const POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
-pub(crate) static FILES: &[(&str, &[u8], &str, &str)] = &[
-    ("404.html", include_bytes!("/o\"u\\t/0"), "text/html; charset=utf-8", "\"76f75e6129fe3013\""),
-    ("a\"b'.js", include_bytes!("/o\"u\\t/1"), "text/javascript; charset=utf-8", "\"16cedf80ade01c62\""),
-    ("csp-hashes.json", include_bytes!("/o\"u\\t/2"), "application/json", "\"144d246594572afa\""),
-    ("index.html", include_bytes!("/o\"u\\t/3"), "text/html; charset=utf-8", "\"4ea140588150773c\""),
+pub(crate) const FILES: &[crate::File] = &[
+    crate::File { path: "404.html", body: include_bytes!("/o\"u\\t/0"), content_type: "text/html; charset=utf-8", etag: "\"76f75e6129fe3013\"" },
+    crate::File { path: "a\"b'.js", body: include_bytes!("/o\"u\\t/1"), content_type: "text/javascript; charset=utf-8", etag: "\"16cedf80ade01c62\"" },
+    crate::File { path: "csp-hashes.json", body: include_bytes!("/o\"u\\t/2"), content_type: "application/json", etag: "\"144d246594572afa\"" },
+    crate::File { path: "index.html", body: include_bytes!("/o\"u\\t/3"), content_type: "text/html; charset=utf-8", etag: "\"4ea140588150773c\"" },
 ];
 "#;
         assert_eq!(table(&checked, "/o\"u\\t"), expected);
