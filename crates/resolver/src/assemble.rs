@@ -1887,7 +1887,7 @@ mod tests {
             let now = Instant::now();
             let cache = gapped(now);
             let none = NegativeAnchors::default();
-            let forward = Via::Forward(text("example.com"));
+            let forward = Via::Forward(text("example.com"), 0);
             let elsewhere = Aggressive {
                 via: &forward,
                 ..reading(&none)

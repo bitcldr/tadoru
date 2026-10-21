@@ -287,8 +287,10 @@ impl Forwards {
 pub enum Via {
     /// The ordinary upstream list, or the recursive walk.
     Upstream,
-    /// A `[[forward]]` entry, named by its suffix.
-    Forward(Name<'static>),
+    /// A `[[forward]]` entry, named by its suffix, at the trust epoch of its route. A forward that
+    /// does not validate stays at 0. A span proven at an older epoch, under a chain store the
+    /// forward no longer reads, answers nothing.
+    Forward(Name<'static>, u64),
     /// The walk of a stub zone, named by its apex, at the trust epoch of its route. Apart from a
     /// forward at the same name, because the two are two routes. A span proven at an older epoch,
     /// under a chain store the stub no longer reads, answers nothing.
