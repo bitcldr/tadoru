@@ -717,6 +717,17 @@ triggers hold the rules of ADR-095 Decision 6 in the database:
   lands. The row keeps the outcome of each line as one octet, the index of its list (`add` 0,
   `remove` 1, `turn_off` 2, `turn_on` 3, `set_ttl` 4) times two, plus one where the line acted.
   So the settlement, and the recovery at a start, build the answer list by list from the row.
+- A settled row answers while the wall clock is before its settlement plus 24 hours, as Decision
+  10 has it, and a settlement past the clock answers too, as after the clock steps back. That
+  fails safe: it brings back the first answer of the same key, and applies no change twice. A
+  settlement so late that its time plus 24 hours passes the largest time that the ledger holds
+  answers at every time, because its window has no end that the ledger can hold. The read, the
+  insert, the quotas and the prune take this one rule of the window (`answers_at`).
+- The read of a row holds each column to its bound before it reads it, and to the exact columns
+  of its result. It holds the row to its command, of origin `api` with no revision and no
+  generation, to its one zone, to the witnesses of `applied`, and to no place of `failed` or
+  `unknown`. A row past its window reads as none before any of that, so a row past it that does
+  not read is new to the insert. The probes and the read share one snapshot.
 
 `POST /api/zones` follows the same rule. A primary without a `records.zone` in the request gets one
 with the SOA and the NS set of the defaults (`08-zone-defaults.md`). A static stub needs its NS set
