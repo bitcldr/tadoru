@@ -14441,7 +14441,9 @@ pub(super) mod tests {
             .unwrap()
     }
 
-    fn restarted(dir: &tempfile::TempDir) -> (ConfigManager, Arc<Live>, Replayed) {
+    pub(in crate::command) fn restarted(
+        dir: &tempfile::TempDir,
+    ) -> (ConfigManager, Arc<Live>, Replayed) {
         restarted_with(dir, |_| {})
     }
 

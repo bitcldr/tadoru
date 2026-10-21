@@ -509,7 +509,7 @@ mod tests {
 
     use super::*;
     use crate::command::tests::{ZONE_META, ZONE_RECORDS, id, manager};
-    use crate::command::updates::tests::{add, command, sent_by, stranger};
+    use crate::command::updates::tests::{add, command, restarted, sent_by, stranger};
     use crate::live::Live;
     use crate::{ChangeOrigin, Command, Payload};
 
@@ -696,6 +696,127 @@ mod tests {
         }
     }
 
+    /// The version and the records of `example-test` where it serves them: the zone is not
+    /// stopped, unsettled or off, and it has a version. `None` otherwise. A zone turned off serves
+    /// no record.
+    fn read_now(manager: &ConfigManager) -> Option<(String, String)> {
+        manager.view.store(None);
+        manager.publish_view();
+        let view = manager.zone_view()?;
+        let status = view.zones().ok()?.get(&example_test())?.clone();
+        if matches!(
+            status.serving,
+            Some((
+                ZoneState::Stopped | ZoneState::Unsettled | ZoneState::Off,
+                _
+            ))
+        ) {
+            return None;
+        }
+        let version = view.records_version(&example_test())?;
+        Some((version, served_text(manager)))
+    }
+
+    /// A checkpoint and a thaw write the head into the files, so a start finds no transaction to
+    /// replay. The version after the start is the version before it, with the same records. Review
+    /// found the version of the head kept until the start, and another version after it.
+    #[test]
+    fn a_start_after_a_checkpoint_or_a_thaw_keeps_the_version() {
+        let (dir, manager) = serving();
+        manager
+            .submit_update(command("u1", add("h1", 1)), 200)
+            .unwrap();
+        manager
+            .checkpoint(&example_test(), crate::command::tests::by_hand(), 210)
+            .unwrap();
+        let checkpointed = read_now(&manager).expect("a version");
+        drop(manager);
+        let (manager, _live, _) = restarted(&dir);
+        assert_eq!(read_now(&manager).unwrap(), checkpointed, "a checkpoint");
+
+        manager
+            .submit_update(command("u2", add("h2", 2)), 300)
+            .unwrap();
+        let by_hand = crate::command::tests::by_hand();
+        manager
+            .freeze(&example_test(), id("freeze-1"), by_hand.clone(), 310)
+            .unwrap();
+        manager
+            .thaw(
+                &example_test(),
+                id("thaw-1"),
+                by_hand,
+                320,
+                crate::ThawSerial::AsWritten,
+            )
+            .unwrap();
+        let thawed = read_now(&manager).expect("a version");
+        assert_ne!(thawed, checkpointed);
+        drop(manager);
+        let (manager, _live, _) = restarted(&dir);
+        assert_eq!(read_now(&manager).unwrap(), thawed, "a thaw");
+    }
+
+    /// A rollback to the files of a revision before an update serves those files, with the serial
+    /// moved forward. The version is another than the version of the update, though this process
+    /// keeps a head of the journal, and a start keeps it. Review found the version of the update
+    /// kept over the files.
+    #[test]
+    fn a_rollback_to_the_files_gives_the_version_of_the_files() {
+        let (dir, manager) = serving();
+        let at_files = read_now(&manager).expect("a version");
+        manager
+            .submit_update(command("u1", add("h1", 1)), 200)
+            .unwrap();
+        let updated = read_now(&manager).expect("a version");
+        assert_ne!(updated, at_files);
+        manager.submit(set_retries("r1", "4"), 210).unwrap();
+        assert_eq!(
+            read_now(&manager).unwrap(),
+            updated,
+            "a revision that marks"
+        );
+        manager
+            .submit(
+                Command {
+                    id: id("back"),
+                    origin: ChangeOrigin::Filesystem,
+                    revision: None,
+                    payload: Payload::Rollback { to: 1 },
+                },
+                220,
+            )
+            .unwrap();
+        let rolled = read_now(&manager).expect("a version");
+        assert_ne!(rolled.0, updated.0, "the rollback");
+        assert!(!rolled.1.contains("h1"), "{}", rolled.1);
+        assert_ne!(rolled, at_files, "the serial moved");
+        drop(manager);
+        let (manager, _live, _) = restarted(&dir);
+        assert_eq!(read_now(&manager).unwrap(), rolled, "the start");
+    }
+
+    /// The view reads no journal. The version of a zone whose first journal the marks do not name
+    /// yet stays while that journal cannot be read, through an update of another zone. Review found
+    /// a header read at each view, under the lock, whose failure gave another version.
+    #[test]
+    fn a_journal_that_does_not_read_moves_no_version() {
+        let (dir, manager) = serving();
+        crate::command::updates::tests::add_room_zone(&manager);
+        manager
+            .submit_update(command("u1", add("h1", 1)), 200)
+            .unwrap();
+        let before = version_now(&manager);
+        let path = crate::command::updates::tests::journal(&dir);
+        let aside = path.with_extension("aside");
+        std::fs::rename(&path, &aside).unwrap();
+        manager
+            .submit_update(crate::command::updates::tests::other_command("o1", 1), 210)
+            .unwrap();
+        assert_eq!(version_now(&manager), before);
+        std::fs::rename(&aside, &path).unwrap();
+    }
+
     /// A view for the tests gives a version only with the inputs of a view, and a head that the
     /// inputs do not hold gives none.
     #[test]
@@ -715,6 +836,99 @@ mod tests {
         });
         let unknown = ZoneView::for_tests(Arc::clone(&view.snapshot), Ok(at), Some(&view));
         assert_eq!(unknown.records_version(&example_test()), None);
+    }
+
+    /// Each part of a head `At` moves the version: the journal, the place, the history, and the
+    /// base of its header where the marks of the revision do not name the journal. The head is
+    /// set alone, and the snapshot stays, so this holds the inputs of the hash and nothing that the
+    /// zone serves.
+    #[test]
+    fn each_part_of_a_head_moves_the_version() {
+        let (_dir, manager) = serving();
+        manager
+            .submit_update(command("u1", add("h1", 1)), 200)
+            .unwrap();
+        manager.submit(set_retries("r1", "4"), 210).unwrap();
+        let revision = manager.generations.current().unwrap().unwrap();
+        let Some(
+            head @ Head::At {
+                place,
+                history,
+                header_base,
+                ..
+            },
+        ) = manager.head(&example_test())
+        else {
+            panic!("the update leaves a head");
+        };
+        let journal = version_now(&manager);
+        let with = |head: Head| {
+            manager.set_head(&example_test(), head);
+            version_now(&manager)
+        };
+        let at = |place: JournalPlace, history, header_base| Head::At {
+            place,
+            history,
+            revision,
+            header_base,
+        };
+        let other_journal = JournalPlace {
+            journal: [7; 16],
+            ..place
+        };
+        let other_place = JournalPlace {
+            sequence: place.sequence + 1,
+            ..place
+        };
+        for (part, moved) in [
+            ("the journal", at(other_journal, history, header_base)),
+            ("the place", at(other_place, history, header_base)),
+            ("the history", at(place, [9; 32], header_base)),
+        ] {
+            assert_ne!(with(moved), journal, "{part}");
+        }
+        // The marks of the revision name the journal at its base, so the base of the header does
+        // not count. With the marks gone, it does.
+        assert_eq!(with(at(place, history, header_base + 1)), journal);
+        let mut record = manager.recorded_generation(revision).unwrap().unwrap();
+        record.journals.clear();
+        set_record(&manager, revision, Some(record.to_bytes().unwrap()));
+        assert_eq!(with(head), journal, "the base of the header is the base");
+        assert_ne!(
+            with(at(place, history, header_base + 1)),
+            journal,
+            "the base"
+        );
+    }
+
+    /// A journal that goes missing under a running server gives the zone a reason at its files,
+    /// and refuses the next update, but the snapshot still serves the zone of the head. So the
+    /// version stays the version of the head, with the same records. Review found the version of
+    /// the files given to the records of the head.
+    #[test]
+    fn a_journal_that_goes_missing_keeps_the_version_of_its_head() {
+        let (dir, manager) = serving();
+        manager
+            .submit_update(command("u1", add("h1", 1)), 200)
+            .unwrap();
+        manager.submit(set_retries("r1", "4"), 210).unwrap();
+        let before = read_now(&manager).expect("a version");
+        assert!(before.1.contains("h1"), "{}", before.1);
+        std::fs::remove_file(crate::command::updates::tests::journal(&dir)).unwrap();
+        assert!(
+            manager
+                .submit_update(command("u2", add("h2", 2)), 220)
+                .is_err()
+        );
+        assert!(
+            manager
+                .at_files
+                .lock()
+                .unwrap()
+                .contains_key(&example_test()),
+            "a reason at the files"
+        );
+        assert_eq!(read_now(&manager).unwrap(), before);
     }
 
     /// The identity of the record of the running revision comes from the view, and it is the one
