@@ -16,6 +16,7 @@ caches, fast purge propagation.
 - [ ] Promote B to primary while A is down; A rejoins as secondary cleanly.
 - [ ] A blocklist change purges relevant cache entries on all nodes within seconds
       (gossip), and would still converge correctly with gossip disabled (generations).
+- [ ] Each route of this phase is in the OpenAPI document, and the console uses it.
 
 ## Features
 
