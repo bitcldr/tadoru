@@ -131,7 +131,7 @@ the design of each stays in `05-dynamic-updates.md`.
       record in the bound of ADR-094, and a transaction of time changes alone that passes the room
       where it does not grow the export. Tests: a zone at the bound, and two orders of one change
       that write the same bytes.
-- [ ] Aging, A2a1: the parser and the writer of a moment in `civil.rs`, which the learned stub
+- [x] Aging, A2a1: the parser and the writer of a moment in `civil.rs`, which the learned stub
       shares. Tests: every date of a span of years reads where it exists, and reads back as its one
       text.
 - [ ] Aging, A2a2: the span of the comment on the last line of an entry in the document, and the
