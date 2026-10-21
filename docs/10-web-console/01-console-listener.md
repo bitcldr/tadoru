@@ -747,7 +747,7 @@ and each file that the zip holds with the digest of that file:
 # The one release of tadoru-console that this server embeds. scripts/fetch-console.sh --pin
 # writes this file. A new console is a commit that changes it.
 version = "0.1.0"
-url = "https://github.com/Tadoru-DNS/tadoru-console/releases/download/v0.1.0/tadoru-console-0.1.0.zip"
+url = "https://github.com/TadoruDNS/tadoru-console/releases/download/v0.1.0/tadoru-console-0.1.0.zip"
 sha256 = "<the 64 hexadecimal digits of the zip file>"
 
 [[file]]
@@ -794,6 +794,81 @@ are there.
 
 The script is the one place that reads a zip. A file that `unzip` writes is checked by the build,
 whatever the zip held.
+
+What was built adds these details:
+
+- **The pin.** The script reads the pin with shell tools alone. It takes the lines `url = "..."`
+  and `sha256 = "..."` above the first `[[file]]`, and only in the shape that it writes itself. A
+  pin that lacks one, names one twice, or has a URL that is not the layout of a release stops it
+  with a message, before anything is downloaded. The URL check holds the port to 1 to 65535 and
+  refuses an owner or a repository of `.` or `..`.
+- **The locale.** The script needs a UTF-8 locale, such as `LANG=C.UTF-8`, and stops before it
+  downloads in any other. `unzip` writes each name in the characters of the locale, and the names
+  of the console are UTF-8, so another locale would write other names than the pin lists. It reads
+  the character set from `locale charmap`, or from `LC_ALL`, `LC_CTYPE` and `LANG` where `locale`
+  is missing.
+- **The download.** `-q` is the first argument of curl, so no `.curlrc` can turn a check off.
+  `--proto-redir =https` holds a redirect to HTTPS as well. `--connect-timeout 30` and
+  `--max-time 600` bound the time. `--max-filesize` stops a download whose length is known up
+  front, at 100 MiB. A curl before 8.4.0 ignores it for an answer without a length, so curl writes
+  to `head -c`, which stops at one byte past 100 MiB whatever the version of curl. A file past the
+  bound stops the script. The script does not refuse an old curl. The `.sha256` file must be one
+  line in the format of `sha256sum`: 64 lower case hexadecimal digits, then two spaces, or a space
+  and `*`, then `tadoru-console-<version>.zip`. That is what `scripts/release.ts` of the console
+  writes. A second line stops the script, a blank one too, and the download of that file stops at
+  4096 bytes.
+- **The unpack.** The script unsets `UNZIP`, `UNZIPOPT`, `ZIPINFO` and `ZIPINFOOPT`, because
+  `unzip` takes options from them, and `-:` would let a name with `../` write outside the crate. It
+  lists the zip with `unzip -Z1` first. `unzip` strips a leading `/` and a `..` segment and goes
+  on, and it keeps a `\` as a byte of the name, which another system reads as a separator. So a
+  name with any of the three stops the script. `unzip -n` keeps the first of two entries with one
+  name, and its input is empty, so it never waits for an answer.
+- **The rename.** The run works in a directory `crates/console-files/unpacked.work.<random>`,
+  which holds the zip and the fresh directory. A rename cannot land on a directory that holds
+  files, so the script renames the old directory into the work directory first, then the fresh
+  one onto the target. Between the two renames there is no target, which a build reports as
+  missing, and never half a console. `--pin` then renames the new pin onto `console.toml`.
+- **A run that stops.** One rule covers every stop. Before the first rename, the script notes
+  whether there is an old console and an old pin, and copies the old pin into the work directory
+  as `old.toml`. From then until the line that marks the run finished, any stop puts that state
+  back: an error, a rename that failed, a rename that renamed and then failed, or a signal at any
+  point. The cleanup moves whatever stands at the target into the work directory and the old
+  console back onto it, and copies `old.toml` over the pin. Where there was no old console or no
+  old pin, it leaves no new one. It then says what it did, and only then removes the work
+  directory. Where putting the state back fails, the work directory stays, and the message says
+  what is where in it. The cleanup ignores a second signal. A run that finds a work directory left
+  behind names it at the start.
+- **The pin that `--pin` writes.** Each digest is checked to be 64 lower case hexadecimal digits
+  before it is written, so a file it cannot read stops it. It refuses a link or a special file. It
+  also refuses what is cheap to refuse in a shell: a name with a control character, `%`, `?`, `#`
+  or `\`, a name of more than 512 bytes, an extension outside the table of types, a missing
+  `index.html`, `404.html` or `csp-hashes.json`, and more than 4096 files. A message quotes the
+  name with `printf %q`, so a name cannot print a line of its own. `unzip` drops a control
+  character from the name that it writes, and its listing shows it as `^` and a letter, so the
+  check of a control character never meets one through `unzip`. The tests use `#` in its place.
+  It writes the paths sorted by byte, with a `"`
+  escaped, and it writes `console.toml` last, after the rename. These checks are a first filter.
+  The reader of the build is the full check: case folding, format characters, valid UTF-8, and a
+  path that is both a file and a directory. A test in `check.rs` reads the committed
+  `console.toml` with that reader, once it exists, so every change of the pin meets it. A file
+  that is missing passes that test, and any other error of the read fails it.
+- **The variables of the tests.** Neither lets anything but HTTPS through.
+  `TADORU_CONSOLE_RELEASES` sets the releases that `--pin` reads,
+  `https://github.com/TadoruDNS/tadoru-console` by default. The URL it gives must still have the
+  layout of a release. `TADORU_CONSOLE_CA` names a file of certificates that curl trusts in place
+  of its own, with `--cacert`.
+- **The tests.** They sit in `crates/console-files/src/fetch.rs`, beside the reader of the pin,
+  because the module that reads it exists only in the tests. They copy the script into a
+  temporary tree, so they never touch the real pin or directory. They serve a release from a local
+  HTTPS server in `python3`, with a certificate that `rcgen` makes, and run the script in a UTF-8
+  locale, in its own process group, which a deadline of two minutes kills. A shim first on the
+  `PATH` stands in for `unzip`, `mv` or `curl`. It shows that `unzip` never ran, makes a rename
+  fail or stops the run with a signal at each step, and records the URL that `curl` was given
+  without touching the network. The tests of `UNZIP` and of `.curlrc` first check that the tool
+  reads them at all. A test is skipped, with a message, where `bash`, `curl`, `unzip`, `python3`,
+  a UTF-8 locale, or both `sha256sum` and `shasum`, are missing, where it runs as root, which
+  reads a file of mode 000, and where that check of `unzip` or `curl` does not hold. With
+  `TADORU_REQUIRE_FETCH_TESTS=1`, which CI sets, each of those skips fails the test instead.
 
 **The build.** `build.rs` runs its checks only with the feature `embed`. It fetches nothing and
 unpacks nothing. A build script that downloads breaks an offline build and a sandboxed one. It
@@ -1307,12 +1382,11 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       policy, with its warning and its bound. The tests give the checks lists of paths and bytes.
       They refuse a file that the pin lacks, a listed file that is missing and a digest that
       differs, and a hash string with `'unsafe-inline'`. Exit criteria 1 and 2 need it.
-- [ ] `scripts/fetch-console.sh`, its two modes, the first `console.toml`, and the line of
-      `.gitignore`. A run with no argument fetches the pinned release, checks it and unpacks it,
-      and a second run replaces the directory whole. A run against a zip whose digest differs
-      unpacks nothing. A run of `--pin` writes a pin that the reader of part one takes. The CI job
-      of the image task runs the script on every build with the feature. Exit criteria 1 and 2
-      need it.
+- [x] `scripts/fetch-console.sh`, its two modes, and the lines of `.gitignore`. A run with no
+      argument fetches the pinned release, checks it and unpacks it, and a second run replaces the
+      directory whole. A run against a zip whose digest differs unpacks nothing and leaves the old
+      directory as it was. A run of `--pin` writes a pin that the reader of part one takes. The
+      tests run the script against a local HTTPS server. Exit criteria 1 and 2 need it.
 - [ ] `console-files`, part two: `build.rs` behind `embed`. It walks the directory, refuses a link,
       runs the checks of part one and writes `files.rs` with `include_bytes!`. The walk stops at
       4097 entries, and at 64 MiB by the sizes of the metadata, before it reads a body, because
@@ -1331,7 +1405,8 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       `answer_headers` puts on every answer of the API router, stay off the console files, which
       carry their own. A test of a build without the feature holds the refusal of
       `console_listen`. Exit criteria 1 and 2 need it.
-- [ ] The first pin of a compatible console (needs a release of `tadoru-console`). The console
+- [ ] The first pin of a compatible console, the first `console.toml`, which
+      `scripts/fetch-console.sh --pin` writes (needs a release of `tadoru-console`). The console
       release reads `api_listen` as a string or as a list, and its `scripts/serve-csp.ts` sends the
       policy of this file. Its contract check takes the number that the server sends at that time.
       The pin names that release before `console_listen` serves any console. Exit criterion 1 needs
