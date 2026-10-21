@@ -16,6 +16,7 @@ use zone::journal::{End, Header, HeaderError, JournalError, JournalId, Reading, 
 
 pub mod chain;
 pub mod lost;
+pub mod prune;
 
 /// The name of the journal in the directory of its zone.
 pub const FILE: &str = "updates.jnl";
