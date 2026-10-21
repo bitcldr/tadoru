@@ -72,6 +72,18 @@ pub(crate) struct Comment {
     /// The byte after the last word, `(` or `)` of the line, where the blanks before the comment
     /// start. An escaped blank is part of its word, so it stays before this byte.
     pub(crate) after_words: usize,
+    /// The `;refreshed=` mark that opens the comment, where it opens with one (ADR-156).
+    pub(crate) mark: Option<Mark>,
+}
+
+/// The mark `;refreshed=<time>` that opens a comment, the time of the record of its entry
+/// (ADR-156).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Mark {
+    /// The bytes of the mark, from its `;` to the end of its time.
+    pub(crate) span: Range<usize>,
+    /// The time, in seconds since 1970, and never 0.
+    pub(crate) time: core::num::NonZeroU64,
 }
 
 /// Where the lifetime of an entry comes from, as the reader finds it (RFC 1035 section 5.1, RFC
@@ -136,6 +148,49 @@ pub enum Rewrite {
 
 /// The mark of a record turned off (ADR-069).
 const MARK: &str = ";off ";
+
+/// What the reader finds of the `;refreshed=` marks of a zone, for the fuzz target `zone_read`
+/// alone (ADR-156).
+#[cfg(fuzzing)]
+#[derive(Debug)]
+pub struct MarksSeen {
+    /// The place and the time of each mark, as the records of the zone carry them.
+    pub refreshed: Vec<(usize, u64)>,
+    /// For each entry of `records.zone` that holds a served record: its place among the records,
+    /// the bytes of its comment, and the bytes and the time of its mark.
+    pub entries: Vec<(usize, Option<Range<usize>>, Option<(Range<usize>, u64)>)>,
+}
+
+/// The marks of `files`, as [`MarksSeen`] holds them, or `None` where the files do not read, or
+/// where an `$INCLUDE` reads another file, so that the entries of the document are not all the
+/// records.
+#[cfg(fuzzing)]
+pub fn marks_for_fuzzing(files: &crate::Files<'_>, apex: &Name<'_>) -> Option<MarksSeen> {
+    let (file, document) = crate::master::read_document(files, apex).ok()?;
+    if file.split {
+        return None;
+    }
+    let mut entries = Vec::new();
+    for entry in &document.entries {
+        if let Held::Record(_) = entry.held {
+            let comment = entry.words.comment.as_ref();
+            let mark = comment
+                .and_then(|comment| comment.mark.as_ref())
+                .map(|mark| (mark.span.clone(), mark.time.get()));
+            entries.push((
+                entries.len(),
+                comment.map(|comment| comment.span.clone()),
+                mark,
+            ));
+        }
+    }
+    let refreshed = file
+        .refreshed
+        .iter()
+        .map(|(at, time)| (*at, time.get()))
+        .collect();
+    Some(MarksSeen { refreshed, entries })
+}
 
 /// An owner as a set compares it, in any case.
 fn owner_key(name: &Name<'_>) -> Vec<u8> {
@@ -222,8 +277,10 @@ impl Document {
     /// passes no owner and no lifetime on, as the reader reads it.
     ///
     /// Rule 9: a record that `change` turns off, written on one line with no parenthesis, takes
-    /// the mark `;off ` at the start of its line, and the rest of the line stays: its comment, its
-    /// names as written, and a lifetime that it takes from `$TTL`. Where it took its owner from the
+    /// the mark `;off ` at the start of its line, and the rest of the line stays: its comment less
+    /// a `;refreshed=` mark, its names as written, and a lifetime that it takes from `$TTL`. A
+    /// comment that is the mark alone goes with the blanks before it, back to the end of the last
+    /// word. Otherwise the `;` and the rest of the comment stay (ADR-156). Where it took its owner from the
     /// line above, the owner is written after the mark, and where rule 7 asks, its lifetime. A
     /// record that it turns on loses the mark and the blanks before it in the same way. The record
     /// is the one of the list by its identity: its owner in any case, its type and its canonical
@@ -296,6 +353,11 @@ impl Document {
                     let insert = entry.words.after_owner..entry.words.after_owner;
                     edits.push((insert, format!("{} ", record.ttl.seconds())));
                 }
+                // A record turned off has no time, and the reader refuses a mark on an `;off`
+                // line (ADR-156).
+                if let Some(unmark) = self.unmark(entry)? {
+                    edits.push(unmark);
+                }
                 self.write_entry(&mut out, entry, edits)?;
                 off_above = true;
             } else if let Held::Off(record) = &entry.held {
@@ -366,6 +428,26 @@ impl Document {
             write_record(&mut out, record, end, self.line_end, MARK)?;
         }
         Ok(out)
+    }
+
+    /// The edit that takes the `;refreshed=` mark of `entry` away, or `None` where it has none
+    /// (ADR-156). Where the mark is all that the comment holds, the comment goes with the blanks
+    /// before it, back to the end of the last word. Otherwise the mark goes after its `;`, and the
+    /// `;` and the rest of the comment stay.
+    fn unmark(&self, entry: &Entry) -> Result<Option<(Range<usize>, String)>, Rewrite> {
+        let Some((comment, mark)) = entry
+            .words
+            .comment
+            .as_ref()
+            .and_then(|comment| Some((comment, comment.mark.as_ref()?)))
+        else {
+            return Ok(None);
+        };
+        let rest = self.slice(mark.span.end..comment.span.end)?;
+        if rest.trim_matches([' ', '\t', '\r']).is_empty() {
+            return Ok(Some((comment.after_words..comment.span.end, String::new())));
+        }
+        Ok(Some((mark.span.start + 1..mark.span.end, String::new())))
     }
 
     /// The span of `entry` with `edits` made in it, each a range of the text and what replaces it.
@@ -1043,6 +1125,111 @@ mod tests {
         }
     }
 
+    /// The mark of an entry is the bytes from the `;` of its comment to the end of its time, and
+    /// the comment keeps the rest after it.
+    #[test]
+    fn an_entry_holds_its_mark() {
+        let text = "$TTL 300\na IN A 192.0.2.1 ;refreshed=2026-10-21T12:00:00Z lease\r\n\
+                    b IN A 192.0.2.2 ; no mark\n";
+        let (_, document) = read(text);
+        let marks: Vec<Option<(&str, u64)>> = document
+            .entries
+            .iter()
+            .map(|entry| {
+                let mark = entry.words.comment.as_ref()?.mark.as_ref()?;
+                Some((&document.text[mark.span.clone()], mark.time.get()))
+            })
+            .collect();
+        assert_eq!(
+            marks,
+            vec![
+                Some((";refreshed=2026-10-21T12:00:00Z", 1_792_584_000)),
+                None
+            ]
+        );
+        assert_eq!(
+            comments(&document),
+            vec![
+                Some((";refreshed=2026-10-21T12:00:00Z lease", " ")),
+                Some(("; no mark", " "))
+            ]
+        );
+    }
+
+    /// Rule 9 with a mark. A record turned off in place loses its `;refreshed=` mark, because a
+    /// record turned off has no time and the reader refuses a mark on an `;off` line. A comment
+    /// that holds the mark alone goes with the blanks before it, back to the end of the last word,
+    /// so a word that ends in an escaped blank keeps it. Otherwise the `;` and the rest of the
+    /// comment stay. The text reads back with the record turned off (ADR-156).
+    #[test]
+    fn a_record_turned_off_loses_its_mark() {
+        let mark = ";refreshed=2026-10-21T12:00:00Z";
+        let address = "www IN A 192.0.2.1";
+        let escaped = "www IN TXT x\\ ";
+        let tab = "www IN TXT x\\\t";
+        for (line, plain, written) in [
+            (
+                format!("{address} {mark}\n"),
+                address,
+                ";off www IN A 192.0.2.1\n",
+            ),
+            (
+                format!("{address}{mark}\n"),
+                address,
+                ";off www IN A 192.0.2.1\n",
+            ),
+            (
+                format!("{address} \t{mark} \t\r\n"),
+                address,
+                ";off www IN A 192.0.2.1\r\n",
+            ),
+            (
+                format!("{address} {mark}"),
+                address,
+                ";off www IN A 192.0.2.1",
+            ),
+            (
+                format!("{address} {mark} the printer\n"),
+                address,
+                ";off www IN A 192.0.2.1 ; the printer\n",
+            ),
+            (
+                format!("{address} {mark}\tthe printer\r\n"),
+                address,
+                ";off www IN A 192.0.2.1 ;\tthe printer\r\n",
+            ),
+            (
+                format!("{escaped}{mark}\n"),
+                escaped,
+                ";off www IN TXT x\\ \n",
+            ),
+            (
+                format!("{escaped} {mark}\n"),
+                escaped,
+                ";off www IN TXT x\\ \n",
+            ),
+            (format!("{tab}{mark}\n"), tab, ";off www IN TXT x\\\t\n"),
+            (format!("{escaped}{mark}"), escaped, ";off www IN TXT x\\ "),
+        ] {
+            let turned = record(plain);
+            let off = Change {
+                removed: vec![turned.clone()],
+                off_added: vec![turned.clone()],
+                ..Change::default()
+            };
+            let text = format!("{HEAD}{line}");
+            let result = applied(&text, off).unwrap();
+            assert_eq!(result, format!("{HEAD}{written}"), "{line:?}");
+            let (file, _) = read(&result);
+            assert_eq!(file.off, vec![turned], "{result:?}");
+            assert!(file.refreshed.is_empty(), "{result:?}");
+        }
+        // A record that keeps its place keeps its mark, byte for byte.
+        let text = format!("{HEAD}www IN A 192.0.2.1 {mark}\nnas IN A 192.0.2.2\n");
+        let result = applied(&text, removing(&["nas IN A 192.0.2.2"])).unwrap();
+        assert_eq!(result, format!("{HEAD}www IN A 192.0.2.1 {mark}\n"));
+    }
+
     /// Rule 9. A record turned off becomes an `;off` line in its place, and the entry below that
     /// took its owner gets it written. A record turned on takes the place of its `;off` line. A
     /// record deleted while off loses its line. A record added off goes after the last entry of
@@ -1477,6 +1664,9 @@ mod tests {
                  ;off www IN AAAA 2001:db8::9\nmail 30 IN A 192.0.2.25\n;off mail IN TXT \"off\"\n\
                  nas IN A 192.0.2.5\n",
             ),
+            // Words that end in an escaped blank before a comment and before the line end, which
+            // a mark of rule 9 must not take away (ADR-156).
+            format!("{HEAD}www IN TXT x\\ \nnas IN TXT a\\\t ; c\n"),
         ];
         for seed in 0..60 {
             let text = layout(seed);
@@ -1540,6 +1730,82 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    /// `text` with a `;refreshed=` mark on the last line of each entry of a served record but the
+    /// SOA, right after the `;` of its comment or at the end of the line, and the times of the
+    /// marks in the order of the text. Each time is another one, so a mark that names the wrong
+    /// record shows.
+    fn marked(text: &str) -> (String, Vec<u64>) {
+        let (_, document) = read(text);
+        let mut edits = Vec::new();
+        let mut times = Vec::new();
+        for entry in &document.entries {
+            let Held::Record(record) = &entry.held else {
+                continue;
+            };
+            if record.record_type() == dns_proto::RecordType::SOA {
+                continue;
+            }
+            let time = 1 + 86_399 * 1_000 * u64::try_from(times.len()).unwrap();
+            let mark = crate::civil::moment_text(time);
+            times.push(time);
+            match &entry.words.comment {
+                Some(comment) => edits.push((comment.span.start + 1, format!("refreshed={mark} "))),
+                None => {
+                    let line = &text[entry.span.clone()];
+                    let end = entry.span.start + line.trim_end_matches(['\r', '\n']).len();
+                    edits.push((end, format!(" ;refreshed={mark}")));
+                }
+            }
+        }
+        let mut out = text.to_owned();
+        for (at, mark) in edits.into_iter().rev() {
+            out.insert_str(at, &mark);
+        }
+        (out, times)
+    }
+
+    /// A mark changes no record. Each text of the property, with a mark on every record that can
+    /// hold one, reads as the text without the marks: the same records, ANAMEs and records turned
+    /// off, with each mark the time of its own record. A change of nothing gives it back byte for
+    /// byte, and every change of [`changes_of`] gives a text that reads, with the records and the
+    /// records turned off that the same change gives the text without the marks (ADR-156).
+    #[test]
+    fn a_mark_changes_no_record() {
+        for text in &rewrite_texts() {
+            let (with, times) = marked(text);
+            let (plain, plain_document) = read(text);
+            let (file, document) = read(&with);
+            assert_eq!(file.records, plain.records, "{with:?}");
+            assert_eq!(file.anames, plain.anames, "{with:?}");
+            assert_eq!(file.off, plain.off, "{with:?}");
+            let served: Vec<usize> = (0..file.records.len())
+                .filter(|&at| file.records[at].record_type() != dns_proto::RecordType::SOA)
+                .collect();
+            let expected: Vec<(usize, core::num::NonZeroU64)> = served
+                .into_iter()
+                .zip(&times)
+                .map(|(at, &time)| (at, core::num::NonZeroU64::new(time).unwrap()))
+                .collect();
+            assert_eq!(file.refreshed, expected, "{with:?}");
+            assert_eq!(
+                document.apply(&Change::default()).as_deref(),
+                Ok(with.as_str())
+            );
+            for change in changes_of(&plain) {
+                let result = document.apply(&change).unwrap();
+                let plain_result = plain_document.apply(&change).unwrap();
+                assert_eq!(
+                    identities(&result),
+                    identities(&plain_result),
+                    "{change:?}\n{result}"
+                );
+                let (after, _) = read(&result);
+                let (plain_after, _) = read(&plain_result);
+                assert_eq!(after.off, plain_after.off, "{change:?}\n{result}");
             }
         }
     }
@@ -1806,14 +2072,22 @@ mod tests {
             8, 1, 1, 8, 2, 2,
         ];
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/zone_rewrite");
-        // The hand texts, and every tenth layout of the generator with and without `$TTL`.
+        // The hand texts, with marks and without, and every tenth layout of the generator with
+        // and without `$TTL`.
         let texts = rewrite_texts();
         let (hand, layouts) = texts.split_at(texts.len() - 120);
         let escape = format!("{HEAD}x IN TXT a\\");
+        let with_marks: Vec<String> = hand.iter().map(|text| marked(text).0).collect();
         let chosen = hand
             .iter()
             .enumerate()
             .map(|(at, text)| (format!("text-{at}"), text))
+            .chain(
+                with_marks
+                    .iter()
+                    .enumerate()
+                    .map(|(at, text)| (format!("marked-{at}"), text)),
+            )
             .chain([(String::from("escape"), &escape)])
             .chain(
                 layouts

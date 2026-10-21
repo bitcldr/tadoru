@@ -778,6 +778,24 @@ keeps each `;off` line where it is. `tadoru zone records` prints the records of 
 server serves them, with each record turned off as its `;off` line, and `tadoru zone list` counts
 them. [When something is refused](troubleshooting.md) has the messages.
 
+## The time of a refresh
+
+A comment that starts with the exact text `;refreshed=` gives the record of its line its refresh
+time, and opts that record in to aging, whoever writes the mark:
+
+```
+nas  IN A  192.168.1.10 ;refreshed=2026-10-21T12:00:00Z lease of the NAS
+```
+
+The time is in UTC, in the form `YYYY-MM-DDTHH:MM:SSZ`, from `1970-01-01T00:00:01Z` to
+`9999-12-31T23:59:59Z`. The mark goes first in the comment of the last line of a record, outside
+parentheses. The rest of the comment follows it after a space. One record holds one mark. The
+server refuses a mark of another form and a second mark. It also refuses a mark on a line of its
+own, on a directive, on an `;off` line, on the SOA or on an ANAME record. Any other comment is a
+comment, such as `; refreshed=` with a space after the `;`. The server keeps the text `;refreshed=` for this mark,
+so do not start a note with it. A static stub reads the mark and does nothing with it.
+[When something is refused](troubleshooting.md) has the messages.
+
 ## A static stub zone
 
 A stub zone is a zone on other servers, such as an Active Directory domain. This server knows the

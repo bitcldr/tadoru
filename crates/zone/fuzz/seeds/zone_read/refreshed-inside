@@ -1,0 +1,6 @@
+0$TTL 300
+@ IN SOA ns admin 1 3600 600 604800 300
+@ IN NS ns
+ns IN A 192.0.2.1
+nas IN A 192.0.2.5 ;refreshed=2026-10-21T12:00:00Z note;refreshed=x
+www IN A 192.0.2.6 ;refreshed=2026-10-21T12:00:00Z see https://example.net/a;refreshed=b \;refreshed=c

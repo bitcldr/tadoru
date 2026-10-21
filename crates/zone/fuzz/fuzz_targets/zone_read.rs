@@ -38,6 +38,11 @@
 //!   (`09-authoritative-zones/04-zone-files.md`).
 //! - No record is served and turned off at once, by its owner without case, its type and its data
 //!   (ADR-069).
+//! - A `;refreshed=` mark changes no record (ADR-156). In a zone of one file, an entry has a mark
+//!   exactly where its comment opens with `;refreshed=`, the mark holds the time that an oracle of
+//!   this target reads from its text, and the records carry each time at the place of its entry.
+//!   The text with each mark made a plain comment of the same length reads as the same zone, with
+//!   no time. A refusal of a mark names a line that holds `;refreshed=`.
 //! - A zone that a set of one takes, the set takes stopped too, and the zone in it is stopped. A set
 //!   reads a stopped zone by its name alone, so a stop never adds a refusal
 //!   (`09-authoritative-zones/05-dynamic-updates.md`).
@@ -54,7 +59,8 @@ use std::sync::Arc;
 use dns_proto::{Name, RData, Record, RecordType, Rewrite};
 use libfuzzer_sys::fuzz_target;
 use zone::{
-    Files, Found, MAX_RECORDS, MAX_TEXT_BYTES, Served, Zone, ZoneError, ZoneId, ZoneWarning, Zones,
+    Files, Found, MAX_RECORDS, MAX_TEXT_BYTES, Problem, Served, Zone, ZoneError, ZoneId,
+    ZoneWarning, Zones, marks_for_fuzzing,
 };
 
 /// The rules of a static stub, shared with the replay of the regressions.
@@ -166,6 +172,148 @@ fn identity(record: &Record<'_>) -> (Vec<u8>, RecordType, Vec<u8>) {
     )
 }
 
+/// Whether `error` refuses a `;refreshed=` mark.
+fn about_a_mark(error: &ZoneError) -> bool {
+    matches!(
+        error,
+        ZoneError::Line {
+            problem: Problem::RefreshedForm { .. }
+                | Problem::RefreshedTwice
+                | Problem::RefreshedPlace
+                | Problem::RefreshedOff
+                | Problem::RefreshedSoa
+                | Problem::RefreshedAname,
+            ..
+        }
+    )
+}
+
+/// The text of the file `name` of the input, as [`files_of`] cuts it.
+fn part_of<'t>(text: &'t str, name: &str) -> Option<&'t str> {
+    let at = match name {
+        Files::START => 0,
+        other => 1 + INCLUDED.iter().position(|included| *included == other)?,
+    };
+    text.splitn(1 + INCLUDED.len(), '\0').nth(at)
+}
+
+/// The seconds since 1970 of `YYYY-MM-DDTHH:MM:SSZ` from 1970 to 9999, counted day by day, apart
+/// from the parser of the zone, so the target does not check that parser by itself.
+fn moment(word: &str) -> Option<u64> {
+    let bytes = word.as_bytes();
+    let shape = b"0000-00-00T00:00:00Z";
+    if bytes.len() != shape.len() {
+        return None;
+    }
+    for (byte, form) in bytes.iter().zip(shape) {
+        let fits = match form {
+            b'0' => byte.is_ascii_digit(),
+            other => byte == other,
+        };
+        if !fits {
+            return None;
+        }
+    }
+    let number = |from: usize, to: usize| -> u64 {
+        bytes[from..to]
+            .iter()
+            .fold(0, |sum, byte| sum * 10 + u64::from(byte - b'0'))
+    };
+    let (year, month, day) = (number(0, 4), number(5, 7), number(8, 10));
+    let (hour, minute, second) = (number(11, 13), number(14, 16), number(17, 19));
+    let leap = |year: u64| year % 400 == 0 || (year % 4 == 0 && year % 100 != 0);
+    let lengths = [
+        31,
+        if leap(year) { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    if year < 1970 || !(1..=12).contains(&month) || hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    let month_index = usize::try_from(month - 1).ok()?;
+    if day == 0 || day > lengths[month_index] {
+        return None;
+    }
+    let mut days: u64 = (1970..year).map(|y| if leap(y) { 366 } else { 365 }).sum();
+    days += lengths[..month_index].iter().sum::<u64>() + day - 1;
+    Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
+}
+
+/// Whether `line` holds a second mark after some `;refreshed=` in it, by the rule of ADR-156:
+/// `;refreshed=` inside the word after it, or at the start of a later word that blanks delimit.
+fn second_mark(line: &str) -> bool {
+    const MARK: &str = ";refreshed=";
+    let blank = |letter: char| matches!(letter, ' ' | '\t' | '\r');
+    line.match_indices(MARK).any(|(at, _)| {
+        let after = &line[at + MARK.len()..];
+        let (word, rest) = after.split_at(after.find(blank).unwrap_or(after.len()));
+        word.contains(MARK) || rest.split(blank).any(|later| later.starts_with(MARK))
+    })
+}
+
+/// The rules of the marks of `text`, which read as `zone` (ADR-156).
+fn marks_hold(text: &str, apex: &Name<'static>, zone: &Zone) {
+    let Some(seen) = marks_for_fuzzing(&files_of(text).0, apex) else {
+        return;
+    };
+    let start = part_of(text, Files::START).unwrap_or_default();
+    let mut expected = Vec::new();
+    let mut unmarked = start.to_owned();
+    for (at, comment, mark) in &seen.entries {
+        let opens = comment.as_ref().is_some_and(|span| {
+            start
+                .get(span.clone())
+                .is_some_and(|comment| comment.starts_with(";refreshed="))
+        });
+        assert_eq!(opens, mark.is_some(), "a comment and its mark disagree");
+        let Some((span, time)) = mark else {
+            continue;
+        };
+        let word = start
+            .get(span.clone())
+            .and_then(|mark| mark.strip_prefix(";refreshed="))
+            .expect("a mark holds its prefix");
+        assert_eq!(moment(word), Some(*time), "the time of the mark {word}");
+        let comment = comment.as_ref().and_then(|span| start.get(span.clone()));
+        assert!(
+            !comment.is_some_and(second_mark),
+            "a comment with a second mark read: {comment:?}"
+        );
+        assert_ne!(*time, 0, "a mark of 0");
+        expected.push((*at, *time));
+        let equals = span.start + ";refreshed".len();
+        unmarked.replace_range(equals..equals + 1, ":");
+    }
+    assert_eq!(
+        seen.refreshed, expected,
+        "the places and times of the marks"
+    );
+    if expected.is_empty() {
+        return;
+    }
+    let rest = text.find('\0').map_or("", |at| &text[at..]);
+    let whole = format!("{unmarked}{rest}");
+    let (files, _) = files_of(&whole);
+    let again = Zone::read_files(
+        ZoneId::new("fuzzed").expect("an id this target writes"),
+        apex.clone(),
+        &files,
+    )
+    .unwrap_or_else(|error| panic!("a mark made a comment is refused: {error}"));
+    assert_eq!(content(&again), content(zone), "a mark changed the zone");
+    let none = marks_for_fuzzing(&files, apex).expect("the same files read");
+    assert!(none.refreshed.is_empty(), "a plain comment gave a time");
+}
+
 /// What a zone charges toward [`MAX_RECORDS`]: its records, each ANAME target, and each record
 /// turned off.
 fn charged(zone: &Zone) -> usize {
@@ -221,12 +369,30 @@ fuzz_target!(|data: &[u8]| {
                     given(file),
                     "a refusal names a file the input did not give: {error}"
                 );
+                if about_a_mark(&error) {
+                    let holds = part_of(&text, file)
+                        .and_then(|part| part.split('\n').nth(*line - 1))
+                        .is_some_and(|written| written.contains(";refreshed="));
+                    assert!(holds, "a refusal of a mark on a line with none: {error}");
+                    if let ZoneError::Line {
+                        problem: Problem::RefreshedTwice,
+                        ..
+                    } = &error
+                    {
+                        let twice = part_of(&text, file)
+                            .and_then(|part| part.split('\n').nth(*line - 1))
+                            .is_some_and(second_mark);
+                        assert!(twice, "a second mark refused on a line with none: {error}");
+                    }
+                }
             }
             // Every refusal reads as a sentence, and the formatting must not panic either.
             assert!(!error.to_string().is_empty());
             return;
         }
     };
+
+    marks_hold(&text, &apex, &zone);
 
     assert!(
         charged(&zone) <= MAX_RECORDS,

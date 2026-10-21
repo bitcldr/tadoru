@@ -546,7 +546,7 @@ that changes. A link also costs no `fsync` of its own, where a copy costs one pe
       record off or on through the journal is rule 9.
 - [ ] `apply` with rule 5, the `;refreshed=` comment: before an existing comment, at the end of the
       line, or taken away for a clear (aging A2b of `10-dynamic-updates-later.md`, ADR-156).
-- [ ] `apply` with rule 9 that drops the `;refreshed=` mark of a record turned off (aging A2a3 of
+- [x] `apply` with rule 9 that drops the `;refreshed=` mark of a record turned off (aging A2a3 of
       `10-dynamic-updates-later.md`, ADR-156).
 - [x] The reader reads an entry that opens with `(` as BIND does wherever it refused that entry
       before, and reads every file that it read before the same way. A probe,

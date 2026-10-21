@@ -681,6 +681,29 @@ comment and gives the next line the owner of the line above it. The line looks l
 record turned off, so name its owner. A record that does not read after the mark gets the message of
 that record, such as `is not a record type`.
 
+## A `;refreshed=` comment that is refused
+
+A comment that starts with the exact text `;refreshed=` is a mark. It gives the record of its line
+its refresh time, and opts that record in to aging, whoever writes the mark. The time is in UTC, in the form `YYYY-MM-DDTHH:MM:SSZ`,
+such as `2026-10-21T12:00:00Z`. The server refuses a mark that does not read, and the message names
+the file and the line:
+
+```
+tadoru config: ./data/config/zones/home/records.zone, line 9: the mark ;refreshed=2026-10-21 holds no time of the form YYYY-MM-DDTHH:MM:SSZ in UTC, from 1970-01-01T00:00:01Z to 9999-12-31T23:59:59Z
+```
+
+| The refusal says                         | What to change                                              |
+| ---------------------------------------- | ----------------------------------------------------------- |
+| `holds no time of the form`              | Write the time in that form, or delete the mark             |
+| `holds a second ;refreshed= mark`        | Keep one mark, the first word of the comment                |
+| `the line where a record ends`           | Put the mark at the end of the last line of a record        |
+| `a record turned off has no time`        | Delete the mark from the `;off` line                        |
+| `the SOA never ages`                     | Delete the mark from the SOA record                         |
+| `an ANAME never ages`                    | Delete the mark from the ANAME record                       |
+
+The mark goes first in the comment, and the rest of the comment follows it after a space. Any other
+comment is a comment, such as `; refreshed=` with a space after the `;`.
+
 ## A target that is an alias
 
 An NS, MX, SRV or PTR record names a host. A target that is an alias in your zones is refused: a

@@ -136,7 +136,7 @@ the design of each stays in `05-dynamic-updates.md`.
       text.
 - [x] Aging, A2a2: the span of the comment on the last line of an entry in the document, and the
       byte where the blanks before it start.
-- [ ] Aging, A2a3: the reader of `;refreshed=`, its range and its refusals. It refuses another form,
+- [x] Aging, A2a3: the reader of `;refreshed=`, its range and its refusals. It refuses another form,
       a second mark, a mark where no record ends, and a mark on an `;off` line, on the SOA or on an
       ANAME. Rule 9 of `apply` drops the mark of a record turned off. `manual/zones.md` and
       `manual/troubleshooting.md`. Fuzz: `zone_read` and `zone_rewrite`.
