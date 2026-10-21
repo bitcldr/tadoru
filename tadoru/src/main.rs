@@ -582,6 +582,9 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // Held until the process ends, by the operating system rather than by
     // anything this code remembers to do.
     let _owner = config::Owner::take(&roots.state.path)?;
+    // The lock of the prune of a journal, made by the server alone, as its own user, so a backup
+    // and a restore find it with its mode whatever their umask (ADR-151).
+    state::prune_lock::PruneLock::make(&roots.state.path)?;
 
     // What proves a caller (`10-auth-tokens.md`). Opened here because two things
     // need it: the API, and the setup token this start may have to write.

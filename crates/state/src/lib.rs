@@ -25,6 +25,7 @@ pub mod error;
 /// that. Found by review.
 mod open;
 pub mod owner;
+pub mod prune_lock;
 pub mod telemetry;
 
 pub use auth::{
