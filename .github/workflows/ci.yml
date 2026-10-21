@@ -52,9 +52,13 @@ jobs:
         run: python3 --version
 
       # Includes the regression tests, which replay every input the fuzzer has
-      # ever crashed on.
+      # ever crashed on. The tests of `scripts/fetch-console.sh` skip where bash, curl, unzip,
+      # python3 or sha256sum is missing, where there is no UTF-8 locale, where they run as root,
+      # and where unzip or curl ignores a setting a test needs; here each skip fails them instead.
       - name: cargo test
         run: cargo test --all
+        env:
+          TADORU_REQUIRE_FETCH_TESTS: "1"
 
       # One crate's tests in release as well, because a release build can behave differently and
       # nothing else here would notice. The zone index was built inside a `debug_assert!` once: a

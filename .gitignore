@@ -21,6 +21,11 @@ __pycache__/
 /cargo-flamegraph.trace
 /perf.data*
 
+# The console release that scripts/fetch-console.sh unpacks, and the work directory of a run cut
+# short before it could remove it (docs/10-web-console/01-console-listener.md).
+/crates/console-files/unpacked/
+/crates/console-files/unpacked.work.*/
+
 # Instructions and settings for coding agents. They stay on the machine that uses them.
 AGENTS.md
 CLAUDE*.md

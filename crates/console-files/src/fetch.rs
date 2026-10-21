@@ -1,0 +1,877 @@
+//! The tests of `scripts/fetch-console.sh`. They live here, beside the reader of the pin, because
+//! a pin that `--pin` writes must be one that `Pin::read` takes, and `check` is a module of the
+//! tests alone. Each test copies the script into a temporary tree of the repository, so it never
+//! touches the real `console.toml` or `unpacked/`. It serves a release at the path of a release on
+//! GitHub from a local HTTPS server, with a certificate made for the test, and passes the CA to the
+//! script in `TADORU_CONSOLE_CA`. A test is skipped, and says so, where `bash`, `curl`, `unzip`,
+//! `python3`, or `sha256sum` and `shasum` are missing, where the machine has no UTF-8 locale, where
+//! it runs as root and so reads a file of mode 000, and where `unzip` or `curl` does not read the
+//! variable or the file that a test shows it ignoring. With `TADORU_REQUIRE_FETCH_TESTS=1`, as CI
+//! sets it, each of those skips fails the test instead.
+
+#![allow(clippy::expect_used)]
+
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use sha2::{Digest, Sha256};
+
+use crate::check::Pin;
+
+const VERSION: &str = "0.1.0";
+const RELEASE: &str = "TadoruDNS/tadoru-console/releases/download/v0.1.0";
+const ZIP: &str = "tadoru-console-0.1.0.zip";
+const CHUNK: &str = "_next/static/chunks/app/(dashboard)/page-1a2b.js";
+const FILE: u32 = 0o100_644;
+
+/// Serves a directory over HTTPS on 127.0.0.1, with the certificate and key named. A path under
+/// `/moved/` answers 302 to the same path over plain HTTP.
+const SERVE: &str = r#"
+import functools, http.server, ssl, sys
+root, chain, key = sys.argv[1:4]
+class Handler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+    def do_GET(self):
+        if self.path.startswith("/moved/"):
+            self.send_response(302)
+            self.send_header("Location", "http://127.0.0.1:%d/%s" % (port, self.path[7:]))
+            self.end_headers()
+        else:
+            super().do_GET()
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Handler, directory=root))
+port = server.server_address[1]
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.load_cert_chain(chain, key)
+server.socket = context.wrap_socket(server.socket, server_side=True)
+print(port, flush=True)
+server.serve_forever()
+"#;
+
+/// Writes a zip of the entries that its input lists as JSON: a name, the bytes and the mode.
+const ZIP_UP: &str = r#"
+import json, sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as archive:
+    for entry in json.load(sys.stdin):
+        info = zipfile.ZipInfo(entry["name"], date_time=(1980, 1, 1, 0, 0, 0))
+        info.create_system = 3
+        info.external_attr = entry["mode"] << 16
+        archive.writestr(info, bytes(entry["body"]))
+"#;
+
+/// One entry of a zip: its name, its bytes and its Unix mode.
+type Entry = (String, Vec<u8>, u32);
+
+fn hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn sh(command: &str) -> Option<String> {
+    let output = Command::new("sh").args(["-c", command]).output().ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+/// Where a tool is, if it is there.
+fn which(tool: &str) -> Option<String> {
+    sh(&format!("command -v {tool}"))
+}
+
+/// Whether a missing tool fails a test rather than skipping it, as CI asks.
+fn required() -> bool {
+    std::env::var("TADORU_REQUIRE_FETCH_TESTS").is_ok_and(|v| v == "1")
+}
+
+/// Skips a test with a message, or fails it where skips are not allowed.
+fn skip(reason: &str) {
+    assert!(!required(), "the test of scripts/fetch-console.sh {reason}");
+    eprintln!("skipped: the test of scripts/fetch-console.sh {reason}");
+}
+
+/// A locale of UTF-8 that this machine has, for the script.
+/// With no `locale` command, the script reads the name of the locale, so the first one serves.
+fn utf8_locale() -> Option<&'static str> {
+    let candidates = ["C.UTF-8", "en_US.UTF-8"];
+    if which("locale").is_none() {
+        return candidates.first().copied();
+    }
+    candidates.into_iter().find(|locale| {
+        Command::new("locale")
+            .arg("charmap")
+            .env("LC_ALL", locale)
+            .output()
+            .is_ok_and(|output| {
+                let charmap = String::from_utf8_lossy(&output.stdout).to_ascii_lowercase();
+                charmap.contains("utf-8") || charmap.contains("utf8")
+            })
+    })
+}
+
+/// The tool that is missing, if one is.
+fn missing() -> Option<&'static str> {
+    let tools = ["bash", "curl", "unzip", "python3"];
+    if let Some(tool) = tools.into_iter().find(|tool| which(tool).is_none()) {
+        return Some(tool);
+    }
+    (which("sha256sum").is_none() && which("shasum").is_none()).then_some("sha256sum or shasum")
+}
+
+/// Waits for a child, which leads its own process group, up to a deadline. After it, kills the
+/// whole group, so a curl or an unzip that the script started goes too, and reaps the child.
+fn finish(mut child: Child, stdout: &Path, stderr: &Path) -> Output {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("the script runs") {
+            break status;
+        }
+        if Instant::now() > deadline {
+            let group = format!("-{}", child.id());
+            let _ = Command::new("kill")
+                .args(["-s", "KILL", "--", &group])
+                .status();
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the script ran past its deadline");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    Output {
+        status,
+        stdout: fs::read(stdout).expect("the output"),
+        stderr: fs::read(stderr).expect("the errors"),
+    }
+}
+
+/// The server, killed and reaped when it drops, however the test ends.
+struct Server(Child);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A temporary tree with the script, a local release and the server that serves it. The server
+/// drops first, then the tree.
+struct Release {
+    /// Held for its drop alone.
+    _server: Server,
+    port: u16,
+    locale: &'static str,
+    root: tempfile::TempDir,
+}
+
+impl Release {
+    /// Starts the tree, or `None` with the reason printed, where a tool is missing.
+    fn start(files: &[Entry]) -> Option<Release> {
+        if let Some(tool) = missing() {
+            skip(&format!("needs {tool}"));
+            return None;
+        }
+        let Some(locale) = utf8_locale() else {
+            skip("needs a UTF-8 locale, C.UTF-8 or en_US.UTF-8");
+            return None;
+        };
+        let root = tempfile::tempdir().expect("a temporary directory");
+        let at = |path: &str| root.path().join(path);
+        for directory in ["repo/scripts", "repo/crates/console-files", "bin"] {
+            fs::create_dir_all(at(directory)).expect("a directory");
+        }
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/fetch-console.sh");
+        fs::copy(script, at("repo/scripts/fetch-console.sh")).expect("the script");
+
+        let key = rcgen::KeyPair::generate().expect("a key");
+        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("a CA");
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        // A name of its own, or the leaf, which rcgen names the same, looks self-signed.
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "Tadoru test CA");
+        let ca = params.self_signed(&key).expect("the CA signs");
+        let issuer = rcgen::Issuer::new(params, key);
+        let leaf_key = rcgen::KeyPair::generate().expect("a key");
+        let leaf = rcgen::CertificateParams::new(vec!["127.0.0.1".to_owned()])
+            .expect("a leaf")
+            .signed_by(&leaf_key, &issuer)
+            .expect("the CA signs the leaf");
+        fs::write(at("ca.pem"), ca.pem()).expect("the CA");
+        fs::write(at("leaf.pem"), leaf.pem()).expect("the leaf");
+        fs::write(at("leaf.key"), leaf_key.serialize_pem()).expect("the key");
+
+        fs::create_dir_all(at(&format!("www/{RELEASE}"))).expect("the release directory");
+        let mut server = Server(
+            Command::new("python3")
+                .args(["-c", SERVE])
+                .arg(at("www"))
+                .arg(at("leaf.pem"))
+                .arg(at("leaf.key"))
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("python3 starts"),
+        );
+        let stdout = server.0.stdout.take().expect("the output of the server");
+        let (send, receive) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            let _ = BufReader::new(stdout).read_line(&mut line);
+            let _ = send.send(line);
+        });
+        let line = receive
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the server prints its port in time");
+        let port = line.trim().parse().expect("a port");
+        let release = Release {
+            _server: server,
+            port,
+            locale,
+            root,
+        };
+        release.publish(files);
+        Some(release)
+    }
+
+    fn path(&self, path: &str) -> PathBuf {
+        self.root.path().join(path)
+    }
+
+    fn url(&self) -> String {
+        format!("https://127.0.0.1:{}/{RELEASE}/{ZIP}", self.port)
+    }
+
+    /// Writes the zip of these entries, and its `.sha256`, and returns the digest of the zip.
+    fn publish(&self, entries: &[Entry]) -> String {
+        let zip = self.path(&format!("www/{RELEASE}/{ZIP}"));
+        let list: Vec<serde_json::Value> = entries
+            .iter()
+            .map(|(name, body, mode)| serde_json::json!({"name": name, "body": body, "mode": mode}))
+            .collect();
+        let mut writer = Command::new("python3")
+            .args(["-c", ZIP_UP])
+            .arg(&zip)
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("python3 runs");
+        writer
+            .stdin
+            .take()
+            .expect("the input of python3")
+            .write_all(serde_json::Value::Array(list).to_string().as_bytes())
+            .expect("the list of entries");
+        assert!(
+            writer.wait().expect("python3 ends").success(),
+            "the zip is written"
+        );
+        let digest = hex(&fs::read(&zip).expect("the zip"));
+        self.sha256_file(&format!("{digest}  {ZIP}\n"));
+        digest
+    }
+
+    fn sha256_file(&self, text: &str) {
+        fs::write(self.path(&format!("www/{RELEASE}/{ZIP}.sha256")), text).expect("the .sha256");
+    }
+
+    fn pin_text(&self, text: &str) {
+        fs::write(self.path("repo/crates/console-files/console.toml"), text).expect("the pin");
+    }
+
+    /// Writes a pin of the release with this digest of the zip and no list of files, which the
+    /// script does not read.
+    fn pin(&self, digest: &str) {
+        let url = self.url();
+        self.pin_text(&format!(
+            "version = \"{VERSION}\"\nurl = \"{url}\"\nsha256 = \"{digest}\"\n"
+        ));
+    }
+
+    fn zip_digest(&self) -> String {
+        hex(&fs::read(self.path(&format!("www/{RELEASE}/{ZIP}"))).expect("the zip"))
+    }
+
+    /// A tool that the script finds before the real one on its `PATH`.
+    fn shim(&self, tool: &str, body: &str) {
+        let path = self.path(&format!("bin/{tool}"));
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("the shim");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("the mode");
+    }
+
+    /// The script with the CA, the releases of the test and the shims.
+    fn script(&self, args: &[&str]) -> Command {
+        let mut command = Command::new("bash");
+        command
+            .arg(self.path("repo/scripts/fetch-console.sh"))
+            .args(args)
+            .env("TADORU_CONSOLE_CA", self.path("ca.pem"))
+            .env(
+                "TADORU_CONSOLE_RELEASES",
+                format!("https://127.0.0.1:{}/TadoruDNS/tadoru-console", self.port),
+            )
+            .env("CURL_HOME", self.path("bin"))
+            .env("LC_ALL", self.locale)
+            .env("LANG", self.locale)
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    self.path("bin").display(),
+                    std::env::var("PATH").unwrap_or_default()
+                ),
+            );
+        command
+    }
+
+    fn finish(&self, mut command: Command) -> Output {
+        let (stdout, stderr) = (self.path("stdout"), self.path("stderr"));
+        let child = command
+            .process_group(0)
+            .stdout(fs::File::create(&stdout).expect("a file for the output"))
+            .stderr(fs::File::create(&stderr).expect("a file for the errors"))
+            .spawn()
+            .expect("bash runs the script");
+        finish(child, &stdout, &stderr)
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.finish(self.script(args))
+    }
+
+    fn unpacked(&self, path: &str) -> PathBuf {
+        self.path(&format!("repo/crates/console-files/unpacked/{path}"))
+    }
+
+    fn pinned(&self) -> Option<String> {
+        fs::read_to_string(self.path("repo/crates/console-files/console.toml")).ok()
+    }
+
+    /// What stands in the directory of the crate, so a test sees that no work directory is left.
+    fn crate_entries(&self) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(self.path("repo/crates/console-files"))
+            .expect("the crate directory")
+            .map(|entry| {
+                entry
+                    .expect("an entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+fn file(name: &str, body: &[u8]) -> Entry {
+    (name.to_owned(), body.to_vec(), FILE)
+}
+
+fn console() -> Vec<Entry> {
+    vec![
+        file("index.html", b"<html>home</html>"),
+        file("404.html", b"<html>missing</html>"),
+        file("csp-hashes.json", br#"{"script-src": [], "style-src": []}"#),
+        file(CHUNK, b"console.log(1)"),
+        file("ja/ページ/index.html", b"<html>ja</html>"),
+        file("say \"hi\".txt", b"hi"),
+    ]
+}
+
+fn with(extra: Entry) -> Vec<Entry> {
+    let mut entries = console();
+    entries.push(extra);
+    entries
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// The run failed, and its message holds this text.
+fn fails_with(output: &Output, text: &str) {
+    assert!(
+        !output.status.success(),
+        "the run fails, with {text:?}: {}",
+        stderr(output)
+    );
+    assert!(
+        stderr(output).contains(text),
+        "{text:?} in {}",
+        stderr(output)
+    );
+}
+
+/// A shim of `unzip` that leaves a mark each time it runs.
+fn marking_unzip(release: &Release) {
+    let real = which("unzip").expect("unzip");
+    let mark = release.path("unzip-ran");
+    release.shim(
+        "unzip",
+        &format!("touch '{}'\nexec '{real}' \"$@\"", mark.display()),
+    );
+}
+
+#[test]
+fn a_run_unpacks_the_pinned_release_and_a_second_run_replaces_it() {
+    let Some(release) = Release::start(&console()) else {
+        return;
+    };
+    release.pin(&release.zip_digest());
+    let output = release.run(&[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        fs::read(release.unpacked("index.html")).expect("index.html"),
+        b"<html>home</html>"
+    );
+    assert_eq!(
+        fs::read(release.unpacked(CHUNK)).expect("the chunk"),
+        b"console.log(1)"
+    );
+
+    fs::write(release.unpacked("stray.js"), "left over").expect("a stray file");
+    let output = release.run(&[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        !release.unpacked("stray.js").exists(),
+        "the directory is replaced whole"
+    );
+    assert!(release.unpacked("404.html").exists());
+    assert_eq!(release.crate_entries(), ["console.toml", "unpacked"]);
+}
+
+#[test]
+fn a_zip_whose_digest_differs_unpacks_nothing() {
+    let Some(release) = Release::start(&console()) else {
+        return;
+    };
+    marking_unzip(&release);
+    release.pin(&release.zip_digest());
+    let output = release.run(&[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let mark = release.path("unzip-ran");
+    assert!(mark.exists(), "the shim of unzip runs");
+    fs::remove_file(&mark).expect("the mark goes");
+
+    let mut changed = console();
+    changed[0] = file("index.html", b"<html>another</html>");
+    release.publish(&changed);
+    fails_with(&release.run(&[]), "Nothing was unpacked");
+    assert!(!mark.exists(), "unzip never ran");
+    assert_eq!(
+        fs::read(release.unpacked("index.html")).expect("index.html"),
+        b"<html>home</html>",
+        "the old directory stays as it was"
+    );
+    assert_eq!(release.crate_entries(), ["console.toml", "unpacked"]);
+}
+
+#[test]
+fn a_pin_run_writes_a_pin_that_the_reader_takes() {
+    let Some(release) = Release::start(&console()) else {
+        return;
+    };
+    let output = release.run(&["--pin", VERSION]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = release.pinned().expect("the pin");
+    let pin = Pin::read(&text).expect("the reader takes the pin");
+    assert_eq!(pin.version(), VERSION);
+    assert_eq!(pin.url(), release.url());
+    let mut listed: Vec<(String, String)> = console()
+        .into_iter()
+        .map(|(path, body, _)| (path, hex(&body)))
+        .collect();
+    listed.sort();
+    for (path, digest) in &listed {
+        assert!(
+            text.contains(&format!("path = {path:?}\nsha256 = \"{digest}\"\n")),
+            "{path} is pinned with its digest:\n{text}"
+        );
+    }
+    let order: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("path = "))
+        .collect();
+    let sorted: Vec<String> = listed.iter().map(|(path, _)| format!("{path:?}")).collect();
+    assert_eq!(order, sorted, "the paths are sorted by byte");
+    assert!(release.unpacked("index.html").exists());
+
+    // The pin it wrote is the pin a run with no argument fetches.
+    let output = release.run(&[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
+fn a_zip_that_differs_from_its_sha256_file_writes_no_pin() {
+    let Some(release) = Release::start(&console()) else {
+        return;
+    };
+    marking_unzip(&release);
+    release.sha256_file(&format!("{}  {ZIP}\n", "0f".repeat(32)));
+    fails_with(&release.run(&["--pin", VERSION]), "Nothing was unpacked");
+    assert!(!release.path("unzip-ran").exists(), "unzip never ran");
+    assert_eq!(release.crate_entries(), Vec::<String>::new());
+}
+
+#[test]
+fn a_sha256_file_of_another_shape_is_refused() {
+    let Some(release) = Release::start(&console()) else {
+        return;
+    };
+    let digest = release.zip_digest();
+    for text in [
+        format!("{digest}\n"),
+        format!("{digest}  tadoru-console-0.2.0.zip\n"),
+        format!("{}  {ZIP}\n", digest.to_uppercase()),
+        format!("{digest}  {ZIP}\n{digest}  {ZIP}\n"),
+        format!("{digest}  {ZIP}\n\n"),
+        String::new(),
+    ] {
+        release.sha256_file(&text);
+        fails_with(&release.run(&["--pin", VERSION]), ".sha256 is not one line");
+        assert!(release.pinned().is_none());
+    }
+    // A .sha256 file is read up to 4096 bytes.
+    release.sha256_file(&format!("{digest}  {ZIP}{}\n", " ".repeat(5000)));
+    fails_with(&release.run(&["--pin", VERSION]), "could not download");
+    // The way `sha256sum --binary` writes it.
+    release.sha256_file(&format!("{digest} *{ZIP}\n"));
+    let output = release.run(&["--pin", VERSION]);
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
+fn a_pin_or_a_base_that_is_not_https_is_refused() {
+    let Some(release) = Release::start(&console()) else {
+        return;
+    };
+    let http = release.url().replace("https://", "http://");
+    let zero = "0f".repeat(32);
+    let wrong = [
+        http,
+        release.url().replace(&format!(":{}", release.port), ":0"),
+        format!("https://127.0.0.1:99999/{RELEASE}/{ZIP}"),
+        release.url().replace("TadoruDNS", ".."),
+    ];
+    for url in wrong {
+        release.pin_text(&format!(
+            "version = \"{VERSION}\"\nurl = \"{url}\"\nsha256 = \"{zero}\"\n"
+        ));
+        fails_with(&release.run(&[]), "the url of");
+    }
+
+    let mut command = release.script(&["--pin", VERSION]);
+    command.env(
+        "TADORU_CONSOLE_RELEASES",
+        "http://127.0.0.1/TadoruDNS/tadoru-console",
+    );
+    fails_with(&release.finish(command), "TADORU_CONSOLE_RELEASES");
+    assert!(!release.unpacked("").exists());
+
+    // A URL with no port passes the check and reaches the download. A shim of curl records the
+    // URL it was given and fails, so no port is touched.
+    let portless = format!("https://127.0.0.1/{RELEASE}/{ZIP}");
+    release.pin_text(&format!(
+        "version = \"{VERSION}\"\nurl = \"{portless}\"\nsha256 = \"{zero}\"\n"
+    ));
+    let record = release.path("curl-args");
+    release.shim(
+        "curl",
+        &format!("printf '%s\\n' \"$@\" > '{}'\nexit 1", record.display()),
+    );
+    fails_with(&release.run(&[]), "could not download https://127.0.0.1/");
+    let args = fs::read_to_string(&record).expect("curl was asked");
+    assert_eq!(args.lines().last(), Some(portless.as_str()));
+}
+
+#[test]
+fn a_pin_is_read_line_by_line_and_once() {
+    let Some(release) = Release::start(&console()) else {
+        return;
+    };
+    let (url, digest) = (release.url(), release.zip_digest());
+    release.pin_text(&format!(
+        "version = \"{VERSION}\"\nurl = \"\"\nurl = \"{url}\"\nsha256 = \"{digest}\"\n"
+    ));
+    fails_with(&release.run(&[]), "names url twice");
+    // A last line with no end of line still counts.
+    release.pin_text(&format!(
+        "version = \"{VERSION}\"\nurl = \"{url}\"\nsha256 = \"{digest}\""
+    ));
+    let output = release.run(&[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
+fn unzip_takes_no_options_from_the_environment() {
+    let Some(release) = Release::start(&console()) else {
+        return;
+    };
+    // `-j` drops the directories of each name, so the chunk would land at the top. The control
+    // shows that this unzip reads `UNZIP` at all.
+    let control = release.path("control");
+    let honored = Command::new("unzip")
+        .args(["-q", "-o"])
+        .arg(release.path(&format!("www/{RELEASE}/{ZIP}")))
+        .arg("-d")
+        .arg(&control)
+        .env("UNZIP", "-j")
+        .status()
+        .is_ok_and(|status| status.success())
+        && control.join("page-1a2b.js").exists();
+    if !honored {
+        skip("needs an unzip that reads UNZIP, or it shows nothing");
+        return;
+    }
+    release.pin(&release.zip_digest());
+    let mut command = release.script(&[]);
+    command.env("UNZIP", "-j").env("UNZIPOPT", "-j");
+    let output = release.finish(command);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(release.unpacked(CHUNK).exists(), "the directories stay");
+}
+
+#[test]
+fn a_name_that_climbs_out_unpacks_nothing() {
+    let Some(release) = Release::start(&console()) else {
+        return;
+    };
+    for name in [
+        "../../../../../escape.txt",
+        "/escape.txt",
+        "a/../../escape.txt",
+    ] {
+        release.publish(&with(file(name, b"out")));
+        let mut command = release.script(&["--pin", VERSION]);
+        command.env("UNZIP", "-:").env("UNZIPOPT", "-:");
+        fails_with(&release.finish(command), "climbs out of its directory");
+        for outside in ["escape.txt", "repo/escape.txt", "repo/crates/escape.txt"] {
+            assert!(
+                !release.path(outside).exists(),
+                "{name}: {outside} stays unwritten"
+            );
+        }
+        assert!(release.pinned().is_none());
+        assert!(!release.unpacked("").exists());
+    }
+}
+
+#[test]
+fn a_curlrc_cannot_turn_off_the_check_of_the_certificate() {
+    let Some(release) = Release::start(&console()) else {
+        return;
+    };
+    fs::write(release.path("bin/.curlrc"), "insecure\n").expect("a .curlrc");
+    // The control shows that this curl reads the .curlrc and takes the server without the CA.
+    let honored = Command::new("curl")
+        .args([
+            "--silent",
+            "--fail",
+            "--output",
+            "/dev/null",
+            &release.url(),
+        ])
+        .env("CURL_HOME", release.path("bin"))
+        .status()
+        .is_ok_and(|status| status.success());
+    if !honored {
+        skip("needs a curl that reads CURL_HOME/.curlrc, or it shows nothing");
+        return;
+    }
+    let mut command = release.script(&["--pin", VERSION]);
+    command.env_remove("TADORU_CONSOLE_CA");
+    fails_with(&release.finish(command), "could not download");
+    assert!(release.pinned().is_none());
+}
+
+#[test]
+fn a_redirect_to_http_is_refused() {
+    let Some(release) = Release::start(&console()) else {
+        return;
+    };
+    let mut command = release.script(&["--pin", VERSION]);
+    command.env(
+        "TADORU_CONSOLE_RELEASES",
+        format!("https://127.0.0.1:{}/moved/tadoru-console", release.port),
+    );
+    let output = release.finish(command);
+    fails_with(&output, "could not download");
+    // curl names the protocol it refused, rather than failing at the TLS port.
+    assert!(
+        stderr(&output).contains("Protocol \"http\""),
+        "{}",
+        stderr(&output)
+    );
+    assert!(release.pinned().is_none());
+}
+
+#[test]
+fn a_file_that_cannot_be_read_writes_no_pin() {
+    if sh("id -u").as_deref() == Some("0") {
+        skip("cannot make a file that root cannot read");
+        return;
+    }
+    let Some(release) = Release::start(&with(("locked.js".to_owned(), b"x".to_vec(), 0o100_000)))
+    else {
+        return;
+    };
+    fails_with(&release.run(&["--pin", VERSION]), "could not read");
+    assert!(release.pinned().is_none());
+    assert!(!release.unpacked("").exists());
+}
+
+#[test]
+fn a_pin_run_refuses_what_the_reader_would_refuse() {
+    let Some(release) = Release::start(&console()) else {
+        return;
+    };
+    let link = ("link.js".to_owned(), b"index.html".to_vec(), 0o120_777);
+    let mut no_404 = console();
+    no_404.remove(1);
+    let many: Vec<Entry> = (0..4096)
+        .map(|n| file(&format!("f/{n}.js"), b"x"))
+        .chain(console())
+        .collect();
+    // Each segment fits a file system; the whole is 515 bytes.
+    let long = format!(
+        "{}/{}/{}.js",
+        "a".repeat(200),
+        "b".repeat(200),
+        "c".repeat(110)
+    );
+    // 174 characters of three bytes each and five of one: 527 bytes, under 512 characters.
+    let wide = format!(
+        "{}/{}/{}.js",
+        "あ".repeat(80),
+        "い".repeat(80),
+        "う".repeat(14)
+    );
+    let cases = [
+        (with(link), "holds a link"),
+        (with(file(&wide, b"x")), "more than 512 bytes"),
+        // unzip writes a control character as `^` and a letter, so `#` and a space stand in for it.
+        (with(file("a b#.js", b"x")), "or \\: a\\ b#.js"),
+        (with(file("app.exe.png.bin", b"x")), "outside the table"),
+        (with(file("README", b"x")), "no extension"),
+        (with(file("100%.js", b"x")), "a control character, %"),
+        (with(file(&long, b"x")), "more than 512 bytes"),
+        (no_404, "no 404.html"),
+        (many, "more than 4096 files"),
+    ];
+    for (entries, message) in cases {
+        release.publish(&entries);
+        let output = release.run(&["--pin", VERSION]);
+        fails_with(&output, message);
+        // The name is quoted, so a control character in it cannot forge a line of its own.
+        assert_eq!(stderr(&output).lines().count(), 1, "{}", stderr(&output));
+        assert!(release.pinned().is_none(), "{message}: no pin");
+        assert!(
+            !release.unpacked("").exists(),
+            "{message}: nothing unpacked"
+        );
+    }
+}
+
+#[test]
+fn a_locale_that_is_not_utf8_is_refused() {
+    let Some(release) = Release::start(&console()) else {
+        return;
+    };
+    let mut command = release.script(&["--pin", VERSION]);
+    command.env("LC_ALL", "C").env("LANG", "C");
+    fails_with(&release.finish(command), "needs a UTF-8 locale");
+    assert!(release.pinned().is_none());
+}
+
+#[test]
+fn a_run_names_a_work_directory_left_behind() {
+    let Some(release) = Release::start(&console()) else {
+        return;
+    };
+    let stale = release.path("repo/crates/console-files/unpacked.work.stale");
+    fs::create_dir(&stale).expect("a stale work directory");
+    let output = release.run(&["--pin", VERSION]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains(&format!("{} is left", stale.display())),
+        "{}",
+        stderr(&output)
+    );
+}
+
+/// A shim of `mv` that does `action` where its two arguments match `pattern`, as `$1|$2`, and the
+/// real rename otherwise. `$real` in the action is the real `mv`.
+fn mv_shim(release: &Release, pattern: &str, action: &str) {
+    let real = which("mv").expect("mv");
+    release.shim(
+        "mv",
+        &format!(
+            "real='{real}'\ncase \"$1|$2\" in {pattern}) {action} ;; esac\nexec \"$real\" \"$@\""
+        ),
+    );
+}
+
+/// Each way a run of `--pin` can stop after its first rename, before it finishes: a failed rename,
+/// a rename that renamed and then failed, and a signal. Each one puts the old console and the old
+/// pin back, and leaves no new file.
+#[test]
+fn a_run_that_stops_puts_the_old_console_and_pin_back() {
+    let Some(release) = Release::start(&console()) else {
+        return;
+    };
+    // A quoted `|`, as `case` reads a bare one as "or".
+    const SECOND: &str = "*/unpacked.work.*/unpacked'|'*";
+    const PIN: &str = "*'|'*/console-files/console.toml";
+    let cases = [
+        (SECOND, "exit 1"),
+        (SECOND, "\"$real\" \"$@\"; exit 1"),
+        (SECOND, "kill -TERM $PPID; exit 0"),
+        (PIN, "exit 1"),
+        (PIN, "\"$real\" \"$@\"; exit 1"),
+        (PIN, "\"$real\" \"$@\"; kill -TERM $PPID; exit 0"),
+    ];
+
+    // With no console and no pin before, nothing new is left.
+    mv_shim(&release, PIN, "\"$real\" \"$@\"; exit 1");
+    let output = release.run(&["--pin", VERSION]);
+    fails_with(&output, "left no console and no pin");
+    assert_eq!(release.crate_entries(), Vec::<String>::new());
+    fs::remove_file(release.path("bin/mv")).expect("the shim goes");
+
+    let output = release.run(&["--pin", VERSION]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let pin = release.pinned().expect("the pin");
+    let mut changed = console();
+    changed[0] = file("index.html", b"<html>another</html>");
+    release.publish(&changed);
+    for (pattern, action) in cases {
+        mv_shim(&release, pattern, action);
+        let output = release.run(&["--pin", VERSION]);
+        let case = format!("{pattern} {action}: {}", stderr(&output));
+        assert!(!output.status.success(), "{case}");
+        assert!(
+            stderr(&output).contains("put the old console back and put the old pin back"),
+            "{case}"
+        );
+        assert_eq!(
+            fs::read(release.unpacked("index.html")).expect("the old console"),
+            b"<html>home</html>",
+            "{case}"
+        );
+        assert_eq!(release.pinned().expect("the old pin"), pin, "{case}");
+        assert_eq!(
+            release.crate_entries(),
+            ["console.toml", "unpacked"],
+            "{case}"
+        );
+        fs::remove_file(release.path("bin/mv")).expect("the shim goes");
+    }
+}

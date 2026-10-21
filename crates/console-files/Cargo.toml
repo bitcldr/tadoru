@@ -19,6 +19,10 @@ serde_json.workspace = true
 # `serde_json`, as build-dependencies too.
 serde.workspace = true
 thiserror.workspace = true
+# The tests of `scripts/fetch-console.sh`: a certificate for the local HTTPS server that serves a
+# release, and the temporary tree that the script runs in.
+rcgen.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true
