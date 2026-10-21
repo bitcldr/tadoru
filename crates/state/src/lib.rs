@@ -38,7 +38,7 @@ pub use control::{
     ZoneJournal,
 };
 pub use control::{
-    AnswerBody, Excerpt, MAX_ANSWER, MAX_EXCERPT, MAX_RECORD_LINES, ProblemStatus,
+    AnswerBody, Excerpt, MAX_ANSWER, MAX_EXCERPT, MAX_PRUNE_ROWS, MAX_RECORD_LINES, ProblemStatus,
     RECORD_CHANGE_WINDOW, RecordChange, RecordClass, RecordKey, RecordLimits, RecordList,
     RecordOutcome, RecordOutcomes, RecordOverQuota, RecordPlace, RecordQuota, RecordRefusal,
     RecordRequest, RecordResult, RecordSettled, RecordSettlement, RecordStart, RecordStarted,
