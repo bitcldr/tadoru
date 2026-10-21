@@ -60,6 +60,18 @@ pub(crate) struct Words {
     pub(crate) after_owner: usize,
     /// The serial word of a SOA, and `None` for any other entry.
     pub(crate) serial: Option<Range<usize>>,
+    /// The comment on the last line of the entry, where it has one.
+    pub(crate) comment: Option<Comment>,
+}
+
+/// The comment on the last line of an entry, by its bytes in the text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Comment {
+    /// From the `;` that opens the comment to the end of its line, the line end left out.
+    pub(crate) span: Range<usize>,
+    /// The byte after the last word, `(` or `)` of the line, where the blanks before the comment
+    /// start. An escaped blank is part of its word, so it stays before this byte.
+    pub(crate) after_words: usize,
 }
 
 /// Where the lifetime of an entry comes from, as the reader finds it (RFC 1035 section 5.1, RFC
@@ -983,6 +995,53 @@ mod tests {
     }
 
     const HEAD: &str = "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n  IN NS ns\n";
+
+    /// The comment of each entry, as the text of its span and the blanks before it.
+    fn comments(document: &Document) -> Vec<Option<(&str, &str)>> {
+        document
+            .entries
+            .iter()
+            .map(|entry| {
+                let comment = entry.words.comment.as_ref()?;
+                Some((
+                    &document.text[comment.span.clone()],
+                    &document.text[comment.after_words..comment.span.start],
+                ))
+            })
+            .collect()
+    }
+
+    /// The comment of an entry is the one on the line where it ends, from its `;` to the line
+    /// end with no CR, and the blanks before it start after the last word, also after a word that
+    /// ends in an escaped blank. A comment inside parentheses or on a line of its own is none of
+    /// an entry. An `;off` line keeps its comment by its bytes in the text.
+    #[test]
+    fn an_entry_holds_the_comment_of_its_last_line() {
+        for (text, expected) in [
+            ("a IN A 192.0.2.1\n", vec![None]),
+            ("a IN A 192.0.2.1 ; hi\n", vec![Some(("; hi", " "))]),
+            ("a IN A 192.0.2.1;hi", vec![Some((";hi", ""))]),
+            ("a IN A 192.0.2.1 \t; hi\r\n", vec![Some(("; hi", " \t"))]),
+            (
+                "; above\na IN TXT ( \"x\" ; inside\n \"y\" ) ; last\n; below\n",
+                vec![Some(("; last", " "))],
+            ),
+            ("a IN TXT ( \"x\" ; inside\n \"y\" )\n", vec![None]),
+            (
+                "a IN TXT ( \"x\" )  ; after\n",
+                vec![Some(("; after", "  "))],
+            ),
+            ("a IN TXT x\\  ; escaped\n", vec![Some(("; escaped", " "))]),
+            ("a IN TXT x\\ ;escaped\n", vec![Some((";escaped", ""))]),
+            (
+                "a IN A 192.0.2.1\n;off b IN A 192.0.2.2  ; was b\n  ;off c IN A 192.0.2.3\n",
+                vec![None, Some(("; was b", "  ")), None],
+            ),
+        ] {
+            let (_, document) = read(&format!("$TTL 300\n{text}"));
+            assert_eq!(comments(&document), expected, "{text:?}");
+        }
+    }
 
     /// Rule 9. A record turned off becomes an `;off` line in its place, and the entry below that
     /// took its owner gets it written. A record turned on takes the place of its `;off` line. A

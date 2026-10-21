@@ -134,7 +134,7 @@ the design of each stays in `05-dynamic-updates.md`.
 - [x] Aging, A2a1: the parser and the writer of a moment in `civil.rs`, which the learned stub
       shares. Tests: every date of a span of years reads where it exists, and reads back as its one
       text.
-- [ ] Aging, A2a2: the span of the comment on the last line of an entry in the document, and the
+- [x] Aging, A2a2: the span of the comment on the last line of an entry in the document, and the
       byte where the blanks before it start.
 - [ ] Aging, A2a3: the reader of `;refreshed=`, its range and its refusals. It refuses another form,
       a second mark, a mark where no record ends, and a mark on an `;off` line, on the SOA or on an
