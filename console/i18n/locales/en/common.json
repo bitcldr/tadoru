@@ -1175,7 +1175,9 @@
     "forgottenFreeze": "A forgotten freeze refuses every update of the zone.",
     "recordsOff": "{{records}}, {{off}} off",
     "header": "{{kind}}. {{state}}. Serial {{serial}}.",
-    "headerStub": "Stub, {{source}}.",
+    "headerStub": "Stub.",
+    "headerLearned": "Stub, learned from its primaries.",
+    "headerStatic": "Stub, from its files.",
     "headerRecords_one": "{{count}} record.",
     "headerRecords": "{{count}} records.",
     "headerRecordsOff": "{{records}}, {{off}} off.",
@@ -1222,6 +1224,7 @@
     "serialBumpHelp": "When you changed the records and not the serial, turn this on.",
     "thawed": "Zone {{name}} thawed as revision {{revision}}",
     "thawedFirst": "Another change thawed {{name}} first",
+    "noId": "Open a zone from the list of zones.",
     "notFound": "No zone has the id {{id}}.",
     "backToZones": "Back to zones",
     "stub": {

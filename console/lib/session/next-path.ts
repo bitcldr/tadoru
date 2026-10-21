@@ -1,13 +1,19 @@
 // Reads next from the address of the login page, and gives the page to open
 // after login. Only a page of the page map is kept: the paths of the
-// navigation, and Your account. The query string of the page stays, so a
+// navigation and of their child pages, such as the page of one zone, and Your
+// account. The query string of the page stays, so a
 // link to a range, a filter or a cache name opens the same view after login.
 // The fragment goes. Any other value becomes "/". So another origin, a path
 // that starts with "//" or holds a "\", and a path with a "." or ".." part,
 // can never be opened from a link to the login page.
 import { ACCOUNT_PATH, navigation } from "../navigation.ts"
 
-const PAGES = new Set([...navigation.flatMap((group) => group.items.map((item) => item.path)), ACCOUNT_PATH])
+const PAGES = new Set([
+  ...navigation.flatMap((group) =>
+    group.items.flatMap((item) => [item.path, ...("children" in item ? item.children : [])]),
+  ),
+  ACCOUNT_PATH,
+])
 
 // A base that no real address has. A value that leaves it is another origin.
 const BASE = "http://console.invalid"

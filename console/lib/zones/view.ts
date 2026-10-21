@@ -4,6 +4,7 @@
 // file gives keys of common.json and no English, except the words of the
 // server. The server gives `frozen_since` in seconds since the Unix epoch, and
 // `now` is in milliseconds.
+import type { Problem } from "../api/problem.ts"
 import type { ZoneRow } from "../api/zones.ts"
 import { DAY_MS, HOUR_MS, SECOND_MS } from "../hours.ts"
 import type { Phrase } from "../phrase.ts"
@@ -68,7 +69,7 @@ export function zoneRows(zones: readonly ZoneRow[], now: number, lang = "en"): Z
     .sort((a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" }))
 }
 
-function kindWord(kind: string): Phrase {
+export function kindWord(kind: string): Phrase {
   if (kind === "primary" || kind === "stub") return { key: `zones.kindWord.${kind}`, values: {} }
   return { key: "zones.kindWord.other", values: { kind } }
 }
@@ -211,4 +212,22 @@ export type RowMenu = "remove" | "thawFirst" | "none"
 export function rowMenu(row: Pick<ZoneRow, "kind" | "state">, role: Role | null): RowMenu {
   if (role === null || !canWrite(role) || row.kind !== "primary") return "none"
   return canChangeZone(row, role) ? "remove" : "thawFirst"
+}
+
+// The address of the page of one zone. The export has no dynamic route
+// segments, so the id goes in the query (ADR-001).
+export function zoneHref(id: string): string {
+  return `/zones/zone/?id=${encodeURIComponent(id)}`
+}
+
+// The id in `?id=`, or null where it is missing or empty. A null id never
+// reaches the server: a read of `/api/zones/` would be the list.
+export function zoneIdOf(value: string | null): string | null {
+  return value === null || value.trim() === "" ? null : value
+}
+
+// True when the read of a zone says that no zone has this id: a 404, or a 400
+// for an id that the server cannot read. A new read cannot help.
+export function zoneGone(problem: Problem): boolean {
+  return problem.status === 404 || problem.status === 400
 }

@@ -141,6 +141,14 @@ test("every path of navigation has a page.tsx under app/(dashboard)/", () => {
   for (const { path } of flatten(navigation)) assert.ok(existsSync(pageFile(path)), path)
 })
 
+test("every child path of navigation has a page.tsx under app/(dashboard)/", () => {
+  for (const group of navigation) {
+    for (const item of group.items) {
+      for (const child of "children" in item ? item.children : []) assert.ok(existsSync(pageFile(child)), child)
+    }
+  }
+})
+
 test("Your account has a page.tsx under app/(dashboard)/", () => {
   assert.ok(existsSync(pageFile("/account/")))
 })

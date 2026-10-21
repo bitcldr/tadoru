@@ -23,7 +23,7 @@ A viewer sees neither "Add zone" nor the menus of the rows.
 The table has one row for each zone, sorted by name. The sort ignores capital letters.
 
 - "Name": the name of the zone, without its last dot. The name shows
-  in a monospace font.
+  in a monospace font. Click it to open the page of the zone.
 - "Kind": "Primary" or "Stub". A primary zone holds its own records. A stub zone takes its names
   from other servers and holds no records here. Another word is a kind that a newer server sent.
 - "State": what the zone does now.
@@ -112,7 +112,55 @@ reads the list again.
   the server. Click "Remove zone" again to send the same request. It cannot remove the zone twice.
 - If the zone is frozen, the toast shows "Thaw the zone first."
 
+## The page of one zone
+
+Click the name of a zone in the list. The page shows the name in a monospace font, and under it one
+line, such as "Primary. Takes updates. Serial 2026102103. 14 records." A zone with some records
+turned off says "9, 1 off." A stopped zone gives no count, so the line has none. The address of
+the page is `/zones/zone/?id=home-arpa`, so you can keep it as a bookmark. The page is not in the
+sidebar, and "Zones" stays marked there while you read it.
+
+The header has two buttons:
+
+- "Read again" reads the zone and its records from the first page again. The page does not read
+  again by itself.
+- "Download zone file" saves the zone as a text file named after the zone, such as `home.arpa.zone`.
+  If the server refuses, a toast shows its words.
+
+A stub zone has only the header, such as "Stub, learned from its primaries." It has no records and
+no download.
+
+## The records
+
+The table has one row for each record, in the order of the zone:
+
+- "Name": the name of the record, relative to the zone. `@` is the zone itself, and `ns` is
+  `ns.home.arpa` in `home.arpa`. A name outside the zone shows in full.
+- "Type": the type of the record, such as `A` or `SOA`. A record of a class other than `IN`
+  shows the class too, such as `CH TXT`.
+- "TTL": how many seconds a resolver keeps the record.
+- "Data": the rest of the record, as the server wrote it. Long data wraps to more lines.
+
+A record that is turned off shows in gray, with the word "Off" at the end of its row. The table has
+no filter. It holds up to 100,000 records and draws only the rows you see, so it stays fast. On a
+phone, each record has two lines: the name and the type, then the TTL and the data. The page does
+not scroll sideways.
+
+The server sends at most 1000 records at a time. If the zone has more, the button "Load the next
+1000 records" shows under the table. Click it to add the next records. If the records change while
+they load, the page says "The records changed while they loaded. They are read again from the
+start." and starts again at the first record. If one page fails, the page keeps the records it has
+and shows the words of the server above the button. Click the button again to ask for the same page.
+
+## When the zone does not load
+
+If no zone has the id in the address, the page says "No zone has the id home-arpa." and shows the
+link "Back to zones". If somebody removes the zone while you read it, the same happens. If the address has no id, the page says
+"Open a zone from the list of zones." and shows the same link. Another failure shows the words of
+the server and "Try again".
+
 ## What the page cannot do yet
 
-The page does not turn a zone off, freeze it or thaw it yet. It does not show the records of a
-zone yet. Later versions of the console add them.
+The page does not turn a zone off, freeze it or thaw it yet. It does not show the servers of a
+stub zone or the ANAME records of a zone yet. The breadcrumb at the top reads "Serve / Zones", and
+it does not name the zone. Later versions of the console add these.

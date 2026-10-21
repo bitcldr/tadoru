@@ -1,0 +1,172 @@
+"use client"
+
+import { RiDownloadLine, RiRefreshLine } from "@remixicon/react"
+import Link from "next/link"
+import { useSearchParams } from "next/navigation"
+import { useCallback, useMemo, useState } from "react"
+import { useTranslation } from "react-i18next"
+
+import { Failure, Loading, StaleProblem } from "@/components/feedback/states"
+import { Button, buttonVariants } from "@/components/ui/button"
+import { RecordsTable } from "@/components/zones/records-table"
+import { useRead } from "@/hooks/use-read"
+import { useZoneRecords } from "@/hooks/use-zone-records"
+import { exportZone, readZone } from "@/lib/api/zones"
+import { failed } from "@/lib/feedback/toast"
+import { stampRead } from "@/lib/polling/panel"
+import { textOf } from "@/lib/phrase"
+import { zoneFileName } from "@/lib/zones/download"
+import { zoneHeader } from "@/lib/zones/header"
+import { loadMoreCount } from "@/lib/zones/paging"
+import { zoneGone, zoneIdOf } from "@/lib/zones/view"
+
+// The page of one zone: its header, its records page by page, and "Download
+// zone file". The id comes from ?id=, because the export has no dynamic
+// route segments. The page that holds this component gives the Suspense
+// boundary that useSearchParams needs. The page does not poll (ADR-009). It
+// reads on open and on "Read again". The design is a draft in
+// docs/06-serve/01-zones.md.
+export function ZonePage() {
+  const id = zoneIdOf(useSearchParams().get("id"))
+  // A new id gives a new body, so no state of the old zone stays.
+  return id === null ? <NoId /> : <ZoneBody key={id} id={id} />
+}
+
+function ZoneBody({ id }: { id: string }) {
+  const { t, i18n } = useTranslation()
+  const read = useCallback(async (signal: AbortSignal) => stampRead(await readZone(id, signal)), [id])
+  const { panel, reading, readAgain } = useRead(read)
+  // "Read again" reads the records from the first page too.
+  const [round, setRound] = useState(0)
+  const zone = panel.data
+  const header = useMemo(
+    () => (zone ? zoneHeader(zone.data, zone.at, i18n.language, t) : null),
+    [zone, i18n.language, t],
+  )
+
+  // The problem comes first: a zone that is gone shows no old data.
+  if (panel.problem && !reading && zoneGone(panel.problem)) return <NotFound id={id} />
+  if (zone === null || header === null) {
+    return (
+      <Shell>
+        {panel.problem && !reading ? (
+          <Failure problem={panel.problem} onRetry={readAgain} busy={reading} />
+        ) : (
+          <Loading rows={6} className="h-10" />
+        )}
+      </Shell>
+    )
+  }
+
+  const stub = zone.data.kind === "stub"
+  return (
+    <Shell>
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex min-w-0 flex-col gap-1">
+          <h1 className="font-mono text-2xl font-semibold break-all">{header.name}</h1>
+          <p className="text-muted-foreground text-sm">
+            {header.line}
+            {header.records ? ` ${header.records}` : ""}
+          </p>
+        </div>
+        <div className="flex gap-2">
+          {stub ? null : <Download id={id} name={zone.data.name} />}
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={reading}
+            onClick={() => {
+              setRound((count) => count + 1)
+              readAgain()
+            }}
+          >
+            <RiRefreshLine aria-hidden="true" data-icon="inline-start" />
+            {t("zones.readAgain")}
+          </Button>
+        </div>
+      </header>
+      <StaleProblem problem={panel.problem} />
+      {stub ? null : <Records key={round} id={id} apex={zone.data.name} />}
+    </Shell>
+  )
+}
+
+function Shell({ children }: { children: React.ReactNode }) {
+  return <div className="flex flex-col gap-6 px-4 py-8 md:px-8">{children}</div>
+}
+
+// A 404 or a 400 of the read: no zone has this id, and a new read cannot help.
+function NotFound({ id }: { id: string }) {
+  const { t } = useTranslation()
+  return <Gone text={t("zones.notFound", { id })} />
+}
+
+// The address has no id, so the page reads nothing.
+function NoId() {
+  const { t } = useTranslation()
+  return <Gone text={t("zones.noId")} />
+}
+
+function Gone({ text }: { text: string }) {
+  const { t } = useTranslation()
+  return (
+    <Shell>
+      <div className="flex flex-col items-start gap-3 rounded-lg border border-dashed p-6">
+        <p className="font-medium break-all">{text}</p>
+        <Link href="/zones/" className={buttonVariants({ variant: "outline" })}>
+          {t("zones.backToZones")}
+        </Link>
+      </div>
+    </Shell>
+  )
+}
+
+// The records of the zone: the table, the line about a restart, and the
+// button for the next page. A failed page keeps the lines loaded and names
+// the problem above the button.
+function Records({ id, apex }: { id: string; apex: string }) {
+  const { t } = useTranslation()
+  const { records, pageSize, next, problem, notice, loading, loadNext, restart } = useZoneRecords(id)
+  if (records.length === 0 && loading) return <Loading rows={6} className="h-10" />
+  if (records.length === 0 && problem) return <Failure problem={problem} onRetry={restart} busy={loading} />
+  return (
+    <>
+      {notice ? <p className="text-muted-foreground text-sm">{textOf(notice, t)}</p> : null}
+      <RecordsTable records={records} apex={apex} />
+      <StaleProblem problem={problem} />
+      {next ? (
+        <div>
+          <Button variant="outline" disabled={loading} onClick={loadNext}>
+            {t("zones.loadMore", { count: loadMoreCount(pageSize) })}
+          </Button>
+        </div>
+      ) : null}
+    </>
+  )
+}
+
+// Reads the zone file, then saves its text under `<name>.zone` through a Blob
+// and an object URL. The browser downloads the link by itself, so the policy
+// of the server (default-src 'self') does not meet it.
+function Download({ id, name }: { id: string; name: string }) {
+  const { t } = useTranslation()
+  const [busy, setBusy] = useState(false)
+  const save = async () => {
+    setBusy(true)
+    const result = await exportZone(id)
+    setBusy(false)
+    if (!result.ok) return failed(result.problem, t)
+    const url = URL.createObjectURL(new Blob([result.data], { type: "text/plain" }))
+    const link = document.createElement("a")
+    link.href = url
+    link.download = zoneFileName(name)
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(url), 0)
+  }
+  return (
+    <Button size="sm" disabled={busy} onClick={() => void save()}>
+      <RiDownloadLine aria-hidden="true" data-icon="inline-start" />
+      {t("zones.download")}
+    </Button>
+  )
+}
