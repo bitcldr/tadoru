@@ -1318,11 +1318,17 @@ mark. The way out is the same: remove the entry, and run the same archive again,
 the job.
 
 A restore opens the state root once, right after it takes the lock, and follows no link there.
-A state root that is a link is refused with `is a link or no directory, and a restore follows no
-link`: name the directory itself with `--data-dir`. A state root that is moved or replaced while
-the restore runs stops it with `is no longer the state root that the restore opened`, before it
-writes a file, under its mark. Put the state root back where it was, and run the same archive
-again.
+It removes and writes the restored files through that directory. It writes its mark and opens the
+databases by the path. A state root that is a link is refused with `is a link or no directory,
+and a restore follows no link`: name the directory itself with `--data-dir`. A state root that is
+moved or replaced while the restore runs stops it with `is no longer the state root that the
+restore opened`. Put the directory that the restore opened back where it was, and run the same
+archive again. Where the restore stopped after its removals, that directory holds its mark, and
+the same archive finishes the job.
+
+A restore that runs as root over a state root that another user owns is refused with `belongs to
+user N, and a restore that runs as root makes files that user cannot open`. Run it as the user of
+the server, with the server stopped, as in `sudo -u tadoru tadoru restore <archive> --yes`.
 
 ## A state root an older build wrote
 
