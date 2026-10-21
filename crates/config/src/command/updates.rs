@@ -157,10 +157,14 @@ pub(super) enum Head {
     /// the journal: it must be there, and hold `place` with the same history. A writer of the
     /// journal in this process other than `apply_update` and the start makes a new revision first
     /// or moves this head to what it wrote, or the next update reads the journal as lost.
+    /// `header_base` is the base in the header of that journal, which the writer read with the
+    /// history. The version of the records of the zone names it where the marks of the revision do
+    /// not name the journal, so a view reads no file (ADR-095 Decision 7).
     At {
         place: JournalPlace,
         history: [u8; 32],
         revision: u64,
+        header_base: u64,
     },
     /// An append failed, or a publish did not return, so the disk or the query path can hold the
     /// transaction or not. Or the replay of the start stopped the zone, or left it at its files,
@@ -1421,6 +1425,7 @@ impl ConfigManager {
                 place,
                 history,
                 revision: published.revision,
+                header_base: journal.header_base,
             },
         );
         // The checkpoint comes after the answer, as a command of its own.
@@ -2886,6 +2891,7 @@ impl ConfigManager {
                 },
                 history: history_of(&reading),
                 revision,
+                header_base: reading.header.base,
             };
             (zone, head)
         });
@@ -3109,6 +3115,7 @@ impl ConfigManager {
                 place,
                 history,
                 revision: at,
+                ..
             }) if at == revision => Some((place, history)),
             _ => None,
         };
@@ -3259,6 +3266,7 @@ impl ConfigManager {
             place,
             history: held,
             revision: at,
+            ..
         }) = self.head(id)
             && at != revision
             && (place.journal != journal_id || history_at(&reading, place.sequence) != Some(held))
@@ -3300,6 +3308,7 @@ impl ConfigManager {
             journal,
             id: journal_id,
             history,
+            header_base: reading.header.base,
             after: super::checkpoint::AfterBase::of(&reading, base, self.served_size(id)),
         }))
     }
@@ -3352,6 +3361,7 @@ impl ConfigManager {
             journal,
             id: header.id.octets(),
             history: history_start(&header),
+            header_base: header.base,
             after: super::checkpoint::AfterBase::starting(self.served_size(id)),
         })
     }
@@ -4143,6 +4153,8 @@ pub(super) struct OpenJournal {
     id: [u8; 16],
     /// The digest of the journal as it stands ([`history_of`]).
     history: [u8; 32],
+    /// The base in the header of the journal ([`Head::At`]).
+    header_base: u64,
     /// The transactions after the base of the zone, which the triggers of a checkpoint count.
     after: super::checkpoint::AfterBase,
 }
@@ -4162,6 +4174,11 @@ impl OpenJournal {
             journal: self.id,
             sequence: self.journal.sequence(),
         }
+    }
+
+    /// The base in the header of the journal ([`Head::At`]).
+    pub(super) fn header_base(&self) -> u64 {
+        self.header_base
     }
 
     /// Append the freeze of the zone at `serial` as the next transaction, made by `command` at
@@ -8707,7 +8724,10 @@ pub(super) mod tests {
         update_n(&manager, 0, 200);
         update_n(&manager, 1, 200);
         let Some(Head::At {
-            place, revision, ..
+            place,
+            revision,
+            header_base,
+            ..
         }) = manager.head(&example_test())
         else {
             panic!("the updates leave a head");
@@ -8718,6 +8738,7 @@ pub(super) mod tests {
                 place,
                 history: [9; 32],
                 revision,
+                header_base,
             },
         );
         checkpoint_counts_from_zero();
@@ -15723,6 +15744,7 @@ pub(super) mod tests {
             },
             history: [0; 32],
             revision: 1,
+            header_base: 0,
         };
         let (_manager, _live, replayed) =
             restarted_with(&dir, |manager| manager.set_head(&example_test(), head));
@@ -22692,6 +22714,7 @@ pub(super) mod tests {
                 place,
                 history: [0; 32],
                 revision: 1,
+                header_base: 0,
             },
         ];
         for head in heads {

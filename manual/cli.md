@@ -545,11 +545,11 @@ corp       corp.example.  stub     static
 as the server serves them, with every update applied. A record that an `;off` line turns off prints
 as that line. `--json` prints the answer of the server, with the records of every page in one list.
 The server gives the records in pages of up to a thousand, in the order of their owners and types.
-Where a new revision or an update lands between two pages, the command reads the records again from
-the first page. A revision moves the pages even where it changes another zone. Where that happens at
-each of three reads, the command says so. Run it again. A page that does not read is refused, and
-the command prints nothing of the zone. It needs the server running, as the user of the server or
-as root. A stub zone holds no records of its own, and the command says that its servers are in the
+Where the version of the records of the zone moves between two pages, the command reads the records
+again from the first page. An update, a checkpoint and an edit of a file of the zone move it, also
+an edit that changes no record, such as a comment. A change of another zone does not. Where that
+happens at each of three reads, the command says so. Run it again. A page that does not read is refused, and the command prints nothing of the zone. It needs
+the server running, as the user of the server or as root. A stub zone holds no records of its own, and the command says that its servers are in the
 files of its directory under `zones/` in the configuration root.
 
 ```

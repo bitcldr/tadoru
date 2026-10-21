@@ -648,17 +648,18 @@ impl ConfigManager {
         generation: &crate::generation::ConfigGeneration,
     ) {
         let outcome = match self.append_waiting_thaw(zone, thaw, generation) {
-            Ok(Waits::Appended(place, history)) => Ok((place, history)),
+            Ok(Waits::Appended(place, history, header_base)) => Ok((place, history, header_base)),
             Ok(Waits::Holds) => Err("the journal holds the thaw already".to_string()),
             Ok(Waits::Not(why)) | Err(why) => Err(why),
         };
         match outcome {
-            Ok((place, history)) => self.set_head(
+            Ok((place, history, header_base)) => self.set_head(
                 zone,
                 Head::At {
                     place,
                     history,
                     revision: generation.revision,
+                    header_base,
                 },
             ),
             Err(problem) => {
@@ -807,7 +808,7 @@ impl ConfigManager {
             thaw.sequence,
             &checksum,
         );
-        Ok(Waits::Appended(place, history))
+        Ok(Waits::Appended(place, history, reading.header.base))
     }
 
     /// The thaw that the running generation commits and the journal of its zone does not hold
@@ -950,8 +951,9 @@ impl ConfigManager {
 
 /// What a journal says of a thaw that a generation commits ([`ConfigManager::append_waiting_thaw`]).
 enum Waits {
-    /// The thaw is appended now, at this place, with the digest of the journal after it.
-    Appended(state::JournalPlace, [u8; 32]),
+    /// The thaw is appended now, at this place, with the digest of the journal after it and the
+    /// base in its header.
+    Appended(state::JournalPlace, [u8; 32], u64),
     /// The journal holds the thaw already.
     Holds,
     /// The journal does not wait for the thaw, for this reason, and takes it not.

@@ -383,6 +383,7 @@ impl ConfigManager {
                 place,
                 history,
                 revision,
+                header_base: journal.header_base(),
             },
         );
         // As an update: the freeze is on the disk and served, so a ledger that does not finish the
