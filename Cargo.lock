@@ -587,6 +587,7 @@ name = "console-files"
 version = "0.1.0"
 dependencies = [
  "rcgen",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
