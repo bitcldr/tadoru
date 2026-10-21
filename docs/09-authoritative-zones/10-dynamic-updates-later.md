@@ -182,16 +182,31 @@ the design of each stays in `05-dynamic-updates.md`.
       sweep a tick in fair order, each zone hourly and an hour after a pass or a failure, staggered
       at a start, and giving way to updates. `dns_aging_removed_total`, `dns_aging_kept`,
       `dns_aging_clock_held` and `manual/zones.md`.
-- [ ] The ledger keeps a row of origin `DynamicUpdate` or `Acme` while the journal holds its
-      transaction, and the highest sequence of each journal id, which the start reads. Older rows
-      go. `docs/00-project/05-storage-layout.md` and `manual/backup.md` say so. Without the rule,
-      every DHCP renewal adds two rows to `control.sqlite` for ever. The recovery finds a command by
-      the digest of its id alone, so once the ledger drops old rows and an id can come back, this
-      task decides how a stale frame in a journal that no prune reaches is told from the new
-      command: the time of the transaction against the time of the row, or places kept for pruned
-      rows. The rows of record changes have the prefix `records:` in their id. They keep the bound
-      of ADR-095 Decision 10 until this prune lands, and this prune then takes them as it takes
-      `DynamicUpdate`.
+- [ ] The prune of the ledger, L1 of ADR-157: `ControlStore::prune_journal_commands` deletes the
+      rows of origin `dynamic-update`, `acme` and `aging` with no revision that finished before now
+      less 7 days, in batches of 1,000 in the order of `finished_at` and the id, over a partial
+      index of migration 12, after migration 11 of the record changes. The row of `acme_records`
+      goes first. The row of `control.sqlite` in `05-storage-layout.md` and the doc comments of
+      `submit_update`, `submit_update_while` and `submit_acme_record`. Tests: each row of the ACME
+      matrix; a finished `aging` row past the cutoff goes; a row at the cutoff exactly stays; a row
+      at `received`, a row with a revision, a `records:` row and a freeze stay; the limit of a
+      batch; a cutoff past the range of `i64`; `journal_highest` keeps the lost rule after the
+      places go; failure at each statement and at the commit; two stores at once; the migration on
+      a ledger of the migration before it; and the plan of the query names the index. Breaks: a
+      row at `received` taken, a held add taken, `acme_records` deleted after its command, the
+      cutoff taken as closed, and the `aging` origin left out of the query.
+- [ ] The prune of the ledger, L2: `ConfigManager::prune_ledger` at the tick, after the checkpoint
+      and the prune of the journal, starting no batch after 10 batches or 50 ms, and one batch at a
+      start after the recovery and the replay. `dns_ledger_rows_pruned_total` after a commit alone,
+      `dns_ledger_prune_failures_total`, and a warning at most once an hour that starts again after
+      a batch commits. `manual/backup.md` and `manual/observability.md`. Tests: 30 days of renewals
+      with a clock in the test keep about 7 days of rows; a row past the cutoff goes within one tick
+      and at a start; the batch at a start comes after the recovery; a batch that overruns 50 ms
+      starts no other; a tick of ten fast full batches leaves the rest of its work; a start with a
+      backlog deletes exactly one batch; the counters move after a commit alone; one warning an
+      hour while it fails, and again after a success. Breaks: the batch at a start before the
+      recovery, a counter moved before the commit, an eleventh batch in a tick, and a second batch
+      at a start.
 - [ ] The restore replaces and removes journals, with the note in
       `03-config-store-and-api/14-backup-restore.md`. The restore records the marks of its
       generation, which clears the zones it lists. Until then, a journal from after the backup

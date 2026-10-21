@@ -5333,3 +5333,112 @@ Safety comes first.
     under refreshes meets more `409` answers.
   - The resume route and its socket rule are a change of authorization, which the review of its
     task reads as one.
+
+## ADR-157: The ledger forgets a finished update, ACME or aging command at least 7 days after it finishes, and the id of each holds 128 fresh random bits (adds to ADR-079, ADR-082 and ADR-095 Decision 10, supersedes part of ADR-075)
+
+Decided 2026-10-21 by the maintainer, with the prune of the ledger in
+`09-authoritative-zones/10-dynamic-updates-later.md`.
+
+- **Context:**
+  - Every dynamic update and every ACME record adds a row to `commands` of `control.sqlite`, with
+    its zone and its place in a journal. Nothing deletes one. A DHCP server that renews every hour
+    adds thousands of rows a month for ever. The sweep of aging (ADR-156) adds one row for each
+    sweep that removes records.
+  - The recovery of a start finds a command of a journal by the digest of its id, among the commands
+    at `received` (ADR-079). Once old rows go, a new command can take the id of an old one whose
+    frame is still in a journal. Its old row of `journal_places` is gone, so `finish_in_journals`
+    then takes the old place for the new command. The recovery marks it activated, though its change
+    never landed.
+  - The writers of these rows draw fresh ids today: `update_command` for the query path, and
+    `acme_id` for ACME, which also binds the record into its digest. Each other writer keeps its
+    rows for a reason of its own:
+    - A change of the configuration, a rollback and a checkpoint that writes a file record a
+      revision through `ControlStore::record`. An automatic checkpoint also draws 128 random bits
+      in `ConfigManager::checkpoint_kept`, but its row keeps its revision.
+    - A freeze, a thaw, a checkpoint that writes nothing and a journal command have no revision.
+      They keep the origin of the operator, which this prune does not name.
+      `ControlStore::record_journal_command` refuses the origin of a dynamic update.
+    - A record change keeps the rules of ADR-095 Decision 10.
+  - The plan pass weighed tombstones: a place kept for each pruned row. They need a table, triggers,
+    the lineage of every cut, and a rule for each restore whose journals and ledger come from
+    different moments.
+- **Decision:**
+  1. **The contract.** Every row that this prune can delete has an id that the server made fresh,
+     with 128 random bits in it. These are the rows of origin `dynamic-update`, `acme` or `aging`
+     with no revision. A caller that submits such a command with an id of its own is outside this
+     guarantee. The risk of a collision of 128 bits is accepted. The doc comments of
+     `ConfigManager::submit_update`, `submit_update_while` and `submit_acme_record` say so.
+     Every other writer keeps every row, by its revision, by its origin, or by the rules of
+     ADR-095 Decision 10, as the context says. To prune a row of another kind takes an ADR of its
+     own.
+  2. **What goes.** A row of `commands` goes where all of these hold:
+     - Its origin is `dynamic-update`, `acme` or `aging`, and it has no revision.
+     - It is `activated` or `failed`, so a row at `received` never goes.
+     - It finished before the cutoff, now less 7 days. The cutoff is computed with checked
+       arithmetic, and a row at the cutoff exactly stays.
+     - It is not an ACME add that `held` keeps (ADR-082). A removal can expire while its add stays
+       held. An add that a removal released can expire by its age.
+
+     Its rows of `command_zones` and `journal_places` go with it. Its row of `acme_records` goes
+     first, in the same transaction. A record change keeps the rules of ADR-095 Decision 10, with
+     one exception to them. Decision 10 says that the prune of its window deletes each row past
+     the window. The prune keeps an `applied`, `failed` or unknown row of `record_changes` past its
+     window while its command is at `received`, until the repair settles the command, as the start
+     keeps it.
+  3. **What stays.** `journal_highest` stays for every journal id, and so do `journals` and
+     `journal_links`. The lost rule of ADR-079 reads `journal_highest` and the marks, so a pruned
+     command never makes a journal read as lost.
+  4. **The recovery.** A pruned command is not at `received`, so it claims no frame. A frame whose
+     command is gone has no owner, and the scan passes over it, as today. `PlaceHeld` still covers a
+     place whose row is in the ledger. No row needs a pin: a command that the recovery reads is at
+     `received`, and is never pruned.
+  5. **Repeats.** A command sent again with the same id gets the answer of its row while the row
+     is there. A row stays at least 7 days after it finished, and until a prune that commits
+     deletes it. A batch limit, a failure or older rows can make it wait longer, and a held ACME add
+     stays while it is held. An id is a new command only after its row is gone.
+  6. **When.** `ConfigManager::prune_ledger` runs it. It takes the lock of the store and not the
+     lock of the applier.
+     - The tick of the checkpoints runs it after the checkpoint and the prune of the journal.
+     - A start runs one batch, after the recovery and the replay.
+     - A batch is one transaction of at most 1,000 rows, in the order of `finished_at` and the id,
+       over a partial index of its own.
+     - The tick starts no further batch after 10 batches or 50 ms. A batch that runs can overrun
+       the 50 ms, so the hard bound is 1,000 rows a transaction.
+  7. **The audit.** ADR-075 keeps every command but the updates in the audit. The rows of ACME and
+     of aging now stay in it until a prune deletes them, at least 7 days after they finish. The rule
+     holds for every other command. No route or command reads the audit yet.
+  8. **What the operator sees.**
+     - The pages that old finished rows free are used again. Where the prune keeps up, the rows of
+       updates, ACME and aging reach a steady high-water mark. Rows wait while the prune fails or
+       falls behind, and a held ACME add stays while it is held. The file does not shrink, and
+       other data can still grow it.
+     - An archive carries the metadata of the commands, not the updates: it holds no journal.
+       After a restore, the old rows go over the next ticks, and a held ACME add stays.
+     - There is no setting. The retention keeps the ledger small, and the safety of the recovery
+       does not rest on it.
+     - Two counters, `dns_ledger_rows_pruned_total`, which grows only after a batch commits, and
+       `dns_ledger_prune_failures_total`.
+     - One warning at most once an hour while the prune fails.
+  9. **What this supersedes.**
+     - ADR-075, "keeps every other command, a change of records through the API and an ACME record
+       included": an ACME row and an aging row stay at least 7 days after they finish, and until a
+       prune deletes them.
+     - `05-storage-layout.md`, the row of `control.sqlite`: "A command of a dynamic update or of
+       ACME stays while the journal holds its transaction". The first task of the prune changes it.
+     - The task line of the prune in `10-dynamic-updates-later.md`, which asked how a stale frame
+       is told from a new command.
+- **Why not tombstones:** they make reuse safe only with the lineage of every cut and a rule for
+  every restore. Each costs a table, triggers and a reading of their own in the recovery. They also
+  guard against an event that fresh random ids make negligible.
+- **Why not the time of the frame against the time of the row:** the time of a frame is the time of
+  its command's row, so one step back of the clock makes an old frame look new.
+- **Why not keeping every row:** that is the growth this decision removes.
+- **Consequences:**
+  - A freeze, a thaw, a checkpoint, a journal command and every change of the configuration keep
+    their rows, as before.
+  - A test that submits an update with an id of its own stays valid, because no prune runs inside
+    it.
+  - The index of the prune is migration 12, after migration 11 of the record changes, because the
+    runner applies only versions past the highest one it has.
+  - `05-storage-layout.md`, `manual/backup.md` and `manual/observability.md` change with the code
+    that makes them true.
