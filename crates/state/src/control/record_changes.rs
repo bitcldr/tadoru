@@ -5,6 +5,14 @@
 //! outcomes, the rules and the body belongs to `config` and `api`. This store holds them, and
 //! holds each column to the result that needs it.
 
+mod kinds;
+
+pub use kinds::{
+    AnswerBody, Excerpt, MAX_ANSWER, MAX_EXCERPT, MAX_RECORD_LINES, ProblemStatus,
+    RECORD_CHANGE_WINDOW, RecordChange, RecordKey, RecordList, RecordOutcome, RecordOutcomes,
+    RecordPlace, RecordRefusal, RecordResult, RecordSettled, RecordsVersion, RefusedLine,
+};
+
 /// Migration 9: the table and its `CHECK`s.
 ///
 /// The row is keyed by the key id, which names one caller and one key. `command` names the row of
@@ -141,7 +149,7 @@ pub(super) const MIGRATION_9: &str = "
 /// The state follows the result in one direction alone. SQLite cannot check at the commit, so a
 /// transaction that settles a row and commits without the state of its command leaves that command
 /// at `received`. `settle_record_change` writes both in one transaction, and the start finds such
-/// a command and moves it to the state that follows its result (task 2b2 of `07-zone-types.md`).
+/// a command and moves it to the state that follows its result (task 2b3 of `07-zone-types.md`).
 pub(super) const MIGRATION_10: &str = "
     CREATE TRIGGER record_change_starts_unsettled
       BEFORE INSERT ON record_changes
@@ -260,7 +268,7 @@ pub(super) const MIGRATION_10: &str = "
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests {
+pub(super) mod tests {
     use rusqlite::Connection;
 
     use super::super::{ControlStore, Durability, FILE, MIGRATIONS, hex, open};
@@ -327,18 +335,18 @@ mod tests {
         }
     }
 
-    fn key(octet: u8) -> [u8; 16] {
+    pub(super) fn key(octet: u8) -> [u8; 16] {
         [octet; 16]
     }
 
-    fn command_of(key: [u8; 16]) -> String {
+    pub(super) fn command_of(key: [u8; 16]) -> String {
         format!("records:{}:{}", hex(&key), "ab".repeat(16))
     }
 
     /// The SQL of a row of `record_changes` under the key of `octet`, with `columns` beside the
     /// columns that every row holds. A column of `columns` that is there already, one that every
     /// row holds or one named before, takes the value given last.
-    fn row_sql(octet: u8, result: &str, columns: &[(&str, String)]) -> String {
+    pub(super) fn row_sql(octet: u8, result: &str, columns: &[(&str, String)]) -> String {
         let key = key(octet);
         let mut names = vec![
             "key_id",
@@ -373,7 +381,7 @@ mod tests {
     }
 
     /// Whether the set `mask` of [`OPTIONAL`] holds the column `name`.
-    fn holds(mask: u32, name: &str) -> bool {
+    pub(super) fn holds(mask: u32, name: &str) -> bool {
         OPTIONAL
             .iter()
             .position(|(column, _)| *column == name)
@@ -381,7 +389,7 @@ mod tests {
     }
 
     /// The columns of the set `mask`, with the status of `result`.
-    fn columns_of(result: &str, mask: u32) -> Vec<(&'static str, String)> {
+    pub(super) fn columns_of(result: &str, mask: u32) -> Vec<(&'static str, String)> {
         OPTIONAL
             .iter()
             .filter(|(name, _)| holds(mask, name))
@@ -391,7 +399,7 @@ mod tests {
 
     /// The columns of the smallest row of `result` that [`allowed`] takes: each that its result
     /// needs, and no other.
-    fn whole(result: &str) -> Vec<(&'static str, String)> {
+    pub(super) fn whole(result: &str) -> Vec<(&'static str, String)> {
         let smallest = (0u32..(1 << OPTIONAL.len()))
             .filter(|mask| allowed(result, |name| holds(*mask, name)))
             .min_by_key(|mask| mask.count_ones())
@@ -612,7 +620,12 @@ mod tests {
         }
     }
 
-    fn insert_command(store: &ControlStore, id: &str, state: &str, problem: Option<&str>) {
+    pub(super) fn insert_command(
+        store: &ControlStore,
+        id: &str,
+        state: &str,
+        problem: Option<&str>,
+    ) {
         let connection = store.lock_for_tests();
         connection
             .execute(
@@ -639,7 +652,7 @@ mod tests {
     }
 
     /// The message of the trigger that refused `done`.
-    fn raised(done: rusqlite::Result<usize>) -> String {
+    pub(super) fn raised(done: rusqlite::Result<usize>) -> String {
         match done {
             Err(rusqlite::Error::SqliteFailure(failure, Some(message)))
                 if failure.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER =>

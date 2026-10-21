@@ -37,6 +37,11 @@ pub use control::{
     JournalRow, MAX_AUDIT_ROWS, MAX_GENERATION_BYTES, MAX_TEXT, Outcome, Recorded, Replacement,
     ZoneJournal,
 };
+pub use control::{
+    AnswerBody, Excerpt, MAX_ANSWER, MAX_EXCERPT, MAX_RECORD_LINES, ProblemStatus,
+    RECORD_CHANGE_WINDOW, RecordChange, RecordKey, RecordList, RecordOutcome, RecordOutcomes,
+    RecordPlace, RecordRefusal, RecordResult, RecordSettled, RecordsVersion, RefusedLine,
+};
 pub use error::StoreError;
 pub use open::DATABASE_MODE;
 pub use owner::Owner;
