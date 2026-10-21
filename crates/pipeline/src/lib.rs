@@ -36057,6 +36057,91 @@ mod tests {
             assert_ne!(epoch(&sibling), epoch(&service));
         }
 
+        /// Two services built apart, each with the stub `corp.example` at the same generation and
+        /// epoch and its own server, and then given one cache, read none of each other's answers:
+        /// the cache gives each one a generation of its own. Review found the two sharing one part
+        /// (FW2-001).
+        #[tokio::test]
+        async fn two_stub_services_built_apart_share_no_part_of_one_cache() {
+            let (one, one_asked) = dc1().await;
+            let (two, two_asked) = dc1().await;
+            let one_service = DnsService::new().built_with(with_stubs(
+                one,
+                vec![stub("corp.example")],
+                Arc::default(),
+            ));
+            let two_service = DnsService::new().built_with(with_stubs(
+                two,
+                vec![stub("corp.example")],
+                Arc::default(),
+            ));
+            let part = |service: &DnsService| {
+                let policy = service.policy.load();
+                (policy.cache_generation, policy.stubs[0].epoch)
+            };
+            assert_eq!(
+                part(&one_service),
+                part(&two_service),
+                "one part before the cache"
+            );
+            let cache = Arc::new(Cache::new(
+                TtlLimits::default(),
+                cache::StaleLimits::OFF,
+                Cache::DEFAULT_BYTES,
+            ));
+            let one_service = one_service.with_cache(Arc::clone(&cache));
+            let two_service = two_service.with_cache(cache);
+            assert_ne!(part(&one_service), part(&two_service));
+            let www = query_for(b"\x03www\x04corp\x07example\x00", RecordType::A);
+            assert_eq!(
+                answer_from(&one_service, &www).await.rcode(),
+                Rcode::NOERROR
+            );
+            assert_eq!(
+                answer_from(&two_service, &www).await.rcode(),
+                Rcode::NOERROR
+            );
+            assert_eq!(
+                (
+                    one_asked.load(Ordering::SeqCst),
+                    two_asked.load(Ordering::SeqCst)
+                ),
+                (1, 1),
+                "the answer of the other service read"
+            );
+        }
+
+        /// A refresh of a learned stub that brings other servers, over a cache with no trust epoch
+        /// left, moves the generation instead, so the answers of the servers before are not read
+        /// (FW2-002).
+        #[tokio::test]
+        async fn a_refresh_of_a_learned_stub_with_no_epoch_left_moves_the_generation() {
+            let (server, _) = dc1().await;
+            let learned = Arc::new(LearnedStubs::default());
+            let now = std::time::SystemTime::now();
+            learned.put(corp(), learned_at(DC1, now));
+            let service = DnsService::new()
+                .with_learned_stubs(Arc::clone(&learned))
+                .built_with(with_stubs(
+                    server,
+                    vec![learning_stub(server)],
+                    Arc::default(),
+                ));
+            let generation = service.cache_generation();
+            assert_eq!(service.cache.next_epoch(u64::MAX - 1), Some(u64::MAX));
+            learned.put(
+                corp(),
+                learned_at(std::net::Ipv4Addr::new(192, 0, 2, 54), now),
+            );
+            service.reload_learned_stubs();
+            assert_ne!(service.cache_generation(), generation);
+            assert_eq!(
+                service.cache.next_epoch(0),
+                None,
+                "an epoch given past the last"
+            );
+        }
+
         /// The epoch of a learned stub keeps rising across a time with no servers to start at, so
         /// an answer of the servers before is not read when the same servers come back. The table
         /// of questions in flight is new where an epoch moved, and kept where none did, so no
@@ -37561,6 +37646,167 @@ mod tests {
                 assert_eq!(service.cache_generation(), generation);
             }
 
+            /// `service` again with a forward that gives up on a silent server at once, and a
+            /// stale answer that waits 100 milliseconds for its refresh. The forward gets a new
+            /// chain store, as at any build that changes its resolution.
+            fn quick(service: DnsService) -> DnsService {
+                let mut settings = service.settings();
+                settings.forwarding.resolution = Resolution::new(
+                    resolver::UpstreamClient::new().with_timeout(Duration::from_millis(200)),
+                    resolver::RetryPolicy {
+                        deadline: Duration::from_millis(300),
+                        max_retries: 0,
+                        ..resolver::RetryPolicy::default()
+                    },
+                );
+                settings.stale_wait = Duration::from_millis(100);
+                service.built_with(settings)
+            }
+
+            /// A reload that gives the forward a new chain store and so a new trust epoch, with
+            /// no change of the route above: another latency alpha.
+            fn move_the_epoch(service: &DnsService, revision: u64) {
+                let mut settings = service.settings();
+                settings.forwarding.latency_alpha += 10;
+                service.reload(revision, settings);
+            }
+
+            /// A stale answer of a validating forward is of its trust epoch. With serve-stale on,
+            /// a silent forward gets the stale answer of its epoch, and after a new chain store
+            /// moves the epoch it gets none, because the old store proved it (FW1-005).
+            #[tokio::test]
+            async fn a_stale_answer_of_a_forward_is_not_served_after_its_epoch_moves() {
+                let (corp, dc, service) = corp_forward(tadoru_core::Dnssec::Validate).await;
+                let service = quick(service);
+                let stale = cache::StaleLimits::new(Ttl::new(60).unwrap(), Ttl::new(30).unwrap())
+                    .expect("limits");
+                service
+                    .cache
+                    .reload(TtlLimits::default(), stale, Cache::DEFAULT_BYTES);
+                let short = Record::new(
+                    name("www.corp.test"),
+                    Class::IN,
+                    Ttl::new(1).unwrap(),
+                    RData::A(GOOD),
+                );
+                dc.put(corp.sign(vec![short]));
+                let www = query_with_dnssec_ok(b"\x03www\x04corp\x04test\x00", RecordType::A);
+                assert!(answer_from(&service, &www).await.flags.authentic_data());
+                tokio::time::sleep(Duration::from_millis(1_100)).await;
+                dc.silent.store(true, Ordering::SeqCst);
+                let served = answer_from(&service, &www).await;
+                assert_eq!(
+                    served.rcode(),
+                    Rcode::NOERROR,
+                    "the stale answer of the epoch"
+                );
+                let addresses = |message: &Message<'_>| {
+                    message
+                        .answers
+                        .iter()
+                        .filter(|record| record.record_type() == RecordType::A)
+                        .count()
+                };
+                assert_eq!(addresses(&served), 1);
+                move_the_epoch(&service, 2);
+                let after = answer_from(&service, &www).await;
+                assert_eq!(
+                    (after.rcode(), addresses(&after)),
+                    (Rcode::SERVFAIL, 0),
+                    "the stale answer of the old epoch"
+                );
+            }
+
+            /// A failure hold of a validating forward is of its trust epoch. A silent forward is
+            /// held for its question at its epoch, so the question waits, and after a new chain
+            /// store moves the epoch the question is asked again (FW1-005).
+            #[tokio::test]
+            async fn a_failure_hold_of_a_forward_is_not_read_after_its_epoch_moves() {
+                let (_, dc, service) = corp_forward(tadoru_core::Dnssec::Validate).await;
+                let service = quick(service);
+                let www = query_with_dnssec_ok(b"\x03www\x04corp\x04test\x00", RecordType::A);
+                assert!(answer_from(&service, &www).await.flags.authentic_data());
+                dc.silent.store(true, Ordering::SeqCst);
+                let nx = query_with_dnssec_ok(b"\x02nx\x04corp\x04test\x00", RecordType::A);
+                assert_eq!(answer_from(&service, &nx).await.rcode(), Rcode::SERVFAIL);
+                let asked = dc.heard("nx.corp.test", RecordType::A);
+                assert_eq!(answer_from(&service, &nx).await.rcode(), Rcode::SERVFAIL);
+                assert_eq!(dc.heard("nx.corp.test", RecordType::A), asked, "held");
+                move_the_epoch(&service, 2);
+                assert_eq!(answer_from(&service, &nx).await.rcode(), Rcode::SERVFAIL);
+                assert!(
+                    dc.heard("nx.corp.test", RecordType::A) > asked,
+                    "the hold of the old epoch read"
+                );
+            }
+
+            /// A service that validates with `root` and forwards to `public`, with a validating
+            /// `[[forward]]` for `corp.test` to `dc` that keeps the check of rebinding, because an
+            /// alias of the outside into a forward with the check off is the attack, and is
+            /// refused.
+            async fn forward_over(root: &Signed, public: &Served, dc: &Served) -> DnsService {
+                let at = dc.serve().await;
+                let settings = signed_settings(root, public, &[], Vec::new(), Arc::default()).await;
+                let forward = tadoru_core::Forward::new(
+                    name("corp.test"),
+                    tadoru_core::Forwarder::Plain(at),
+                    Vec::new(),
+                    tadoru_core::Dnssec::Validate,
+                    true,
+                );
+                DnsService::new().built_with(Settings {
+                    forwards: tadoru_core::Forwards::of(vec![forward]),
+                    ..settings
+                })
+            }
+
+            /// The data of the answer section, without the signatures.
+            fn data_of(message: &Message<'_>) -> Vec<RData<'static>> {
+                message
+                    .answers
+                    .iter()
+                    .filter(|record| record.record_type() != RecordType::RRSIG)
+                    .map(|record| record.rdata.clone().into_owned())
+                    .collect()
+            }
+
+            /// An alias of the ordinary route whose target is under a validating forward answers
+            /// as it did before the forward had a part of its own. The ordinary route gives the
+            /// alias with the address of the target, both go to the shared part, and the second
+            /// question reads both from there and asks nobody. A question for the target itself
+            /// goes to the forward and reads its part.
+            #[tokio::test]
+            async fn a_shared_alias_into_a_validating_forward_answers_as_before() {
+                let root = Signed::around_now(".");
+                let (public, dc) = (Served::at(60), Served::at(61));
+                let corp = delegated(&root, &public, "corp.test", &[&dc]);
+                let example = delegated(&root, &public, "example", &[&public]);
+                let mut chain = example.sign(vec![record(
+                    "alias.example",
+                    RData::Cname(name("www.corp.test")),
+                )]);
+                chain.extend(corp.sign(vec![record("www.corp.test", RData::A(BAD))]));
+                public.put(chain);
+                let service = forward_over(&root, &public, &dc).await;
+                let alias = query_with_dnssec_ok(b"\x05alias\x07example\x00", RecordType::A);
+                let want = [RData::Cname(name("www.corp.test")), RData::A(BAD)];
+                for _ in 0..2 {
+                    assert_eq!(data_of(&answer_from(&service, &alias).await), want);
+                }
+                assert_eq!(
+                    public.heard("alias.example", RecordType::A),
+                    1,
+                    "asked again"
+                );
+                assert_eq!(dc.heard("www.corp.test", RecordType::A), 0);
+                let www = query_with_dnssec_ok(b"\x03www\x04corp\x04test\x00", RecordType::A);
+                assert_eq!(
+                    data_of(&answer_from(&service, &www).await),
+                    [RData::A(GOOD)]
+                );
+                assert_eq!(dc.heard("www.corp.test", RecordType::A), 1);
+            }
+
             /// The browse reads a name of a validating forward in the part of the forward at its
             /// trust epoch, and names the forward, for the name and for each entry. After the epoch
             /// moves, the entry of the old epoch is not shown.
@@ -37586,6 +37832,7 @@ mod tests {
                         ..service.settings()
                     },
                 );
+                let older = survey.totals.answers.older;
                 let survey = service.survey(&name("www.corp.test"), &page, Instant::now());
                 assert!(
                     survey
@@ -37595,6 +37842,8 @@ mod tests {
                     "the old epoch shown: {:?}",
                     survey.entries
                 );
+                // The names of the epoch before count as older, though the generation stayed.
+                assert!(survey.totals.answers.older > older, "{:?}", survey.totals);
             }
 
             /// A builder that puts a zone over the suffix moves the trust epoch of the forward of
@@ -37654,6 +37903,88 @@ mod tests {
                     "the answer of the other builder read"
                 );
                 assert_eq!(dc.heard("www.corp.test", RecordType::A), 2, "asked again");
+            }
+
+            /// The part of the cache of the forward of `corp.test` in `service`.
+            fn forward_part(service: &DnsService) -> tadoru_core::Partition {
+                let policy = service.policy.load_full();
+                let (_, forwarder) = policy
+                    .by_suffix
+                    .iter()
+                    .find(|(forward, _)| *forward.suffix() == name("corp.test"))
+                    .expect("the forward");
+                forwarder.partition(policy.cache_generation)
+            }
+
+            /// Two services built apart, each with a validating forward for `corp.test` at the same
+            /// generation and epoch, and then given one cache, read none of each other's answers:
+            /// the cache gives each one a generation of its own. One reads the forward Insecure
+            /// under a zone over the suffix, and the other asks its own server and reads Secure.
+            /// Review found the two sharing one part (FW2-001).
+            #[tokio::test]
+            async fn two_services_built_apart_share_no_part_of_one_cache() {
+                let (_, dc, plain) = corp_forward(tadoru_core::Dnssec::Validate).await;
+                let (_, _, other) = corp_forward(tadoru_core::Dnssec::Validate).await;
+                let cut = DnsService::new().built_with(Settings {
+                    zones: cut_over_corp(),
+                    ..other.settings()
+                });
+                assert_eq!(forward_part(&cut), forward_part(&plain), "one part before");
+                let cache = Arc::new(Cache::new(
+                    TtlLimits::default(),
+                    cache::StaleLimits::OFF,
+                    Cache::DEFAULT_BYTES,
+                ));
+                let cut = cut.with_cache(Arc::clone(&cache));
+                let plain = plain.with_cache(cache);
+                assert_ne!(forward_part(&cut), forward_part(&plain));
+                let www = query_with_dnssec_ok(b"\x03www\x04corp\x04test\x00", RecordType::A);
+                assert!(!answer_from(&cut, &www).await.flags.authentic_data());
+                assert!(
+                    answer_from(&plain, &www).await.flags.authentic_data(),
+                    "the answer of the other service read"
+                );
+                assert_eq!(dc.heard("www.corp.test", RecordType::A), 1);
+            }
+
+            /// A cache with no trust epoch left gives a build that needs one a generation of its
+            /// own instead. Two builders of one service, one with a zone over the suffix and one
+            /// with another latency alpha, then share no part, and the second asks again and reads
+            /// Secure. A reload and a publish of a cut move the generation too, and no epoch is
+            /// given twice (FW2-002).
+            #[tokio::test]
+            async fn a_cache_with_no_epoch_left_moves_the_generation() {
+                let (_, dc, service) = corp_forward(tadoru_core::Dnssec::Validate).await;
+                let www = query_with_dnssec_ok(b"\x03www\x04corp\x04test\x00", RecordType::A);
+                assert_eq!(service.cache.next_epoch(u64::MAX - 1), Some(u64::MAX));
+                let generation = service.cache_generation();
+                let cut = service.clone().with_zones(cut_over_corp());
+                let mut settings = service.settings();
+                settings.forwarding.latency_alpha += 10;
+                let alpha = service.clone().built_with(settings.clone());
+                let generations = [generation, cut.cache_generation(), alpha.cache_generation()];
+                assert!(
+                    generations[1] != generations[0]
+                        && generations[2] != generations[0]
+                        && generations[1] != generations[2],
+                    "{generations:?}"
+                );
+                assert!(!answer_from(&cut, &www).await.flags.authentic_data());
+                assert!(
+                    answer_from(&alpha, &www).await.flags.authentic_data(),
+                    "the answer of the other builder read"
+                );
+                assert_eq!(dc.heard("www.corp.test", RecordType::A), 2, "asked again");
+                service.reload(2, settings);
+                let reloaded = service.cache_generation();
+                assert_ne!(reloaded, generation);
+                service.reload_zones(cut_over_corp(), None);
+                assert_ne!(service.cache_generation(), reloaded);
+                assert_eq!(
+                    service.cache.next_epoch(0),
+                    None,
+                    "an epoch given past the last"
+                );
             }
 
             /// The reverse: a reload that takes the zone over the suffix away sends the DS
