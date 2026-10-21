@@ -40,6 +40,8 @@ test("the page and the table use the keys of the table", () => {
     "components/zones/row-menu.tsx",
     "components/zones/zone-page.tsx",
     "components/zones/records-table.tsx",
+    "components/zones/stub-panel.tsx",
+    "components/zones/aname-table.tsx",
     "hooks/use-remove-zone.ts",
   ]
     .map((path) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8"))
@@ -81,6 +83,19 @@ test("the page and the table use the keys of the table", () => {
     "zones.type",
     "zones.ttl",
     "zones.data",
+    "zones.stub.source",
+    "zones.stub.primaries",
+    "zones.stub.servers",
+    "zones.stub.noServers",
+    "zones.stub.refreshed",
+    "zones.stub.notYet",
+    "zones.stub.state",
+    "zones.stub.timers",
+    "zones.aname.title",
+    "zones.aname.owner",
+    "zones.aname.state",
+    "zones.aname.checked",
+    "zones.aname.succeeded",
   ]
   for (const key of used) {
     assert.ok(source.includes(`"${key}"`), `the page does not use ${key}`)

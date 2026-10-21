@@ -6,16 +6,10 @@ import { useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
 import { ZoneRowMenu } from "@/components/zones/row-menu"
+import { STATE_CLASS } from "@/components/zones/state-class"
 import { textOf } from "@/lib/phrase"
 import { canWrite, type Role } from "@/lib/session/store"
-import { rowMenu, type StateWord, type ZoneListRow, zoneHref } from "@/lib/zones/view"
-
-// A zone with no state color is gray: nothing is wrong, and nothing runs.
-const STATE_CLASS: Readonly<Record<NonNullable<StateWord["color"]>, string>> = {
-  pine: "text-pine",
-  crimson: "text-crimson",
-  ochre: "text-ochre",
-}
+import { rowMenu, type ZoneListRow, zoneHref } from "@/lib/zones/view"
 
 type ColumnId = "name" | "kind" | "state" | "records" | "serial" | "actions"
 

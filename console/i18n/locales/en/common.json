@@ -1240,14 +1240,29 @@
       "timers": "Timers",
       "refresh": "Refresh",
       "retry": "Retry",
-      "expire": "Expire"
+      "expire": "Expire",
+      "stateOf": {
+        "fresh": "Fresh",
+        "due": "Due for refresh",
+        "expired": "Expired",
+        "unlearned": "Not learned yet",
+        "pending": "Pending",
+        "other": "{{state}}"
+      }
     },
     "aname": {
       "title": "ANAME records",
       "owner": "Name",
       "state": "State",
       "checked": "Last looked at",
-      "succeeded": "Last found"
+      "succeeded": "Last found",
+      "stateOf": {
+        "fresh": "Fresh",
+        "stale": "Stale",
+        "missing": "Missing",
+        "pending": "Pending",
+        "other": "{{state}}"
+      }
     }
   }
 }

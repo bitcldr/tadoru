@@ -127,8 +127,52 @@ The header has two buttons:
 - "Download zone file" saves the zone as a text file named after the zone, such as `home.arpa.zone`.
   If the server refuses, a toast shows its words.
 
-A stub zone has only the header, such as "Stub, learned from its primaries." It has no records and
-no download.
+A stub zone has the header, such as "Stub, learned from its primaries.", and the panel below. It
+has no records and no download.
+
+## A stub zone
+
+A stub zone sends the questions under its name to other servers. This server knows the names of
+those servers. The panel shows:
+
+- "Source": "Learned from its primaries" means the server asks other servers for the list. "From
+  its files" means the list is in the files of the zone.
+- "Primaries": the addresses that a learned stub asks. A stub from its files has none, so the row
+  is not there.
+- "Servers": the name of each server, and the addresses that this server holds for it. A server
+  outside the zone has no addresses here. If there is no server yet, the panel says "No servers
+  yet."
+- "Last refresh": the date and time of the last refresh that worked, or "Not yet". A stub that
+  takes its servers from its files never refreshes, so it has no such row.
+- "State": where the last refresh stands. If the server gives no state, the row is not there.
+  - "Fresh" in green: the servers are good.
+  - "Due for refresh" in yellow-brown: it is time to ask again, and the servers are still used.
+  - "Expired" in red: the last refresh that worked is too old. The server does not use the servers,
+    and a name under the stub gets a server failure (SERVFAIL) until a refresh works.
+  - "Not learned yet" in red: no refresh worked yet, so a name under the stub gets a server failure (SERVFAIL).
+  - "Pending" in yellow-brown: the server is changing its settings. Read the zone again.
+  - Another word in yellow-brown: a newer server sent a state that this console does not know.
+- "Timers": how long the stub waits to "Refresh" and to "Retry" after a refresh that failed, and how
+  long the servers stay good ("Expire") without a refresh that works. Each shows in minutes, hours
+  or days.
+
+## ANAME records
+
+An ANAME record gives a name the addresses of another name. Only this server reads it. A zone that
+has ANAME records shows a table under the header, with one row for each name:
+
+- "Name": the name, relative to the zone. `@` is the zone itself.
+- "State": "Fresh" in green, "Stale" and "Pending" in yellow-brown, "Missing" in red. "Stale" means
+  that the last lookup failed, and the name answers with the old addresses for up to a day.
+  "Missing" means that the name has no addresses to answer with. "Pending" means that the server
+  is changing its settings. Another word in yellow-brown is a state that this console does
+  not know.
+- "Last looked at": the date and time of the last check.
+- "Last found": the date and time of the last lookup that worked. It counts from the start of the
+  server, or from the last change of the ANAME records of that name.
+
+A dash in either time column means the server has no time. On a phone, each row has two lines: the
+name and the state, then the two times with their labels. The table does not scroll sideways.
 
 ## The records
 
@@ -161,6 +205,5 @@ the server and "Try again".
 
 ## What the page cannot do yet
 
-The page does not turn a zone off, freeze it or thaw it yet. It does not show the servers of a
-stub zone or the ANAME records of a zone yet. The breadcrumb at the top reads "Serve / Zones", and
-it does not name the zone. Later versions of the console add these.
+The page does not turn a zone off, freeze it or thaw it yet. The breadcrumb at the top reads
+"Serve / Zones", and it does not name the zone. Later versions of the console add these.
