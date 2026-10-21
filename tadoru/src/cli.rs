@@ -2179,10 +2179,10 @@ fn restore_reporting(
     // whole point is that the state root may not be there, and the lock lives in it.
     config::make_roots(roots).map_err(|error| error.to_string())?;
     let _claim = claim(roots, RESTORE_WAY_OUT)?;
-    // The state root, held open with no link followed. The preflight, the sweep and the restored
-    // files go through it, so a state root swapped for a link since it was opened sends none of
-    // them into the link's target (RRC1-001). A state root that the restore made is opened now,
-    // after its claim.
+    // The state root, held open with no link followed. The mark, the preflight, the sweep and the
+    // restored files go through it, so a state root swapped for a link since it was opened sends
+    // none of them into the link's target (RRC1-001, RWN1-01). A state root that the restore made
+    // is opened now, after its claim.
     let pinned = match pinned {
         Some(pinned) => pinned,
         None => {
@@ -2206,8 +2206,7 @@ fn restore_reporting(
     // one beside whatever of the other one this does not carry, and would clear the
     // mark that said so. Checked before the listing, so a dry run says it too. Found
     // by review.
-    state::backup::mark_allows(&roots.state.path, &staged.manifest)
-        .map_err(|error| error.to_string())?;
+    state::backup::mark_allows(&pinned, &staged.manifest).map_err(|error| error.to_string())?;
 
     // Intact is not the same as usable. The checksums say the archive is what it was
     // written as; these say the server can run on it. A configuration file that will
@@ -2277,7 +2276,7 @@ fn restore_reporting(
     // archive beside credentials from the installation that was here. That mixture
     // starts and looks like a working server. The mark is what stops it, and it goes
     // when the revision is recorded. Found by review.
-    state::backup::mark_unfinished(&roots.state.path, archive, &staged.manifest)
+    state::backup::mark_unfinished(&pinned, archive, &staged.manifest)
         .map_err(|error| error.to_string())?;
 
     let written =
@@ -2366,7 +2365,7 @@ fn restore_reporting(
     // Last, so everything before it is done. A failure here leaves a server that
     // refuses to start and an archive that finishes the job when it is run again,
     // which is the safe way round.
-    state::backup::mark_finished(&roots.state.path).map_err(|error| {
+    state::backup::mark_finished(&pinned).map_err(|error| {
         format!("the restore finished and the mark it left could not be cleared: {error}")
     })?;
     Ok(())
@@ -8938,7 +8937,8 @@ mod tests {
         // What a restore of the old sweep left: an empty directory with the number the restored
         // ledger gives next, and its mark.
         let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
-        state::backup::mark_unfinished(&roots.state.path, &archive, &staged.manifest).unwrap();
+        let pinned = state::backup::PinnedRoot::open(&roots.state.path).unwrap();
+        state::backup::mark_unfinished(&pinned, &archive, &staged.manifest).unwrap();
         let empty = roots.state.path.join(format!("generations/{next}/zones"));
         std::fs::create_dir_all(&empty).unwrap();
 
@@ -9400,7 +9400,8 @@ mod tests {
 
         // As though a restore of the first archive stopped halfway.
         let staged = state::backup::stage(&first, "0.1.0", None).unwrap();
-        state::backup::mark_unfinished(&roots.state.path, &first, &staged.manifest).unwrap();
+        let pinned = state::backup::PinnedRoot::open(&roots.state.path).unwrap();
+        state::backup::mark_unfinished(&pinned, &first, &staged.manifest).unwrap();
         drop(staged);
 
         let problem = backup(

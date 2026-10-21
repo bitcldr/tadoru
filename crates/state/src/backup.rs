@@ -820,8 +820,9 @@ pub fn stage(
 /// third that nobody chose.
 pub fn put_in_place(staged: &Staged, root: &PinnedRoot) -> Result<Vec<PathBuf>, StoreError> {
     let state_root = root.path();
-    // The mark went by the path, just before this. So the restore goes on only where the path
-    // still names the root that it opened, and the mark is beside the files it guards.
+    // The checks before the mark read the state root by the path: what a restore would replace,
+    // and the zones that are frozen. So the restore goes on only where the path still names the
+    // root that it opened, and those checks were of the root that it changes.
     root.still_at_its_path()?;
     // Nothing goes where an entry that is neither a file nor a directory stands in a directory
     // that the archive does not carry, because that directory could not be removed: the restore
@@ -1262,10 +1263,10 @@ fn failed_at(what: &'static str, path: &Path, error: rustix::io::Errno) -> Store
 }
 
 /// The state root of a restore, opened once, right after the claim, with no link followed, and
-/// held: the preflight, the sweep, its flushes and the writes of the restored files all go through
-/// this handle. A state root swapped for a link after the claim sends nothing of the restore into
-/// the link's target. The steps around them go by the path, the mark before them and the
-/// databases after them, so the restore stops where the path names another directory
+/// held: the mark, the preflight, the sweep, its flushes and the writes of the restored files all
+/// go through this handle. A state root swapped for a link after the claim sends none of them into
+/// the link's target. The checks before the sweep and the databases after the files go by the
+/// path, so the restore stops where the path names another directory
 /// ([`PinnedRoot::still_at_its_path`]). The roots are made with no link in them, so a state root
 /// that is a link is refused here too. Review found the state root opened again by its path at the
 /// sweep, and then the files written by the path (RRC1-001).
@@ -1317,10 +1318,10 @@ impl PinnedRoot {
         &self.handle
     }
 
-    /// Whether the path still names the directory that was opened, and no link. The mark of a
-    /// restore is written by the path before the sweep, and the databases open by the path after
-    /// the files are in place, so the restore goes on only where the path names the root that it
-    /// changes: before the sweep and after the last file.
+    /// Whether the path still names the directory that was opened, and no link. The checks of a
+    /// restore read the state root by the path before the sweep, and the databases open by the
+    /// path after the files are in place, so the restore goes on only where the path names the
+    /// root that it changes: before the sweep and after the last file.
     fn still_at_its_path(&self) -> Result<(), StoreError> {
         let opened = rustix::fs::fstat(&self.handle)
             .map_err(|error| failed_at("reading the state root", &self.path, error))?;
@@ -1999,18 +2000,24 @@ fn fingerprint(manifest: &Manifest) -> String {
 /// reads, and the fingerprint is what a second restore reads: an archive that is not
 /// the one that left the mark must not be able to clear it, because the two carry
 /// different files and a mixture of both is not either of them. Found by review.
+///
+/// Written through the pinned state root, as the files are, so the mark is always in the
+/// directory whose files it guards. Review found it written by the path while the files went
+/// through the handle (RWN1-01).
 pub fn mark_unfinished(
-    state_root: &Path,
+    root: &PinnedRoot,
     archive: &Path,
     manifest: &Manifest,
 ) -> Result<(), StoreError> {
-    let path = unfinished_path(state_root);
+    use rustix::fs::{AtFlags, Mode, OFlags};
+    use std::io::Write as _;
     let text = format!(
         "{}\nA restore of {} started and did not finish.\nRun the same archive \
          again to finish it. This server will not serve until it is gone.\n",
         fingerprint(manifest),
         archive.display()
     );
+    let shown = unfinished_path(root.path());
     // Written beside the mark and renamed on, so the mark is whole or absent and never
     // half of one. Writing in place truncates a mark that is already there, and a crash
     // in the middle leaves a fingerprint that matches no archive: the retry then reports
@@ -2018,56 +2025,64 @@ pub fn mark_unfinished(
     // review.
     // Created fresh, for the reason the archive's own temporary is: the name is
     // predictable and a link at it would send the mark somewhere else.
-    let partial = path.with_extension("partial");
-    match std::fs::remove_file(&partial) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => {
-            return Err(StoreError::failed("clearing a leftover mark", &error));
-        }
+    let partial = Path::new(UNFINISHED).with_extension("partial");
+    match rustix::fs::unlinkat(root.handle(), partial.as_os_str(), AtFlags::empty()) {
+        Ok(()) | Err(rustix::io::Errno::NOENT) => {}
+        Err(error) => return Err(failed_at("clearing a leftover mark", &shown, error)),
     }
-    let mut opening = std::fs::OpenOptions::new();
-    opening.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opening.mode(crate::open::DATABASE_MODE);
-    }
-    {
-        use std::io::Write;
-        let mut fresh = opening
-            .open(&partial)
-            .map_err(|error| StoreError::failed("marking a restore as started", &error))?;
-        fresh
-            .write_all(text.as_bytes())
-            .map_err(|error| StoreError::failed("marking a restore as started", &error))?;
-    }
-    flush(&partial)?;
-    std::fs::rename(&partial, &path)
+    let fresh = rustix::fs::openat(
+        root.handle(),
+        partial.as_os_str(),
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from_raw_mode(crate::open::DATABASE_MODE),
+    )
+    .map_err(|error| failed_at("marking a restore as started", &shown, error))?;
+    // The mode on the open file, before its sync: `open` takes the umask off the mode it asked
+    // for, and a mark that nobody can read stops the run that finishes the restore. Review found
+    // it under a umask of 0777 (RWC2-002).
+    rustix::fs::fchmod(&fresh, Mode::from_raw_mode(crate::open::DATABASE_MODE))
+        .map_err(|error| failed_at("marking a restore as started", &shown, error))?;
+    let mut fresh = std::fs::File::from(fresh);
+    fresh
+        .write_all(text.as_bytes())
+        .and_then(|()| fresh.sync_all())
         .map_err(|error| StoreError::failed("marking a restore as started", &error))?;
-    if let Some(parent) = path.parent() {
-        flush(parent)?;
-    }
-    Ok(())
+    drop(fresh);
+    rustix::fs::renameat(
+        root.handle(),
+        partial.as_os_str(),
+        root.handle(),
+        UNFINISHED,
+    )
+    .map_err(|error| failed_at("marking a restore as started", &shown, error))?;
+    rustix::fs::fsync(root.handle())
+        .map_err(|error| failed_at("marking a restore as started", &shown, error))
 }
 
 /// Refuse when a mark from a different archive is there.
 ///
 /// Called before a restore replaces anything. Finishing restore A with archive B
 /// leaves the files of B and whatever of A that B does not carry, and clears the
-/// mark that said so. Found by review.
-pub fn mark_allows(state_root: &Path, manifest: &Manifest) -> Result<(), StoreError> {
-    let path = unfinished_path(state_root);
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => {
-            return Err(StoreError::failed(
-                "reading the mark a restore left",
-                &error,
-            ));
-        }
+/// mark that said so. Found by review. Read through the pinned state root, with no link
+/// followed, as the mark is written.
+pub fn mark_allows(root: &PinnedRoot, manifest: &Manifest) -> Result<(), StoreError> {
+    use rustix::fs::{Mode, OFlags};
+    use std::io::Read as _;
+    let shown = unfinished_path(root.path());
+    let opened = match rustix::fs::openat(
+        root.handle(),
+        UNFINISHED,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(opened) => opened,
+        Err(rustix::io::Errno::NOENT) => return Ok(()),
+        Err(error) => return Err(failed_at("reading the mark a restore left", &shown, error)),
     };
+    let mut text = String::new();
+    std::fs::File::from(opened)
+        .read_to_string(&mut text)
+        .map_err(|error| StoreError::failed("reading the mark a restore left", &error))?;
     let held = text.lines().next().unwrap_or_default().trim();
     if held == fingerprint(manifest) {
         return Ok(());
@@ -2078,28 +2093,21 @@ pub fn mark_allows(state_root: &Path, manifest: &Manifest) -> Result<(), StoreEr
             "a restore of another archive started here and did not finish, so this \
              state root is part one installation and part another. Finish that one \
              first, with the archive it names in {}",
-            path.display()
+            shown.display()
         )),
     ))
 }
 
-/// Say that the restore finished.
-pub fn mark_finished(state_root: &Path) -> Result<(), StoreError> {
-    let path = unfinished_path(state_root);
-    match std::fs::remove_file(&path) {
+/// Say that the restore finished, through the pinned state root.
+pub fn mark_finished(root: &PinnedRoot) -> Result<(), StoreError> {
+    let shown = unfinished_path(root.path());
+    match rustix::fs::unlinkat(root.handle(), UNFINISHED, rustix::fs::AtFlags::empty()) {
         Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => {
-            return Err(StoreError::failed(
-                "clearing the mark a restore left",
-                &error,
-            ));
-        }
+        Err(rustix::io::Errno::NOENT) => return Ok(()),
+        Err(error) => return Err(failed_at("clearing the mark a restore left", &shown, error)),
     }
-    if let Some(parent) = path.parent() {
-        flush(parent)?;
-    }
-    Ok(())
+    rustix::fs::fsync(root.handle())
+        .map_err(|error| failed_at("clearing the mark a restore left", &shown, error))
 }
 
 /// Whether a restore started and did not finish.
@@ -3274,18 +3282,19 @@ mod tests {
         let first = dir.path().join("first.tar.gz");
         let manifest = write(&what, &first).unwrap().manifest;
 
+        let pinned = PinnedRoot::open(&what.state_root).unwrap();
         assert!(!unfinished(&what.state_root));
-        mark_unfinished(&what.state_root, Path::new("an-archive.tar.gz"), &manifest).unwrap();
+        mark_unfinished(&pinned, Path::new("an-archive.tar.gz"), &manifest).unwrap();
         assert!(unfinished(&what.state_root));
 
         // The archive that left the mark may clear it. Another one may not, because
         // finishing one restore with a different archive leaves a mixture of both.
-        mark_allows(&what.state_root, &manifest).unwrap();
+        mark_allows(&pinned, &manifest).unwrap();
         let other = Manifest {
             created: manifest.created + 1,
             ..manifest.clone()
         };
-        let refused = mark_allows(&what.state_root, &other).expect_err("another archive");
+        let refused = mark_allows(&pinned, &other).expect_err("another archive");
         assert!(refused.to_string().contains("another archive"), "{refused}");
 
         // It says what to do, for the person who finds it.
@@ -3293,15 +3302,15 @@ mod tests {
         assert!(text.contains("an-archive.tar.gz"), "{text}");
         assert!(text.contains("again"), "{text}");
 
-        mark_finished(&what.state_root).unwrap();
+        mark_finished(&pinned).unwrap();
         assert!(!unfinished(&what.state_root));
         // Clearing what is already gone is not a failure: the restore calls this
         // after a step that may have run before.
-        mark_finished(&what.state_root).unwrap();
+        mark_finished(&pinned).unwrap();
 
         // And it never travels in an archive, because it describes this machine's
         // half-finished restore and not the installation being carried.
-        mark_unfinished(&what.state_root, Path::new("an-archive.tar.gz"), &manifest).unwrap();
+        mark_unfinished(&pinned, Path::new("an-archive.tar.gz"), &manifest).unwrap();
         let archive = dir.path().join("backup.tar.gz");
         let backed = write(&what, &archive).unwrap();
         assert!(
@@ -3312,6 +3321,34 @@ mod tests {
                 .all(|entry| entry.path != Path::new(UNFINISHED)),
             "the mark is in the archive"
         );
+    }
+
+    /// The mark goes through the pinned root: with the state root swapped for a link after the
+    /// pin, the mark is written, read and cleared in the directory that was opened, and the
+    /// target of the link, with a mark of its own, stays as it was (RWN1-01).
+    #[cfg(unix)]
+    #[test]
+    fn the_mark_goes_where_the_restore_opened() {
+        let (dir, what) = a_server();
+        let first = dir.path().join("first.tar.gz");
+        let manifest = write(&what, &first).unwrap().manifest;
+        let pinned = PinnedRoot::open(&what.state_root).unwrap();
+        let moved = dir.path().join("moved");
+        std::fs::rename(&what.state_root, &moved).unwrap();
+        let target = dir.path().join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join(UNFINISHED), "another archive\n").unwrap();
+        std::fs::write(target.join("restore-unfinished.partial"), "half\n").unwrap();
+        std::os::unix::fs::symlink(&target, &what.state_root).unwrap();
+        let theirs = tree(&target);
+
+        mark_unfinished(&pinned, Path::new("an-archive.tar.gz"), &manifest).unwrap();
+        assert!(unfinished(&moved));
+        assert_eq!(tree(&target), theirs, "the mark went into the target");
+        mark_allows(&pinned, &manifest).unwrap();
+        mark_finished(&pinned).unwrap();
+        assert!(!unfinished(&moved));
+        assert_eq!(tree(&target), theirs, "the mark of the target went");
     }
 
     /// An archive is about the state root, and a restore writes nothing outside it.
