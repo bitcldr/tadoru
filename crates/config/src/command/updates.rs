@@ -181,6 +181,68 @@ pub(super) enum Head {
     Unsettled { known: JournalPlace },
 }
 
+impl ConfigManager {
+    /// The base of the file of a zone with no anchor, whose header is `header`, against the base
+    /// that the ledger records for its journal, as the start reads it (ADR-151, point 5): the
+    /// reason that the file breaks the rule, or `None`. A ledger that does not read is a failure.
+    /// The recovery reads the same rule ([`broken_base`]).
+    fn base_without_anchor(&self, header: &Header) -> Result<Option<String>, Stop> {
+        let row = self
+            .control
+            .journal(header.id.octets())
+            .map_err(|error| Stop::Failed(error.to_string()))?
+            .map(|row| (row.base, row.base_checksum));
+        Ok(broken_base(row, header))
+    }
+
+    /// Record the base of each file that a prune raised above the ledger, for each zone of
+    /// `replayed` that the start runs: one that it does not stop, after the checks of the set and
+    /// across the files, and after the publish. A zone that stops keeps the base of the ledger.
+    fn record_raised(&self, replayed: &Replayed) {
+        for (id, header) in &replayed.raised {
+            if !replayed.stopped.iter().any(|(stopped, _)| stopped == id) {
+                self.record_file_base(header);
+            }
+        }
+    }
+
+    /// Record the header base of the file of a journal where it is above the base that the ledger
+    /// records, as the start does for a zone whose file holds its floor and its marks (ADR-151,
+    /// point 5). A prune writes the file first and the ledger after it, so a crash between the two
+    /// leaves the ledger below the file. The rule of point 5 reads the two as they are, so a
+    /// ledger that refuses the base, or does not read, is warned, and the zone goes on.
+    fn record_file_base(&self, header: &Header) {
+        let journal = header.id.octets();
+        let below = match self.control.journal(journal) {
+            Ok(Some(row)) => row.base < header.base,
+            Ok(None) => false,
+            Err(error) => {
+                tracing::warn!(zone = %header.zone, %error, "the ledger cannot give the base of a journal");
+                false
+            }
+        };
+        if !below {
+            return;
+        }
+        match self
+            .control
+            .record_pruned_base(journal, header.base, header.base_checksum)
+        {
+            Ok(()) => tracing::info!(
+                zone = %header.zone,
+                base = header.base,
+                "the ledger takes the base of a journal that a prune raised before a crash"
+            ),
+            Err(error) => tracing::warn!(
+                zone = %header.zone,
+                base = header.base,
+                %error,
+                "the ledger does not take the base of a journal that a prune raised"
+            ),
+        }
+    }
+}
+
 /// The digest of a journal: its header, then each transaction by its sequence and checksum, each
 /// step over the one before. The checksum of a frame covers that frame alone, so this is what ties
 /// a journal to every frame it holds. Review found a valid frame replaced before the last one
@@ -494,6 +556,72 @@ impl Scan {
     }
 }
 
+/// A whole frame of a journal, with its checksum, as `zone::journal::read` gives it.
+type Frame = (Transaction, [u8; 32]);
+
+/// The judge of a zone in the scan of the journals: why the scan of the zone is incomplete, from
+/// its name, what its file holds and the whole frames of the file, or `None`.
+type Judge<'a> = dyn Fn(&str, FileReading<'_>, &[Frame]) -> Option<String> + 'a;
+
+/// Why the file of the current journal of `chain` does not hold what a replay starts from, or
+/// `None`: the base of its header against the base that the ledger records for it (`row`), each
+/// mark of `marks` whose pair counts, and the floor of the chain (ADR-079, ADR-151 point 5).
+/// `frame` gives the checksum of a whole frame of the file. The start, the check of a generation
+/// and the recovery read a file by this one rule, so a command waits where the start stops its
+/// zone. Review found the recovery reading a file that a prune raised by its end alone.
+fn unheld_by_file(
+    chain: &Chain,
+    row: Option<(u64, [u8; 32])>,
+    header: &Header,
+    marks: Option<&crate::generation::ZoneMarks>,
+    frame: impl Fn(u64) -> Option<[u8; 32]>,
+) -> Option<String> {
+    if let Some(reason) = broken_base(row, header) {
+        return Some(reason);
+    }
+    let header_base = (header.base, header.base_checksum);
+    let unheld = marks
+        .into_iter()
+        .flat_map(|marks| [&marks.base, &marks.head])
+        .any(|mark| {
+            chain.counts(mark.journal, mark.sequence) && !chain.holds(mark, header_base, &frame)
+        });
+    if unheld {
+        return Some("the journal does not hold the marks of the revision".to_string());
+    }
+    // The point that the replay starts from. A cut below the floor does not hold it.
+    if !chain.holds(&chain.floor(), header_base, &frame) {
+        return Some("the journal does not hold the point that its files start from".to_string());
+    }
+    None
+}
+
+/// Why the header base of a file breaks the rule of ADR-151, point 5, against the base that the
+/// ledger records for its journal (`row`): it is below it, or the same with another checksum.
+/// `None` where it holds, or where the ledger has no row of the journal.
+fn broken_base(row: Option<(u64, [u8; 32])>, header: &Header) -> Option<String> {
+    let row = row?;
+    (crate::journal::base_pair(row, (header.base, header.base_checksum))
+        == crate::journal::BasePair::Broken)
+        .then(|| {
+            format!(
+                "the header base {} of the journal is below the base {} that the ledger records, \
+                 or the same with another checksum",
+                header.base, row.0
+            )
+        })
+}
+
+/// The checksum of the whole frame at a sequence of `frames`, as [`Chain::holds`] reads it.
+fn frame_in(frames: &[Frame]) -> impl Fn(u64) -> Option<[u8; 32]> + '_ {
+    move |sequence| {
+        frames
+            .iter()
+            .find(|(transaction, _)| transaction.sequence == sequence)
+            .map(|(_, checksum)| *checksum)
+    }
+}
+
 /// Where each wanted command stands in the journals of the zones, by the digest of its id. Every
 /// whole transaction before a short last frame counts.
 ///
@@ -514,7 +642,7 @@ impl Scan {
 pub(super) fn journaled_commands(
     zones_dir: &std::path::Path,
     wanted: &std::collections::HashSet<[u8; 16]>,
-    judge: &dyn Fn(&str, FileReading<'_>) -> Option<String>,
+    judge: &Judge<'_>,
     expected: &std::collections::BTreeSet<String>,
 ) -> Scan {
     use std::io::Read as _;
@@ -525,7 +653,7 @@ pub(super) fn journaled_commands(
     };
     // A zone with no directory is judged as a missing file.
     let absent = |scan: &mut Scan, zone: &String| {
-        if let Some(why) = judge(zone, FileReading::Missing) {
+        if let Some(why) = judge(zone, FileReading::Missing, &[]) {
             tracing::error!(zone, %why, "the scan of a zone with no directory is incomplete");
             scan.unread.insert(zone.clone());
         }
@@ -610,7 +738,7 @@ pub(super) fn journaled_commands(
         let mut file = match std::fs::File::open(&path) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound && !present(&path) => {
-                if let Some(why) = judge(&name, FileReading::Missing) {
+                if let Some(why) = judge(&name, FileReading::Missing, &[]) {
                     unread(&why);
                 }
                 continue;
@@ -638,7 +766,7 @@ pub(super) fn journaled_commands(
             // that the ledger does not record in place holds no transaction. The judge says
             // whether it is damage instead.
             Err(zone::journal::HeaderError::Short) => {
-                if let Some(why) = judge(&name, FileReading::HeaderCutShort) {
+                if let Some(why) = judge(&name, FileReading::HeaderCutShort, &[]) {
                     unread(&why);
                 }
                 continue;
@@ -668,7 +796,7 @@ pub(super) fn journaled_commands(
             header: &reading.header,
             end: last,
         };
-        if let Some(why) = judge(&name, file) {
+        if let Some(why) = judge(&name, file, &reading.transactions) {
             unread(&why);
             continue;
         }
@@ -793,9 +921,9 @@ impl ConfigManager {
                 }
             }
         }
-        let judge = |name: &str, file: FileReading<'_>| {
+        let judge = |name: &str, file: FileReading<'_>, frames: &[Frame]| {
             let waiting = every_zone || named.contains(name);
-            self.scan_judge(name, file, running.as_ref(), waiting)
+            self.scan_judge(name, file, frames, running.as_ref(), waiting)
         };
         let mut scan = journaled_commands(
             &self.roots.state.path.join(crate::zones::DIR),
@@ -820,6 +948,7 @@ impl ConfigManager {
         &self,
         name: &str,
         file: FileReading<'_>,
+        frames: &[Frame],
         running: Option<&(u64, crate::generation::ConfigGeneration)>,
         waiting: bool,
     ) -> Option<String> {
@@ -848,6 +977,20 @@ impl ConfigManager {
             _ => None,
         };
         if let Some((id, (chain, journals))) = anchored {
+            // The file by the rule of the start: its base against the base of the ledger
+            // (ADR-151, point 5), the marks of the revision and the floor. A file that the start
+            // stops leaves the command waiting. Review found a raised file read by its end alone.
+            if let Some(header) = header
+                && header.id.octets() == chain.current()
+            {
+                let row = journals
+                    .iter()
+                    .find(|journal| journal.journal == chain.current())
+                    .map(|journal| (journal.row.base, journal.row.base_checksum));
+                if let Some(reason) = unheld_by_file(&chain, row, header, marks, frame_in(frames)) {
+                    return Some(reason);
+                }
+            }
             let pairs = match self.known_pairs(&id, &chain, &journals, marks) {
                 Ok(pairs) => pairs,
                 Err(error) => {
@@ -889,6 +1032,14 @@ impl ConfigManager {
                     sequence: header.base,
                     checksum: header.base_checksum,
                 };
+                // The base of the file against the base of the ledger, as with an anchor.
+                let row = journals
+                    .iter()
+                    .find(|journal| journal.journal == own.journal)
+                    .map(|journal| (journal.row.base, journal.row.base_checksum));
+                if let Some(reason) = broken_base(row, header) {
+                    return Some(reason);
+                }
                 // A marked standing takes its anchor from the mark alone, so the revision does
                 // not count here.
                 let revision = running.map_or(0, |(revision, _)| *revision);
@@ -1691,6 +1842,9 @@ impl ConfigManager {
                     if let Some(frozen) = one.frozen {
                         replayed.frozen.push((id.clone(), frozen));
                     }
+                    if let Some(header) = one.raised {
+                        replayed.raised.push((id.clone(), header));
+                    }
                     if let Some((zone, head)) = one.replayed {
                         zones_after.push(zone);
                         heads.push((id, head, one.count));
@@ -2378,6 +2532,7 @@ impl ConfigManager {
             publish(snapshot)?;
         }
         self.settle_replayed(&replayed);
+        self.record_raised(&replayed);
         self.note_due_at_start(revision, &operators);
         Ok(replayed)
     }
@@ -2631,6 +2786,14 @@ impl ConfigManager {
                 });
             }
         }
+        // The base that the ledger records for the current journal, which the file must agree
+        // with by the rule of ADR-151, point 5.
+        let current_row = anchored.as_ref().and_then(|(chain, journals)| {
+            journals
+                .iter()
+                .find(|journal| journal.journal == chain.current())
+                .map(|journal| (journal.row.base, journal.row.base_checksum))
+        });
         let current_in_place = anchored.as_ref().is_some_and(|(chain, journals)| {
             journals
                 .iter()
@@ -2671,6 +2834,11 @@ impl ConfigManager {
                 return Err(journal_stop(
                     "the journal belongs to another zone".to_string(),
                 ));
+            }
+            // The base of the file against the base of the ledger, as the recovery reads it.
+            // Review found a listed zone served here where the recovery stopped it.
+            if let Some(reason) = self.base_without_anchor(&reading.header)? {
+                return Err(journal_stop(reason));
             }
             let last = reading
                 .transactions
@@ -2777,33 +2945,19 @@ impl ConfigManager {
                         .to_string(),
                 ));
             }
-            let frame = |sequence: u64| {
-                reading
-                    .transactions
-                    .iter()
-                    .find(|(transaction, _)| transaction.sequence == sequence)
-                    .map(|(_, checksum)| *checksum)
-            };
-            let header_base = (reading.header.base, reading.header.base_checksum);
-            let unheld = marks
-                .into_iter()
-                .flat_map(|marks| [&marks.base, &marks.head])
-                .any(|mark| {
-                    chain.counts(mark.journal, mark.sequence)
-                        && !chain.holds(mark, header_base, frame)
-                });
-            if unheld {
-                return Err(journal_stop(
-                    "the journal does not hold the marks of the revision".to_string(),
-                ));
+            // The base of the file against the base of the ledger, the marks and the floor, by
+            // the rule that the recovery reads too.
+            if let Some(reason) = unheld_by_file(
+                chain,
+                current_row,
+                &reading.header,
+                marks,
+                frame_in(&reading.transactions),
+            ) {
+                return Err(journal_stop(reason));
             }
-            // The file holds its floor, the point that the replay starts from. A cut below the
-            // floor does not.
-            if !chain.holds(&chain.floor(), header_base, frame) {
-                return Err(journal_stop(
-                    "the journal does not hold the point that its files start from".to_string(),
-                ));
-            }
+        } else if let Some(reason) = self.base_without_anchor(&reading.header)? {
+            return Err(journal_stop(reason));
         }
         let base = match (marks, &chain) {
             (_, Some(chain)) => chain.floor().sequence,
@@ -2883,6 +3037,17 @@ impl ConfigManager {
         };
         // A reading that writes nothing leaves the cut for the next start.
         let repair = (tail == Tail::Short && journal.is_none()).then_some("cuts a torn append");
+        // A file that a prune raised above the ledger holds its floor and its marks, which the
+        // checks above read. The start records its base only once the zone runs, after the checks
+        // of the set and across the files and the publish, so a zone that stops keeps the base of
+        // the ledger for the cut (ADR-151, point 5). Review found the base taken before a check
+        // that stopped the zone, twice.
+        let raised = (reader == ReadFor::Start
+            && current_row.is_some_and(|row| {
+                crate::journal::base_pair(row, (reading.header.base, reading.header.base_checksum))
+                    == crate::journal::BasePair::Higher
+            }))
+        .then(|| reading.header.clone());
         let replayed = (count > 0).then(|| {
             let head = Head::At {
                 place: JournalPlace {
@@ -2902,6 +3067,7 @@ impl ConfigManager {
             repair,
             at_files: None,
             frozen,
+            raised,
         })
     }
 
@@ -3823,6 +3989,9 @@ pub struct Replayed {
     /// The head of each replayed zone, which [`ConfigManager::settle_replayed`] sets once the
     /// snapshot is published.
     heads: Vec<(zone::ZoneId, Head)>,
+    /// The header of each journal whose file base a prune raised above the ledger, which the
+    /// start records once the snapshot is published, for a zone that it does not stop.
+    raised: Vec<(zone::ZoneId, Header)>,
     /// The zones whose journal the next start repairs before it serves them, with the repair,
     /// where the reading wrote nothing ([`ReadFor::Generation`]).
     repairs: Vec<(zone::ZoneId, &'static str)>,
@@ -4124,6 +4293,9 @@ pub(super) struct OneReplay {
     pub(super) at_files: Option<&'static str>,
     /// The freeze that stands, where the journal ends in one (`06-freeze-thaw.md`).
     frozen: Option<zone::journal::Frozen>,
+    /// The header of a file whose base a prune raised above the ledger, which the start records
+    /// once the zone runs ([`ConfigManager::record_raised`]).
+    raised: Option<Header>,
 }
 
 impl OneReplay {
@@ -15085,7 +15257,8 @@ pub(super) mod tests {
     }
 
     /// A remake whose file does not hold its floor keeps the parent's marks: the ledger records the
-    /// remake at base 5, and its header says 0.
+    /// remake at base 5, and its header says 0. The rule of the two bases (ADR-151, point 5) stops
+    /// the zone before the check of the floor does.
     #[test]
     fn a_remake_that_does_not_hold_its_floor_keeps_the_marks() {
         let (dir, remake, ledger) = remade(true, |zones, header, _| {
@@ -15102,7 +15275,10 @@ pub(super) mod tests {
         let (manager, _live, replayed) = restarted(&dir);
         assert_eq!(replayed.stopped.len(), 1, "{:?}", replayed.stopped);
         let reason = &replayed.stopped[0].1;
-        assert!(reason.contains("does not hold the point"), "{reason}");
+        assert!(
+            reason.contains("is below the base 5 that the ledger records"),
+            "{reason}"
+        );
         let parent = running_marks(&manager);
         assert_ne!(parent.base.journal, remake);
         generation(&manager, "n2", note_at("two"), 300);
@@ -17974,7 +18150,8 @@ pub(super) mod tests {
             ("other journal", None, "and the current journal is"),
             ("other zone", None, "holds a journal of zone other-test"),
             ("no zone", None, "stands in place of the journal"),
-            ("base", None, "the ledger keeps base 0"),
+            ("base", None, "which its files start from"),
+            ("base below the ledger", None, "the ledger keeps base 2"),
             ("base checksum", None, "holds base 2 with another checksum"),
             ("mark below the base", None, "below the base 2 of the file"),
             ("floor", None, "which its files start from"),
@@ -17992,6 +18169,7 @@ pub(super) mod tests {
                 | "no frame"
                 | "missing and empty"
                 | "base"
+                | "base below the ledger"
                 | "base checksum"
                 | "mark below the base" => {
                     let (dir, manager, _live) = serving();
@@ -18005,6 +18183,7 @@ pub(super) mod tests {
                                 ((2, [7; 32]), (2, [7; 32]))
                             }
                             "base" => ((0, [0; 32]), (2, [7; 32])),
+                            "base below the ledger" => ((2, [7; 32]), (1, [6; 32])),
                             "base checksum" => ((2, [7; 32]), (2, [8; 32])),
                             _ => ((0, [0; 32]), (0, [0; 32])),
                         };
@@ -24195,16 +24374,21 @@ pub(super) mod tests {
         let scan = journaled_commands(
             &zones,
             &wanted(&["u1", "u2"]),
-            &|_, _| None,
+            &|_, _, _| None,
             &Default::default(),
         );
         assert_eq!(scan.places_in(&command_digest(&id("u1")), &[]), [place]);
         assert!(scan.places_in(&command_digest(&id("u2")), &[]).is_empty());
         assert!(scan.complete_for(&[]));
         assert!(
-            journaled_commands(&zones, &wanted(&["u9"]), &|_, _| None, &Default::default())
-                .places
-                .is_empty()
+            journaled_commands(
+                &zones,
+                &wanted(&["u9"]),
+                &|_, _, _| None,
+                &Default::default()
+            )
+            .places
+            .is_empty()
         );
 
         // Damage with a whole frame after it can hide a command, so the journal is unread.
@@ -24215,7 +24399,7 @@ pub(super) mod tests {
         let scan = journaled_commands(
             &zones,
             &wanted(&["u1", "u2"]),
-            &|_, _| None,
+            &|_, _, _| None,
             &Default::default(),
         );
         assert!(scan.places.is_empty());
@@ -24228,7 +24412,12 @@ pub(super) mod tests {
         std::fs::create_dir_all(zones.join("moved")).unwrap();
         std::fs::copy(journal(&dir), zones.join("moved").join(FILE)).unwrap();
         std::fs::create_dir_all(zones.join("folder").join(FILE)).unwrap();
-        let scan = journaled_commands(&zones, &wanted(&["u1"]), &|_, _| None, &Default::default());
+        let scan = journaled_commands(
+            &zones,
+            &wanted(&["u1"]),
+            &|_, _, _| None,
+            &Default::default(),
+        );
         assert_eq!(
             scan.unread.iter().map(String::as_str).collect::<Vec<_>>(),
             ["broken", "folder", "moved"]
@@ -24283,7 +24472,12 @@ pub(super) mod tests {
         let elsewhere = dir.path().join("elsewhere");
         std::fs::rename(zones.join("example-test"), &elsewhere).unwrap();
         std::os::unix::fs::symlink(&elsewhere, zones.join("example-test")).unwrap();
-        let scan = journaled_commands(&zones, &wanted(&["u1"]), &|_, _| None, &Default::default());
+        let scan = journaled_commands(
+            &zones,
+            &wanted(&["u1"]),
+            &|_, _, _| None,
+            &Default::default(),
+        );
         assert_eq!(scan.places_in(&command_digest(&id("u1")), &[]), [place]);
         assert!(scan.complete_for(&[]));
     }
@@ -25032,7 +25226,12 @@ pub(super) mod tests {
         let bytes = std::fs::read(journal(&dir)).unwrap();
         std::fs::write(journal(&dir), &bytes[..10]).unwrap();
         let zones = dir.path().join("state").join(crate::zones::DIR);
-        let scan = journaled_commands(&zones, &wanted(&["u1"]), &|_, _| None, &Default::default());
+        let scan = journaled_commands(
+            &zones,
+            &wanted(&["u1"]),
+            &|_, _, _| None,
+            &Default::default(),
+        );
         assert!(scan.complete_for(&[]));
         manager
             .control
@@ -25709,5 +25908,637 @@ pub(super) mod tests {
         );
         report("submit_update after a checkpoint", vec![after]);
         println!("the whole measurement took {:?}", started.elapsed());
+    }
+
+    /// The journal of `dir` as a prune leaves it after its rename and before the ledger takes the
+    /// new base (ADR-151, point 5): header base `base`, with the checksum of that frame, and every
+    /// frame past it, byte for byte.
+    fn pruned_by_hand(dir: &tempfile::TempDir, base: u64) {
+        let bytes = std::fs::read(journal(dir)).unwrap();
+        let reading = zone::journal::read(&bytes).unwrap();
+        let checksum = reading
+            .transactions
+            .iter()
+            .find(|(transaction, _)| transaction.sequence == base)
+            .map(|(_, checksum)| *checksum)
+            .unwrap();
+        let header = Header {
+            base,
+            base_checksum: checksum,
+            ..reading.header.clone()
+        };
+        let mut pruned = Vec::new();
+        header.write(&mut pruned);
+        for (transaction, _) in reading
+            .transactions
+            .iter()
+            .filter(|(transaction, _)| transaction.sequence > base)
+        {
+            transaction.write(&mut pruned).unwrap();
+        }
+        std::fs::write(journal(dir), pruned).unwrap();
+    }
+
+    /// A marked zone whose checkpoint marks transaction 3, with one update after it, and its
+    /// journal as a prune to 3 left it before the ledger took the base. Gives the journal.
+    fn pruned_before_the_ledger() -> (tempfile::TempDir, [u8; 16]) {
+        let (dir, manager, _live) = serving();
+        for (name, label, last) in [("u1", "a", 1), ("u2", "b", 2), ("u3", "c", 3)] {
+            manager
+                .submit_update(command(name, add(label, last)), 200)
+                .unwrap();
+        }
+        made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
+        manager
+            .submit_update(command("u4", add("d", 4)), 310)
+            .unwrap();
+        let journal = manager.control.places_of(&id("u4")).unwrap()[0].journal;
+        drop(manager);
+        pruned_by_hand(&dir, 3);
+        (dir, journal)
+    }
+
+    /// A crash between the rename of a prune and the record of its base leaves a file whose base is
+    /// above the ledger. The start serves the zone, with the update past the base, and the ledger
+    /// takes the base of the file (ADR-151, point 5).
+    #[test]
+    fn a_start_takes_the_base_of_a_file_that_a_prune_raised() {
+        let (dir, journal) = pruned_before_the_ledger();
+        assert_eq!(
+            stopped(&dir)
+                .control
+                .journal(journal)
+                .unwrap()
+                .unwrap()
+                .base,
+            0
+        );
+        let (manager, live, replayed) = restarted(&dir);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+        assert!(serves(&live, "a") && serves(&live, "d"));
+        let row = manager.control.journal(journal).unwrap().unwrap();
+        assert_eq!(row.base, 3);
+        manager
+            .submit_update(command("u5", add("e", 5)), 400)
+            .unwrap();
+        assert!(serves(&live, "e"));
+    }
+
+    /// The same crash, with a damaged tail after it: the start stops the zone and leaves the
+    /// ledger below the file, and a cut takes the base of the file and raises the ledger to it.
+    /// Review found a cut that refused any base but the ledger's.
+    #[test]
+    fn a_cut_takes_the_base_of_a_file_that_a_prune_raised() {
+        let (dir, journal) = pruned_before_the_ledger();
+        let mut bytes = std::fs::read(super::tests::journal(&dir)).unwrap();
+        bytes.extend_from_slice(&[0xff; 64]);
+        std::fs::write(super::tests::journal(&dir), bytes).unwrap();
+        let (manager, _live, replayed) = restarted(&dir);
+        assert_eq!(replayed.stopped.len(), 1, "{:?}", replayed.stopped);
+        assert_eq!(manager.control.journal(journal).unwrap().unwrap().base, 0);
+        drop(manager);
+        let CutDecision::Cut(cut) = cut_at(&dir, None, "cut-1", 5) else {
+            panic!("a cut of the damaged tail");
+        };
+        assert_eq!((cut.at(), cut.base()), (4, 3));
+        let stopped = stopped(&dir);
+        assert_eq!(stopped.control.journal(journal).unwrap().unwrap().base, 3);
+        drop(stopped);
+        let (_manager, live, replayed) = restarted(&dir);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+        assert!(serves(&live, "d"));
+    }
+
+    /// The journal of `dir` with its header changed by `change`, and its frames as they are.
+    fn header_changed(dir: &tempfile::TempDir, change: impl FnOnce(&mut Header)) {
+        let bytes = std::fs::read(journal(dir)).unwrap();
+        let (mut header, length) = Header::read(&bytes).unwrap();
+        change(&mut header);
+        let mut changed = Vec::new();
+        header.write(&mut changed);
+        changed.extend_from_slice(&bytes[length..]);
+        std::fs::write(journal(dir), changed).unwrap();
+    }
+
+    /// A marked zone with a checkpoint at 3 and an update after it, stopped. Gives the journal.
+    fn checkpointed_at_three() -> (tempfile::TempDir, [u8; 16]) {
+        let (dir, manager, _live) = serving();
+        for (name, label, last) in [("u1", "a", 1), ("u2", "b", 2), ("u3", "c", 3)] {
+            manager
+                .submit_update(command(name, add(label, last)), 200)
+                .unwrap();
+        }
+        made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
+        manager
+            .submit_update(command("u4", add("d", 4)), 310)
+            .unwrap();
+        let journal = manager.control.places_of(&id("u4")).unwrap()[0].journal;
+        (dir, journal)
+    }
+
+    /// A command at `received` whose transaction 5 the file of `dir` holds, for the recovery.
+    fn waiting_at_five(dir: &tempfile::TempDir) -> ConfigManager {
+        let manager = stopped(dir);
+        manager
+            .control
+            .record_without_revision(&id("u5"), &origin(), "update", &["example-test"], 400)
+            .unwrap();
+        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let (mut file, _) = Journal::open(&zones, &example_test()).unwrap();
+        file.append(&Transaction {
+            kind: Kind::Change,
+            sequence: 5,
+            serial_before: 5,
+            serial_after: 6,
+            time: 400,
+            command: command_digest(&id("u5")),
+            removed: Vec::new(),
+            added: Vec::new(),
+        })
+        .unwrap();
+        manager
+    }
+
+    /// A file whose header base is the base of the ledger with another checksum, and one whose
+    /// base is below the base of the ledger, are damage by the rule of ADR-151, point 5. The start
+    /// stops the zone, and the recovery leaves a command that waits for it at `received`. Review
+    /// found both served, and a command finished.
+    #[test]
+    fn a_file_base_that_breaks_the_rule_stops_the_zone() {
+        let broken = |case: &str| {
+            let (dir, journal) = checkpointed_at_three();
+            match case {
+                "checksum" => header_changed(&dir, |header| header.base_checksum[0] ^= 1),
+                _ => {
+                    let bytes = std::fs::read(super::tests::journal(&dir)).unwrap();
+                    let reading = zone::journal::read(&bytes).unwrap();
+                    let checksum = reading.transactions[1].1;
+                    stopped(&dir)
+                        .control
+                        .record_pruned_base(journal, 2, checksum)
+                        .unwrap();
+                }
+            }
+            dir
+        };
+        for case in ["checksum", "below"] {
+            let dir = broken(case);
+            let (_manager, _live, replayed) = restarted(&dir);
+            assert_eq!(replayed.stopped.len(), 1, "{case}: {:?}", replayed.stopped);
+
+            let dir = broken(case);
+            let manager = waiting_at_five(&dir);
+            let recovered = manager.recover(500).unwrap();
+            assert!(recovered.journaled.is_empty(), "{case}: {recovered:?}");
+            assert_eq!(
+                manager.control.get(&id("u5")).unwrap().unwrap().state,
+                CommandState::Received,
+                "{case}"
+            );
+        }
+    }
+
+    /// A file raised above the floor of its chain, with a command at `received` whose transaction
+    /// it holds: the start stops the zone, so the recovery leaves the command waiting. Review found
+    /// the recovery reading a raised file by its end alone, and finishing the command.
+    #[test]
+    fn a_raised_file_that_lacks_its_floor_leaves_the_command_waiting() {
+        let (dir, _journal) = checkpointed_at_three();
+        pruned_by_hand(&dir, 4);
+        let manager = waiting_at_five(&dir);
+        let recovered = manager.recover(500).unwrap();
+        assert!(recovered.journaled.is_empty(), "{recovered:?}");
+        assert_eq!(
+            manager.control.get(&id("u5")).unwrap().unwrap().state,
+            CommandState::Received
+        );
+        drop(manager);
+        let (_manager, _live, replayed) = restarted(&dir);
+        assert_eq!(replayed.stopped.len(), 1, "{:?}", replayed.stopped);
+        assert!(
+            replayed.stopped[0].1.contains("the journal does not hold"),
+            "{}",
+            replayed.stopped[0].1
+        );
+    }
+
+    /// A zone that the revision lists as unmarked, with no anchor, whose file base is below the
+    /// base that the ledger records: the start stops it, where it would serve its files, and the
+    /// recovery leaves a command that waits for it. Review found the listed zone read past the
+    /// rule of ADR-151, point 5.
+    #[test]
+    fn a_listed_zone_keeps_the_rule_of_the_base() {
+        let broken = || {
+            // The marks of the journal across a hand edit of a dynamic zone.
+            crate::command::hand_edit::uncheck_hand_edits();
+            let (dir, manager, _live) = serving();
+            manager
+                .submit_update(command("u1", add("a", 1)), 200)
+                .unwrap();
+            manager
+                .submit_update(command("u2", add("b", 2)), 201)
+                .unwrap();
+            with_records(&manager, "host IN A 192.0.2.80\n");
+            let journal_id = manager.control.places_of(&id("u2")).unwrap()[0].journal;
+            let bytes = std::fs::read(super::tests::journal(&dir)).unwrap();
+            let checksum = zone::journal::read(&bytes).unwrap().transactions[0].1;
+            manager
+                .control
+                .record_pruned_base(journal_id, 1, checksum)
+                .unwrap();
+            drop(manager);
+            dir
+        };
+        let dir = broken();
+        let (_manager, _live, replayed) = restarted(&dir);
+        assert!(replayed.at_files.is_empty(), "{:?}", replayed.at_files);
+        assert_eq!(replayed.stopped.len(), 1, "{:?}", replayed.stopped);
+        assert!(
+            replayed.stopped[0].1.contains("is below the base 1"),
+            "{}",
+            replayed.stopped[0].1
+        );
+        let dir = broken();
+        let manager = stopped(&dir);
+        manager
+            .control
+            .record_without_revision(&id("u3"), &origin(), "update", &["example-test"], 400)
+            .unwrap();
+        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let (mut file, _) = Journal::open(&zones, &example_test()).unwrap();
+        file.append(&Transaction {
+            kind: Kind::Change,
+            sequence: 3,
+            serial_before: 3,
+            serial_after: 4,
+            time: 400,
+            command: command_digest(&id("u3")),
+            removed: Vec::new(),
+            added: Vec::new(),
+        })
+        .unwrap();
+        drop(file);
+        let recovered = manager.recover(500).unwrap();
+        assert!(recovered.journaled.is_empty(), "{recovered:?}");
+        assert_eq!(
+            manager.control.get(&id("u3")).unwrap().unwrap().state,
+            CommandState::Received
+        );
+    }
+
+    /// A file raised to the floor that holds the floor, but a frame of another checksum at the
+    /// head mark of the running revision: the start stops the zone for its marks, so the recovery
+    /// leaves the command waiting. The rule of the marks alone refuses it.
+    #[test]
+    fn a_raised_file_with_another_head_leaves_the_command_waiting() {
+        let (dir, manager, _live) = serving();
+        for (name, label, last) in [("u1", "a", 1), ("u2", "b", 2), ("u3", "c", 3)] {
+            manager
+                .submit_update(command(name, add(label, last)), 200)
+                .unwrap();
+        }
+        made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
+        manager
+            .submit_update(command("u4", add("d", 4)), 310)
+            .unwrap();
+        // A revision that marks the head at 4.
+        generation(&manager, "note", note(), 320);
+        drop(manager);
+        pruned_by_hand(&dir, 3);
+        // Frame 4 again, at another time, so its checksum is not that of the head mark.
+        let bytes = std::fs::read(journal(&dir)).unwrap();
+        let reading = zone::journal::read(&bytes).unwrap();
+        let mut changed = Vec::new();
+        reading.header.write(&mut changed);
+        for (transaction, _) in &reading.transactions {
+            let mut transaction = transaction.clone();
+            if transaction.sequence == 4 {
+                transaction.time += 1;
+            }
+            transaction.write(&mut changed).unwrap();
+        }
+        std::fs::write(journal(&dir), changed).unwrap();
+        let manager = waiting_at_five(&dir);
+        let recovered = manager.recover(500).unwrap();
+        assert!(recovered.journaled.is_empty(), "{recovered:?}");
+        assert_eq!(
+            manager.control.get(&id("u5")).unwrap().unwrap().state,
+            CommandState::Received
+        );
+        drop(manager);
+        let (_manager, _live, replayed) = restarted(&dir);
+        assert_eq!(replayed.stopped.len(), 1, "{:?}", replayed.stopped);
+        assert!(
+            replayed.stopped[0].1.contains("the marks of the revision"),
+            "{}",
+            replayed.stopped[0].1
+        );
+    }
+
+    /// Each rule of the reading of a file refuses alone: a base below the ledger, a counted mark
+    /// with another checksum where the floor holds, and a floor that the file lacks where no mark
+    /// is given. Review found the one test of a raised file with its marks and its floor at the
+    /// same point, so a break of either rule passed it.
+    #[test]
+    fn each_rule_of_the_reading_of_a_file_refuses_alone() {
+        let journal = [7; 16];
+        let header = |base: u64, checksum: u8| Header {
+            zone: example_test(),
+            id: zone::journal::JournalId::new(journal),
+            base,
+            base_checksum: [checksum; 32],
+            replacement: None,
+        };
+        let mark = |sequence: u64, checksum: u8| crate::generation::JournalMark {
+            journal,
+            sequence,
+            checksum: [checksum; 32],
+        };
+        let ledger = [crate::journal::chain::Recorded {
+            id: journal,
+            zone: Some("example-test"),
+            base: 0,
+            base_checksum: [0; 32],
+            remake: false,
+            first_revision: Some(1),
+            replaces: None,
+        }];
+        let chain_of = |file: &Header| {
+            chain(
+                "example-test",
+                2,
+                &Standing::Marked(mark(3, 3)),
+                &ledger,
+                Some(file),
+            )
+            .expect("a chain")
+        };
+        // The file holds frames 4 and 5, with their checksums 4 and 5.
+        let frame = |sequence: u64| {
+            (4..=5)
+                .contains(&sequence)
+                .then(|| [u8::try_from(sequence).unwrap(); 32])
+        };
+        let marks = |head: crate::generation::JournalMark| crate::generation::ZoneMarks {
+            zone: String::from("example-test"),
+            base: mark(3, 3),
+            head,
+        };
+        let at_three = header(3, 3);
+        let whole = marks(mark(4, 4));
+        assert_eq!(
+            unheld_by_file(
+                &chain_of(&at_three),
+                Some((3, [3; 32])),
+                &at_three,
+                Some(&whole),
+                frame
+            ),
+            None
+        );
+        let below = unheld_by_file(
+            &chain_of(&at_three),
+            Some((4, [4; 32])),
+            &at_three,
+            None,
+            frame,
+        );
+        assert!(below.is_some_and(|reason| reason.contains("is below the base 4")));
+        // The floor and the base mark are the header base. The head mark has another checksum.
+        let other = marks(mark(4, 9));
+        let unheld = unheld_by_file(
+            &chain_of(&at_three),
+            Some((3, [3; 32])),
+            &at_three,
+            Some(&other),
+            frame,
+        );
+        assert!(unheld.is_some_and(|reason| reason.contains("the marks of the revision")));
+        // A file raised to 4 above the floor 3, with no mark to read.
+        let at_four = header(4, 4);
+        let floor = unheld_by_file(
+            &chain_of(&at_four),
+            Some((0, [0; 32])),
+            &at_four,
+            None,
+            frame,
+        );
+        assert!(floor.is_some_and(|reason| reason.contains("the point that its files start from")));
+    }
+
+    /// A zone with no anchor whose file base is below the base that the ledger records breaks the
+    /// rule of ADR-151, point 5, as a zone with one does: the start stops it, where it would serve
+    /// its files, and the recovery leaves a command that waits for it. The journal was made under
+    /// the revision before the running one, so the zone has no anchor.
+    #[test]
+    fn a_zone_with_no_anchor_keeps_the_rule_of_the_base() {
+        let frame = |sequence: u64, name: &str| Transaction {
+            kind: Kind::Change,
+            sequence,
+            serial_before: u32::try_from(sequence).unwrap(),
+            serial_after: u32::try_from(sequence + 1).unwrap(),
+            time: 160,
+            command: command_digest(&id(name)),
+            removed: Vec::new(),
+            added: Vec::new(),
+        };
+        let broken = || {
+            let (dir, manager, _live) = serving();
+            let made_under = manager.generations.current().unwrap().unwrap();
+            generation(&manager, "note", note(), 150);
+            let header = Header {
+                zone: example_test(),
+                id: new_id(),
+                base: 0,
+                base_checksum: [0; 32],
+                replacement: None,
+            };
+            let journal_id = header.id.octets();
+            manager
+                .control
+                .record_journal(journal_id, "example-test", 0, [0; 32], made_under)
+                .unwrap();
+            let zones = dir.path().join("state").join(crate::zones::DIR);
+            let mut file = Journal::create(&zones, &header).unwrap();
+            manager.control.record_in_place(journal_id).unwrap();
+            file.append(&frame(1, "nobody")).unwrap();
+            drop(file);
+            let bytes = std::fs::read(super::tests::journal(&dir)).unwrap();
+            let checksum = zone::journal::read(&bytes).unwrap().transactions[0].1;
+            manager
+                .control
+                .record_pruned_base(journal_id, 1, checksum)
+                .unwrap();
+            drop(manager);
+            dir
+        };
+        let dir = broken();
+        let (_manager, _live, replayed) = restarted(&dir);
+        assert_eq!(replayed.stopped.len(), 1, "{:?}", replayed.stopped);
+        assert!(
+            replayed.stopped[0].1.contains("is below the base 1"),
+            "{}",
+            replayed.stopped[0].1
+        );
+        let dir = broken();
+        let manager = stopped(&dir);
+        manager
+            .control
+            .record_without_revision(&id("u3"), &origin(), "update", &["example-test"], 400)
+            .unwrap();
+        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let (mut file, _) = Journal::open(&zones, &example_test()).unwrap();
+        file.append(&frame(2, "u3")).unwrap();
+        drop(file);
+        let recovered = manager.recover(500).unwrap();
+        assert!(recovered.journaled.is_empty(), "{recovered:?}");
+        assert_eq!(
+            manager.control.get(&id("u3")).unwrap().unwrap().state,
+            CommandState::Received
+        );
+    }
+
+    /// A file that a prune raised, with a frame past it that does not replay, stops the zone, and
+    /// the ledger keeps its base: the start takes the base of a file only for a zone that it runs.
+    /// Review found the base taken before the checks that stop the zone.
+    #[test]
+    fn a_zone_that_stops_keeps_the_base_of_the_ledger() {
+        let (dir, journal) = pruned_before_the_ledger();
+        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let (mut file, _) = Journal::open(&zones, &example_test()).unwrap();
+        // A change whose serial does not follow the zone, so its replay is refused.
+        file.append(&Transaction {
+            kind: Kind::Change,
+            sequence: 5,
+            serial_before: 90,
+            serial_after: 91,
+            time: 400,
+            command: command_digest(&id("nobody")),
+            removed: Vec::new(),
+            added: Vec::new(),
+        })
+        .unwrap();
+        drop(file);
+        let (manager, _live, replayed) = restarted(&dir);
+        assert_eq!(replayed.stopped.len(), 1, "{:?}", replayed.stopped);
+        assert_eq!(manager.control.journal(journal).unwrap().unwrap().base, 0);
+    }
+
+    /// A start whose publish fails records no base: the start runs no zone. The next start takes
+    /// it. Review found the base taken before the checks of the set and across the files, and
+    /// before the publish.
+    #[test]
+    fn a_start_that_does_not_publish_keeps_the_base_of_the_ledger() {
+        let (dir, journal) = pruned_before_the_ledger();
+        let manager = stopped(&dir);
+        let running = manager.generations.current().unwrap().unwrap();
+        let snapshot = manager.snapshot_of(running).unwrap();
+        let failed = manager.replay_and_publish(snapshot, |_| {
+            // Any error, for a publish that fails.
+            Err(super::super::CommandError::Moved { base: 0 })
+        });
+        assert!(failed.is_err());
+        assert_eq!(manager.control.journal(journal).unwrap().unwrap().base, 0);
+        drop(manager);
+        let (manager, _live, replayed) = restarted(&dir);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+        assert_eq!(manager.control.journal(journal).unwrap().unwrap().base, 3);
+    }
+
+    /// A file that a prune raised to the floor, whose replay then breaks a check across the files:
+    /// the start stops the zone after its replay, and the ledger keeps its base. Review found a
+    /// test that built the stops by hand, past the replay and the publish.
+    #[test]
+    fn a_raised_file_whose_replay_breaks_a_check_across_files_keeps_the_base() {
+        // The marks of the journal across a hand edit of a dynamic zone.
+        crate::command::hand_edit::uncheck_hand_edits();
+        let (dir, manager, _live) = serving();
+        let delegated =
+            format!("{ZONE_RECORDS}iot IN NS ns.iot.example.test.\nns.iot IN A 192.0.2.53\n");
+        generation(
+            &manager,
+            "cut",
+            super::super::tests::replace("zones/example-test/records.zone", &delegated),
+            150,
+        );
+        manager
+            .submit_update(command("u0", add("a", 1)), 190)
+            .unwrap();
+        made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 195));
+        let delete = update(&[0, 2, 0, 255, 0, 0, 0, 0, 0, 0], b"\x03iot");
+        manager.submit_update(command("u1", delete), 200).unwrap();
+        let journal_id = manager.control.places_of(&id("u1")).unwrap()[0].journal;
+        let forward = super::super::tests::replace(
+            "server.toml",
+            "[[forward]]\nsuffix = \"iot.example.test\"\nto = [\"192.0.2.53\"]\n",
+        );
+        generation_of_files(&manager, "forward", forward, 280);
+        drop(manager);
+        pruned_by_hand(&dir, 1);
+        let (manager, _live, replayed) = restarted(&dir);
+        assert_eq!(replayed.stopped.len(), 1, "{:?}", replayed.stopped);
+        assert!(
+            replayed.stopped[0].1.contains("across the files"),
+            "{}",
+            replayed.stopped[0].1
+        );
+        assert_eq!(
+            manager.control.journal(journal_id).unwrap().unwrap().base,
+            0
+        );
+    }
+
+    /// A zone that the checks of the set or across the files stop, after its journal replayed,
+    /// keeps the base of the ledger, and a zone that runs takes the base of its file.
+    #[test]
+    fn a_zone_stopped_after_its_replay_keeps_the_base_of_the_ledger() {
+        let (dir, journal) = pruned_before_the_ledger();
+        let manager = stopped(&dir);
+        let bytes = std::fs::read(super::tests::journal(&dir)).unwrap();
+        let header = zone::journal::read(&bytes).unwrap().header;
+        let mut replayed = Replayed {
+            raised: vec![(example_test(), header)],
+            stopped: vec![(example_test(), String::from("a check across the files"))],
+            ..Replayed::default()
+        };
+        manager.record_raised(&replayed);
+        assert_eq!(manager.control.journal(journal).unwrap().unwrap().base, 0);
+        replayed.stopped.clear();
+        manager.record_raised(&replayed);
+        assert_eq!(manager.control.journal(journal).unwrap().unwrap().base, 3);
+    }
+
+    /// The same crash, with a command at `received` whose transaction the file holds past the
+    /// base: the recovery finds it there and finishes it, though the ledger is below the file.
+    #[test]
+    fn the_recovery_reads_a_file_that_a_prune_raised() {
+        let (dir, journal) = pruned_before_the_ledger();
+        let manager = stopped(&dir);
+        manager
+            .control
+            .record_without_revision(&id("u5"), &origin(), "update", &["example-test"], 400)
+            .unwrap();
+        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let (mut file, _) = Journal::open(&zones, &example_test()).unwrap();
+        file.append(&Transaction {
+            kind: Kind::Change,
+            sequence: 5,
+            serial_before: 5,
+            serial_after: 6,
+            time: 400,
+            command: command_digest(&id("u5")),
+            removed: Vec::new(),
+            added: Vec::new(),
+        })
+        .unwrap();
+        let recovered = manager.recover(500).unwrap();
+        assert_eq!(recovered.journaled, [id("u5")]);
+        assert_eq!(
+            manager.control.places_of(&id("u5")).unwrap(),
+            [JournalPlace {
+                journal,
+                sequence: 5
+            }]
+        );
     }
 }

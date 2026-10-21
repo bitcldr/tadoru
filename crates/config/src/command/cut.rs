@@ -255,9 +255,17 @@ impl ConfigManager {
                 hex(&current)
             ));
         }
-        // The ledger refuses a cut that does not keep the header base of its row.
+        // The base of the file is at or above the base that the ledger records, and one sequence
+        // has one checksum (ADR-151, point 5). A prune writes the file first and the ledger after
+        // it, so a crash between the two leaves the file above the ledger, which the cut takes:
+        // the check of the floor below holds the file to what its files start from, and the
+        // ledger raises the row of the journal to the base of the cut. A base below, or the same
+        // base with another checksum, is refused.
         if let Some(row) = journals.iter().find(|journal| journal.journal == current)
-            && (row.row.base, row.row.base_checksum) != (header.base, header.base_checksum)
+            && crate::journal::base_pair(
+                (row.row.base, row.row.base_checksum),
+                (header.base, header.base_checksum),
+            ) == crate::journal::BasePair::Broken
         {
             let held = if row.row.base == header.base {
                 format!("{} with another checksum", header.base)
