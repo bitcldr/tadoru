@@ -751,7 +751,8 @@ also carries `Content-Security-Policy: default-src 'none'; frame-ancestors 'none
 
 ## Getting in
 
-The API listens on a Unix domain socket, never on a port. Every example below
+The API listens on a Unix domain socket. `api_listen` adds addresses with TLS, for a script
+on another host, and [Console and remote API](console.md) says how. Every example below
 uses `$S` for that socket and one credential. This sequence makes both, on a server with
 no accounts in it:
 
@@ -891,7 +892,7 @@ mod tests {
         // A sentence a citation came out of, so this proves the pass ran rather than
         // that the page is empty. Found by review of a test that counted nothing.
         assert!(
-            rendered.contains("keeps to its socket until a listener with TLS arrives in phase 10."),
+            rendered.contains("the socket gives its owner. Empty by default."),
             "the sentence a citation was taken out of is gone, so this proves nothing"
         );
     }

@@ -169,11 +169,12 @@ pub struct Node {
     /// non-empty list needs `tls_certificate_file` and `tls_private_key_file`, or `acme_names`.
     /// Refused today, whatever it says, until this server serves the console.
     pub console_listen: Option<Vec<String>>,
-    /// Where to serve the management API alone, over TLS, for a script on another host. An
-    /// address with a port after it, or without one to default to 8453. The rules of
-    /// `console_listen` apply. Empty by default. The file also takes one address as a string, and
-    /// `""` as an empty list. Refused today, whatever it says: the API keeps to its socket until
-    /// a listener with TLS arrives in phase 10 (ADR-018, ADR-086).
+    /// Where to serve the management API alone, over TLS, for a script on another host. An address
+    /// with a port after it, or without one to default to 8453. The rules of `console_listen`
+    /// apply: a non-empty list needs a certificate source, and a wildcard address is refused. Each
+    /// address serves TLS 1.3 alone. A caller there gets none of the trust that the socket gives
+    /// its owner (ADR-018, ADR-087). Empty by default. The file also takes one address as a string,
+    /// and `""` as an empty list.
     #[schema(value_type = Option<Vec<String>>)]
     pub api_listen: Option<AddressList>,
     /// The reverse proxies whose client header `console_listen` and `api_listen` believe. An

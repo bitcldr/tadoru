@@ -25,7 +25,8 @@ also carries `Content-Security-Policy: default-src 'none'; frame-ancestors 'none
 
 ## Getting in
 
-The API listens on a Unix domain socket, never on a port. Every example below
+The API listens on a Unix domain socket. `api_listen` adds addresses with TLS, for a script
+on another host, and [Console and remote API](console.md) says how. Every example below
 uses `$S` for that socket and one credential. This sequence makes both, on a server with
 no accounts in it:
 
@@ -375,7 +376,7 @@ Role: `operator` or `admin`.
 | body | `advertise_encrypted` | boolean | no | Whether this node answers `_dns.resolver.arpa` with its encrypted endpoints, where `tls_server_name` names it. `true` by default. |
 | body | `allow_recursion` | array of string | no | Which clients this server resolves for. An address or a subnet per entry, and a query from anywhere else is answered REFUSED. The default is loopback and the private ranges. An empty list resolves for nobody, which is a server that answers its own zones alone. |
 | body | `api_client_header` | string | no | The header a proxy of `api_trust` names the client in. The default is `"X-Forwarded-For"`. |
-| body | `api_listen` | array of string | no | Where to serve the management API alone, over TLS, for a script on another host. An address with a port after it, or without one to default to 8453. The rules of `console_listen` apply. Empty by default. The file also takes one address as a string, and `""` as an empty list. Refused today, whatever it says: the API keeps to its socket until a listener with TLS arrives in phase 10. |
+| body | `api_listen` | array of string | no | Where to serve the management API alone, over TLS, for a script on another host. An address with a port after it, or without one to default to 8453. The rules of `console_listen` apply: a non-empty list needs a certificate source, and a wildcard address is refused. Each address serves TLS 1.3 alone. A caller there gets none of the trust that the socket gives its owner. Empty by default. The file also takes one address as a string, and `""` as an empty list. |
 | body | `api_trust` | array of string | no | The reverse proxies whose client header `console_listen` and `api_listen` believe. An address or a subnet per entry, up to 16, and empty by default. Entries that together hold every address of a family, such as `0.0.0.0/0`, are refused. |
 | body | `cache_snapshot_minutes` | integer | no | How often the answer cache is written to disk, in minutes, so a restart starts warm. 0 to 1440, and 15 by default. 0 turns the snapshot off and deletes the file. |
 | body | `clock_grace_minutes` | integer | no | How long after a start the clock counts as unconfirmed where no time client has set it. 0 to 60 minutes, and 10 by default. 0 trusts a clock past the build floor from the start. |
@@ -2732,7 +2733,7 @@ A new primary zone, whose `records.zone` comes from `[zones]` of `server.toml`.
 | `advertise_encrypted` | boolean | no | Whether this node answers `_dns.resolver.arpa` with its encrypted endpoints, where `tls_server_name` names it. `true` by default. |
 | `allow_recursion` | array of string | no | Which clients this server resolves for. An address or a subnet per entry, and a query from anywhere else is answered REFUSED. The default is loopback and the private ranges. An empty list resolves for nobody, which is a server that answers its own zones alone. |
 | `api_client_header` | string | no | The header a proxy of `api_trust` names the client in. The default is `"X-Forwarded-For"`. |
-| `api_listen` | array of string | no | Where to serve the management API alone, over TLS, for a script on another host. An address with a port after it, or without one to default to 8453. The rules of `console_listen` apply. Empty by default. The file also takes one address as a string, and `""` as an empty list. Refused today, whatever it says: the API keeps to its socket until a listener with TLS arrives in phase 10. |
+| `api_listen` | array of string | no | Where to serve the management API alone, over TLS, for a script on another host. An address with a port after it, or without one to default to 8453. The rules of `console_listen` apply: a non-empty list needs a certificate source, and a wildcard address is refused. Each address serves TLS 1.3 alone. A caller there gets none of the trust that the socket gives its owner. Empty by default. The file also takes one address as a string, and `""` as an empty list. |
 | `api_trust` | array of string | no | The reverse proxies whose client header `console_listen` and `api_listen` believe. An address or a subnet per entry, up to 16, and empty by default. Entries that together hold every address of a family, such as `0.0.0.0/0`, are refused. |
 | `cache_snapshot_minutes` | integer | no | How often the answer cache is written to disk, in minutes, so a restart starts warm. 0 to 1440, and 15 by default. 0 turns the snapshot off and deletes the file. |
 | `clock_grace_minutes` | integer | no | How long after a start the clock counts as unconfirmed where no time client has set it. 0 to 60 minutes, and 10 by default. 0 trusts a clock past the build floor from the start. |
