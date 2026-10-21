@@ -6,10 +6,12 @@ import {
   changeZone,
   exportZone,
   freezeZone,
+  importZone,
   readRecords,
   readZone,
   readZones,
   removeZone,
+  replaceRecords,
   thawZone,
   type ZoneRow,
 } from "../../../lib/api/zones.ts"
@@ -164,6 +166,50 @@ for (const [status, body] of PROBLEMS) {
   test(`removeZone gives the problem of a ${status}`, async () => {
     const { send } = stubFetch(() => problem(status, body))
     const result = await removeZone("home-arpa", GUARD, send)
+    assert.ok(!result.ok)
+    assert.equal(result.problem.status, status)
+    assert.equal(result.problem.type, body.type)
+  })
+}
+
+const ZONE_FILE = "$ORIGIN home.arpa.\n@ 3600 IN SOA ns.home.arpa. hostmaster.home.arpa. 1 3600 900 1209600 300\n"
+
+test("importZone sends PUT with the id encoded, the name in the query, a key, no If-Match and the text", async () => {
+  session.set({ identity: OPERATOR, csrf: "token-1" })
+  const { calls, send } = stubFetch(() => json(APPLIED))
+  const result = await importZone("a b", "home.arpa", ZONE_FILE, { idempotencyKey: "key-5" }, send)
+  assert.equal(calls[0]?.url, "/api/zones/a%20b/import?name=home.arpa")
+  assert.equal(calls[0]?.init.method, "PUT")
+  const headers = headersOf(calls[0])
+  assert.equal(headers.get("idempotency-key"), "key-5")
+  assert.equal(headers.get("if-match"), null)
+  assert.equal(headers.get("x-csrf-token"), "token-1")
+  assert.equal(headers.get("content-type"), "text/plain; charset=utf-8")
+  assert.equal(calls[0]?.init.body, ZONE_FILE)
+  assert.deepEqual(result, { ok: true, data: APPLIED, etag: undefined })
+})
+
+test("replaceRecords sends no query, and the tag in If-Match", async () => {
+  session.set({ identity: OPERATOR, csrf: "token-1" })
+  const { calls, send } = stubFetch(() => json(APPLIED))
+  await replaceRecords("home-arpa", ZONE_FILE, GUARD, send)
+  assert.equal(calls[0]?.url, "/api/zones/home-arpa/import")
+  assert.equal(calls[0]?.init.method, "PUT")
+  const headers = headersOf(calls[0])
+  assert.equal(headers.get("if-match"), GUARD.ifMatch)
+  assert.equal(headers.get("idempotency-key"), GUARD.idempotencyKey)
+  assert.equal(headers.get("x-csrf-token"), "token-1")
+  assert.equal(calls[0]?.init.body, ZONE_FILE)
+})
+
+for (const [status, body] of [
+  [409, { type: "/problems/zone-frozen", title: "The zone is frozen" }],
+  [413, { type: "/problems/body-too-large", title: "The body is too large" }],
+  [422, { type: "/problems/invalid-import", title: "Not a zone", detail: "line 3: not a record type" }],
+] as const) {
+  test(`replaceRecords gives the problem of a ${status}`, async () => {
+    const { send } = stubFetch(() => problem(status, body))
+    const result = await replaceRecords("home-arpa", ZONE_FILE, GUARD, send)
     assert.ok(!result.ok)
     assert.equal(result.problem.status, status)
     assert.equal(result.problem.type, body.type)

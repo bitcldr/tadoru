@@ -262,3 +262,23 @@ test("a 403 that refuses the forgery token after a newer login keeps the newer s
   await late
   assert.deepEqual(session.state(), { kind: "active", session: bob })
 })
+
+test("the text option sends the string as it is, as plain text in UTF-8", async () => {
+  session.set({ identity: ADMIN, csrf: "token-1" })
+  const { calls, send } = stubFetch(() => new Response(null, { status: 204 }))
+  const text = '@ 300 IN TXT "café"\n'
+  await request("PUT", "/api/zones/a/import", { text }, send)
+  const headers = headersOf(calls[0])
+  assert.equal(headers.get("content-type"), "text/plain; charset=utf-8")
+  assert.equal(headers.get("x-csrf-token"), "token-1")
+  assert.equal(calls[0]?.init.body, text)
+})
+
+test("request has no call shape with both a body and a text", () => {
+  const { send } = stubFetch(() => new Response(null, { status: 204 }))
+  // The type refuses the two together. The call never runs.
+  const call = () =>
+    // @ts-expect-error: a request carries a JSON body or a text, never both.
+    request("PUT", "/api/zones/a/import", { text: "a", body: {} }, send)
+  assert.equal(typeof call, "function")
+})
