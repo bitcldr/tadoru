@@ -1021,7 +1021,7 @@ fn put_file(staged: &Staged, root: &PinnedRoot, entry: &Entry) -> Result<(), Sto
     } else {
         RESTORED_FILE_MODE
     };
-    rustix::fs::fchmod(&fresh, Mode::from_raw_mode(mode))
+    rustix::fs::fchmod(&fresh, crate::open::rustix_mode(mode))
         .map_err(|error| failed_at("setting the mode of a restored file", &shown, error))?;
     fresh
         .sync_all()
@@ -1080,13 +1080,13 @@ fn restored_directory(
         };
         let changed = match found {
             None => {
-                rustix::fs::mkdirat(&opened, component, Mode::from_raw_mode(mode)).map_err(
+                rustix::fs::mkdirat(&opened, component, crate::open::rustix_mode(mode)).map_err(
                     |error| failed_at("making a directory for a restored file", &at, error),
                 )?;
                 true
             }
             Some((FileType::Symlink, _)) => return Err(in_the_way(&at, true)),
-            Some((FileType::Directory, found)) => found & 0o777 != mode,
+            Some((FileType::Directory, found)) => crate::open::std_mode(found) & 0o777 != mode,
             Some(_) => return Err(in_the_way(&at, false)),
         };
         if changed {
@@ -1096,7 +1096,7 @@ fn restored_directory(
             rustix::fs::chmodat(
                 &opened,
                 component,
-                Mode::from_raw_mode(mode),
+                crate::open::rustix_mode(mode),
                 AtFlags::empty(),
             )
             .map_err(|error| failed_at("setting the mode of a restored directory", &at, error))?;
@@ -2087,7 +2087,7 @@ pub fn mark_unfinished(
     archive: &Path,
     manifest: &Manifest,
 ) -> Result<(), StoreError> {
-    use rustix::fs::{AtFlags, Mode, OFlags};
+    use rustix::fs::{AtFlags, OFlags};
     use std::io::Write as _;
     let text = format!(
         "{}\nA restore of {} started and did not finish.\nRun the same archive \
@@ -2112,13 +2112,13 @@ pub fn mark_unfinished(
         root.handle(),
         partial.as_os_str(),
         OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::from_raw_mode(crate::open::DATABASE_MODE),
+        crate::open::rustix_mode(crate::open::DATABASE_MODE),
     )
     .map_err(|error| failed_at("marking a restore as started", &shown, error))?;
     // The mode on the open file, before its sync: `open` takes the umask off the mode it asked
     // for, and a mark that nobody can read stops the run that finishes the restore. Review found
     // it under a umask of 0777 (RWC2-002).
-    rustix::fs::fchmod(&fresh, Mode::from_raw_mode(crate::open::DATABASE_MODE))
+    rustix::fs::fchmod(&fresh, crate::open::rustix_mode(crate::open::DATABASE_MODE))
         .map_err(|error| failed_at("marking a restore as started", &shown, error))?;
     let mut fresh = std::fs::File::from(fresh);
     fresh
