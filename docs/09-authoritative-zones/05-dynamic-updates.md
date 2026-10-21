@@ -290,37 +290,40 @@ which keeps that cost small.
 
 ```toml
 [update.aging]
-refresh_after = "1d"
-expire_after = "7d"
+no_refresh_interval = "7d"
+refresh_interval = "7d"
 ```
 
-- A record that an update adds carries the time of the update. It is the refresh time.
-- An update that adds a record that the zone already holds moves its refresh time, where the record
-  has one. A record without a refresh time, such as one from the master file, keeps none. So a DHCP
-  server that registers a name that the operator wrote never makes that record age. The move happens
-  only
-  where the time is older than `refresh_after`. So a DHCP server that renews every hour writes one
-  transaction a day rather than one an hour. The rule covers a repeat add of the same record with the
-  same lifetime. A repeat add with another lifetime is a change, and it writes a transaction at once.
-- `Zone::update` compares the records before and after the whole update. A record that the update
-  deletes and adds again with the same data and lifetime is a refresh, not a change, and it moves no
-  serial. Kea renews a name with "DHCID matches, delete the A set, add the A record", which is such a
-  refresh.
-- The records of one name age as one group. A refresh of any record of a name moves the refresh time
-  of each record of that name that has one. A DHCP server refreshes the address and never the DHCID
-  beside it, and without the group the DHCID ages out first. Every later update of that name then
-  fails its prerequisite "DHCID matches".
-- Once an hour, the server removes each record whose refresh time is older than `expire_after`, in one
-  transaction.
-- Aging needs a DHCP server that sends an update on each renewal. Kea sends none by default, and
-  `ddns-update-on-renew: true` turns it on. `expire_after` must be longer than the longest lease. The
-  manual says both.
-- A record from the master file has no refresh time, and it never ages. Neither does a record that
-  the API added.
-- Aging is off until `zone.toml` names `expire_after`.
-- `expire_after` must be at least twice `refresh_after`. A record that its owner renews within
-  `refresh_after` then gets a new refresh time before it can expire. A configuration that breaks the
-  rule is refused.
+Aging follows a common model: a no-refresh interval, then a refresh interval, and a sweep only
+after both (ADR-156). Aging is on where `zone.toml` holds `[update.aging]`. Each interval is 7 days
+by default, from 1 hour to 365 days.
+
+- A record that an update adds as new carries the time of the update. That is its refresh time.
+- A record with no time is static and never ages: a record of the master file with no mark, and a
+  record that the API or ACME added. A record with a valid `;refreshed=` mark ages, whoever wrote
+  the mark. A rollback and a restore take the marks of the files that they put back.
+- An update that adds a record that the zone already serves refreshes it, where the record has a
+  time. A delete and an add of the same record is a refresh too, not a change, and it moves no
+  serial. Within the no-refresh interval a refresh writes nothing. So a DHCP server that renews
+  every hour writes one transaction a week, not one an hour. A repeat add with another lifetime is a
+  change, and it writes a transaction at once.
+- The records of RFC 4703 at one name age as one group: A, AAAA, PTR and DHCID. A refresh of any of
+  them, or a new one added with a time, moves the time of each one that has a time. That holds where
+  the newest time of the group before the new adds is out of the no-refresh interval. A DHCP server
+  refreshes the address and never the DHCID beside it, and without the group the DHCID ages out
+  first. Every later update of that name then fails its prerequisite "DHCID matches". A record of
+  another type at that name ages alone.
+- Once an hour, the server removes each group and each lone record that is past both intervals, in
+  one transaction. It never removes an address of an NS target of the apex inside the zone, glue
+  that a delegation names, an NS record at the apex, or the SOA.
+- Where aging is turned on or an interval changes, no record is removed for one refresh interval.
+  A rollback, a restore, a remake and a cut of the journal also give one full refresh interval,
+  because nothing records how far they took the times back. A zone also gets a grace where it took
+  no refresh for a while. That is where the server was stopped, the zone was frozen, stopped, at its
+  files or listed, or the clock of aging was held. The grace is as long as that, at most one refresh
+  interval.
+- A DHCP server must send an update on each renewal, and the refresh interval must be longer than
+  the time between two renewals. The manual says both.
 
 The refresh time is kept in the journal, and the checkpoint writes it into the master file as the
 comment `;refreshed=<time>` after the record (ADR-069).
@@ -444,7 +447,7 @@ pub struct Applied {
 What is built (`crates/zone/src/update.rs`):
 
 - `Zone::update` takes the scheme of the serial of the zone and the time, `now`, for the serial.
-  Aging reads the same time in a later task.
+  Aging reads the clock of aging instead (ADR-156), in its task.
 - `UpdateError` has no `FormErr`, which the plan listed: every format rule is a refusal of
   `Update::parse`, so the update that `zone` gets has none. It has five variants that the plan did
   not list. Four are answered REFUSED. `OtherZone` is a zone section that names another zone than
@@ -458,7 +461,7 @@ What is built (`crates/zone/src/update.rs`):
   lifetime is a removal and an add. `Change` also lists the records that leave and join the list of
   records turned off (`off_removed`, `off_added`), which an update leaves empty.
   `journal::Transaction::change` writes the flag of each record from the four lists
-  (`07-zone-types.md`). The refresh times join it with aging.
+  (`07-zone-types.md`). The times of aging join it as `Change.times` (ADR-156).
 - The prerequisites read the records that `Zone::holds` gives, the records of the cuts and their
   glue included, and an ANAME counts as a record of its owner. The rule of a CNAME beside data reads
   an ANAME as data too, so a CNAME added at an ANAME owner is ignored, as section 3.4.2.2 ignores
@@ -1998,9 +2001,51 @@ undo. `03-config-store-and-api/14-backup-restore.md` gets a note in the same com
 
 ### Aging
 
-The command applier runs the sweep once an hour, as a command with origin `DynamicUpdate` and a
-payload of the expired records. `Zone` keeps the refresh times in a map of its own, by record, so the
-sweep reads them without a pass over the zone.
+ADR-156 decides the design, and the aging tasks of `10-dynamic-updates-later.md` build it. None of
+it is built yet.
+
+- A zone keeps a time per served record, by its identity, in canonical order. The journal carries
+  it in `Added.refreshed`, with no new format, and only `Addition::New` carries a time:
+  - an `Addition::New` of a record that the zone does not serve adds it with its time
+  - an `Addition::New` of a record that the zone serves, the same as written, sets its time, and a
+    zero clears it
+  - a new lifetime is a removal and an add, and the add carries the final time
+  A transaction keeps the serial equal only where every added record is a time change and nothing
+  is removed. The replay and the fold judge an add after the removals of its transaction.
+- An update records the adds that took effect, and takes its refreshes from them. A refresh, or an
+  add of a member with a time, moves the time of each timed member of its group. The gate reads one
+  snapshot of the group, after the removals of the transaction and before its adds. So the order of
+  the adds changes nothing.
+- The sweep has the origin `aging`, and its commands are in the audit. It is `Payload::AgingSweep`,
+  a writer of the journal path, with an id of 128 random bits.
+  - The tick of the checkpoints runs the sweep, then the checkpoint, then the prune. At most one
+    zone is swept a tick, and each zone once an hour. A zone passed over or failed is due again an
+    hour later.
+  - It computes its change before its row, and a sweep that removes nothing records no row.
+  - It judges protection on the zone before the sweep. A stale group goes whole, but for its
+    protected members.
+  - It takes whole groups, oldest first, up to 1,000 records and 1 MiB. A larger group goes alone in
+    a sweep of its own, or stays with the reason `bound`.
+  - It is all or nothing: where a rule or a check across files refuses the zone after, it keeps
+    every record, with one warning.
+  - It passes over a zone that is frozen, off, stopped, at its files, unsettled, listed, or that a
+    waiting command names.
+- A clock of aging, anchored at a trusted wall reading and moved by the boot-time clock of the host,
+  gives every time. A step of the wall clock by more than 5 minutes between two ticks holds it: no
+  sweep, and no time moves. One quiet hour while the clock gate says `Synchronized`, or
+  `tadoru zone aging resume`, moves the anchor.
+- `STATE_ROOT/aging.clock` keeps every piece of the state of aging, with a version. It holds the
+  last aging time and the hold, with its start and the sum of its steps. For each zone it holds the
+  start of an open outage, the end of its grace and a mark of a full grace. A change that lets a
+  sweep run is on the disk before the sweep. The hold is in the file, so a restart during a hold stays held.
+  The file fails closed: a node with aging state whose file is missing, does not read or cannot be
+  written holds the clock until the resume.
+- The record of a generation carries `aging_since` per zone. No record is removed before it plus one
+  refresh interval, nor before the end of each grace that `aging.clock` keeps for the zone. An
+  activation during a hold changes no generation: the end of the hold gives the zone a full grace in
+  `aging.clock`.
+- A rollback, a restore, a remake and a cut write the mark of a full grace before they commit. The
+  next tick with the clock not held turns it into one refresh interval from then.
 
 ### What the operator sees
 
@@ -2698,13 +2743,26 @@ they run one after another in the first lane.
   its command at `received`, and the start stops that zone and keeps the bytes.
 - **An update that breaks a rule across zones is refused.** An update that turns the target of an MX
   record in another zone into a CNAME is REFUSED, and so is the reverse.
-- **Aging with `expire_after` below twice `refresh_after` is refused.**
+- **An interval of aging below 1 hour is refused.**
 - **Damage in the middle stops one zone.** The other zones answer.
 - **A checkpoint keeps the comments** of the master file, and the zone answers the same before and
   after.
 - **A rollback restores the records** of the earlier generation with one new transaction, and a later
   generation still restores its own records.
 - **Aging removes a stale record** and keeps a refreshed one and a record from the file.
+- **A clock that jumps a month removes nothing.** Step the wall clock forward a month: the sweep
+  holds, and after the resume no record goes for one refresh interval.
+- **The address of a name server never ages out.** A timed address at an NS target of the apex, and
+  glue under a delegation, stay past both intervals.
+- **Turning aging on removes nothing at once.** Records with old marks stay for one refresh
+  interval after the generation that turns aging on.
+- **A restart during a hold stays held.** Step the wall clock forward by ten minutes, and restart
+  before the quiet hour. No sweep runs until one quiet hour after the restart.
+- **A rollback gives a full refresh interval.** Roll back to a generation whose files hold old
+  marks, and no record goes for one refresh interval after the rollback.
+- **A new member joins an old group in any order.** At a name whose A and DHCID are past the
+  no-refresh interval, add an AAAA and a second A in one update, in either order. Every timed member
+  of the name takes the same new time.
 - **A freeze outlives the quiet checkpoint and the prune.** Freeze a zone without an update policy,
   wait past five minutes, let the old generations age out, restart, and the zone is still frozen.
 - **A zone created again over a kept journal starts clean.** Delete `lab`, import a new `lab` while
@@ -2713,16 +2771,17 @@ they run one after another in the first lane.
   prerequisite "name not in use", sent over UDP, is applied under the first rule of the example.
 - **A rollback restores a record that was off.** Turn a record on and delete it, then roll back, and
   the `;off` line is back.
-- **A Kea renewal over eight days keeps the DHCID.** The replace update of RFC 4703, sent each day,
-  keeps both records of the name, and writes one transaction a day under `refresh_after`.
+- **A DHCP renewal over eight days keeps the DHCID.** The replace update of RFC 4703, sent each
+  day, keeps both records of the name, and writes one transaction past the no-refresh interval.
 - **A restore removes a journal written after the backup.**
 - **A re-add of a record from the file does not age it.** A DHCP update that adds a record that the
   master file holds gives it no refresh time, and the sweep never removes it.
 - **A quiet checkpoint survives a restart.** Make an API change, restart within five minutes, and the
   zone is checkpointed five minutes after the change.
-- **A refresh inside `refresh_after` writes nothing**, where the record and its lifetime are the same.
-- **A repeat add with a new lifetime inside `refresh_after`** writes a transaction, and the set takes
-  the new lifetime.
+- **A refresh inside the no-refresh interval writes nothing**, where the record and its lifetime are
+  the same.
+- **A repeat add with a new lifetime inside the no-refresh interval** writes a transaction, and the
+  set takes the new lifetime.
 - **A crash partway through the append of a rollback** starts with the short frame cut and the
   transaction appended again, for a compensating transaction and for a base transaction.
 

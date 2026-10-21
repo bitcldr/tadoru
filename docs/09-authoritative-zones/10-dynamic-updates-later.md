@@ -58,7 +58,8 @@ the design of each stays in `05-dynamic-updates.md`.
       running record cannot be read. It also lists each zone whose current journal is lost.
 - [ ] The journal of a deleted zone kept while a kept generation holds the zone. A zone made again
       over a kept journal has history that no parent marked, which `journal::marks` lists as
-      `unmarked`.
+      `unmarked`. (Parked with the rollback rows: a zone made again over a kept journal takes a base
+      transaction of those rows.)
 - [x] A rollback of a frozen zone refused, and the freeze state never changed by a rollback. A
       rollback that changes any file of a frozen zone, its deletion included, is refused with the
       way out of a thaw (`ConfigManager::check_rollback`). The freeze is a transaction of the
@@ -118,11 +119,69 @@ the design of each stays in `05-dynamic-updates.md`.
       an anchor, a current journal or a target to append to. It also needs one hold of the lock of
       the applier for the check of the kept set and the gates, the record of that state, and the
       deletion, so that no rollback or new zone takes the journal in between. The maintainer split
-      it from ADR-151 on 2026-10-20, so that the prune lands first.
-- [ ] Aging: the refresh time, `refresh_after`, the hourly sweep, and `;refreshed=` in the file. The
-      sweep goes through `submit_update`, or moves the head of the applier, because a head of the
-      live revision reads any other append as a lost journal. The sweep passes over a frozen zone
-      until its thaw (`06-freeze-thaw.md`).
+      it from ADR-151 on 2026-10-20, so that the prune lands first. (Needs a design of its own: the
+      terminal state of the ledger above, and its ADR.)
+- [ ] Aging, A1a of ADR-156: the time of a record in the zone, an `Addition::New` of a served record
+      as a set or a clear of its time, no time on `TurnedOn` or `AddedOff`, a lifetime change that
+      carries its time, adds judged after the removals, and a serial that only a transaction of time
+      changes keeps, in the replay and in the fold. Tests: a removal hidden in a frame with an equal
+      serial, a time on a turn on, a lifetime change over a restart, and frames of a build of today.
+      Fuzz: `journal_read` and `replay_fold`.
+- [ ] Aging, A1b: `Change.times` in canonical order, its frames, 32 octets of text for each timed
+      record in the bound of ADR-094, and a transaction of time changes alone that passes the room
+      where it does not grow the export. Tests: a zone at the bound, and two orders of one change
+      that write the same bytes.
+- [ ] Aging, A2a1: the parser and the writer of a moment in `civil.rs`, which the learned stub
+      shares. Tests: every date of a span of years reads where it exists, and reads back as its one
+      text.
+- [ ] Aging, A2a2: the span of the comment on the last line of an entry in the document, and the
+      byte where the blanks before it start.
+- [ ] Aging, A2a3: the reader of `;refreshed=`, its range and its refusals. It refuses another form,
+      a second mark, a mark where no record ends, and a mark on an `;off` line, on the SOA or on an
+      ANAME. Rule 9 of `apply` drops the mark of a record turned off. `manual/zones.md` and
+      `manual/troubleshooting.md`. Fuzz: `zone_read` and `zone_rewrite`.
+- [ ] Aging, A2b: rule 5 of `apply`, before an existing comment, at the end of the line, or taken
+      away for a clear, and the marks in `Zone::export`. Fuzz: `zone_rewrite`.
+- [ ] Aging, A3: `Zone::update` with aging: the trace of the adds that took effect, the time of a
+      new record, the no-refresh interval with checked arithmetic, and the groups of RFC 4703 at one
+      name (A, AAAA, PTR and DHCID), which a refresh or a new member with a time moves. The gate
+      reads one snapshot of the group, after the removals and before the adds. Tests: the scenarios
+      of aging in `05-dynamic-updates.md`, and two clients at one name. A new member joins an old
+      group, with the same times for both orders of the adds. Also a delete and an add of one
+      record inside the no-refresh interval, a time in the future, and an ignored add. Fuzz:
+      `zone_update`.
+- [ ] Aging, A4: `Zone::expire`: protection judged on the zone before the sweep, a group stale by
+      its newest member, the addresses of the NS targets of the apex and the glue never removed, a
+      bound of 1,000 records and 1 MiB oldest first, and a larger group alone. Tests: in-zone
+      targets, glue, cuts in a cycle, a group of 1,001 records, and a group past 1 MiB.
+- [ ] Aging, A5: `[update.aging]` with `no_refresh_interval` and `refresh_interval`, 7 days each,
+      from 1 hour to 365 days, `aging_since` in the record of a generation from the clock of aging,
+      the refusal of a mark in a stub, and `manual/configuration.md`.
+- [ ] Aging, A6a: the clock of aging on the boot-time clock. A step of 5 minutes holds it, and one
+      quiet hour with the gate `Synchronized` or `tadoru zone aging resume` moves its anchor.
+      `STATE_ROOT/aging.clock` holds a version and every piece of the state of aging, and fails
+      closed. That is the hold, its start and the sum of its steps, for each zone an open outage,
+      the end of its grace and a mark of a full grace, and the running mark of a start that a clean
+      stop clears. The graces come from durable starts.
+      An outage gives up to one refresh interval. A rollback, a restore, a remake or a cut gives a
+      full one. An activation during a hold gets a local grace at the end of the hold.
+      `POST /api/aging/resume` with the socket rule. `manual/cli.md`, `manual/api.md`,
+      `manual/troubleshooting.md` and `manual/backup.md`. Tests: a crash during a hold, with a step
+      over 5 minutes and under the shortest refresh interval, stays held. A hold start can crash
+      after its write, its sync, its rename or the sync of the directory. Each crash holds the
+      clock with a full grace at the next start. Each exit of each grace holds over a
+      restart inside it. A tick that waits on the lock between the mark of a full grace and its
+      commit takes the mark only after the commit, and a crash right after the commit keeps the
+      mark. Also a crash between the mark and its operation, a restore with no readable file, an
+      activation during a hold, a lost or damaged file with the full grace of its resume, a write
+      that fails, and a suspend.
+- [ ] Aging, A6b: the sweep as a writer of the journal, of origin `aging`, its change computed
+      before its row, no row for an empty sweep, all or nothing with the checks across files, and an
+      id of 128 random bits. Tests: each crash point and each injected failure.
+- [ ] Aging, A6c: the scheduler of the sweeps: the sweep, then the checkpoint, then the prune, one
+      sweep a tick in fair order, each zone hourly and an hour after a pass or a failure, staggered
+      at a start, and giving way to updates. `dns_aging_removed_total`, `dns_aging_kept`,
+      `dns_aging_clock_held` and `manual/zones.md`.
 - [ ] The ledger keeps a row of origin `DynamicUpdate` or `Acme` while the journal holds its
       transaction, and the highest sequence of each journal id, which the start reads. Older rows
       go. `docs/00-project/05-storage-layout.md` and `manual/backup.md` say so. Without the rule,
@@ -142,8 +201,6 @@ the design of each stays in `05-dynamic-updates.md`.
       running server has no point where the ledger, the generations and the journals hold still.
       A backup with the server stopped has one, but its restore needs a trial run that holds off
       every writer of the state root and keeps a way out after the replace.)
-- [ ] The records of a name age as one group, and a delete and an add of the same record is a
-      refresh.
 - [x] The gauge `dns_journal_transactions` per zone: the transactions after the base, as the next
       start replays them and the limits of a checkpoint count them. `ConfigManager::journal_transactions`
       reads the journal of a zone through one handle and keeps the read under the device, the inode,
@@ -198,8 +255,6 @@ the design of each stays in `05-dynamic-updates.md`.
       before it reads anything, and the run takes a new id for each add and each removal. The
       journal digest of the transaction binds the id and the record (`journal_digest`), so two of
       them never share it. The test `each_acme_id_is_another` holds that two calls give two ids.
-- [ ] Each command that the sweep of aging makes gets an id with a random 128-bit part, as an update
-      does, so two of them never share the digest in the journal. (Needs the sweep of aging.)
 - [x] The `query_from` half: NOTAUTH and code 18 only for a sender that the zone also answers, and
       the same REFUSED for a frozen zone. Built with `query_from` (f86ea29c). The question path and
       the update path read the list through one helper with the address canonical, and a frozen

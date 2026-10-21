@@ -79,6 +79,25 @@ units lives there, in `dns_proto::text`, and `zone` calls it for the lifetime co
   quote then turns the rest of the file into one string that still reads. BIND refuses it as well.
   A long TXT value is written as several strings inside parentheses instead.
 
+### The mark `;refreshed=`
+
+A comment that starts with the exact text `;refreshed=` holds the time of the record of its line
+(ADR-069, ADR-156). The time is `YYYY-MM-DDTHH:MM:SSZ` in UTC, from 1970-01-01T00:00:01Z to
+9999-12-31T23:59:59Z, and it ends at a blank or at the end of the line. The rest of the comment
+follows it. Any other comment is a comment, such as `; refreshed=` and `;REFRESHED=`.
+
+- The mark stands in the comment of the line where a record ends, outside parentheses.
+- The reader refuses at the line of the mark:
+  - a time of another form, with an offset, of 0, or a day that the month lacks
+  - a second mark: `;refreshed=` right after the time, or at the start of a later word of the
+    comment, a word that blanks delimit. `note;refreshed=x`, `\;refreshed=x` and a URL that holds
+    the text are comment.
+  - a mark on a line of its own, inside parentheses, or on a directive
+  - a mark on an `;off` line, on the SOA, or on an ANAME. A record turned off has no time, the
+    SOA never ages, and an ANAME has no record on the wire, so it never ages either. An
+    `;off ;refreshed=` line gives the refusal of a mark on an `;off` line.
+- A zone that is not a primary refuses a mark in the check of the configuration.
+
 ### `$INCLUDE`
 
 - The file named by `$INCLUDE` is a file of the same zone directory, with a name that ends in
@@ -227,9 +246,11 @@ impl Document {
    it from the change as a removed SOA and an added one that differ in the serial alone, compared
    by their wire bytes, so a change of case in a name is a new SOA. A SOA in the generic form has
    no serial word, so it is removed and added.
-5. A refresh of a record changes its `;refreshed=` comment in place, or adds one at the end of the
-   last line of its entry. `Change` carries a refresh as its own kind, never as an add of a record
-   that the zone holds. So rule 3 never writes a second line for it.
+5. A refresh of a record changes its `;refreshed=` comment in place. Where the entry has none, the
+   mark goes right after the `;` of the comment on its last line, or at the end of that line where
+   it has no comment. A clear takes the mark away, and leaves the rest of the comment. `Change`
+   carries a time in `Change.times`, never as an add of a record that the zone holds, so rule 3
+   never writes a second line for it (ADR-156).
 6. A new lifetime of a set changes the lifetime word of each entry of the set. An entry that took
    its lifetime from `$TTL` or from the line above gets one written after its owner. `apply` reads
    it from the change as a removed record and an added one that differ in the lifetime alone, so
@@ -247,12 +268,15 @@ impl Document {
    come between. The reader refuses an inherited owner there. `apply` writes the owner out on that
    entry whenever it turns a record off, as rule 2 does for a removal.
 9. A record that the change turns off, written on one line with no parenthesis, takes the mark
-   `;off ` at the start of its line. The rest of the line stays: its comment, its names as written,
-   and a lifetime that it takes from `$TTL`. Where it took its owner from the line above, the owner
-   is written after the mark, and where rule 7 asks, its lifetime. A record turned on loses the
-   mark and the blanks before it in the same way. The record is the one of the list by the identity
-   of a record of a set: its owner in any case, its type and its canonical data, and not its
-   lifetime. Where the record turned off or on is not the one of the text as written, or spans
+   `;off ` at the start of its line. The rest of the line stays: its comment less a `;refreshed=`
+   mark, its names as written, and a lifetime that it takes from `$TTL`. Where it took its owner
+   from the line above, the owner is written after the mark, and where rule 7 asks, its lifetime. A
+   record turned on loses the mark and the blanks before it in the same way. A record turned off
+   loses its `;refreshed=` mark, because an off record has no time (ADR-156). A comment that is the
+   mark alone goes with the blanks before it, back to the end of the last word. Otherwise the `;`
+   and the rest of the comment stay. The record is the one of the list by the identity of a record
+   of a set: its owner in any case, its type and its canonical data, and not its lifetime. Where the
+   record turned off or on is not the one of the text as written, or spans
    parentheses, its entry goes and a line of the record goes in its place, written as an added
    record is. A record removed off alone loses its line, and one added off alone goes after the
    last entry of its owner, or at the end of the text. A record removed off that no `;off` line
@@ -520,8 +544,10 @@ that changes. A link also costs no `fsync` of its own, where a copy costs one pe
 - [x] `apply` with rule 8 for a removal: the first kept entry after an `;off` line names its owner.
       Rule 7 covers an `;off` line too: `apply` writes the inherited lifetime out on it. Turning a
       record off or on through the journal is rule 9.
-- [ ] `apply` with rule 5, the `;refreshed=` comment (needs the aging of
-      `10-dynamic-updates-later.md`).
+- [ ] `apply` with rule 5, the `;refreshed=` comment: before an existing comment, at the end of the
+      line, or taken away for a clear (aging A2b of `10-dynamic-updates-later.md`, ADR-156).
+- [ ] `apply` with rule 9 that drops the `;refreshed=` mark of a record turned off (aging A2a3 of
+      `10-dynamic-updates-later.md`, ADR-156).
 - [x] The reader reads an entry that opens with `(` as BIND does wherever it refused that entry
       before, and reads every file that it read before the same way. A probe,
       `differential/layouts.sh`, reads 93 layouts with BIND and with this server: 52 read the same,
@@ -533,8 +559,8 @@ that changes. A link also costs no `fsync` of its own, where a copy costs one pe
       the display table of types names a type that the frozen list lacks.
 - [x] `Zone::export`.
 - [x] `Zone::export` writes the `;off` lines.
-- [ ] `Zone::export` writes the `;refreshed=` comments (needs the aging of
-      `10-dynamic-updates-later.md`).
+- [ ] `Zone::export` writes the `;refreshed=` comments (aging A2b of `10-dynamic-updates-later.md`,
+      ADR-156).
 - [x] `tadoru zone export` and `tadoru zone import`, with `manual/cli.md`.
 - [x] `tadoru zone import` against a running server, through `PUT /api/zones/{id}/import`
       (ADR-150), with one key for each run, and `manual/cli.md`.

@@ -5048,3 +5048,288 @@ for a trust epoch of a validating forward.
     target included, so the reader takes a name of a forward part outside its suffix. Review found
     such a name refused, which made every start cold while the entry lived (FN1-001).
   - The fuzz seeds of `snapshot_decode` are written again (`cargo test -p cache seeds`).
+
+## ADR-156: Aging keeps a time per record in the journal and the file, and an hourly sweep removes stale groups behind a clock of its own (adds to ADR-069, ADR-070, ADR-075, ADR-087, ADR-094 and ADR-095)
+
+Decided 2026-10-21 by the maintainer, with the aging tasks of
+`09-authoritative-zones/10-dynamic-updates-later.md`. The maintainer took the fourteen defaults of
+the plan pass of aging, and three answers of the review of the first draft: a grace kept on the
+disk that fails closed, a grace as long as the outage, and a maximum interval of 365 days. After the
+check of the second draft, the maintainer chose one state of aging on the disk, which a restart
+keeps. An operation that takes times back gives a full grace. The intervals follow a common model
+of aging: a no-refresh interval, then a refresh interval, and a sweep only after both. Where an
+operator turns aging on or changes it, a grace interval comes first.
+Safety comes first.
+
+- **Context:**
+  - ADR-069 decides the mark `;refreshed=<time>` beside a record in the master file, and nothing
+    else. The design of `05-dynamic-updates.md` says that a record that an update added ages: the
+    server removes the ones that nobody refreshed for a time that the operator sets.
+  - The journal already writes a time on each added record (`journal::Added.refreshed`, zero for
+    none), and the replay refuses any time today (`ReplayError::Refreshed`). Nothing reads the mark
+    in a file.
+  - The plan pass and the review of the first draft found these gaps:
+    - every change transaction must move the serial, and a refresh changes no record
+    - a time was set but never cleared, so a rollback kept times that its files do not have
+    - the group of a name had no rule for a name with several clients or several types
+    - nothing kept a sweep from removing the address of a name server
+    - the clock gate of the process trusts a wall clock once it is synchronized, and does not see a
+      later jump. So after a clock that jumps a month forward, the next sweep removes every dynamic
+      record.
+    - a grace held only in memory is lost at a restart, and a lost file of state looked like a
+      first start
+- **Decision:**
+  1. **The time of a record.** A zone keeps a time per served record, by its identity: the owner in
+     any case, the type and the canonical data. The time is whole seconds since 1970. A record with
+     no time is static and never ages. A valid mark is an explicit opt-in to aging, whoever wrote
+     it.
+     - Where a record leaves the zone or is turned off, it loses its time.
+     - A turn on, and an add through the API or ACME, give none.
+     - A new lifetime keeps the time.
+     - A rollback and a restore take the times of the target files exactly: a record that the
+       target marks has its time, and one that it does not mark has none. The zone is listed as
+       today, and serves those files.
+  2. **The journal.** The format does not change, and only `Addition::New` carries a time:
+     - An `Addition::New` of a record that the zone does not serve adds it, with its time or none.
+     - An `Addition::New` of a record that the zone serves, the same as written with its lifetime,
+       is a time change. A time sets it, and zero clears it. A record whose identity the zone serves
+       at another lifetime is refused, because a new lifetime is a removal first.
+     - A change of the lifetime is a removal and an add, and the add carries the final time.
+     - The replay judges an add after the removals of its transaction. It refuses a time on
+       `Addition::TurnedOn` and on `Addition::AddedOff`, and an off record has no time. The fold
+       holds the same rules.
+  3. **The serial.** A change transaction keeps the serial equal only where every added record is a
+     time change and nothing is removed. Any change of a record, of the list of records turned off,
+     or of the SOA moves the serial ahead, and so does a mix. The replay and the fold both check
+     it. A transaction of time changes alone passes the room of ADR-094 where it does not grow the
+     export of the zone. It costs no replay of records.
+  4. **Upgrade and downgrade.**
+     - A file with a comment that starts `;refreshed=` and does not read as a mark is refused at
+       the upgrade, with its line and the way out: fix the mark or remove it.
+     - A build without aging refuses a time set in a frame past the base before it checks the
+       serial. Each kind of frame gives this result there, and each result but the last stops the
+       zone:
+       - times set alone, at an equal serial: `ReplayError::Refreshed`
+       - times cleared alone, at an equal serial: `ReplayError::SerialNotAhead`
+       - times set and times cleared, at an equal serial: `ReplayError::Refreshed`
+       - a change of records with a time set, at a serial ahead: `ReplayError::Refreshed`
+       - a change of records that clears the time of a record that it keeps, at a serial ahead:
+         `ReplayError::Held`
+       - a change of records with no time set and no clear, and a sweep: the frame replays, and
+         the records that it adds are static
+     - Marks in a checkpointed file read as comments in that build, so those records become static
+       and stop ageing. That is the safe side.
+     - The supported downgrade: remove `[update.aging]`, run `tadoru zone checkpoint` for each zone
+       with aging, then install the older build. The checkpoint leaves no frame past the base.
+  5. **The file.**
+     - The mark is `;refreshed=<YYYY-MM-DDTHH:MM:SSZ>`, the first word of the comment on the line
+       where a record ends. It is UTC, in whole seconds, from 1970-01-01T00:00:01Z to
+       9999-12-31T23:59:59Z. A record is in a file once, so it has one mark at most.
+     - Each of these is a refusal with its line:
+       - another form, an offset, a zero time, or a time out of range
+       - two marks on one record: `;refreshed=` right after the time, or at the start of a later
+         word of the comment, a word that blanks delimit. The text inside a word, such as
+         `note;refreshed=x`, `\;refreshed=x` or a URL that holds it, is comment.
+       - a mark where no record ends: on a line of its own, inside parentheses, or on a directive
+       - a mark on an `;off` line, on the SOA, or on an ANAME. An ANAME has no record on the wire
+         and no update adds one, so it never ages.
+       - a mark in a zone that is not a primary
+       The reader refuses the first four. The check of the configuration refuses the last.
+     - A rewrite puts the mark right after the `;` of an existing comment, or at the end of a line
+       with none, or changes it in place, or takes it away for a clear. A record turned off loses
+       its mark. The export writes each mark.
+     - The text bound of ADR-094 counts 32 octets more for each timed record.
+  6. **The time and its arithmetic.** Every computation of aging uses checked arithmetic. A
+     deadline that overflows is not reached. A time in the future neither refreshes nor expires
+     until the clock passes it. A record is in its no-refresh interval while now less its time is
+     below the no-refresh interval. It is stale where now less its time is at least the no-refresh
+     interval plus the refresh interval.
+  7. **An update.**
+     - With aging on, a record that an update adds as new gets the time now.
+     - An add that takes effect on a record that the zone serves before and after is a refresh: a
+       repeat add, or a delete and an add of the same record. The Working set of an update keeps a
+       trace of the adds that took effect, and the refresh comes from it.
+     - A group is the RFC 4703 set at one owner: A, AAAA, PTR and DHCID. Each member keeps its own
+       time.
+     - The gate of a group reads one snapshot: its timed members after the removals of the
+       transaction and before its adds. A record that the transaction removes and adds again
+       counts as kept, with its time. The adds do not change the snapshot, so their order changes
+       nothing.
+     - Where the snapshot holds no timed member, or its newest time is out of its no-refresh
+       interval, a refresh of any member or an add of a member with a time moves every timed member
+       of the group to now. Otherwise only a new member gets its time, and no other time moves.
+     - Another type at that owner refreshes alone, by the same rule, with its own record as its
+       snapshot.
+     - A refresh alone writes a transaction of time changes, with an equal serial.
+  8. **The sweep.**
+     - Protection is judged on the zone before the sweep. The sweep never removes these:
+       - the A or AAAA records at the owner of an NS target of the apex inside the zone
+       - glue that any delegation names
+       - an NS record at the apex, and the SOA
+     - A group is stale by its newest member, before the protected members leave it. The rest of a
+       stale group goes together. A lone record is stale by its own time. Neither goes before the
+       grace of point 11.
+     - It takes whole groups, oldest first, then in canonical order, up to 1,000 records and 1 MiB
+       in the journal. The rest waits for the next sweep. A group larger than that bound is taken
+       alone, in a sweep of its own, within the hard limit of a journal frame. A group past that
+       limit is kept, with the reason `bound`.
+     - The removal is one transaction, and moves the serial once by the scheme of the zone.
+     - It is all or nothing. Where a rule of the zone or a check across files refuses the zone
+       after, the sweep removes nothing. It keeps every record, with one warning.
+  9. **The clock of aging.**
+     - Updates, refreshes and sweeps read a clock of their own. It is anchored at a trusted wall
+       reading, and moves with the boot-time clock of the host (`CLOCK_BOOTTIME` on Linux), so a
+       suspend of the host is no jump. Where the host has no such clock, the monotonic clock
+       serves, and a suspend reads as a jump.
+     - A step: at each tick the clock takes the wall time less the boot time. A change of that
+       offset by more than 5 minutes since the last tick is a step, and a slower drift is none. A
+       step holds the clock:
+       - no sweep runs
+       - no refresh moves a time
+       - a new record takes the time of the aging clock
+     - A quiet timer of boot time starts at each step, and a further step starts it again. After
+       one quiet hour, where the clock gate says `Synchronized`, the anchor moves to the wall clock.
+       Otherwise it moves only with `tadoru zone aging resume`, which the gate refuses where it says
+       `Wrong`, below the floor of the build. The resume takes the wall clock as it is, right or
+       wrong. Only the grace of point 11 then protects the records.
+     - A restart keeps no boot time, so a restart during a hold starts the quiet hour again.
+  10. **The state of aging on the disk.** `STATE_ROOT/aging.clock` holds every piece of the state
+      of aging, with a version:
+      - the last aging time
+      - whether the clock is held, the aging time where the hold began, and the sum of the forward
+        steps since then
+      - for each zone: the start of an outage that is still open, the end of its grace, and a mark
+        that the zone owes a full grace
+      - a running mark, which says that a server runs aging on this file
+      - The server writes the file on each change of that state and once an hour. It writes
+        `aging.clock.new`, syncs it, renames it over the file and syncs the directory. A change
+        that lets a sweep run is on the disk before that sweep. The end of a hold and the end of
+        an outage are such changes. A change that holds the clock or protects a zone is on the
+        disk before the step that needs it goes on. A start deletes a `.new` that a crash left.
+      - A restart during a hold stays held, because the hold is in the file.
+      - The server writes the running mark, synced, at its start before any aging runs, and clears
+        it at a clean stop. Where that write fails, the start runs no aging. A start that finds the
+        mark set, or a `.new` that a crash left, cannot know that the file holds the last change of
+        state. A hold whose write failed or never finished is such a change. So the clock is held
+        until one quiet hour or the resume, and the end of that hold gives every zone a full grace.
+      - It fails closed. Where the node has aging state and the file is missing, does not read, has
+        another version, or cannot be written or synced, the clock is held, and no sweep runs until
+        `tadoru zone aging resume`. The node has aging state where a kept generation records
+        `aging_since` for any zone. Only a node with none starts a new file. A resume over a file
+        that was missing or did not read gives every zone a full grace, because the file held the
+        history.
+      - At a start, the clock never begins before the time of the file. Where the wall clock is
+        more than the shortest refresh interval past it, the clock is held until the resume
+        command. Otherwise the time between is an outage of the stopped server (point 11).
+  11. **The grace.** No record of a zone is swept before the end of each grace of the zone. Each
+      grace has a start that the disk keeps, and an end that the server writes before the sweep
+      that it allows.
+      - Activation. The record of each generation carries `aging_since` per zone, from the aging
+        clock. A generation that turns aging on, or changes an interval, sets it to its activation,
+        and a generation that changes neither carries it forward. No record is swept before
+        `aging_since` plus the refresh interval.
+      - An activation while the clock is held changes no generation. At the end of the hold, the
+        server gives each zone whose `aging_since` is at or after the start of the hold a full
+        grace, in `aging.clock`, before any sweep. The override is local to the node.
+      - A full grace. A rollback, a restore, a remake and a cut give their zones a grace of one full
+        refresh interval, because how far the times went back is unknown. Each writes the mark of a
+        full grace for its zones into `aging.clock`, synced, before it commits. A mark without its
+        operation, after a crash, costs only a grace. The operation holds the lock of the applier
+        from the write of its mark through its commit. The tick of aging takes the same lock to
+        turn a mark into an end, so no tick takes a mark before its operation commits. At its first
+        tick with the clock not held, the server turns each mark into an end. The end is now plus
+        the refresh interval, and it is on the disk before any sweep of the zone.
+      - A restore runs with the server stopped, under the lock of the state root, and no tick runs
+        then. Where the local `aging.clock` reads at this version, the restore writes the marks
+        into it, synced, before it commits. Otherwise the restore commits, the clock fails closed
+        by point 10, and the resume gives every zone a full grace.
+      - An outage. These states stop refreshes, and each gives a grace as long as it lasted, at
+        most one refresh interval, from its end:
+        - the server stopped, from the last time of the file to the start
+        - the zone frozen, stopped, at its files or listed, from the aging time where it entered
+          the state. As the zone enters the state, the server writes that start. A zone found in
+          the state at a start with no start in the file takes the last time of the file.
+        - the clock held, from the start of the hold to its end, plus the sum of its forward steps
+        At the end of an outage, the server writes the end of the grace and clears the start. Both
+        are on the disk before the next sweep of the zone. A zone keeps the earliest start that is
+        open and the latest end.
+      - Turning aging off keeps the times and stops the sweeps.
+  12. **The configuration of a zone.** `zone.toml` gains `[update.aging]`, with
+      `no_refresh_interval` and `refresh_interval`, 7 days each by default, from 1 hour to 365 days.
+      Aging is on where the table is there. It needs `[update]`, and a stub refuses it.
+  13. **The sweep as a writer.**
+      - The sweep has an origin of its own, `aging`, as ACME has (ADR-082). Its commands are in the
+        audit, which adds to ADR-075. Its id is `aging:` and 128 random bits.
+      - It goes through the path of an update under the lock of the applier, as
+        `Payload::AgingSweep`. It computes its change before its row. A sweep records no row where
+        it removes nothing, or where a check refuses it.
+      - It joins the writers that try an owed result first (ADR-095 Decision 6).
+  14. **The scheduler.**
+      - The tick of the checkpoints runs the sweep, then the checkpoint, then the prune, so ADR-151
+        keeps its checkpoint before its prune.
+      - At most one sweep runs a tick, in the fair order of the prune, by the zone due longest.
+      - A zone is due one hour after its last sweep. A zone passed over, or whose sweep failed, is
+        due again one hour later. A change of its intervals makes it due at once. A deleted zone is
+        forgotten.
+      - At a start, the zones are due one a minute, in the order of their ids.
+      - A sweep gives way to waiting updates by the ten-minute rule of ADR-081.
+      - It passes over a zone that is frozen, off, held stopped or at its files, unsettled, listed,
+        with a command at `received`, or under a held clock.
+  15. **The resume.** The kernel's word on the socket proves an operator for
+      `POST /api/aging/resume`. That extends the list of ADR-087 point 1. With the server stopped,
+      `tadoru zone aging resume` writes `aging.clock` under the lock of the state root.
+  16. **Each operation.**
+      - A checkpoint writes every time into the file.
+      - A prune keeps the frames past the floor, and with them their times.
+      - A cut gives the times of the replay to its point, and a full grace.
+      - A remake keeps the marks of the files that it binds, and gives a full grace.
+      - A rollback and a restore take the marks of the target files, as point 1 says, and give a
+        full grace.
+  17. **For phase 12, zone replication.** A transaction of time changes alone is never a reason for
+      NOTIFY or a delta of IXFR, and a checkpoint that changes only marks causes no NOTIFY. A sweep
+      that removes records moves the serial, and causes NOTIFY.
+  18. **What the operator sees.**
+      - `dns_aging_removed_total{zone}`, a counter.
+      - `dns_aging_kept{zone,reason}`, a gauge of the last sweep, with the reasons `ns-address`,
+        `glue`, `rule`, `cross-file` and `bound`.
+      - `dns_aging_clock_held`, 1 while the clock is held and 0 otherwise.
+      - A warning per zone and reason at most once a day, and one warning for the node at each step
+        of the clock.
+      - The health report names a held clock, with the way out.
+      - The export shows the times, and the version of the records of a zone (ADR-095 Decision 7)
+        moves with each refresh.
+- **Why not a new flag of addition for a refresh:** a build without aging reads it as damage.
+  `Added.refreshed` already gives a precise stop, and a flag adds no invariant.
+- **Why not a serial for each refresh:** each renewal past the no-refresh interval then moves the
+  serial, and a secondary fetches a zone that did not change.
+- **Why not every timed record of a name as one group:** an unrelated stale record then lives for
+  ever beside a renewing address. One stale imported mark also removes a fresh record.
+- **Why not a gate that counts the new members:** a new member has the time now, so the gate then
+  never opens, and two adds give a result that depends on their order.
+- **Why not a sweep group by group:** it costs one check per group under the lock, and its result
+  depends on the order.
+- **Why not the clock gate alone:** it does not see a jump after it trusts the clock.
+- **Why not a state of aging in memory, or in the generation:** a restart then loses a hold or a
+  grace, and a generation does not change after it commits, so it cannot hold the end of a hold
+  that comes later.
+- **Why not a grace after a rollback as long as the rollback took:** the target files hold times
+  that are older by an amount that nothing records.
+- **Why not a share of the records per sweep:** it slows a mass removal after a jump, and does not
+  stop it.
+- **Why not a total age with no grace:** turning aging on again, or shortening it, then removes in
+  bulk at once.
+- **Why not an audit row for every sweep:** a zone with aging then adds 24 rows a day that say
+  nothing.
+- **Consequences:**
+  - A DHCP server must send an update on each renewal, and the refresh interval must be longer than
+    the time between two renewals. `manual/zones.md` says so.
+  - A downgrade takes the path of point 4.
+  - A record kept for a check across files stays until an operator removes it, and the gauge names
+    it each hour.
+  - The state root gains `aging.clock`, which belongs to one node and which no archive carries. A
+    restore on a new machine, or a lost file, holds the clock until the resume, and the resume
+    gives every zone a full grace. `05-storage-layout.md` gets its row.
+  - Each refresh moves the version of the records of its zone, so a console that edits a zone
+    under refreshes meets more `409` answers.
+  - The resume route and its socket rule are a change of authorization, which the review of its
+    task reads as one.
