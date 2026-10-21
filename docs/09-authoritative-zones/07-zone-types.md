@@ -713,6 +713,10 @@ triggers hold the rules of ADR-095 Decision 6 in the database:
 - The state of the command follows the result in one direction alone, because SQLite checks no rule
   at a commit. So `settle_record_change` writes the result and the state in one transaction, and the
   start finds a settled row whose command stayed at `received` and moves the command on.
+- A pending row keeps no answer, where Decision 5 step 14 has it hold the answer of a change that
+  lands. The row keeps the outcome of each line as one octet, the index of its list (`add` 0,
+  `remove` 1, `turn_off` 2, `turn_on` 3, `set_ttl` 4) times two, plus one where the line acted.
+  So the settlement, and the recovery at a start, build the answer list by list from the row.
 
 `POST /api/zones` follows the same rule. A primary without a `records.zone` in the request gets one
 with the SOA and the NS set of the defaults (`08-zone-defaults.md`). A static stub needs its NS set
@@ -927,13 +931,17 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       follows the result, that the state of a command moves with its result alone through every
       method that moves a state, that a pending row settles once at its place, and that the
       triggers stand after the last migration.
-- [ ] The record change of ADR-095, task 2b1: `state`: the types of a row and of its result, the
-      inserts of a settled row and of a pending row with the rows of `commands` and
-      `command_zones`, and the delete of an expired row of the same key, with its row of `commands`
-      where it was `unchanged`. A new draw of a command id that is taken, with an injected
-      collision. The cut of texts at a character boundary. The read of a row by its key, in the
-      window.
-- [ ] The record change of ADR-095, task 2b2: `state`: `settle_record_change`, with the witness of
+- [ ] The record change of ADR-095, task 2b1: `state`: the types of a row, of its result and of
+      its answer, each with its bounds, and the read of a row by its key, in the window, which
+      holds each column to its bound and its result. Tests that each result reads back as the
+      ledger holds it, inside its window and not past it, that a pending row has no end, and that a
+      row that breaks a rule is unreadable inside its window and none past it.
+- [ ] The record change of ADR-095, task 2b2: `state`: the inserts of a settled row and of a
+      pending row with the rows of `commands` and `command_zones`, and the delete of an expired
+      row of the same key, with its row of `commands` where it was `unchanged`. A new draw of a
+      command id that is taken, with an injected collision. The cut of texts at a character
+      boundary.
+- [ ] The record change of ADR-095, task 2b3: `state`: `settle_record_change`, with the witness of
       `applied` in `journal_places` and `journal_highest`, then the result and the answer, then the
       state of the command, in one transaction. It succeeds where the row holds the same
       settlement, which it reads and compares, because a settled row is frozen. The start finds a
@@ -955,7 +963,9 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       at another lifetime is `lifetime-differs`, and a new set takes the default.
 - [ ] The record change of ADR-095, task 5: `config`: `Payload::RecordChange`, the bytes, the key id
       and the command id with known-answer tests, the gates of Decision 5 with the answers that the
-      key keeps, and the quotas at each insert. Tests: a rename, another `If-Match`, a stored
+      key keeps, and the quotas at each insert. The outcome of each line is a `RecordOutcome`, its
+      list and whether it acted, which the row keeps as one octet, so a recovered answer groups
+      the outcomes by list. Tests: a rename, another `If-Match`, a stored
       `version-moved` after the version comes back, a stored answer of 1,000 lines byte for byte.
 - [ ] The record change of ADR-095, task 6: `config`: the planner and the engine under the lock, the
       room and the checks across files, `made_journal`, the rows of the change, the append and the

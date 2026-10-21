@@ -22,6 +22,12 @@ use crate::open::{Durability, Migration, open};
 
 mod record_changes;
 
+pub use record_changes::{
+    AnswerBody, Excerpt, MAX_ANSWER, MAX_EXCERPT, MAX_RECORD_LINES, ProblemStatus,
+    RECORD_CHANGE_WINDOW, RecordChange, RecordKey, RecordList, RecordOutcome, RecordOutcomes,
+    RecordPlace, RecordRefusal, RecordResult, RecordSettled, RecordsVersion, RefusedLine,
+};
+
 /// The file name inside the state root.
 pub const FILE: &str = "control.sqlite";
 
