@@ -125,29 +125,29 @@ of ADR-023. `sendKeyed` takes any answer, and its `saved` outcome carries it. It
 only where it gets an `etag`, so the freeze and the thaw send none. `sendGuarded` of the forms and
 the rollback wraps it, and keeps its behavior and its tests.
 
-`settled` gives `failed` for a 409 or a 404 that it does not know. `zoneOutcome(action, outcome)`
-in `lib/zones/outcome.ts` then gives what the page shows:
+`settled` gives `failed` for a 409 or a 404 that it does not know. `zoneOutcome(action, outcome, name)`
+in `lib/zones/outcome.ts` then gives what the page shows. `name` is the name of the zone, for the
+toasts:
 
-| Action       | Answer                                 | What the page shows                                                                             |
-| ------------ | -------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| Add          | 409 `zone-exists`                      | The words of the server under Id                                                                |
-| Add          | 422 `invalid-zone` or `new-zone`       | The words under the field of `setting`, or above the form                                       |
-| Add, Remove  | 409 `stale-revision`                   | The list reads again, and the dialog keeps its values                                           |
-| Remove, Turn | 409 `zone-frozen`                      | The `failed` toast "Thaw the zone first."                                                       |
-| Remove, Turn | 404                                    | The list or the zone reads again, with the toast "{{name}} is gone. Another change removed it." |
-| Remove, Turn | 422                                    | The `failed` toast with the words of the server                                                 |
-| Freeze, Thaw | 409 `zone-frozen` or `zone-not-frozen` | The zone reads again, with the info toast "Another change froze {{name}} first", or "thawed"    |
-| Freeze       | 422                                    | The `failed` toast with the words of the server. The zone stays as it was                       |
-| Thaw         | 422                                    | The words of the server in the dialog. The zone stays frozen                                    |
-| Every action | `unknown`                              | The line of a form: the same action sends the same key                                          |
-| Every action | `failed`                               | The `failed` toast with the words of the server                                                 |
+| Action                     | Answer                                 | What the page shows                                                                             |
+| -------------------------- | -------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| Add                        | 409 `zone-exists`                      | The words of the server under Id                                                                |
+| Add                        | 422 `invalid-zone` or `new-zone`       | The words of the server above the fields                                                        |
+| Add, Remove, Turn          | 409 `stale-revision`                   | The list reads again, and the dialog keeps its values                                           |
+| Remove, Turn               | 409 `zone-frozen`                      | The `failed` toast "Thaw the zone first."                                                       |
+| Remove, Turn, Freeze, Thaw | 404                                    | The list or the zone reads again, with the toast "{{name}} is gone. Another change removed it." |
+| Remove, Turn               | 422                                    | The `failed` toast with the words of the server                                                 |
+| Freeze, Thaw               | 409 `zone-frozen` or `zone-not-frozen` | The zone reads again, with the info toast "Another change froze {{name}} first", or "thawed"    |
+| Freeze                     | 422                                    | The `failed` toast with the words of the server. The zone stays as it was                       |
+| Thaw                       | 422                                    | The words of the server in the dialog. The zone stays frozen                                    |
+| Every action               | `unknown`                              | The line of a form: the same action sends the same key                                          |
+| Every action               | `failed`                               | The `failed` toast with the words of the server                                                 |
 
 The console always sends a key. So a resend after a lost answer gets the 200 of the first try, not
 a 409. A 409 `zone-frozen` of a freeze means that another change froze the zone first.
 
-`fieldOfZoneProblem(problem)` gives the field of the Add dialog: Id for `zone-exists`, and Name,
-Name server or Addresses by the `setting` of a 422. A problem with no field shows above the
-fields.
+`fieldOfZoneProblem(problem)` gives the field of the Add dialog: Id for `zone-exists`. Every other
+problem shows above the fields.
 
 The key of each action follows `keyFor` and `pendingAfter` of `lib/settings/key.ts`. The page keeps
 one `pending` for each zone and action, such as the freeze of `home-arpa`. After `unknown`, the
@@ -398,7 +398,7 @@ breadcrumb then reads "Serve / Zones / home.arpa", and Zones is marked in the si
       forms and the rollback. Name it in `04-server/01-forms.md` and in a note under ADR-023.
 - [x] Write `zoneRows`, `zoneState`, `idFromName`, `needsAddresses`, `splitRecord` and
       `canChangeZone(row, role)` in `lib/zones/view.ts`, with their tests.
-- [ ] Write `zoneOutcome` and `fieldOfZoneProblem` in `lib/zones/outcome.ts`, and
+- [x] Write `zoneOutcome` and `fieldOfZoneProblem` in `lib/zones/outcome.ts`, and
       `lib/zones/paging.ts`, with their tests.
 - [ ] Add the Serve group, Zones and the parent page rule to `lib/navigation.ts`, and Zones to the
       table of the page map. Build the Zones page with the list and the loading, empty and error
@@ -433,7 +433,7 @@ breadcrumb then reads "Serve / Zones / home.arpa", and Zones is marked in the si
   3597 (`\# 4 0a000001`). `splitRecord` of a line of the class `CH`, and of a line with fewer than
   five fields. `canChangeZone` of each role, of a stub and of a frozen zone.
 - `tests/lib/zones/outcome.test.ts`: each row of the table of outcomes, and `fieldOfZoneProblem`
-  of `zone-exists`, of a 422 with each `setting`, and of a 422 with none.
+  of `zone-exists`, and of an `invalid-zone` and a `new-zone`, which show above the fields.
 - `tests/lib/zones/paging.test.ts`: the first page, the next page with `from` and `version`, no
   next page without `next`, and a 409 that starts again from the first page.
 - `tests/lib/navigation.test.ts`: `findPage("/zones/zone/")` gives Serve and Zones.

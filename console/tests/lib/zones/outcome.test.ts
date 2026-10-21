@@ -1,0 +1,116 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+
+import type { Problem } from "../../../lib/api/problem.ts"
+import type { SentOutcome } from "../../../lib/settings/save.ts"
+import { fieldOfZoneProblem, type ZoneAction, zoneOutcome } from "../../../lib/zones/outcome.ts"
+
+const NAME = "home.arpa"
+
+function problem(status: number, name: string, parts: Partial<Problem> = {}): Problem {
+  return { type: `/problems/${name}`, title: name, status, detail: `words of ${name}`, ...parts }
+}
+
+const failed = (p: Problem): SentOutcome<unknown> => ({ kind: "failed", problem: p })
+const refused = (p: Problem, replay = false): SentOutcome<unknown> => ({ kind: "refused", problem: p, replay })
+
+test("an add with an id in use shows the words under Id", () => {
+  const p = problem(409, "zone-exists")
+  assert.deepEqual(zoneOutcome("add", failed(p), NAME), { kind: "field", field: "id", problem: p })
+})
+
+test("an add refused with a 422 shows the words above the form", () => {
+  for (const type of ["invalid-zone", "new-zone"]) {
+    const p = problem(422, type)
+    assert.deepEqual(zoneOutcome("add", refused(p), NAME), { kind: "form", problem: p })
+    assert.deepEqual(zoneOutcome("add", refused(p, true), NAME), { kind: "form", problem: p })
+  }
+})
+
+test("a stale revision of an add, a remove or a turn reads the list again", () => {
+  const conflict: SentOutcome<unknown> = { kind: "conflict", problem: problem(409, "stale-revision") }
+  for (const action of ["add", "remove", "turnOff", "turnOn"] as const) {
+    assert.deepEqual(zoneOutcome(action, conflict, NAME), { kind: "reload" })
+  }
+})
+
+test("a frozen zone of a remove or a turn gives the toast to thaw it first", () => {
+  for (const action of ["remove", "turnOff", "turnOn"] as const) {
+    assert.deepEqual(zoneOutcome(action, failed(problem(409, "zone-frozen")), NAME), {
+      kind: "toast",
+      notice: { kind: "failedPhrase", phrase: { key: "zones.thawFirst", values: {} } },
+      reload: false,
+    })
+  }
+})
+
+test("a 404 of a remove, a turn, a freeze or a thaw reads again with the toast that the zone is gone", () => {
+  for (const action of ["remove", "turnOff", "turnOn", "freeze", "thaw"] as const) {
+    assert.deepEqual(zoneOutcome(action, failed(problem(404, "zone-not-found")), NAME), {
+      kind: "toast",
+      notice: { kind: "info", phrase: { key: "zones.gone", values: { name: NAME } } },
+      reload: true,
+    })
+  }
+})
+
+test("a 422 of a remove, a turn or a freeze gives the failed toast with the words of the server", () => {
+  const p = problem(422, "invalid-zone")
+  for (const action of ["remove", "turnOff", "turnOn", "freeze"] as const) {
+    assert.deepEqual(zoneOutcome(action, refused(p), NAME), {
+      kind: "toast",
+      notice: { kind: "failed", problem: p },
+      reload: false,
+    })
+  }
+})
+
+test("another change that froze or thawed the zone first reads it again with an info toast", () => {
+  assert.deepEqual(zoneOutcome("freeze", failed(problem(409, "zone-frozen")), NAME), {
+    kind: "toast",
+    notice: { kind: "info", phrase: { key: "zones.frozenFirst", values: { name: NAME } } },
+    reload: true,
+  })
+  assert.deepEqual(zoneOutcome("thaw", failed(problem(409, "zone-not-frozen")), NAME), {
+    kind: "toast",
+    notice: { kind: "info", phrase: { key: "zones.thawedFirst", values: { name: NAME } } },
+    reload: true,
+  })
+})
+
+test("a 422 of a thaw shows the words of the server in the dialog", () => {
+  const p = problem(422, "thaw-refused")
+  assert.deepEqual(zoneOutcome("thaw", refused(p), NAME), { kind: "form", problem: p })
+})
+
+test("an unknown outcome of every action gives the line of a form", () => {
+  const p = problem(503, "still-writing")
+  for (const action of ["add", "remove", "turnOff", "turnOn", "freeze", "thaw"] as const satisfies ZoneAction[]) {
+    assert.deepEqual(zoneOutcome(action, { kind: "unknown", problem: p }, NAME), { kind: "unknown", problem: p })
+  }
+})
+
+test("a failure of every action gives the failed toast with the words of the server", () => {
+  const p = problem(500, "internal")
+  for (const action of ["add", "remove", "turnOff", "turnOn", "freeze", "thaw"] as const satisfies ZoneAction[]) {
+    assert.deepEqual(zoneOutcome(action, failed(p), NAME), {
+      kind: "toast",
+      notice: { kind: "failed", problem: p },
+      reload: false,
+    })
+  }
+})
+
+test("a saved change and an aborted change", () => {
+  assert.deepEqual(zoneOutcome("freeze", { kind: "saved", answer: {} }, NAME), { kind: "saved" })
+  assert.deepEqual(zoneOutcome("add", { kind: "aborted" }, NAME), { kind: "aborted" })
+})
+
+test("fieldOfZoneProblem of zone-exists", () => {
+  assert.equal(fieldOfZoneProblem(problem(409, "zone-exists")), "id")
+})
+
+test("fieldOfZoneProblem of an invalid-zone and a new-zone gives no field", () => {
+  assert.equal(fieldOfZoneProblem(problem(422, "invalid-zone")), null)
+  assert.equal(fieldOfZoneProblem(problem(422, "new-zone")), null)
+})
