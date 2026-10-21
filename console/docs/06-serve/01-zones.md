@@ -73,8 +73,9 @@ These functions have no route yet. Each stays out of the pages until its route l
   carries.
 - A filter of the records by name and by type. ADR-015.2 forbids a filter of the loaded rows in
   the browser. Such a filter gives an answer that looks complete, and it is not.
-- A new stub zone. `POST /api/zones` makes a primary alone.
-- A zone file in `POST /api/zones`, and an import into a zone (`11.01`).
+
+A new stub zone, a new zone from a zone file and the import of a zone file into a zone have their
+routes now. `02-zone-files-and-stubs.md` designs them.
 
 ## Design
 

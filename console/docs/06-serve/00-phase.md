@@ -15,7 +15,7 @@ that order, so the zone editor does not wait for DHCP.
 - [ ] The user lists, creates and removes zones, and edits their records.
 - [ ] A record carries a comment and an expiry time. "Replace the records" replaces the records of
       the same name and type.
-- [ ] A zone file makes a new zone with its serial scheme, and imports into a zone that exists.
+- [ ] A zone file makes a new zone, and imports into a zone that exists.
 - [ ] The user adds secondary, catalog and stub zones and a local copy of the root zone. The user
       sets the zone transfer and NOTIFY of a zone, and changes the kind of a zone.
 - [ ] The Shared keys page lists, creates and removes TSIG keys. When the server makes a
@@ -27,5 +27,7 @@ that order, so the zone editor does not wait for DHCP.
 
 1. `01-zones.md`: the Zones page and the page of one zone, on the zone routes of server phase 09.
    The change of records waits for its route.
+2. `02-zone-files-and-stubs.md`: a stub zone and a zone from a zone file in "Add zone", and the
+   replace of the records of a zone from a zone file.
 
-The other features are written when their server routes land.
+When their server routes land, the other features get their files.

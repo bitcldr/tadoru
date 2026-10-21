@@ -35,12 +35,11 @@ maintainer decides where each request goes there. This file only tracks what the
 | A change of the records of a zone, `POST /api/zones/{id}/records` (09.07)  | C2      | The page of one zone                  |
 | The settings of `zone.toml` in `GET /api/zones/{id}`                       | none    | The page of one zone                  |
 | A filter of the records of a zone by name and by type                      | none    | The page of one zone                  |
-| A stub zone in `POST /api/zones`                                           | none    | The Zones page                        |
 | The entity tag of the new revision in `Applied`                            | none    | A form after a save                   |
 | The body key of a refusal of `POST /api/zones`, in `setting`               | none    | The Add zone dialog                   |
+| A read of `dnssec` and `rebind_protection` of a stub                       | none    | The Add zone dialog, a stub page      |
 | The current hour in `GET /api/stats/hourly` and `GET /api/stats/top`       | none    | The overview                          |
 | A comment, an expiry time and a replace flag of a record (11.01)           | none    | Phase 06                              |
-| A zone file in `POST /api/zones`, and an import into a zone (11.01)        | none    | Phase 06                              |
 | An upload of a list file (11.02)                                           | C10     | The Blocklists page                   |
 | A source that allows its names, and the time of the next refresh (11.02)   | none    | The Blocklists page                   |
 | A catalog of known blocklists (11.02)                                      | none    | Add a known list                      |
