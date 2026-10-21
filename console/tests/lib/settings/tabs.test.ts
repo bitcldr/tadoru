@@ -4,7 +4,7 @@ import { test } from "node:test"
 import { editDraft, newDraft } from "../../../lib/settings/draft.ts"
 import { type SettingsFile, TABS } from "../../../lib/settings/fields.ts"
 import { OTHER_TAB, parseTab, tabMarks, tabOf, tabsOf } from "../../../lib/settings/tabs.ts"
-import { english } from "../../helpers.ts"
+import { english, serverTag } from "../../helpers.ts"
 
 const FILES: readonly SettingsFile[] = ["server", "node"]
 
@@ -89,11 +89,11 @@ test("parseTab keeps a known id, and gives the first tab otherwise", () => {
 const BASE = { resolution: "forward", max_retries: 2, cache_bytes: 1024, store_names: true, "zones.retry": 900 }
 
 test("a tab with no edit, error or conflict has no mark", () => {
-  assert.deepEqual(tabMarks("server", newDraft(BASE, '"41"'), { errors: [], conflicts: [] }), {})
+  assert.deepEqual(tabMarks("server", newDraft(BASE, serverTag(41)), { errors: [], conflicts: [] }), {})
 })
 
 test("a tab with an edit is marked changed", () => {
-  let draft = editDraft(newDraft(BASE, '"41"'), "max_retries", "4")
+  let draft = editDraft(newDraft(BASE, serverTag(41)), "max_retries", "4")
   draft = editDraft(draft, "zones.retry", "1200")
   assert.deepEqual(tabMarks("server", draft, { errors: [], conflicts: [] }), {
     resolving: "changed",
@@ -102,7 +102,7 @@ test("a tab with an edit is marked changed", () => {
 })
 
 test("an error comes before a conflict, and a conflict before a change", () => {
-  let draft = newDraft(BASE, '"41"')
+  let draft = newDraft(BASE, serverTag(41))
   draft = editDraft(draft, "max_retries", "4a")
   draft = editDraft(draft, "cache_bytes", "2048")
   draft = editDraft(draft, "store_names", false)
@@ -115,5 +115,8 @@ test("an error comes before a conflict, and a conflict before a change", () => {
 })
 
 test("a key that no field holds gives no mark", () => {
-  assert.deepEqual(tabMarks("server", newDraft(BASE, '"41"'), { errors: ["forward[0].to"], conflicts: ["x"] }), {})
+  assert.deepEqual(
+    tabMarks("server", newDraft(BASE, serverTag(41)), { errors: ["forward[0].to"], conflicts: ["x"] }),
+    {},
+  )
 })

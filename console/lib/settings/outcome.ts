@@ -9,7 +9,7 @@ import type { Problem } from "../api/problem.ts"
 import type { SettingsBody } from "../api/settings.ts"
 import type { Notice } from "../feedback/toast.ts"
 import { type Conflict, waiting } from "./conflicts.ts"
-import { bodyOf, changesOf, type Draft, editDraft, etagOf, fieldOfProblem, newDraft, type Pending } from "./draft.ts"
+import { bodyOf, changesOf, type Draft, editDraft, fieldOfProblem, newDraft, type Pending } from "./draft.ts"
 import type { SettingsFile } from "./fields.ts"
 import { canSave, savedPhrase, stillStoredPhrase } from "./form.ts"
 import { keyFor, pendingAfter, type Random } from "./key.ts"
@@ -45,7 +45,7 @@ export type AfterSave = FormState & {
 }
 
 // The save that "Save changes" starts, or null when the form cannot save: no
-// read, a read with no revision for If-Match, no change, a field that does
+// read, no tag for If-Match, no change, a field that does
 // not parse, or a conflict that waits for a pick. The key is the key of the
 // pending save while the body stays the same.
 export function saveRequest(draft: Draft | null, conflicts: readonly Conflict[], random?: Random): SaveRequest | null {
@@ -97,12 +97,13 @@ export function stillStoredNotices(entries: readonly StillStored[]): Notice[] {
 }
 
 // The draft after saved, until the read again answers. The base takes the
-// saved values, and the ETag the new revision, so the form shows the values
-// that the server took, and a save before the read lands sends the right
-// If-Match. An edit made during the save stays when it differs from the
-// saved value.
+// saved values and the new revision, so the form shows the values that the
+// server took. Applied carries no tag, and no code builds one from a
+// revision (ADR-029). So the draft has no tag, and the form cannot save
+// until the read again gives it one. An edit made during the save stays
+// when it differs from the saved value.
 function savedDraft(draft: Draft, body: SettingsBody, revision: number): Draft {
-  let next = newDraft({ ...draft.base, ...body }, etagOf(revision))
+  let next: Draft = { ...newDraft({ ...draft.base, ...body }, undefined), revision }
   for (const [key, input] of Object.entries(draft.edits)) next = editDraft(next, key, input)
   return next
 }

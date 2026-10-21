@@ -3,6 +3,7 @@ import { test } from "node:test"
 
 import { changesOf, newDraft } from "../../../lib/settings/draft.ts"
 import { mergeAfterConflict, mergeNotice } from "../../../lib/settings/merge.ts"
+import { serverTag } from "../../helpers.ts"
 
 const BASE = {
   resolution: "forward",
@@ -60,7 +61,7 @@ test("two conflicts and one kept edit give the right counts, and the new base is
   const merged = mergeAfterConflict(BASE, theirs, edits)
   assert.deepEqual(merged.edits, edits)
   assert.deepEqual(merged.conflicts, ["max_retries", "cache_bytes"])
-  const draft = { ...newDraft(theirs, '"43"'), edits: merged.edits }
+  const draft = { ...newDraft(theirs, serverTag(43)), edits: merged.edits }
   assert.equal(changesOf(draft).changes.length, 3)
   assert.deepEqual(mergeNotice(43, merged.conflicts.length), {
     kind: "info",

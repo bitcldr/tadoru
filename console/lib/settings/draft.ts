@@ -17,8 +17,15 @@ export type Pending<Body = SettingsBody> = { key: string; body: Body }
 export type Draft = {
   // The flat copy of the answer that the form shows, from flatten.
   base: Readonly<Record<string, unknown>>
-  // The ETag of that read, such as "41" with its quotes.
+  // The ETag of that read, which If-Match sends back as it came, such as
+  // "41.9f86d081884c7d659a2feaa0c55ad015" with its quotes. The tag is
+  // opaque: no code builds one (ADR-029). Undefined after a save until the
+  // read again answers, and for a read with no ETag. The form cannot save
+  // without it.
   etag: string | undefined
+  // The revision of base, for the header and the merge: the revision of
+  // the tag of the read, or the revision of a save until its read again.
+  revision: number | null
   // The input of the user, by setting name. Only a key that changes its
   // value is here.
   edits: Readonly<Record<string, Input>>
@@ -33,7 +40,9 @@ export type Changes = { changes: Change[]; errors: Record<string, Phrase> }
 const EDITABLE = new Map(FIELDS.filter((field) => !field.readOnly).map((field) => [field.key, field]))
 
 export function newDraft(base: Readonly<Record<string, unknown>>, etag: string | undefined): Draft {
-  return { base, etag, edits: {}, pending: null }
+  // An empty tag is no tag, so the draft cannot save with it.
+  const tag = etag === "" ? undefined : etag
+  return { base, etag: tag, revision: revisionOf(tag), edits: {}, pending: null }
 }
 
 // The draft after one input of the user. An input that gives the value of
@@ -101,16 +110,15 @@ export function fieldOfProblem(file: SettingsFile, problem: Pick<Problem, "setti
   return field !== undefined && field.file === file ? field : null
 }
 
-// The ETag of a revision, as the server gives it and as If-Match sends it:
-// 41 gives "41".
-export function etagOf(revision: number): string {
-  return `"${revision}"`
-}
-
-// The revision of an ETag: "41" gives 41. A tag that is not a number gives
-// null.
+// The revision that an ETag names, for the header and the merge alone:
+// "41.9f86d081884c7d659a2feaa0c55ad015" gives 41. The server writes
+// "<revision>.<record>", with 32 lowercase hexadecimal digits of the record
+// (contract 2, ADR-029). Any other tag gives null, a bare revision such as
+// "41" too. The server writes the revision as a u64, and Number rounds one
+// above 2^53. The number is for display and comparison alone. The console
+// never sends it back, and If-Match takes the tag as it came.
 export function revisionOf(etag: string | undefined): number | null {
-  const match = /^"?(\d+)"?$/.exec(etag ?? "")
+  const match = /^"(0|[1-9]\d*)\.[0-9a-f]{32}"$/.exec(etag ?? "")
   return match === null ? null : Number(match[1])
 }
 

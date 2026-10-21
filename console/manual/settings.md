@@ -134,8 +134,9 @@ restart". A line above the list gives the count of these settings, such as "1 se
 after a restart of the server". The server saves the value at once. It uses the value only after
 the next restart.
 
-If the server sent no revision with its last read, the form cannot save. The dialog then says so.
-Click "Read again" first.
+The form saves only after a read of the file. Right after a save, it waits for its next read. If
+the server sent no revision with the last read, the form waits too. The dialog then says so. If the
+read does not come, click "Read again".
 
 ### After the save
 
@@ -143,7 +144,7 @@ When the save works, a message says "Changes saved as revision 42". Click "Show 
 message to open the row of that revision on the [History](history.md) page. If you made a new
 change after the save, the console asks first, as it does for a link in the sidebar. The form
 shows your saved values with the new revision at once, then reads the file again. The values of
-the server then replace them.
+the server then replace them. A new save waits for that read.
 
 If you turned off "Store the names" or "Store the clients", another message can say "The query
 log still holds the names of 4,120 rows". The old rows keep that data until the query log removes

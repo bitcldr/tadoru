@@ -96,7 +96,8 @@ dashboard layout opens the login page.
 1. A component, or the read that it gives to `usePolling`, asks `lib/api/` for a resource, with the
    selected node where the route is per node.
 2. The client sends the request to `/api` on the same origin, with the cookie of the session. A
-   change also sends `x-csrf-token`, and `If-Match` where the route takes a revision. A save of a
+   change also sends `x-csrf-token`, and `If-Match` where the route takes the tag of a read. The
+   console sends a tag back as it came, and never builds one (ADR-029). A save of a
    settings form and a rollback also send an `Idempotency-Key`, so a resend never applies twice
    (ADR-023).
 3. The answer is typed by the generated schema. A failure is a problem document
@@ -173,8 +174,9 @@ The DNS page and the This node page are one form, `SettingsForm` in
   choices (C4). So a test holds the names and the kinds of the table to the schema. It also finds
   each default and limit as text in the description of the server. A setting that the table does
   not know shows read-only in "Other settings".
-- The draft (`lib/settings/draft.ts`) holds the answer of the read, its `ETag`, the edits and the
-  pending save. The body of a `PATCH` holds only the changed settings, and never `null`.
+- The draft (`lib/settings/draft.ts`) holds the answer of the read, its `ETag`, its revision, the
+  edits and the pending save. After a save, the draft has no tag until the next read, so it
+  cannot save (ADR-029). The body of a `PATCH` holds only the changed settings, and never `null`.
 - `sendGuarded` in `lib/settings/save.ts` is the save sequence (ADR-023). It sends one `PATCH`
   with `If-Match` and an `Idempotency-Key`. Each try has a deadline of 25 seconds. A 503
   `still-writing`, a network problem or the deadline makes the outcome unknown. Then the sequence
@@ -193,10 +195,10 @@ The DNS page and the This node page are one form, `SettingsForm` in
 - After a 409 `stale-revision`, the form reads the file again. `mergeAfterConflict` in
   `lib/settings/merge.ts` keeps each edit of another setting, and shows both values of a setting
   that the other change also changed (ADR-016).
-- The History page uses `sendGuarded` for a rollback too, with the running revision in
-  `If-Match` (ADR-026). So a rollback has the same resends. It uses `keyFor` and `pendingAfter`
-  with the revision as the body, so it has the same rule of the key. `afterRollBack` in
-  `lib/revisions/view.ts` gives its pending key and its toasts.
+- The History page uses `sendGuarded` for a rollback too, with the `tag` of the running row in
+  `If-Match` (ADR-026, ADR-029). So a rollback has the same resends. It uses `keyFor` and
+  `pendingAfter` with the revision as the body, so it has the same rule of the key. `afterRollBack`
+  in `lib/revisions/view.ts` gives its pending key and its toasts.
 
 ## Panels and filters that wait for the server
 

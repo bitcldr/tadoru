@@ -12,16 +12,19 @@ import {
   revisionRows,
   rollBackQuestion,
   rolledBackPhrase,
+  rollBackTag,
   runningRevision,
   stalePhrase,
 } from "../../../lib/revisions/view.ts"
-import { withZone } from "../../helpers.ts"
+import { serverTag, withZone } from "../../helpers.ts"
 
 // 2026-10-19 01:40:12 UTC, which is 10-18 21:40:12 in New York.
 const AT = Date.UTC(2026, 9, 19, 1, 40, 12) / 1000
 
+// A row carries the tag of its revision unless parts say otherwise.
 function revision(parts: Partial<Revision> = {}): Revision {
   return {
+    tag: serverTag(parts.revision ?? 42),
     revision: 42,
     command: "c-42",
     summary: "set max_retries to 4 in server.toml",
@@ -173,6 +176,29 @@ test("canRollBack is true on the 10th activated row below the running one and fa
   assert.ok(tenth && eleventh)
   assert.equal(canRollBack(tenth, rows, "operator"), true)
   assert.equal(canRollBack(eleventh, rows, "operator"), false)
+})
+
+test("rollBackTag gives the tag of the running row as the server sent it", () => {
+  const rows = [revision({ revision: 44, state: "failed", tag: null }), ...activated(43, 41)]
+  assert.equal(rollBackTag(rows), serverTag(43))
+  assert.equal(rollBackTag([revision({ state: "failed", tag: null })]), null)
+  assert.equal(rollBackTag([]), null)
+})
+
+test("with no tag on the running row, rollBackTag gives null and no row offers a rollback", () => {
+  for (const tag of [null, undefined, ""]) {
+    const rows = [revision({ revision: 43, tag }), revision({ revision: 42 })]
+    const older = rows[1]
+    assert.ok(older)
+    assert.equal(rollBackTag(rows), null)
+    assert.equal(canRollBack(older, rows, "admin"), false)
+  }
+  // A missing tag on an older row does not matter: the rollback sends the
+  // tag of the running row.
+  const rows = [revision({ revision: 43 }), revision({ revision: 42, tag: null })]
+  const older = rows[1]
+  assert.ok(older)
+  assert.equal(canRollBack(older, rows, "admin"), true)
 })
 
 test("rollBackQuestion asks before a rollback", () => {

@@ -73,8 +73,9 @@ A key generator for `Idempotency-Key` waits for its first user in phase 04.
 
 ### The contract and the capabilities
 
-- `SUPPORTED_CONTRACT` is the string `"1"` in `lib/api/contract.ts`, because the server sends
-  `info.version` as a string.
+- `SUPPORTED_CONTRACT` is the string `"2"` in `lib/api/contract.ts`, because the server sends
+  `info.version` as a string. Contract 2 gives each read of the configuration an entity tag that
+  names the record of its revision (ADR-029).
 - `readContract(spec)` answers a match, or a mismatch with the number of the server. A missing
   `info.version` is a mismatch too.
 - `hasRoute(spec, method, path)` and `hasField(spec, schemaName, field)` in

@@ -104,8 +104,8 @@ administrator can see this page".
 ## The contract line
 
 The console and the server agree on an API contract, with a number. If the numbers differ, a line
-at the top of each page says so, for example: "This console supports API contract 1. The server
-sends contract 2." Pages can then fail. Install the console that comes with your server.
+at the top of each page says so, for example: "This console supports API contract 2. The server
+sends contract 1." Pages can then fail. Install the console that comes with your server.
 
 The line can also say "The server sends no contract number." Then the server is too old or too new
 for this console.

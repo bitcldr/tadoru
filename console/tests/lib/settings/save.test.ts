@@ -5,9 +5,10 @@ import type { Result } from "../../../lib/api/client.ts"
 import { consoleProblem, NETWORK_PROBLEM_TYPE, type Problem } from "../../../lib/api/problem.ts"
 import type { Applied, Guard, KeyGuard, SettingsBody } from "../../../lib/api/settings.ts"
 import { type SaveOptions, sendGuarded, sendKeyed } from "../../../lib/settings/save.ts"
+import { serverTag } from "../../helpers.ts"
 
 const BODY: SettingsBody = { max_retries: 4, "zones.retry": 600 }
-const ETAG = '"41"'
+const ETAG = serverTag(41)
 const KEY = "0123456789abcdef0123456789abcdef"
 
 type Try = { body: SettingsBody; guard: Guard }

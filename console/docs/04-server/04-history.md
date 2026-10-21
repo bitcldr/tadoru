@@ -26,7 +26,9 @@ who changed what, and cannot go back to a revision that worked.
   `{ ifMatch, idempotencyKey, signal? }`. The revision goes in the path with
   `encodeURIComponent`.
 - `GET /api/revisions` gives the newest first, at most 200, with no `ETag`. A `Revision` is
-  `{ revision, command, summary, origin, actor?, state, problem?, at }`.
+  `{ revision, command, summary, origin, actor?, state, problem?, at, tag? }`. `tag` is the entity
+  tag of the revision, as a read of it carries in `ETag`. A change that made no generation, such
+  as a refused one, has no `tag` (ADR-029).
 - `origin` is `api`, `filesystem` or `cluster`. `state` is `activated`, `failed`, `staged` or
   `received`. `summary` is the words of the server, such as "set max_retries to 4 in
   server.toml".
@@ -80,11 +82,15 @@ The design stays small, so a change after the review is cheap.
 
 - `canRollBack(row, revisions, role)` is true for an `operator` or an `admin`, on one of the 10
   newest `activated` rows below the running revision. Another row offers no "Roll back to this".
+  A running row with no `tag` leaves the rollback nothing to send in `If-Match`. Then no row
+  offers it (ADR-029).
 - "Roll back to this" asks with `Ask`: "Roll back to revision 38?" The description says "Every
   settings file goes back to its content at revision 38, as a new revision. The changes after it
   are undone. Accounts do not change." The action is "Roll back".
-- The rollback sends `rollBack` with `If-Match` of the running revision and a key. So the user
-  rolls back from the list that they see. If a newer change came first, the server answers 409.
+- The rollback sends `rollBack` with a key, and with the `tag` of the running row in `If-Match`,
+  from `rollBackTag(revisions)`. So the user rolls back from the list that they see. If a newer
+  change came first, the server answers 409. The console never builds a tag from a revision
+  number (ADR-029).
 - The rollback uses the resend rule and the outcomes of `sendGuarded` in `01-forms.md`. The toast
   says "Rolled back to revision 38 as revision 44". Then the page reads the list again.
 - The key follows the rule of the form. After an `unknown` outcome, the page keeps the key for
@@ -153,10 +159,11 @@ The design stays small, so a change after the review is cheap.
   rows. `rollBack` sends `POST` to the path with the revision, with `If-Match`,
   `Idempotency-Key`, the forgery token and no body. A 409, a 422 and a 503 each give the problem
   of the server.
-- `tests/lib/revisions/view.test.ts`: who and the state of each origin and each state, with the
-  word of the server for an unknown one. `runningRevision` picks the newest `activated` row over a
-  newer `failed` row, and gives `null` with no `activated` row. `canRollBack` of each role, the
-  running row and a `failed` row. The 10th `activated` row below the running one gives true, and
+- `tests/lib/revisions/view.test.ts`: who and the state of each origin and each state, with the word
+  of the server for an unknown one. `runningRevision` picks the newest `activated` row over a newer
+  `failed` row, and gives `null` with no `activated` row. `rollBackTag` gives the `tag` of the
+  running row, and `null` without one. `canRollBack` of each role, the running row, a `failed` row
+  and a running row with no `tag`. The 10th `activated` row below the running one gives true, and
   the 11th gives false. Each time inside `withZone("America/New_York", ...)`.
 - `tests/lib/revisions/words.test.ts`: holds `common.json` to the table above.
 - By hand: a rollback, a stale rollback from a second tab, a row of `?revision=` in the list and

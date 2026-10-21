@@ -11,6 +11,7 @@ import {
   savedPhrase,
   stillStoredPhrase,
 } from "../../../lib/settings/form.ts"
+import { serverTag } from "../../helpers.ts"
 
 const ANSWER = {
   resolution: "forward",
@@ -21,7 +22,7 @@ const ANSWER = {
 }
 
 test("the first read gives a draft of the flat answer with no edits", () => {
-  const read = afterRead(null, ANSWER, '"41"')
+  const read = afterRead(null, ANSWER, serverTag(41))
   assert.deepEqual(read.draft, {
     base: {
       resolution: "forward",
@@ -31,7 +32,8 @@ test("the first read gives a draft of the flat answer with no edits", () => {
       "zones.retry": 900,
       "zones.serial": "increment",
     },
-    etag: '"41"',
+    etag: serverTag(41),
+    revision: 41,
     edits: {},
     pending: null,
   })
@@ -40,19 +42,19 @@ test("the first read gives a draft of the flat answer with no edits", () => {
 })
 
 test("a read again with no edits only replaces the base, with no toast", () => {
-  const first = afterRead(null, ANSWER, '"41"').draft
-  const read = afterRead(first, { ...ANSWER, max_retries: 5 }, '"43"')
+  const first = afterRead(null, ANSWER, serverTag(41)).draft
+  const read = afterRead(first, { ...ANSWER, max_retries: 5 }, serverTag(43))
   assert.equal(read.draft.base.max_retries, 5)
-  assert.equal(read.draft.etag, '"43"')
+  assert.equal(read.draft.etag, serverTag(43))
   assert.deepEqual(read.draft.edits, {})
   assert.deepEqual(read.notices, [])
 })
 
 test("a read again of the same revision keeps the edits, with no toast", () => {
-  let draft = afterRead(null, ANSWER, '"41"').draft
+  let draft = afterRead(null, ANSWER, serverTag(41)).draft
   draft = editDraft(draft, "max_retries", "4")
   draft = { ...draft, pending: { key: "k1", body: { max_retries: 4 } } }
-  const read = afterRead(draft, ANSWER, '"41"')
+  const read = afterRead(draft, ANSWER, serverTag(41))
   assert.deepEqual(read.draft.edits, { max_retries: "4" })
   assert.deepEqual(read.draft.pending, { key: "k1", body: { max_retries: 4 } })
   assert.deepEqual(read.conflicts, [])
@@ -60,12 +62,12 @@ test("a read again of the same revision keeps the edits, with no toast", () => {
 })
 
 test("a read again of a newer revision merges the edits and gives the toast of the merge", () => {
-  let draft = afterRead(null, ANSWER, '"41"').draft
+  let draft = afterRead(null, ANSWER, serverTag(41)).draft
   draft = editDraft(draft, "max_retries", "4")
   draft = editDraft(draft, "resolution", "recurse")
-  const read = afterRead(draft, { ...ANSWER, max_retries: 5 }, '"43"')
+  const read = afterRead(draft, { ...ANSWER, max_retries: 5 }, serverTag(43))
   assert.equal(read.draft.base.max_retries, 5)
-  assert.equal(read.draft.etag, '"43"')
+  assert.equal(read.draft.etag, serverTag(43))
   assert.deepEqual(read.draft.edits, { max_retries: "4", resolution: "recurse" })
   assert.deepEqual(read.conflicts, ["max_retries"])
   assert.deepEqual(read.notices, [
@@ -78,15 +80,15 @@ test("a read again of a newer revision merges the edits and gives the toast of t
 })
 
 test("a read again of a newer revision with no conflict gives the toast with one line", () => {
-  let draft = afterRead(null, ANSWER, '"41"').draft
+  let draft = afterRead(null, ANSWER, serverTag(41)).draft
   draft = editDraft(draft, "resolution", "recurse")
-  const read = afterRead(draft, { ...ANSWER, max_retries: 5 }, '"43"')
+  const read = afterRead(draft, { ...ANSWER, max_retries: 5 }, serverTag(43))
   assert.deepEqual(read.conflicts, [])
   assert.deepEqual(read.notices, [{ kind: "info", phrase: { key: "settings.merged", values: { revision: 43 } } }])
 })
 
 test("a read again whose tag is not a revision gives no toast", () => {
-  let draft = afterRead(null, ANSWER, '"41"').draft
+  let draft = afterRead(null, ANSWER, serverTag(41)).draft
   draft = editDraft(draft, "resolution", "recurse")
   const read = afterRead(draft, ANSWER, undefined)
   assert.deepEqual(read.draft.edits, { resolution: "recurse" })
@@ -94,10 +96,10 @@ test("a read again whose tag is not a revision gives no toast", () => {
 })
 
 test("an edit that the newer revision already made leaves the draft", () => {
-  let draft = afterRead(null, ANSWER, '"41"').draft
+  let draft = afterRead(null, ANSWER, serverTag(41)).draft
   draft = editDraft(draft, "max_retries", "5")
   draft = { ...draft, pending: { key: "k1", body: { max_retries: 5 } } }
-  const read = afterRead(draft, { ...ANSWER, max_retries: 5 }, '"43"')
+  const read = afterRead(draft, { ...ANSWER, max_retries: 5 }, serverTag(43))
   assert.deepEqual(read.draft.edits, {})
   assert.equal(read.draft.pending, null)
   // No change is kept, so no toast says that the changes are kept.
@@ -105,7 +107,7 @@ test("an edit that the newer revision already made leaves the draft", () => {
 })
 
 test("the count of changes holds each edit, also one that does not parse", () => {
-  let draft = newDraft({ max_retries: 2, resolution: "forward" }, '"41"')
+  let draft = newDraft({ max_retries: 2, resolution: "forward" }, serverTag(41))
   assert.equal(changeCount(draft), 0)
   draft = editDraft(draft, "max_retries", "12a")
   draft = editDraft(draft, "resolution", "recurse")
@@ -152,7 +154,7 @@ test("each entry of still_stored gives the words of its column, with a count or 
 })
 
 test("a draft can save only with a revision, at least one change and no field error", () => {
-  const draft = afterRead(null, ANSWER, '"41"').draft
+  const draft = afterRead(null, ANSWER, serverTag(41)).draft
   const changed = editDraft(draft, "max_retries", "4")
   assert.equal(canSave(changed, changesOf(changed)), true)
   assert.equal(canSave(draft, changesOf(draft)), false)
@@ -160,4 +162,19 @@ test("a draft can save only with a revision, at least one change and no field er
   assert.equal(canSave(broken, changesOf(broken)), false)
   const untagged = { ...changed, etag: undefined }
   assert.equal(canSave(untagged, changesOf(untagged)), false)
+  // An empty ETag is no tag.
+  const empty = editDraft(newDraft(draft.base, ""), "max_retries", "4")
+  assert.equal(empty.etag, undefined)
+  assert.equal(canSave(empty, changesOf(empty)), false)
+})
+
+test("a read again of the same revision number with another record gives the toast of the merge", () => {
+  // A restore can bring revision 41 back with a new record.
+  let draft = afterRead(null, ANSWER, `"41.${"a".repeat(32)}"`).draft
+  draft = editDraft(draft, "max_retries", "4")
+  const same = afterRead(draft, { ...ANSWER, max_retries: 5 }, `"41.${"a".repeat(32)}"`)
+  assert.deepEqual(same.notices, [])
+  const restored = afterRead(draft, { ...ANSWER, max_retries: 5 }, `"41.${"b".repeat(32)}"`)
+  assert.equal(restored.notices.length, 1)
+  assert.deepEqual(restored.conflicts, ["max_retries"])
 })

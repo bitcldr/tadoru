@@ -18,9 +18,9 @@ network. So every save shows its changes first (ADR-016), and a save can never a
 
 | Route                | Role                  | What the form does with the answer                  |
 | -------------------- | --------------------- | --------------------------------------------------- |
-| `GET /api/server`    | Any role              | Shows `server.toml`, with the revision from `ETag`  |
+| `GET /api/server`    | Any role              | Shows `server.toml`, with the tag from `ETag`       |
 | `PATCH /api/server`  | `operator` or `admin` | Saves the changed settings of `server.toml`         |
-| `GET /api/node`      | Any role              | Shows `node.toml`, with the revision from `ETag`    |
+| `GET /api/node`      | Any role              | Shows `node.toml`, with the tag from `ETag`         |
 | `PATCH /api/node`    | `operator` or `admin` | Saves the changed settings of `node.toml`           |
 | `GET /api/revisions` | Any role              | Gives who made the running revision, for the header |
 
@@ -198,9 +198,13 @@ An entry is data:
 
 ### The draft
 
-`lib/settings/draft.ts`. A draft is `{ base, etag, edits, pending }`:
+`lib/settings/draft.ts`. A draft is `{ base, etag, revision, edits, pending }`:
 
-- `base` is the flat copy of the answer that the form shows. `etag` is the `ETag` of that read.
+- `base` is the flat copy of the answer that the form shows. `etag` is the `ETag` of that read,
+  such as `"41.9f86d081884c7d659a2feaa0c55ad015"`. The form sends it back in `If-Match` as it
+  came, and no code builds a tag (ADR-029).
+- `revision` is the revision of `base`, for the header and the merge. A read takes it from its
+  tag. A save gives it from `Applied` until the next read.
 - `pending` is `{ key, body }` of the last save with no known outcome, or `null`.
 - `edits` maps a key to the input of the user. If an input gives the value of `base` again, it
   is no change, and its key leaves `edits`.
@@ -216,7 +220,9 @@ An entry is data:
   finds the field. `forwarders[2]` gives `forwarders`. Only a field of the file of the form counts
   (ADR-027). A setting of the other file, or a problem whose `file` names the other file, gives
   `null`. A setting that no editable field holds, such as `forward[0].to`, gives `null` too.
-- `revisionOf(etag)` reads `"41"` as 41. A tag that is not a number gives `null`.
+- `revisionOf(etag)` reads the revision of a tag of contract 2, `"<revision>.<record>"` with 32
+  lowercase hexadecimal digits. `"41.9f86d081884c7d659a2feaa0c55ad015"` gives 41. Any other tag
+  gives `null`, and so does a bare revision such as `"41"`.
 
 ### The form
 
@@ -324,16 +330,18 @@ at the side.
   of `restartPhrase` is above the list.
 - "Save changes" takes the key of `keyFor` through `saveRequest` and runs `sendGuarded`. While it runs, the dialog says
   "Saving", and its buttons wait.
-- "Review and save" and "Save changes" wait while a field has an error. A read with no `ETag`
-  cannot save, because `If-Match` needs the revision of the read. The dialog then says "The server
-  sent no revision with this read, so the form cannot save. Click "Read again" first."
+- "Review and save" and "Save changes" wait while a field has an error. A draft with no tag cannot
+  save, because `If-Match` needs the tag of a read. That is a read with no `ETag`, and the draft
+  after a save until the next read answers. The dialog then says "The form waits for a new read
+  of the file before it can save. If the read does not come, click "Read again"."
 - The key is 16 random bytes in hexadecimal, from `crypto.getRandomValues`. `crypto.randomUUID`
   needs a secure context, and the console can run on plain HTTP until A1.
 - After a save, the toast says "Changes saved as revision 42", with the action "Show in History".
   The action opens `/settings/history/?revision=42`. With a new change in the form, it asks first
   with the leave guard. Until the next read, the draft shows the saved values with the new
-  revision, and keeps an edit made during the save (ADR-027). The form then reads the file
-  again. So the server stays the source of truth.
+  revision, and keeps an edit made during the save (ADR-027). `Applied` carries no tag. So the
+  draft has none, and the form cannot save until the next read gives it (ADR-029). The form then
+  reads the file again. So the server stays the source of truth.
 - `saved(message, action?)` in `lib/feedback/toast.ts` takes an optional `{ label, onClick }`.
   The page gives `onClick`, because `lib/` cannot use the router.
 - For each entry of `still_stored`, an `info` toast says "The query log still holds the names of
@@ -416,7 +424,10 @@ new read:
 | Yes                 | Yes, to the value of the edit | The edit goes, because it is no change  |
 | Yes                 | Yes, to another value         | A conflict: the field shows both values |
 
-- The new `base` is `theirs`, and the new `etag` is the tag of the new read.
+- The new `base` is `theirs`, and the new `etag` is the tag of the new read. When the new tag
+  differs from the tag of the draft, the toast of the merge shows. So a restore that brings a
+  revision number back with a new record shows it too. The draft after a save has no tag. It
+  compares the revision of the save instead (ADR-029).
 - A field in conflict shows "Your value" and "Value of revision 43" as two choices, with each
   value. The user picks one. The pick of "Value of revision 43" removes the edit.
 - "Review and save" waits until each conflict has a pick. The save bar then says "Pick a value for
@@ -501,7 +512,7 @@ These are the words of the frame of the form. The words of each page, section an
 | `settings.stillStored.clientSome` | The query log still holds the addresses of some rows                                                               |
 | `settings.stillStored.other`      | The query log still holds {{column}} in some rows                                                                  |
 | `settings.unknown`                | The server did not say whether it saved your changes. Save them again to ask. The same changes cannot apply twice. |
-| `settings.noRevision`             | The server sent no revision with this read, so the form cannot save. Click "Read again" first.                     |
+| `settings.noRevision`             | The form waits for a new read of the file before it can save. If the read does not come, click "Read again".       |
 | `settings.merged`                 | Another change came first. Your changes are kept on top of revision {{revision}}.                                  |
 | `settings.pickCount_one`          | Pick a value for {{count, number}} setting.                                                                        |
 | `settings.pickCount`              | Pick a value for {{count, number}} settings.                                                                       |
@@ -559,11 +570,13 @@ These are the words of the frame of the form. The words of each page, section an
   kind, both ways, with a `null`. `valueOf` refuses "12a" and "1.5" for a `whole` field, drops
   blank lines, and reads `8000-8100` as text and `53` as a number for `ports`. `sameValue` of
   equal lists, lists in another order, and a number and its text.
-- `tests/lib/settings/draft.test.ts`: an edit back to the old value and an empty input on a
-  `null` are no change. `changesOf` keeps the order of the table, marks the restart settings and
-  gives a field error. `bodyOf` holds only the changed keys, never a `null`, and `zones.retry` by
-  its dotted name. `fieldOfProblem` of `max_retries`, `forwarders[2]`, `zones.retry` and
-  `forward[0].to`. `revisionOf` of `"41"` and of a bad tag.
+- `tests/lib/settings/draft.test.ts`: an edit back to the old value and an empty input on a `null`
+  are no change. `changesOf` keeps the order of the table, marks the restart settings and gives a
+  field error. `bodyOf` holds only the changed keys, never a `null`, and `zones.retry` by its dotted
+  name. `fieldOfProblem` of `max_retries`, `forwarders[2]`, `zones.retry` and `forward[0].to`.
+  `revisionOf` of a tag of contract 2, of a bare revision such as `"41"`, and of each tag with one
+  character changed. A new digit of the record keeps the revision. A new digit of the revision gives
+  the new number. Any other character gives `null` (ADR-029).
 - `tests/lib/settings/merge.test.ts`: each row of the merge table, with a whole number and with a
   list. Two conflicts and one kept edit give the right counts. "Read again" with edits, of the
   same revision and of a newer one.
@@ -574,6 +587,9 @@ These are the words of the frame of the form. The words of each page, section an
 - `tests/lib/settings/save.test.ts` and `key.test.ts`: each outcome, the resends with the same
   key and body, a page abort and a deadline abort, and the three replays. `keyFor` with no
   `pending`, with the same body and with another body. The key across two saves.
+- `tests/lib/settings/outcome.test.ts`: after `saved`, the draft has the new revision and no tag.
+  The form cannot save until the read again gives the tag. That read shows no toast of a merge
+  for the revision of the save (ADR-029).
 - `tests/lib/settings/tabs.test.ts`: each section of `SECTIONS` sits in one tab, in the order of
   the page. Each tab has a label with English text. The groups match the request of the
   maintainer. If the answer has an unknown setting, `tabsOf` adds "Other settings" last, and

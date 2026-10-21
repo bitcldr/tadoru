@@ -488,7 +488,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
     taller than its input.
   - A form other than the settings forms stays one column.
 
-## ADR-026: The running revision and the revisions that a rollback can reach
+## ADR-026: The running revision and the revisions that a rollback can reach (point 2 superseded by ADR-029)
 
 - **Context:** The History page rolls the settings back to an older revision. A rollback needs
   the running revision in `If-Match`. `GET /api/revisions` gives the newest 200 rows with no
@@ -518,7 +518,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - A server that keeps a different count of generations makes the guess wrong. The 422 then
     tells the user, and a later route that lists the generations replaces the guess.
 
-## ADR-027: The state of a settings form after a save (extends ADR-023)
+## ADR-027: The state of a settings form after a save (extends ADR-023, point 3 superseded in part by ADR-029)
 
 - **Context:** A review of phase 04 found three gaps in the save of ADR-023. A check across both
   files can refuse a save of `node.toml` with a setting of `server.toml`, such as `forwarders[0]`.
@@ -570,3 +570,53 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
 - **Why not reopen phase 04:** a phase that is done stays done, and its exit criteria do not grow.
 - **Consequences:** The directory order is no longer the strict work order. `docs/README.md`
   says which phase waits for which server phase.
+
+## ADR-029: The console reads entity tags as opaque (contract 2, supersedes ADR-026.2 and part of ADR-027.3)
+
+- **Context:** Server ADR-099 makes the `ETag` of a read of a settings file `"<revision>.<record>"`.
+  The record is 32 lowercase hexadecimal digits that name the record of the revision. A restore can
+  bring a revision number back for other files, and the record tells the two apart. Only a read of a
+  settings file or of a zone carries the tag of a revision: `/api/server` and `/api/node`, as JSON
+  and as text, `/api/clients` and `/api/zones/{id}`. The pages of the records of a zone and its
+  export carry the version of its records as their `ETag`. Only the cursor of the pages sends it
+  back. Health, the list of the zones and the blocklist sources carry no tag. `If-Match` takes such
+  tags, also as a list. A bare revision such as `"42"` matches nothing, and the server answers 409
+  `stale-revision`. A row of `GET /api/revisions` carries its tag in `tag`. A change that made no
+  generation has none. `Applied`, the answer of a change, has no tag. The contract of the API goes
+  from 1 to 2. Before, the console built a tag from a revision number with `etagOf`. It did that
+  after a save, and for the `If-Match` of a rollback.
+- **Decision:**
+  1. The console supports contract 2 alone. `SUPPORTED_CONTRACT` is `"2"`.
+  2. A tag is opaque. The console sends a tag back in `If-Match` as the server gave it, and no code
+     builds a tag from a revision number. `etagOf` goes.
+  3. `revisionOf(etag)` reads the revision of a tag of the form `"<revision>.<record>"`. Any other
+     tag gives `null`. The console uses that number only to show it and to compare it, never to
+     send it.
+  4. A draft of a settings form keeps the revision of its base apart from its tag. After `saved`,
+     the draft takes the revision of `Applied` and has no tag. A draft with no tag cannot save, so
+     a save before the read again is not possible. The read again after `saved` (ADR-023.11,
+     ADR-027.3) gives the tag. This supersedes the part of ADR-027.3 that gives the draft the new
+     revision as its `ETag`.
+  5. A rollback sends the `tag` of the running row in `If-Match`. With no `tag` on the running row,
+     no row offers "Roll back to this". This supersedes ADR-026.2, which sent the running revision.
+  6. The list of the zones has no tag. An add of a zone sends a key and no `If-Match`. A removal
+     always sends the tag of a read of the zone. So a stale list never removes a zone that changed
+     or came again under the same id. A removal from the list reads the zone first. A turn off and a
+     turn on send the tag of the read of the zone.
+  7. The toast of the merge compares the tags of two reads, not their revision numbers. A restore
+     can bring a number back with a new record. The draft after a save has no tag, so it compares
+     the revision of the save. An empty `ETag` is no tag.
+- **Why no rollback without a tag:** the rollback needs a tag, and a guess from a revision number
+  is the defect that ADR-099 removes. A server of contract 2 tags every `activated` row. So a
+  running row with no tag means a fault of the server, and the page then offers what it offers
+  with no running row: nothing.
+- **Consequences:**
+  - A console of contract 2 shows the contract line against a server of contract 1, and the other
+    way around.
+  - After a save, "Save changes" waits for the read again. The read takes one request, and the
+    dialog says why the save waits. A failed read leaves the form without a tag until "Read
+    again". `docs/99-reference/server-requests.md` asks for the tag in `Applied`, which removes
+    that wait.
+  - A tag read from one node does not match on another (server ADR-099). Today the console reads
+    and changes through one server, so each tag goes back to the node that gave it. Phase 05
+    decides what a forwarded change sends.

@@ -36,6 +36,7 @@ maintainer decides where each request goes there. This file only tracks what the
 | The settings of `zone.toml` in `GET /api/zones/{id}`                       | none    | The page of one zone                  |
 | A filter of the records of a zone by name and by type                      | none    | The page of one zone                  |
 | A stub zone in `POST /api/zones`                                           | none    | The Zones page                        |
+| The entity tag of the new revision in `Applied`                            | none    | A form after a save                   |
 | The body key of a refusal of `POST /api/zones`, in `setting`               | none    | The Add zone dialog                   |
 | The current hour in `GET /api/stats/hourly` and `GET /api/stats/top`       | none    | The overview                          |
 | A comment, an expiry time and a replace flag of a record (11.01)           | none    | Phase 06                              |
@@ -155,6 +156,7 @@ The live checks of the phase found these facts about the server. They need no se
 - A rollback from a stale list answers 409, and the server records it as a refused revision. So
   the list shows a new "Refused" row after it.
 - `GET /api/revisions` sends no `ETag`. The running revision is the newest applied row, and a
-  rollback sends it in `If-Match`.
+  rollback sends it in `If-Match`. Note: since contract 2, a rollback sends the `tag` of that row
+  (ADR-029).
 - The server trusts the owner of its socket. A read through a bridge to the socket works with no
   cookie, so a check of a role through the bridge is valid only with the cookie of an account.

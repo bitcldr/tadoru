@@ -23,7 +23,8 @@ type ReviewProps = {
   // A field holds a value that does not parse, or a conflict waits for a
   // pick. The button and the save then wait.
   blocked: boolean
-  // The read gave a revision to send in If-Match. Without it the dialog
+  // The draft holds the tag of a read to send in If-Match. Without it, after
+  // a save until the read again and after a read with no ETag, the dialog
   // opens, says so, and cannot save.
   tagged: boolean
   saving: boolean

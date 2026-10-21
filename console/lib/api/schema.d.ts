@@ -604,9 +604,10 @@ export interface paths {
         get: operations["list"];
         put?: never;
         /**
-         * Make a primary zone: its `zone.toml` and a `records.zone` of the defaults, with the SOA, the
-         *     NS set of one name server and the addresses of that server where it is inside the zone, in one
-         *     revision.
+         * Make a zone in one revision. A primary gets its `zone.toml` and a `records.zone` of the
+         *     defaults, with the SOA, the NS set of one name server and the addresses of that server where it
+         *     is inside the zone. A stub with `servers` gets its `zone.toml` and a `records.zone` of those
+         *     servers. A stub with `primaries` gets its `zone.toml` alone, and learns its servers from them.
          * @description Role: `operator` or `admin`, or the server's own uid or root on the socket.
          */
         post: operations["create"];
@@ -632,7 +633,9 @@ export interface paths {
         post?: never;
         /**
          * Delete a zone: its `zone.toml`, its `records.zone` and every other file of its directory, in
-         *     one revision. Its journal stays in the state root, as for a zone deleted by hand.
+         *     one revision. Its journal stays in the state root, as for a zone deleted by hand. A stub zone
+         *     is deleted the same way: its `zone.toml`, and its `records.zone` where it is a static stub. The
+         *     `stub.zone` of a learned stub goes as it goes when a stub leaves the configuration.
          * @description Role: `operator` or `admin`, or the server's own uid or root on the socket.
          */
         delete: operations["delete"];
@@ -643,6 +646,28 @@ export interface paths {
          * @description Role: `operator` or `admin`, or the server's own uid or root on the socket.
          */
         patch: operations["patch"];
+        trace?: never;
+    };
+    "/api/zones/{id}/checkpoint": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Checkpoint a zone: write the updates of its journal into `records.zone`, as a revision of its
+         *     own. A zone that the configuration lists as unmarked is bound to its files again, where its
+         *     journal is whole.
+         * @description Role: `operator` or `admin`, or the server's own uid or root on the socket.
+         */
+        post: operations["checkpoint"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/zones/{id}/export": {
@@ -684,6 +709,35 @@ export interface paths {
          * @description Role: `operator` or `admin`, or the server's own uid or root on the socket.
          */
         post: operations["freeze"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/zones/{id}/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Make a primary zone from the text of a master file, or replace the records of a zone that
+         *     exists, in one revision.
+         * @description With `name`, it makes zone `id` at that apex: its `zone.toml`, of the kind `primary`, and its
+         *     `records.zone` with the text. With no `name`, `records.zone` takes the text, and every other
+         *     master file of the zone goes, because the file holds every record. Without an
+         *     `Idempotency-Key`, the same text again is no change. With a key, every request is recorded, so
+         *     the same text again is a revision of its own, with the same files. The text must hold all the
+         *     records of the zone: an `$INCLUDE` line is refused, because the file it names is on the machine
+         *     that the zone came from. The body is read as UTF-8 text, whatever its `Content-Type` says.
+         *
+         *     Role: `operator` or `admin`, or the server's own uid or root on the socket.
+         */
+        put: operations["import"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1073,6 +1127,30 @@ export interface components {
             name?: string | null;
             /** @description A new role: `admin`, `operator` or `viewer`. */
             role?: string | null;
+        };
+        /** @description What a checkpoint answers. */
+        Checkpointed: {
+            /** @description The command of the checkpoint, where it made one. */
+            command?: string | null;
+            /**
+             * @description `made`, where the command of this request wrote a revision, or `already`, where the running
+             *     revision has the zone at its files and nothing was written.
+             */
+            result: string;
+            /**
+             * Format: int64
+             * @description The revision that holds the zone at its files: the one the command made, or the one that
+             *     runs.
+             */
+            revision: number;
+            /**
+             * @description `kept`, where the new `records.zone` kept the comments and the layout of the file, or
+             *     `export`, where it is the export of the zone, which has no comments. Absent where nothing
+             *     was made, or where a repeat of a key answers from the ledger, which does not keep it.
+             */
+            text?: string | null;
+            /** @description The id of the zone. */
+            zone: string;
         };
         /** @description One group, as the running revision holds it. */
         ClientGroup: {
@@ -1708,6 +1786,23 @@ export interface components {
             /** @description The new password, at least 12 characters. */
             password: string;
         };
+        /** @description One server of a new static stub. */
+        NewStubServer: {
+            /**
+             * @description Its addresses, where it is inside the zone, and only then. Eight at most.
+             * @example [
+             *       "10.0.0.53"
+             *     ]
+             */
+            addresses?: string[];
+            /**
+             * @description The name of the server, as the NS set names it: an absolute name in ASCII, with an A-label
+             *     for a label outside ASCII. It is never read under the apex, so `dc1` is the name `dc1.`
+             *     and not a server of the zone.
+             * @example dc1.corp.example
+             */
+            name: string;
+        };
         /** @description What a new token is asked for. */
         NewToken: {
             /**
@@ -1716,33 +1811,60 @@ export interface components {
              */
             label?: string | null;
         };
-        /** @description A new primary zone, whose `records.zone` comes from `[zones]` of `server.toml`. */
+        /**
+         * @description A new zone: a primary, whose `records.zone` comes from `[zones]` of `server.toml`, or a stub
+         *     zone, whose servers the request names or whose primaries it learns them from.
+         */
         NewZone: {
             /**
-             * @description The addresses of the name server, where it is inside the zone, and only then. Sixteen at
-             *     most.
+             * @description The addresses of the name server of a primary, where it is inside the zone, and only then.
+             *     Sixteen at most. A stub takes no `addresses`, not even an empty list.
              * @example [
              *       "192.168.1.2"
              *     ]
              */
-            addresses?: string[];
+            addresses?: string[] | null;
             /**
              * @description The id of the zone, the name of its directory under `zones/`: lower-case letters, digits
              *     and hyphens, 40 at most.
              * @example home-arpa
              */
             id: string;
+            /** @description `primary`, the default, or `stub`. */
+            kind?: components["schemas"]["NewZoneKind"];
             /**
-             * @description The apex of the zone.
+             * @description The apex of the zone, an absolute name in ASCII. A label outside ASCII is written as its
+             *     A-label, which starts with `xn--`.
              * @example home.arpa
              */
             name: string;
             /**
-             * @description The name server of the NS set. Left out, `zones.name_server` of `server.toml`.
+             * @description The name server of the NS set of a primary, an absolute name in ASCII. Left out,
+             *     `zones.name_server` of `server.toml`.
              * @example ns.home.arpa
              */
             name_server?: string | null;
+            /**
+             * @description The primaries of a stub that learns its servers from them, as `primaries` of `zone.toml`
+             *     takes them: an address, with a port after it or without one for 53. One to eight. A stub
+             *     takes `primaries` or `servers`, not both, and a primary takes neither, not even an empty
+             *     list.
+             * @example [
+             *       "10.0.0.53"
+             *     ]
+             */
+            primaries?: string[] | null;
+            /**
+             * @description The servers of a static stub, which its `records.zone` keeps: the NS set of its apex, and
+             *     the addresses of each server inside the zone. One to eight.
+             */
+            servers?: components["schemas"]["NewStubServer"][] | null;
         };
+        /**
+         * @description What kind of zone `POST /api/zones` makes.
+         * @enum {string}
+         */
+        NewZoneKind: "primary" | "stub";
         /** @description `node.toml`: what this machine does. */
         Node: {
             /**
@@ -2244,10 +2366,12 @@ export interface components {
             /** @description The records of the page, in the order of the zone: owner, type, then the text. */
             records: components["schemas"]["RecordLine"][];
             /**
-             * @description The version of the records, opaque to a client. Only the cursor of the pages reads it: a
-             *     page after the first names it, so the page comes from the same records. It promises
-             *     nothing else, and a new revision moves it though the records stay. The entity tag carries
-             *     the same value, and no route takes it as a condition.
+             * @description The version of the inputs of the zone, opaque to a client: the files of its directory and
+             *     the head of its journal. A page after the first names it, so the page
+             *     comes from the same records. Two equal versions of one zone name the same records. A change
+             *     of that zone moves it, and so does an edit of its directory that changes no record. A change
+             *     of another zone does not. The entity tag carries the same value, and a change of the
+             *     records through the API will take it as `If-Match`.
              */
             version: string;
             /** @description The id of the zone. */
@@ -2309,6 +2433,12 @@ export interface components {
             state: string;
             /** @description What the change was, in words. */
             summary: string;
+            /**
+             * @description The entity tag of this revision, as a read of it carries in `ETag`, quotes and all: the
+             *     value that `If-Match` takes (ADR-099). Absent for a change that made no generation, such as
+             *     a refused one, and where the record does not read.
+             */
+            tag?: string | null;
         };
         /** @description `server.toml`: how this server resolves. */
         Server: {
@@ -4952,7 +5082,7 @@ export interface operations {
             /** @description The clients and the groups of the running revision */
             200: {
                 headers: {
-                    /** @description The revision this answer is from. Send it back as If-Match to write against it */
+                    /** @description The revision this answer is from, with its record. Send it back as If-Match to write against it */
                     etag?: string;
                     [name: string]: unknown;
                 };
@@ -5153,7 +5283,7 @@ export interface operations {
             /** @description The node settings that are running. Every field is present in an answer: the shape is the file's, where a key can be absent and the default applies. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag */
             200: {
                 headers: {
-                    /** @description The revision this answer is from. Send it back as If-Match to write against it */
+                    /** @description The revision this answer is from, with its record. Send it back as If-Match to write against it */
                     etag?: string;
                     [name: string]: unknown;
                 };
@@ -5232,7 +5362,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description The revision you read, as an entity tag. A change written against an older one is refused with 409 */
+                /** @description The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409 */
                 "if-match"?: string | null;
                 /** @description Names this change, so sending it again answers with the first outcome rather than applying it twice */
                 "idempotency-key"?: string | null;
@@ -5305,7 +5435,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description A revision that moved, a change already refused, or a key that names a change of the records of a zone */
+            /** @description A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), a change already refused, or a key that names a change of the records of a zone */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -5365,7 +5495,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description The revision you read, as an entity tag. A change written against an older one is refused with 409 */
+                /** @description The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409 */
                 "if-match"?: string | null;
                 /** @description Names this change, so sending it again answers with the first outcome rather than applying it twice */
                 "idempotency-key"?: string | null;
@@ -5438,7 +5568,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description A revision that moved, a change already refused, or a key that names a change of the records of a zone */
+            /** @description A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), a change already refused, or a key that names a change of the records of a zone */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -5776,7 +5906,8 @@ export interface operations {
                      *         "origin": "api",
                      *         "revision": 2,
                      *         "state": "activated",
-                     *         "summary": "set max_retries to 4 in server.toml"
+                     *         "summary": "set max_retries to 4 in server.toml",
+                     *         "tag": "\"2.4f1c09a2be57d3e8106fa9c4d2b0e771\""
                      *       }
                      *     ]
                      */
@@ -5825,7 +5956,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description The revision you read, as an entity tag. A change written against an older one is refused with 409 */
+                /** @description The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409 */
                 "if-match"?: string | null;
                 /** @description Names this change, so sending it again answers with the first outcome rather than applying it twice */
                 "idempotency-key"?: string | null;
@@ -5894,7 +6025,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description A revision that moved, a change already refused, a key that names a change of the records of a zone, or a rollback that changes the files of a frozen zone (`zone-frozen`). A request with a key that was refused goes again with a new key, or with none */
+            /** @description A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), a change already refused, a key that names a change of the records of a zone, or a rollback that changes the files of a frozen zone (`zone-frozen`). A request with a key that was refused goes again with a new key, or with none */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -5965,7 +6096,7 @@ export interface operations {
             /** @description The resolver settings that are running. Every field is present in an answer: the shape is the file's, where a key can be absent and the default applies. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag */
             200: {
                 headers: {
-                    /** @description The revision this answer is from. Send it back as If-Match to write against it */
+                    /** @description The revision this answer is from, with its record. Send it back as If-Match to write against it */
                     etag?: string;
                     [name: string]: unknown;
                 };
@@ -6055,7 +6186,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description The revision you read, as an entity tag. A change written against an older one is refused with 409 */
+                /** @description The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409 */
                 "if-match"?: string | null;
                 /** @description Names this change, so sending it again answers with the first outcome rather than applying it twice */
                 "idempotency-key"?: string | null;
@@ -6128,7 +6259,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description A revision that moved, a change already refused, or a key that names a change of the records of a zone */
+            /** @description A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), a change already refused, or a key that names a change of the records of a zone */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -6188,7 +6319,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description The revision you read, as an entity tag. A change written against an older one is refused with 409 */
+                /** @description The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409 */
                 "if-match"?: string | null;
                 /** @description Names this change, so sending it again answers with the first outcome rather than applying it twice */
                 "idempotency-key"?: string | null;
@@ -6262,7 +6393,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description A revision that moved, a change already refused, or a key that names a change of the records of a zone */
+            /** @description A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), a change already refused, or a key that names a change of the records of a zone */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -7160,8 +7291,6 @@ export interface operations {
             /** @description Each zone of an operator that the running revision holds, by id. A zone that the server holds itself, such as `localhost`, is not listed */
             200: {
                 headers: {
-                    /** @description The revision this answer is from */
-                    etag?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -7235,7 +7364,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description The revision you read, as an entity tag. A change written against an older one is refused with 409 */
+                /** @description The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409 */
                 "if-match"?: string | null;
                 /** @description Names this change, so sending it again answers with the first outcome rather than applying it twice */
                 "idempotency-key"?: string | null;
@@ -7313,7 +7442,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description A zone of this id exists (`zone-exists`), a revision that moved, or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none */
+            /** @description A zone of this id exists (`zone-exists`), a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -7340,7 +7469,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The body names no zone this server can make (`invalid-zone`), the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid */
+            /** @description The body names no zone this server can make (`invalid-zone`): a name that does not read or is not in ASCII, a list past its bound, a key of a primary on a stub or of a stub on a primary (an empty list counts as a key), or a stub with both `primaries` and `servers`, with neither, or with an empty one. Or the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid, such as a primary that is no address or a server outside the zone with an address */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -7395,7 +7524,7 @@ export interface operations {
                 headers: {
                     /** @description `no-store`, because the states move with no new revision */
                     "cache-control"?: string;
-                    /** @description The revision this answer is from, which `If-Match` of `PATCH` and `DELETE` takes. The stub state and the ANAME states move with no new revision */
+                    /** @description The revision this answer is from, with its record, which `If-Match` of `PATCH` and `DELETE` takes. The stub state and the ANAME states move with no new revision */
                     etag?: string;
                     [name: string]: unknown;
                 };
@@ -7484,7 +7613,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description The revision you read, as an entity tag. A change written against an older one is refused with 409 */
+                /** @description The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409 */
                 "if-match"?: string | null;
                 /** @description Names this change, so sending it again answers with the first outcome rather than applying it twice */
                 "idempotency-key"?: string | null;
@@ -7541,7 +7670,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve */
+            /** @description The running revision holds no zone of an operator and no stub zone with this id */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -7559,7 +7688,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The zone is frozen (`zone-frozen`): thaw it first. Or a revision that moved, or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none */
+            /** @description The zone is frozen (`zone-frozen`): thaw it first. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -7619,7 +7748,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description The revision you read, as an entity tag. A change written against an older one is refused with 409 */
+                /** @description The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409 */
                 "if-match"?: string | null;
                 /** @description Names this change, so sending it again answers with the first outcome rather than applying it twice */
                 "idempotency-key"?: string | null;
@@ -7705,7 +7834,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The zone is frozen (`zone-frozen`): edit the files in the configuration root, then thaw it. Or a revision that moved, or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none */
+            /** @description The zone is frozen (`zone-frozen`): edit the files in the configuration root, then thaw it. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -7770,6 +7899,142 @@ export interface operations {
             };
         };
     };
+    checkpoint: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Names this checkpoint, so sending it again answers with what the ledger holds for it, a refusal included, rather than checkpointing again */
+                "idempotency-key"?: string | null;
+                /** @description The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token */
+                "x-csrf-token"?: string | null;
+            };
+            path: {
+                /** @description The id of the zone, the name of its directory under `zones/` */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The zone is at its files: this request made the revision, or the running revision had it there already. A repeat with the key of the first try gets the revision of that try */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "command": "api:checkpoint:home-arpa:1789137404.000000001.0",
+                     *       "result": "made",
+                     *       "revision": 14,
+                     *       "text": "kept",
+                     *       "zone": "home-arpa"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Checkpointed"];
+                };
+            };
+            /** @description The id is not the id of a zone, the request has a body, it sends `If-Match`, which this route does not take, or a key that does not read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The running revision holds no zone of an operator with this id, or the id is that of a stub zone */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body was not whole 10 seconds after the head (`body-too-slow`). */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The state of the zone is in the way, and a later change or the next start settles it: it is frozen and its files wait for its thaw (`zone-frozen`), it is stopped or its last update did not settle (`zone-state`), or a command waits for the next start (`unfinished`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body passes the limit of this route, 16 KiB (`body-too-large`). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The zone takes no checkpoint, and the problem says why and what to do: it has no journal, its journal ends in a torn append, is damaged or belongs to another zone, or it serves its files and is not listed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Recording the checkpoint failed, or reading the credential failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The zones are not published yet, too many changes wait, the server is stopping, or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again. Or the checkpoint did not settle inside the write timeout (`still-writing`): the answer names its command, and a repeat with the same key answers what it did. Or: The bodies in flight filled their budget for 5 seconds (`busy`). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     export: {
         parameters: {
             query?: never;
@@ -7782,10 +8047,10 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The zone as master file text, with every update applied. It reads back into the same zone */
+            /** @description The zone as master file text, with every update applied. It reads back into the same zone. The entity tag is the version of the records that the pages of the records give, which a change of the records through the API will take as `If-Match` */
             200: {
                 headers: {
-                    /** @description The version of the records the text holds, opaque, which only the cursor of the pages reads */
+                    /** @description The version of the records that the text holds, opaque: the version that the pages of the records give. Only a change of this zone moves it, and a change of the records through the API will take it as `If-Match` */
                     etag?: string;
                     [name: string]: unknown;
                 };
@@ -7829,7 +8094,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read */
+            /** @description The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read or lacks an input of the version of the zone */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -7974,6 +8239,159 @@ export interface operations {
             };
         };
     };
+    import: {
+        parameters: {
+            query?: {
+                /**
+                 * @description The apex of a new zone. With it, the import makes the zone. Without it, the zone exists and
+                 *     its records are replaced.
+                 * @example home.arpa
+                 */
+                name?: string;
+            };
+            header?: {
+                /** @description The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409, before the master file is parsed */
+                "if-match"?: string | null;
+                /** @description Names this change, so sending it again answers with the first outcome rather than applying it twice */
+                "idempotency-key"?: string | null;
+                /** @description The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token */
+                "x-csrf-token"?: string | null;
+            };
+            path: {
+                /** @description The id of the zone, the name of its directory under `zones/` */
+                id: string;
+            };
+            cookie?: never;
+        };
+        /** @description The text of the master file, up to 16 MiB, with every record of the zone. It is read as UTF-8 text, whatever the `Content-Type` says. The body has to arrive within 10 seconds of the head, on every door: 16 MiB takes about 13.4 Mbit/s, which a TCP door over a slow link does not reach */
+        requestBody: {
+            content: {
+                /**
+                 * @example $TTL 300
+                 *     @ IN SOA ns admin 1 3600 600 604800 300
+                 *     @ IN NS ns
+                 *     ns IN A 192.0.2.1
+                 */
+                "text/plain": string;
+            };
+        };
+        responses: {
+            /** @description Imported, with the revision it became. Without a key, the same text again changes nothing, and answers with the revision that runs. With a key, every request is recorded, so the same text again is a revision of its own, with the same files. A repeat of a request with its key gets this answer of its first try */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "command": "api:9f31c0a7de54b18e2b7ac641",
+                     *       "revision": 7
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Applied"];
+                };
+            };
+            /** @description The id is not the id of a zone, a query this route does not take, a body that is not UTF-8, or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description With no `name`: the running revision holds no zone of an operator with this id, or the id is that of a stub zone, which an import does not change */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body was not whole 10 seconds after the head (`body-too-slow`). */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description With `name`: a zone or a stub zone of this id exists (`zone-exists`). The zone is frozen (`zone-frozen`): its records are then edited in the configuration root, and `tadoru zone thaw` reads them. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body passes the limit of this route, 16 MiB (`body-too-large`). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The text is no zone of this apex (`invalid-import`), such as a line that does not read or an `$INCLUDE` line, the name is not a domain name (`invalid-zone`), or the configuration with the zone would not be valid, such as a hand edit of a zone that takes updates, which no state of the zone lets an import make */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Recording the change failed, reading the credential failed, or the record of the running revision does not say which files the zone holds, in which case nothing was submitted */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout (`still-writing`), the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: Another large body of this route was in flight for 1 second, and nothing of this one was read (`busy`). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     records: {
         parameters: {
             query?: {
@@ -8005,10 +8423,10 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description One page of the records the zone serves and the records it turns off, with every update applied */
+            /** @description One page of the records the zone serves and the records it turns off, with every update applied. The entity tag is the version of the records, which a change of the records through the API will take as `If-Match` */
             200: {
                 headers: {
-                    /** @description The version of the records, opaque, which only the cursor of the pages reads */
+                    /** @description The version of the records of this zone, opaque. Only a change of this zone moves it, and one version names one set of records. The cursor of the pages takes it, and a change of the records through the API will take it as `If-Match` */
                     etag?: string;
                     [name: string]: unknown;
                 };
@@ -8078,7 +8496,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read */
+            /** @description The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, or the state of the zones does not read or lacks an input of the version of the zone */
             503: {
                 headers: {
                     [name: string]: unknown;

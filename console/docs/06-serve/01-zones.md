@@ -22,7 +22,7 @@ Each route is on `main` of the server, from `09-authoritative-zones/07-zone-type
 
 | Route                         | Role                  | What the page does with the answer        |
 | ----------------------------- | --------------------- | ----------------------------------------- |
-| `GET /api/zones`              | Any role              | Shows the rows, and keeps the `ETag`      |
+| `GET /api/zones`              | Any role              | Shows the rows. The list has no `ETag`    |
 | `POST /api/zones`             | `operator` or `admin` | Adds a primary zone, then reads the list  |
 | `DELETE /api/zones/{id}`      | `operator` or `admin` | Removes the zone, then reads the list     |
 | `GET /api/zones/{id}`         | Any role              | Shows the zone, and keeps the `ETag`      |
@@ -35,8 +35,14 @@ Each route is on `main` of the server, from `09-authoritative-zones/07-zone-type
 - `lib/api/zones.ts` holds `readZones`, `readZone`, `addZone`, `removeZone`, `changeZone`,
   `readRecords`, `exportZone`, `freezeZone` and `thawZone`. The id goes in the path with
   `encodeURIComponent`.
-- `addZone`, `removeZone` and `changeZone` take the `Guard` of `04-server/01-forms.md`:
-  `{ ifMatch, idempotencyKey, signal? }`. They answer `Applied`.
+- The list carries no `ETag`, because the states of its rows move with no new revision. The read
+  of one zone carries the tag of its revision, as `"<revision>.<record>"`. A change sends that tag
+  back in `If-Match` as it came (ADR-029).
+- `changeZone` and `removeZone` take the `Guard` of `04-server/01-forms.md`, with `ifMatch`. A
+  removal always sends the tag of a read of the zone. So a stale list never removes a zone that
+  changed or came again under the same id. `addZone` takes a `KeyGuard`, with no `ifMatch`, and
+  sends no `If-Match`, because the list has no tag. `POST /api/zones` takes `If-Match` as
+  optional. The three answer `Applied`.
 - `freezeZone` and `thawZone` send an `Idempotency-Key` and no `If-Match`, because the two routes
   refuse `If-Match` with 400. They take `{ idempotencyKey, signal? }`. A freeze answers `Frozen`,
   `{ zone, serial, since }`. A thaw answers `Thawed`, `{ zone, revision, command }`.
@@ -133,7 +139,7 @@ toasts:
 | -------------------------- | -------------------------------------- | ----------------------------------------------------------------------------------------------- |
 | Add                        | 409 `zone-exists`                      | The words of the server under Id                                                                |
 | Add                        | 422 `invalid-zone` or `new-zone`       | The words of the server above the fields                                                        |
-| Add, Remove, Turn          | 409 `stale-revision`                   | The list reads again, and the dialog keeps its values                                           |
+| Remove, Turn               | 409 `stale-revision`                   | The question closes, and the list or the zone reads again                                       |
 | Remove, Turn               | 409 `zone-frozen`                      | The `failed` toast "Thaw the zone first."                                                       |
 | Remove, Turn, Freeze, Thaw | 404                                    | The list or the zone reads again, with the toast "{{name}} is gone. Another change removed it." |
 | Remove, Turn               | 422                                    | The `failed` toast with the words of the server                                                 |
@@ -144,7 +150,8 @@ toasts:
 | Every action               | `failed`                               | The `failed` toast with the words of the server                                                 |
 
 The console always sends a key. So a resend after a lost answer gets the 200 of the first try, not
-a 409. A 409 `zone-frozen` of a freeze means that another change froze the zone first.
+a 409. An add sends no `If-Match`, so it never gets a 409 `stale-revision`. A 409 `zone-frozen` of
+a freeze means that another change froze the zone first.
 
 `fieldOfZoneProblem(problem)` gives the field of the Add dialog: Id for `zone-exists`. Every other
 problem shows above the fields.
@@ -172,8 +179,9 @@ same action of the same zone sends the same key, and the server answers with the
 - The final dot of each name goes first. Then inside the zone means the name of the zone, or a
   name that ends with a dot and the name of the zone. So `ns.home.arpa` is inside `home.arpa`, and
   `myhome.arpa` is not.
-- The action "Add zone" sends `addZone` with `If-Match` of the list and the key. `saved`: the
-  toast "Zone home.arpa added" links to the revision in History, and the list reads again.
+- The action "Add zone" sends `addZone` with the key and no `If-Match`, because the list has no
+  tag. `saved`: the toast "Zone home.arpa added" links to the revision in History, and the list
+  reads again.
 
 ### Remove a zone
 
@@ -183,9 +191,14 @@ same action of the same zone sends the same key, and the server answers with the
   answering for home.arpa. The server deletes the files of the zone and keeps its journal." The
   action is "Remove zone".
 - A frozen zone has no "Remove zone". Its menu shows the line "Thaw the zone first." in its place.
-- The removal sends `removeZone` with the key and `If-Match` of the read that shows the zone: the
-  list, or the zone on its page. The toast says "Zone
-  home.arpa removed" and links to the revision.
+- "Remove zone" in the list first reads the zone with `GET /api/zones/{id}`, because the list has
+  no tag. The question then opens with that zone. A 404 of that read gives the toast "home.arpa
+  is gone. Another change removed it.", and the list reads again.
+- The removal sends `removeZone` with the key and the tag of the read of the zone in `If-Match`.
+  From the list, that is the read before the question. From the page of the zone, it is the read
+  that the page shows. The toast says "Zone home.arpa removed" and links to the revision.
+- A 409 `stale-revision` says that the zone changed after its read. The question closes, and the
+  list or the zone reads again. The user looks at the zone again, then asks to remove it again.
 
 ### The page of one zone
 
@@ -241,8 +254,8 @@ The menu of the page holds "Turn off" or "Turn on", "Freeze" or "Thaw", and "Rem
 - "Turn off" asks: "Turn off home.arpa?" The description says "The server stops answering for
   home.arpa, and keeps its records. The names go to the next zone or to the upstream." It sends
   `changeZone({ enabled: false })` with `If-Match` of the zone.
-- "Turn on" sends `enabled: true` with no question. The server checks the zone against the other
-  zones then, and a 422 shows its words in a toast.
+- "Turn on" sends `enabled: true` with `If-Match` of the zone, and with no question. The server
+  checks the zone against the other zones then, and a 422 shows its words in a toast.
 - The toast of each says "Zone home.arpa turned off" or "turned on", and links to the revision.
 - "Freeze" asks: "Freeze home.arpa?" The description says "The server writes the updates of the
   zone into its files and takes no update until you thaw it. Use this to edit the files of the
@@ -403,7 +416,8 @@ breadcrumb then reads "Serve / Zones / home.arpa", and Zones is marked in the si
 - [x] Add the Serve group, Zones and the parent page rule to `lib/navigation.ts`, and Zones to the
       table of the page map. Build the Zones page with the list and the loading, empty and error
       states. Write the words test and `manual/zones.md`, and add the page to `manual/README.md`.
-- [ ] Add "Add zone" and "Remove zone" to the Zones page. Update `manual/zones.md`.
+- [ ] Add "Add zone" and "Remove zone" to the Zones page. "Remove zone" reads the zone first for its
+      tag. Update `manual/zones.md`.
 - [ ] Build the page of one zone: the header, the records table with its pages, and "Download zone
       file". Update `manual/zones.md`.
 - [ ] Add the stub panel and the ANAME table to the page of one zone. Update `manual/zones.md`.
@@ -414,12 +428,13 @@ breadcrumb then reads "Serve / Zones / home.arpa", and Zones is marked in the si
 
 ## Testing
 
-- `tests/lib/api/zones.test.ts`: each function sends its method and its path, with the id
-  encoded. A change sends `If-Match`, `Idempotency-Key` and the forgery token. A freeze and a thaw
-  send a key and no `If-Match`. When the user asks for it, a thaw sends `serial_bump`. Otherwise it
-  sends no body. `readRecords` sends `from` and `version` for a page after the first.
-  `exportZone` asks for `text/dns` and gives the text. A 404, a 409 and a 422 each give the
-  problem of the server.
+- `tests/lib/api/zones.test.ts`: each function sends its method and its path, with the id encoded. A
+  change sends `Idempotency-Key` and the forgery token. `changeZone` sends the tag of the zone in
+  `If-Match`, and so does `removeZone`, which has no call shape without it. `addZone`, a freeze and
+  a thaw send a key and no `If-Match`. When the user asks for it, a thaw sends
+  `serial_bump`. Otherwise it sends no body. `readRecords` sends `from` and `version` for a page
+  after the first. `exportZone` asks for `text/dns` and gives the text. A 404, a 409 and a 422 each
+  give the problem of the server.
 - `tests/lib/settings/save.test.ts`: the `saved` outcome of `sendKeyed` carries the answer, and a
   change with no `etag` sends no `If-Match`. The tests of the forms and the rollback still pass.
 - `tests/lib/zones/view.test.ts`: `zoneState` of a stub, of each `serving`, of each `state`, of an

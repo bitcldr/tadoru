@@ -5,7 +5,7 @@
 
 import type { Notice } from "../feedback/toast.ts"
 import type { Phrase } from "../phrase.ts"
-import { type Changes, type Draft, newDraft, revisionOf } from "./draft.ts"
+import { type Changes, type Draft, newDraft } from "./draft.ts"
 import { fieldsOf, type SettingsFile } from "./fields.ts"
 import { mergeAfterConflict, mergeNotice } from "./merge.ts"
 import type { StillStored } from "./save.ts"
@@ -38,10 +38,14 @@ export function afterRead(draft: Draft | null, answer: Answer, etag: string | un
   }
   const merged = mergeAfterConflict(draft.base, theirs, draft.edits)
   const hasEdits = Object.keys(merged.edits).length > 0
-  const next: Draft = { base: theirs, etag, edits: merged.edits, pending: hasEdits ? draft.pending : null }
-  const before = revisionOf(draft.etag)
-  const revision = revisionOf(etag)
-  const changed = hasEdits && revision !== null && revision !== before
+  const next: Draft = { ...newDraft(theirs, etag), edits: merged.edits, pending: hasEdits ? draft.pending : null }
+  const revision = next.revision
+  // Two tags differ also where a restore brings a revision number back with
+  // a new record. The draft after a save has no tag, so it compares the
+  // revision of the save.
+  const moved =
+    draft.etag !== undefined && next.etag !== undefined ? next.etag !== draft.etag : revision !== draft.revision
+  const changed = hasEdits && revision !== null && moved
   return {
     draft: next,
     conflicts: merged.conflicts,
@@ -66,9 +70,9 @@ export function otherSettings(flat: Readonly<Record<string, unknown>>, file: Set
 }
 
 // "Review and save" and "Save changes" wait for a draft that can save: a
-// read with a revision for If-Match, at least one change, and no field that
-// does not parse. A read with no ETag cannot save, because the server needs
-// the revision that the form read.
+// tag of a read for If-Match, at least one change, and no field that does
+// not parse. A draft with no tag cannot save: a read with no ETag, and a
+// draft after a save until its read again answers (ADR-029).
 export function canSave(draft: Draft, changes: Changes): boolean {
   return draft.etag !== undefined && changes.changes.length > 0 && Object.keys(changes.errors).length === 0
 }

@@ -69,6 +69,9 @@ A row shows "Roll back to this" under it only in this case:
 - The row is older than the running revision.
 - The row is one of the 10 newest applied revisions under the running revision. The server keeps
   only those.
+- The server sent the tag of the running revision with the list. A rollback sends that tag, so the
+  server knows which list you saw. A server of this console always sends it. Without it, no row
+  shows "Roll back to this".
 
 To roll back:
 

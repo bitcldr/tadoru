@@ -11,6 +11,7 @@ import {
 } from "../../../lib/settings/conflicts.ts"
 import { type Draft, newDraft } from "../../../lib/settings/draft.ts"
 import { afterRead } from "../../../lib/settings/form.ts"
+import { serverTag } from "../../helpers.ts"
 
 const BASE = { max_retries: 2, cache_bytes: 1024, forwarders: ["1.1.1.1"] }
 
@@ -18,10 +19,10 @@ const BASE = { max_retries: 2, cache_bytes: 1024, forwarders: ["1.1.1.1"] }
 // forwarders are in conflict, and cache_bytes is a kept edit.
 function merged(): { draft: Draft; conflicts: Conflict[] } {
   const start: Draft = {
-    ...newDraft(BASE, '"42"'),
+    ...newDraft(BASE, serverTag(42)),
     edits: { max_retries: "4", cache_bytes: "2048", forwarders: "8.8.8.8" },
   }
-  const next = afterRead(start, { ...BASE, max_retries: 6, forwarders: ["9.9.9.9"] }, '"43"')
+  const next = afterRead(start, { ...BASE, max_retries: 6, forwarders: ["9.9.9.9"] }, serverTag(43))
   return { draft: next.draft, conflicts: conflictsAfterRead([], next.conflicts, next.draft) }
 }
 
@@ -54,7 +55,7 @@ test("the pick of the value of the revision removes the edit, and a pick back pu
 
 test("the pick of the revision for the last edit drops the pending save", () => {
   const start: Draft = {
-    ...newDraft({ ...BASE, max_retries: 6 }, '"43"'),
+    ...newDraft({ ...BASE, max_retries: 6 }, serverTag(43)),
     edits: { max_retries: "4" },
     pending: { key: "k1", body: { max_retries: 4 } },
   }
@@ -84,7 +85,7 @@ test("an edit of a field in conflict is the value of the user, and counts as a p
 test("a read of the same revision keeps each conflict and its pick", () => {
   const { draft, conflicts } = merged()
   const picked = pickValue(draft, conflicts, "max_retries", "theirs")
-  const again = afterRead(picked.draft, { ...BASE, max_retries: 6, forwarders: ["9.9.9.9"] }, '"43"')
+  const again = afterRead(picked.draft, { ...BASE, max_retries: 6, forwarders: ["9.9.9.9"] }, serverTag(43))
   assert.deepEqual(again.conflicts, [])
   const kept = conflictsAfterRead(picked.conflicts, again.conflicts, again.draft)
   assert.deepEqual(kept, picked.conflicts)
@@ -94,7 +95,7 @@ test("a read of the same revision keeps each conflict and its pick", () => {
 test("a newer read gives new conflicts, and drops an old one whose edit went", () => {
   const { draft, conflicts } = merged()
   // Revision 44 sets forwarders to the value of the user, so that edit goes.
-  const next = afterRead(draft, { ...BASE, max_retries: 7, forwarders: ["8.8.8.8"] }, '"44"')
+  const next = afterRead(draft, { ...BASE, max_retries: 7, forwarders: ["8.8.8.8"] }, serverTag(44))
   const after = conflictsAfterRead(conflicts, next.conflicts, next.draft)
   assert.deepEqual(after, [{ key: "max_retries", mine: "4", revision: 44, pick: null }])
 })
@@ -104,7 +105,7 @@ test("a read that leaves no edit leaves no conflict", () => {
   let next = pickValue(draft, conflicts, "max_retries", "theirs")
   next = pickValue(next.draft, next.conflicts, "forwarders", "theirs")
   const plain = { ...next.draft, edits: {} }
-  const read = afterRead(plain, { ...BASE, max_retries: 6, forwarders: ["9.9.9.9"] }, '"43"')
+  const read = afterRead(plain, { ...BASE, max_retries: 6, forwarders: ["9.9.9.9"] }, serverTag(43))
   assert.deepEqual(conflictsAfterRead(next.conflicts, read.conflicts, read.draft), [])
 })
 

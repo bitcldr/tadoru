@@ -1,7 +1,7 @@
 // GET and PATCH /api/server and /api/node: read the settings that run, and
-// change some of them. Each read gives the revision in its ETag, and each
-// change sends that revision back in If-Match. Tests give their own fetch as
-// the last parameter.
+// change some of them. Each read gives the tag of its revision in its ETag,
+// and each change sends that tag back in If-Match as it came (ADR-029).
+// Tests give their own fetch as the last parameter.
 import { type Result, request } from "./client.ts"
 import type { components } from "./schema.d.ts"
 
@@ -9,7 +9,7 @@ export type ServerSettings = components["schemas"]["Server"]
 export type NodeSettings = components["schemas"]["Node"]
 export type Applied = components["schemas"]["Applied"]
 
-// The settings and the revision of the answer. useRead takes an Outcome,
+// The settings and the tag of the answer. useRead takes an Outcome,
 // which has no tag, so the tag travels inside the data.
 export type Settings<T> = { settings: T; etag: string | undefined }
 
@@ -21,7 +21,7 @@ export type SettingValue = boolean | number | string | readonly (number | string
 // name, such as zones.retry.
 export type SettingsBody = Record<string, SettingValue>
 
-// Every change of a settings file sends the revision it read and the key of
+// Every change of a settings file sends the tag of the read and the key of
 // its command, so a resend never applies twice.
 export type Guard = { ifMatch: string; idempotencyKey: string; signal?: AbortSignal }
 
