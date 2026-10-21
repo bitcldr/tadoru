@@ -20,6 +20,8 @@ use tadoru_core::{ChangeOrigin, CommandId, CommandState};
 use crate::error::StoreError;
 use crate::open::{Durability, Migration, open};
 
+mod record_changes;
+
 /// The file name inside the state root.
 pub const FILE: &str = "control.sqlite";
 
@@ -275,6 +277,12 @@ const MIGRATIONS: &[Migration] = &[
             ALTER TABLE acme_records ADD COLUMN owner TEXT;
             ALTER TABLE acme_records ADD COLUMN value TEXT;
         ",
+    },
+    // The stored result of each change of records through the API (ADR-095, Decision 6).
+    // `record_changes` says what each column holds.
+    Migration {
+        version: 9,
+        statements: record_changes::MIGRATION_9,
     },
 ];
 
