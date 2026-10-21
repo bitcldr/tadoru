@@ -568,8 +568,9 @@ inside the zone. `zone delete` deletes the directory of a zone, in one revision.
 zone, so thaw it first. `zone enable` and `zone disable` set `enabled` in the `zone.toml` of a zone.
 A zone turned off answers no name, and its names go to the next route. The two commands read the
 zone, and send the change with the revision that they read. A zone that is on or off already
-changes nothing, and the command says so. The five commands do not make, delete or change a stub
-zone. Change a stub through the files of its directory under `zones/` in the configuration root.
+changes nothing, and the command says so. `zone delete` deletes a stub zone too, with its files.
+The other four commands do not make or change a stub zone. Change a stub through the files of its
+directory under `zones/` in the configuration root.
 
 ```bash
 tadoru zone create lab --name lab.test --name-server ns.lab.test --address 192.0.2.53
@@ -587,7 +588,10 @@ such as when the command is stopped, run it again:
 - A create of a zone that exists is refused. The refusal says that the create sent before can have
   landed, and `zone list` shows the zone. The id can also name a stub zone, and the refusal says
   that too.
-- A delete of a zone that is not there is refused the same way.
+- A delete of a zone that is not there is refused, and the refusal says that the delete sent
+  before can have landed. `zone delete` deletes a stub zone too, so the refusal names no stub. An
+  older server that does not delete a stub answers with a refusal that names it, and the command
+  then says that the id names a stub zone.
 - `zone enable` and `zone disable` read the zone again. Where the change sent before landed, the
   server finds that the change changes nothing, and the command says that the zone is on or off
   already. Where the configuration moved between the read and the change, the server refuses the

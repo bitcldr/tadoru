@@ -843,7 +843,9 @@ curl -s -X POST --unix-socket $S -H "$A" \
 ### DELETE /api/zones/{id}
 
 Delete a zone: its `zone.toml`, its `records.zone` and every other file of its directory, in
-one revision. Its journal stays in the state root, as for a zone deleted by hand.
+one revision. Its journal stays in the state root, as for a zone deleted by hand. A stub zone
+is deleted the same way: its `zone.toml`, and its `records.zone` where it is a static stub. The
+`stub.zone` of a learned stub goes as it goes when a stub leaves the configuration.
 
 Role: `operator` or `admin`, or the server's own uid or root on the socket.
 
@@ -860,7 +862,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator and no stub zone with this id |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | The zone is frozen (`zone-frozen`): thaw it first. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |

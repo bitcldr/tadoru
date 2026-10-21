@@ -1413,6 +1413,12 @@ fn zone_refused(answer: &crate::socket::Answer, word: &str, id: &zone::ZoneId) -
             "A create of zone {id} sent before can have landed: `tadoru zone list` shows the \
              zone. {stub}"
         ),
+        // This server deletes a stub as it deletes a zone, so its 404 of a delete names neither.
+        // An older server answers a stub with a 404 that says so, and keeps the note of a stub.
+        (_, 404) if word == "delete" && !said.contains("is a stub zone") => format!(
+            "A delete of zone {id} sent before can have landed: `tadoru zone list` shows the \
+             zones that are left"
+        ),
         (_, 404) => format!(
             "A delete of zone {id} sent before can have landed: `tadoru zone list` shows the \
              zones that are left. {stub}"
@@ -7233,8 +7239,9 @@ mod tests {
     }
 
     /// `zone delete` sends `DELETE` with no `If-Match` and no key, and a zone that is not there is
-    /// refused with the note that a delete sent before can have landed, or that the id names a
-    /// stub zone.
+    /// refused with the note that a delete sent before can have landed. It names no stub zone,
+    /// because the server deletes a stub as it deletes a zone. An older server that answers a stub
+    /// with a 404 that names it keeps the note of a stub (SDN1-02).
     #[test]
     fn a_delete_sends_no_condition() {
         let dir = tempfile::tempdir().unwrap();
@@ -7243,7 +7250,7 @@ mod tests {
         });
         let said = super::delete_zone(&fake_roots(dir.path()), "lab").expect_err("a zone gone");
         assert!(
-            said.contains("can have landed") && said.contains("stub zone"),
+            said.contains("can have landed") && !said.contains("stub zone"),
             "{said}"
         );
         let requests = seen.lock().unwrap().clone();
@@ -7255,6 +7262,21 @@ mod tests {
         );
         assert!(!delete.contains("if-match"), "{delete}");
         assert!(!delete.contains("idempotency-key"), "{delete}");
+        let dir = tempfile::tempdir().unwrap();
+        fake_server(dir.path(), |_| {
+            problem(
+                "404 Not Found",
+                "not-found",
+                "corp is a stub zone, which holds no records, and this route serves zones with \
+                 records alone",
+            )
+        });
+        let said =
+            super::delete_zone(&fake_roots(dir.path()), "corp").expect_err("an older server");
+        assert!(
+            said.contains("can have landed") && said.contains("Or corp names a stub zone"),
+            "{said}"
+        );
     }
 
     /// A change that the server has not settled says that it can have landed and that

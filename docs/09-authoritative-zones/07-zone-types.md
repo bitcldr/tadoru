@@ -595,9 +595,9 @@ builds the view again.
 
 As built, the list and one zone hold the stub zones of the view too, with the kind `stub` and the
 state `static`, because a stub takes no update and no change of records. A stub has no `serial`
-and no counts, so `serial` is optional now. `/records`, `/export`, the freeze, the thaw, `PATCH`
-and `DELETE` of a stub answer one 404 that names it as a stub zone, so a client that sees it in the
-list does not read it as gone.
+and no counts, so `serial` is optional now. `/records`, `/export`, the freeze, the thaw and `PATCH`
+of a stub answer one 404 that names it as a stub zone, so a client that sees it in the list does not
+read it as gone. `DELETE` deletes a stub, as the paragraph of `POST /api/zones` below says.
 
 `GET /api/zones/{id}` of a stub adds `stub`: where its servers come from, the primaries of
 `zone.toml`, and for a learned stub the state of its last refresh (`fresh`, `due`, `expired`, or
@@ -677,8 +677,14 @@ absolute and in ASCII, with an A-label for a label outside ASCII, and the route 
 presentation form, in the case of the request. Each primary goes in as one TOML string, so no text
 of the request becomes a line of a file. The applier then checks the files as it checks any zone:
 a primary over TLS, or an address of a server outside the zone, is a 422 from the configuration. The
-socket's peer credential makes a stub as it makes a primary (ADR-152). A stub has no route that
-deletes it (`DELETE` of a stub is a 404), so it goes by its files, until the task below. A
+socket's peer credential makes a stub as it makes a primary (ADR-152). `DELETE /api/zones/{id}`
+deletes a stub as it deletes a zone: one `Batch` of the files that the running revision records in
+its directory, `zone.toml`, and `records.zone` where it is a static stub. The task of the learned
+stubs in the binary then deletes the `stub.zone` of a learned stub and forgets its servers, as for
+any stub that leaves the revision. The socket's peer credential deletes a stub under ADR-087, as
+ADR-152 says for the deletion of a stub. `tadoru zone delete`, which sends the route, deletes a stub
+too, as the maintainer decided on 2026-10-21. A deletion that checked a primary against a revision
+that another writer moved checks again, so it deletes the files of the revision that runs. A
 record change is a `Payload::RecordChange` with origin `Api`, and it goes through the journal path
 of an update, under the same lock (ADR-095). A change of a static stub, or of a primary with
 `$INCLUDE`, is refused, because those zones take hand edits alone. A change that adds, removes or
@@ -701,8 +707,9 @@ over its socket, and refuse with no server. 07 asks for no offline form. They se
 `Idempotency-Key`. `enable` and `disable` read the zone, send the change against the entity tag
 of that read as `If-Match`, and the server decides whether it changes anything. `create` and `delete`
 send none, and after the refusal of a zone that exists or one that is gone, they say that the change
-sent before can have landed, or that the id names a stub zone, which these commands do not change
-(ADR-087 point 3). `zone list` prints the kind of each zone and a frozen zone with the time of its
+sent before can have landed (ADR-087 point 3). `create` also says that the id can name a stub zone,
+which it does not make. `delete` deletes a stub too, and names a stub only where an older server
+refuses one with a 404 that names it. `zone list` prints the kind of each zone and a frozen zone with the time of its
 freeze in UTC. ADR-087 point 3 says that a retry of `tadoru zone enable` or `disable` after a change
 that landed gets `409`. As built, the retry reads the zone again first, so it sends the revision
 that holds the change, and the server finds that the change changes nothing: the command says that
@@ -801,10 +808,22 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       credential write nothing either. The socket's peer credential makes a stub too (ADR-152).
       A primary keeps the identity of its command from before, and every other request names
       each key it holds.
-- [ ] `DELETE /api/zones/{id}` of a stub zone: one `Batch` that deletes its `zone.toml`, and its
+- [x] `DELETE /api/zones/{id}` of a stub zone: one `Batch` that deletes its `zone.toml`, and its
       `records.zone` where it is a static stub, while the `stub.zone` of a learned stub goes as it
-      goes when a stub leaves the configuration. Today the route answers 404 for a stub, so a stub
-      that `POST /api/zones` made is deleted by its files alone.
+      goes when a stub leaves the configuration. The route takes the files that the running
+      revision records in the directory, as for a zone, with its auth of today (ADR-087, as ADR-152
+      says for the deletion of a stub), and a viewer and a caller with no credential write
+      nothing. `tadoru zone delete` deletes a stub with it, as the maintainer decided on
+      2026-10-21. A key of a deletion answers its first deletion where the id names a zone of
+      another kind now.
+- [ ] The primaries of a learned stub take a loopback address, such as `127.0.0.1:53`, because
+      `zone.toml` reads them as a `[[forward]]` destination (`check::destination`). A static stub
+      refuses one in its `records.zone`, because the walk sends no query to this machine
+      (`dns_proto::ip_net::sendable`). Decide which is right and make them agree. The refresh of
+      a learned stub asks its primaries over its own exchange, and the walk asks only the servers
+      that it learned, which the rule of `sendable` already holds. So a loopback primary works
+      today, as a resolver on the same machine does for `[[forward]]`. Either refuse it as a
+      static stub does, or keep it and say in `manual/zones.md` why the two rules differ.
 - [x] `Policy::offers_recursion` counts the stub zones, for the RA bit and the recursion gate.
 - [x] Serving a static stub, which takes out the stub refusal. It comes after the route, the cache
       key, the rebinding rule, `Via::Stub` and `AnswerIdentity`, so no answer of a stub reaches the
