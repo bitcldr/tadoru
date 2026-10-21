@@ -1,13 +1,14 @@
 //! The start of a row of `record_changes`, with its command and its zone (ADR-095, Decision 6).
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension as _, params};
 use tadoru_core::{ChangeOrigin, CommandId, CommandState};
 
-use super::super::{ControlStore, MAX_TEXT, truncated};
+use super::super::{ControlStore, MAX_TEXT, hex, truncated};
 use super::kinds::{
     AnswerBody, ProblemStatus, RecordChange, RecordKey, RecordOutcomes, RecordPlace, RecordRefusal,
-    RecordResult, RecordSettled, RecordsVersion, is_caller, is_precondition,
+    RecordResult, RecordSettled, RecordsVersion, answers_at, is_caller, is_precondition,
 };
+use super::stored::stored_between;
 use crate::error::StoreError;
 
 /// The request that every row of a record change holds, and the command that it records, of
@@ -102,6 +103,9 @@ impl RecordStart {
     }
 }
 
+/// How many command ids a start draws, the first and three more, before it gives up.
+const DRAWS: usize = 4;
+
 /// What [`ControlStore::start_record_change`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecordStarted {
@@ -131,11 +135,28 @@ impl ControlStore {
     /// cannot fail: the route builds the body of its answer from the id and what it decided
     /// before, which it bounds before the call.
     ///
-    /// A key that holds a row is refused by the trigger of the insert, with nothing written.
+    /// A row of the key that answers at `now` ([`answers_at`]) writes nothing and comes back as
+    /// [`RecordStarted::Held`], and `start` is not called. A row of the key past its window goes
+    /// in the same transaction, whether or not it reads, with its row of `commands` where it was
+    /// `unchanged`. A refusal keeps its command as audit, and so does a zone not held. An id that
+    /// `commands` holds is drawn again, three times at most, and then the start is
+    /// [`StoreError::IdsTaken`].
     pub fn start_record_change(
         &self,
         request: &RecordRequest<'_>,
         now: i64,
+        start: impl FnOnce(&CommandId) -> RecordStart,
+    ) -> Result<RecordStarted, StoreError> {
+        self.start_record_change_drawing(request, now, &mut rand::random, start)
+    }
+
+    /// [`ControlStore::start_record_change`] with the random octets of the command id from
+    /// `draw`, so a test draws an id that is taken.
+    fn start_record_change_drawing(
+        &self,
+        request: &RecordRequest<'_>,
+        now: i64,
+        draw: &mut dyn FnMut() -> [u8; 16],
         start: impl FnOnce(&CommandId) -> RecordStart,
     ) -> Result<RecordStarted, StoreError> {
         let refused = |problem: &str| StoreError::Refused {
@@ -160,14 +181,73 @@ impl ControlStore {
         let failed =
             |error: rusqlite::Error| StoreError::failed("starting a record change", &error);
         let mut connection = self.lock();
+        // `BEGIN IMMEDIATE`, so a second start of the key waits for the first and reads its row.
         let transaction = connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(failed)?;
         let key = request.key.octets();
-        let id = request
-            .key
-            .command(rand::random())
-            .ok_or_else(|| refused("command id"))?;
+        let found = transaction
+            .query_row(
+                "SELECT settled_at FROM record_changes WHERE key_id = ?1",
+                [key.as_slice()],
+                |row| Ok(row.get_ref(0)?.as_i64_or_null()),
+            )
+            .optional()
+            .map_err(failed)?;
+        if let Some(settled) = found {
+            let broken =
+                |problem: &str| StoreError::unreadable("record_changes", hex(&key), problem);
+            let settled = settled.map_err(|_| broken("a time of settlement that is no number"))?;
+            if answers_at(settled, now) {
+                let held = stored_between(&transaction, &request.key, now, &mut || {})?;
+                let held = held.ok_or_else(|| broken("a row that answers and does not read"))?;
+                return Ok(RecordStarted::Held(Box::new(held)));
+            }
+            // The command of an `unchanged` row goes with it. It is read only where it is within
+            // its bound, so no value of a damaged row past its window is read. A command past its
+            // bound stays as audit.
+            let command: Option<String> = transaction
+                .query_row(
+                    "SELECT CASE WHEN octet_length(result) <= 9 AND octet_length(command) <= 73
+                                  AND result = 'unchanged'
+                             THEN command END
+                     FROM record_changes WHERE key_id = ?1",
+                    [key.as_slice()],
+                    |row| row.get(0),
+                )
+                .map_err(failed)?;
+            transaction
+                .execute(
+                    "DELETE FROM record_changes WHERE key_id = ?1",
+                    [key.as_slice()],
+                )
+                .map_err(failed)?;
+            if let Some(command) = command {
+                transaction
+                    .execute("DELETE FROM commands WHERE id = ?1", [&command])
+                    .map_err(failed)?;
+            }
+        }
+        let mut free = None;
+        for _ in 0..DRAWS {
+            let id = request
+                .key
+                .command(draw())
+                .ok_or_else(|| refused("command id"))?;
+            let taken: Option<i64> = transaction
+                .query_row(
+                    "SELECT 1 FROM commands WHERE id = ?1",
+                    [id.as_str()],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(failed)?;
+            if taken.is_none() {
+                free = Some(id);
+                break;
+            }
+        }
+        let id = free.ok_or(StoreError::IdsTaken { draws: DRAWS })?;
         let (result, problem) = start(&id).split(now).map_err(refused)?;
         let columns = Columns::of(&result)?;
         let state = match (&result, &problem) {
@@ -325,14 +405,18 @@ impl Columns {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
     use rusqlite::OptionalExtension as _;
     use tadoru_core::CommandId;
 
     use super::super::super::{ControlStore, JournalPlace, MAX_TEXT};
     use super::super::kinds::{
-        AnswerBody, Excerpt, MAX_EXCERPT, ProblemStatus, RecordKey, RecordList, RecordOutcome,
-        RecordOutcomes, RecordPlace, RecordRefusal, RecordResult, RecordSettled, RecordsVersion,
-        RefusedLine,
+        AnswerBody, Excerpt, MAX_EXCERPT, ProblemStatus, RECORD_CHANGE_WINDOW, RecordKey,
+        RecordList, RecordOutcome, RecordOutcomes, RecordPlace, RecordRefusal, RecordResult,
+        RecordSettled, RecordsVersion, RefusedLine,
     };
     use super::{RecordRequest, RecordStart, RecordStarted};
     use crate::error::StoreError;
@@ -607,5 +691,340 @@ mod tests {
             );
         }
         assert_eq!(counts(&store), before);
+    }
+
+    /// A row of the key that answers is held, the start writes nothing and builds no start. Past
+    /// the window, the start replaces the row, with its command where it was `unchanged`, and a
+    /// refusal and a zone not held keep their command as audit. A pending row has no end. The
+    /// window has its end at the largest time that the ledger holds, and past it none. A row that
+    /// does not read is unreadable while it answers, and replaced past its window, though its
+    /// result is not even UTF-8.
+    #[test]
+    fn a_key_in_its_window_is_held_and_a_key_past_it_is_new() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::open(dir.path()).unwrap();
+        let end = 100 + RECORD_CHANGE_WINDOW;
+        type Build = fn(&CommandId) -> RecordStart;
+        let builds: [(u8, Build, bool); 3] = [
+            (1, unchanged, false),
+            (2, |id| refused(id, "a line", "x"), true),
+            (3, not_held, true),
+        ];
+        for (octet, build, kept) in builds {
+            let request = request(octet);
+            let first = new_id(store.start_record_change(&request, 100, build).unwrap());
+            let before = counts(&store);
+            let mut called = false;
+            let held = store.start_record_change(&request, end - 1, |_| {
+                called = true;
+                pending()
+            });
+            assert!(
+                matches!(&held, Ok(RecordStarted::Held(row)) if row.command() == &first),
+                "{held:?}"
+            );
+            assert!(!called, "a held key builds no start");
+            assert_eq!(counts(&store), before, "a held key writes nothing");
+            let second = new_id(
+                store
+                    .start_record_change(&request, end, |_| pending())
+                    .unwrap(),
+            );
+            assert_ne!(second, first);
+            let row = store
+                .stored_record_change(&request.key, end)
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.command(), &second);
+            let audit = command_row(&store, first.as_str());
+            assert_eq!(audit.is_some(), kept, "{audit:?}");
+        }
+        let pending_request = request(4);
+        let first = new_id(
+            store
+                .start_record_change(&pending_request, 100, |_| pending())
+                .unwrap(),
+        );
+        let later = 100 + 10 * RECORD_CHANGE_WINDOW;
+        let held = store.start_record_change(&pending_request, later, unchanged);
+        assert!(matches!(held, Ok(RecordStarted::Held(row)) if row.command() == &first));
+
+        // At the end of the range of the time: a window that ends at the largest time is past
+        // there, and one whose end passes it answers.
+        for (octet, settled, answers) in [
+            (5, i64::MAX - RECORD_CHANGE_WINDOW, false),
+            (6, i64::MAX - RECORD_CHANGE_WINDOW + 1, true),
+        ] {
+            let request = request(octet);
+            new_id(
+                store
+                    .start_record_change(&request, settled, unchanged)
+                    .unwrap(),
+            );
+            let again = store.start_record_change(&request, i64::MAX, unchanged);
+            assert_eq!(
+                matches!(again, Ok(RecordStarted::Held(_))),
+                answers,
+                "{settled}"
+            );
+        }
+
+        // A row that does not read: a status that its result does not have, and a result that is
+        // not UTF-8.
+        let broken = request(7);
+        new_id(store.start_record_change(&broken, 100, unchanged).unwrap());
+        let unreadable = request(8);
+        new_id(
+            store
+                .start_record_change(&unreadable, 100, unchanged)
+                .unwrap(),
+        );
+        store
+            .lock_for_tests()
+            .execute_batch(&format!(
+                "PRAGMA ignore_check_constraints = ON;
+                 DROP TRIGGER record_change_settles_once;
+                 UPDATE record_changes SET status = 201 WHERE key_id = x'{}';
+                 UPDATE record_changes SET result = CAST(x'ff' AS TEXT) WHERE key_id = x'{}';",
+                "07".repeat(16),
+                "08".repeat(16),
+            ))
+            .unwrap();
+        for request in [broken, unreadable] {
+            let unread = store.start_record_change(&request, end - 1, |_| pending());
+            assert!(
+                matches!(unread, Err(StoreError::Unreadable { .. })),
+                "{unread:?}"
+            );
+            let replaced = store.start_record_change(&request, end, |_| pending());
+            assert!(
+                matches!(replaced, Ok(RecordStarted::New(_))),
+                "{replaced:?}"
+            );
+        }
+    }
+
+    /// An id that `commands` holds is drawn again in the same transaction, and the body of the
+    /// answer names the id that the start drew last. Where every draw is taken, the start writes
+    /// nothing.
+    #[test]
+    fn a_taken_command_id_is_drawn_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::open(dir.path()).unwrap();
+        let take = |id: &CommandId| {
+            store
+                .lock_for_tests()
+                .execute(
+                    "INSERT INTO commands (id, origin, summary, state, received_at)
+                     VALUES (?1, 'api', 'taken', 'activated', 1)",
+                    [id.as_str()],
+                )
+                .unwrap()
+        };
+        let request = request(1);
+        take(&request.key.command([0xaa; 16]).unwrap());
+        let mut draws = [[0xaa; 16], [0xbb; 16]].into_iter();
+        let mut draw = || draws.next().unwrap();
+        let started = store.start_record_change_drawing(&request, 100, &mut draw, unchanged);
+        let id = new_id(started.unwrap());
+        let drawn = request.key.command([0xbb; 16]).unwrap();
+        assert_eq!(id, drawn);
+        let read = store
+            .stored_record_change(&request.key, 100)
+            .unwrap()
+            .unwrap();
+        let RecordResult::Settled { body: stored, .. } = read.result() else {
+            panic!("{:?}", read.result())
+        };
+        assert_eq!(stored.as_bytes(), body(&drawn).as_bytes());
+
+        let request = RecordRequest {
+            key: RecordKey::new([2; 16]),
+            ..request
+        };
+        take(&request.key.command([0xcc; 16]).unwrap());
+        let before = counts(&store);
+        let mut same = || [0xcc; 16];
+        let refused = store.start_record_change_drawing(&request, 100, &mut same, unchanged);
+        assert!(
+            matches!(refused, Err(StoreError::IdsTaken { draws: 4 })),
+            "{refused:?}"
+        );
+        assert_eq!(counts(&store), before);
+    }
+
+    /// Whether the busy handler of [`a_second_store_waits_for_the_first_and_holds_the_key`] ran,
+    /// and whether it is to give up. One test sets them, alone.
+    static BUSY_REACHED: AtomicBool = AtomicBool::new(false);
+    static BUSY_GIVE_UP: AtomicBool = AtomicBool::new(false);
+
+    /// A busy handler that says that the second store waits, and waits until it is told to give
+    /// up, or for about ten seconds, so a test that waits for ever fails instead.
+    fn busy(tries: i32) -> bool {
+        BUSY_REACHED.store(true, Ordering::SeqCst);
+        if BUSY_GIVE_UP.load(Ordering::SeqCst) || tries > 10_000 {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+        true
+    }
+
+    /// Every row of the three tables of a change, each column quoted, in a fixed order.
+    fn rows(store: &ControlStore) -> Vec<String> {
+        let connection = store.lock_for_tests();
+        let mut found = Vec::new();
+        for query in [
+            "SELECT quote(id) || quote(state) || quote(problem) || quote(summary) FROM commands
+             ORDER BY id",
+            "SELECT quote(command) || quote(zone) FROM command_zones ORDER BY command",
+            "SELECT quote(key_id) || quote(command) || quote(result) || quote(body)
+             FROM record_changes ORDER BY key_id",
+        ] {
+            let mut statement = connection.prepare(query).unwrap();
+            found.extend(
+                statement
+                    .query_map([], |row| row.get::<_, String>(0))
+                    .unwrap()
+                    .map(Result::unwrap),
+            );
+        }
+        found
+    }
+
+    /// Two stores on one file start one key. While the first holds its transaction, the second
+    /// waits for it in its busy handler; once the first commits, the second finds its row and
+    /// holds the key, and the rows are those of the first. Where the second gives up while the
+    /// first still holds, it fails and writes nothing.
+    #[test]
+    fn a_second_store_waits_for_the_first_and_holds_the_key() {
+        for give_up in [false, true] {
+            BUSY_REACHED.store(false, Ordering::SeqCst);
+            BUSY_GIVE_UP.store(false, Ordering::SeqCst);
+            let dir = tempfile::tempdir().unwrap();
+            let first = ControlStore::open(dir.path()).unwrap();
+            let second = ControlStore::open(dir.path()).unwrap();
+            second.lock_for_tests().busy_handler(Some(busy)).unwrap();
+            let before = rows(&second);
+            let (inside, waiting) = mpsc::channel();
+            let (go, released) = mpsc::channel::<()>();
+            let request = request(1);
+            let (first, second) = (&first, &second);
+            let (first_id, held) = std::thread::scope(|scope| {
+                let writer = scope.spawn(move || {
+                    first.start_record_change(&request, 100, |id| {
+                        inside.send(()).unwrap();
+                        released.recv().unwrap();
+                        unchanged(id)
+                    })
+                });
+                waiting.recv().unwrap();
+                let reader =
+                    scope.spawn(move || second.start_record_change(&request, 100, |_| pending()));
+                while !BUSY_REACHED.load(Ordering::SeqCst) && !reader.is_finished() {
+                    std::thread::yield_now();
+                }
+                let held = if give_up {
+                    BUSY_GIVE_UP.store(true, Ordering::SeqCst);
+                    let held = reader.join().unwrap();
+                    go.send(()).unwrap();
+                    held
+                } else {
+                    go.send(()).unwrap();
+                    reader.join().unwrap()
+                };
+                (new_id(writer.join().unwrap().unwrap()), held)
+            });
+            let after = rows(second);
+            assert!(before.is_empty());
+            assert_eq!(after.len(), 3, "{after:?}");
+            assert!(
+                after.iter().all(|row| row.contains(first_id.as_str())),
+                "{after:?}"
+            );
+            if give_up {
+                assert!(matches!(held, Err(StoreError::Failed { .. })), "{held:?}");
+            } else {
+                let held_first =
+                    matches!(&held, Ok(RecordStarted::Held(row)) if row.command() == &first_id);
+                assert!(held_first, "{held:?}");
+            }
+        }
+    }
+
+    /// An expired row is replaced without a value of it being read but its key, its command where
+    /// it is within its bound, and its result: under a connection that takes no value past 1,000
+    /// octets, a row with a caller of 5,000 is replaced, and its `unchanged` command goes. A row
+    /// whose command passes its bound is replaced too, and that command stays as audit.
+    #[test]
+    fn an_expired_row_that_breaks_its_bounds_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::open(dir.path()).unwrap();
+        let long_command = format!("records:{}:{}", "02".repeat(16), "a".repeat(60));
+        let written = [
+            (
+                1,
+                request(1)
+                    .key
+                    .command([0xab; 16])
+                    .unwrap()
+                    .as_str()
+                    .to_string(),
+                "c".repeat(5000),
+            ),
+            (2, long_command.clone(), "account-1".to_string()),
+        ];
+        {
+            let connection = store.lock_for_tests();
+            connection
+                .execute_batch(
+                    "PRAGMA ignore_check_constraints = ON;
+                     DROP TRIGGER record_change_starts_unsettled;",
+                )
+                .unwrap();
+            for (octet, command, caller) in &written {
+                connection
+                    .execute(
+                        "INSERT INTO commands (id, origin, actor, summary, state, received_at,
+                                               finished_at)
+                         VALUES (?1, 'api', 'operator', 'old', 'activated', 1, 1)",
+                        [command],
+                    )
+                    .unwrap();
+                connection
+                    .execute(
+                        "INSERT INTO command_zones VALUES (?1, 'example-test')",
+                        [command],
+                    )
+                    .unwrap();
+                connection
+                    .execute(
+                        &format!(
+                            "INSERT INTO record_changes (key_id, command, caller, fingerprint,
+                               revision, result, settled_at, outcomes, serial, version, status,
+                               body)
+                             VALUES (x'{}', ?1, ?2, x'{}', 4, 'unchanged', 1, x'00', 1, x'{}',
+                                     200, x'7b7d')",
+                            format!("{octet:02x}").repeat(16),
+                            "11".repeat(32),
+                            "05".repeat(16)
+                        ),
+                        [command, caller],
+                    )
+                    .unwrap();
+            }
+            connection
+                .set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, 1000)
+                .unwrap();
+        }
+        let end = 1 + RECORD_CHANGE_WINDOW;
+        for (octet, command, _) in &written {
+            let replaced = store.start_record_change(&request(*octet), end, |_| pending());
+            assert!(
+                matches!(replaced, Ok(RecordStarted::New(_))),
+                "{replaced:?}"
+            );
+            let kept = command_row(&store, command).is_some();
+            assert_eq!(kept, *octet == 2, "{command}");
+        }
     }
 }
