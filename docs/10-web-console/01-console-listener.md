@@ -1538,16 +1538,17 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       `manual/building.md` says how to build with the feature. Exit criteria 1 and 2 need it.
       (#324, #328)
 - [ ] The image build runs `scripts/fetch-console.sh` and builds with the feature, in the
-      Dockerfile, `packaging.yml` and `nightly-images.yml`. A CI job runs the script and the tests
+      Dockerfile, `packaging.yml` and `nightly-images.yml` (needs the first pin, because the
+      script and a build with the feature stop without it). A CI job runs the script and the tests
       that need the embedded files. A test of `packaging/` holds that the Dockerfile reads
       the pin and names no digest of its own. `manual/install.md` says that the image holds the
       console. The release binary with the feature waits (needs the release workflow).
-- [ ] The live check, a manual test of the maintainer: a build with the feature serves the pinned
-      console on `console_listen` with a certificate. Each page of the page map loads in Firefox and
-      in Chrome with no violation of the policy in the developer console. The network panel shows
-      every call to `/api` on the origin of the page, and the session cookie with `Secure`. A
-      script on another host reads `/api/server` on `api_listen` with a token. Exit criteria 1
-      and 3 need it.
+- [ ] The live check, a manual test of the maintainer (needs the first pin): a build with the
+      feature serves the pinned console on `console_listen` with a certificate. Each page of the
+      page map loads in Firefox and in Chrome with no violation of the policy in the developer
+      console. The network panel shows every call to `/api` on the origin of the page, and the
+      session cookie with `Secure`. A script on another host reads `/api/server` on `api_listen`
+      with a token. Exit criteria 1 and 3 need it.
 
 One task of this file lands last in the phase, after feature 07, so `00-phase.md` lists it as the
 final task of the phase: the second pin. It names the console release that takes the
