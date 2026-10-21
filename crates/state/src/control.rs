@@ -295,6 +295,11 @@ const MIGRATIONS: &[Migration] = &[
         version: 10,
         statements: record_changes::MIGRATION_10,
     },
+    // What the quotas of record changes count, and the era of a restore (ADR-095 Decision 10).
+    Migration {
+        version: 11,
+        statements: record_changes::MIGRATION_11,
+    },
 ];
 
 /// The query of [`ControlStore::last_failure`]. It names the condition of the index

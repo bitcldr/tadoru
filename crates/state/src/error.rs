@@ -85,9 +85,10 @@ pub enum StoreError {
     )]
     IdsTaken { draws: usize },
 
-    /// The key of a record change has a row that waits for the recovery of the next start: a row
-    /// past its window, settled with a journal, whose command stayed at `received`. The route
-    /// answers 503 `recovery-owed` for it (ADR-095 Decision 10).
+    /// The key of a record change has a row that waits for the recovery of the next start: a
+    /// pending row of an earlier era, from before a restore, whose result that recovery settles,
+    /// or a row past its window, settled with a journal, whose command stayed at `received`. The
+    /// route answers 503 `recovery-owed` for it (ADR-095 Decision 10).
     #[error("an earlier change with the key {key} waits for the server to start again")]
     RecoveryOwed { key: String },
 }

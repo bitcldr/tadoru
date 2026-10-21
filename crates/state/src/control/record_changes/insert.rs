@@ -27,6 +27,10 @@ pub struct RecordRequest<'a> {
     pub zone: &'a str,
     /// The audit name: the account name, or `uid:<n>` for a peer of the socket.
     pub user: &'a str,
+    /// Whether the row counts against the quotas of its zone and of the server: not for a caller of
+    /// the socket or an account with the role `admin`, which count against their own caller
+    /// quotas alone (ADR-095 Decision 10). The row keeps it, whatever the role becomes.
+    pub counts_shared_quotas: bool,
     pub summary: &'a str,
 }
 
@@ -135,8 +139,15 @@ impl ControlStore {
     /// cannot fail: the route builds the body of its answer from the id and what it decided
     /// before, which it bounds before the call.
     ///
-    /// A row of the key that answers at `now` ([`answers_at`]) writes nothing and comes back as
-    /// [`RecordStarted::Held`], and `start` is not called. A row of the key past its window goes
+    /// The row goes in at the current era (migration 11), with `counts_shared_quotas` of the
+    /// request.
+    ///
+    /// A row of the key of the current era that answers at `now` ([`answers_at`]) writes nothing
+    /// and comes back as [`RecordStarted::Held`], and `start` is not called. A pending row of an
+    /// earlier era stays, and the start is [`StoreError::RecoveryOwed`], because the recovery of
+    /// the next start settles it. A settled row of an earlier era answers no more, so it goes as
+    /// a row past its window goes. A row whose era is not one that the ledger has had is
+    /// [`StoreError::Unreadable`] while it would answer. A row of the key past its window goes
     /// in the same transaction, whether or not it reads, with its row of `commands` where it was
     /// `unchanged`, but for a row of `applied`, `failed` or `unknown` whose command stayed at
     /// `received`: the repair of the next start finds it by its key, so it stays, and the start is
@@ -188,19 +199,45 @@ impl ControlStore {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(failed)?;
         let key = request.key.octets();
+        let era: i64 = transaction
+            .query_row(
+                "SELECT era FROM record_change_era WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(failed)?;
         let found = transaction
             .query_row(
-                "SELECT settled_at FROM record_changes WHERE key_id = ?1",
+                "SELECT settled_at, CASE WHEN typeof(era) = 'integer' THEN era END
+                 FROM record_changes WHERE key_id = ?1",
                 [key.as_slice()],
-                |row| Ok(row.get_ref(0)?.as_i64_or_null()),
+                |row| {
+                    Ok((
+                        row.get_ref(0)?.as_i64_or_null(),
+                        row.get::<_, Option<i64>>(1)?,
+                    ))
+                },
             )
             .optional()
             .map_err(failed)?;
-        if let Some(settled) = found {
+        if let Some((settled, of)) = found {
             let broken =
                 |problem: &str| StoreError::unreadable("record_changes", hex(&key), problem);
             let settled = settled.map_err(|_| broken("a time of settlement that is no number"))?;
-            if answers_at(settled, now) {
+            // The era of the row, where it is an integer that the ledger has had. It is decided
+            // after the window: a row that would answer with another is unreadable, and one past
+            // its window goes whatever its era.
+            let of = of.filter(|of| (1..=era).contains(of));
+            match of {
+                None if answers_at(settled, now) => {
+                    return Err(broken("an era that the ledger has not had"));
+                }
+                Some(of) if of < era && settled.is_none() => {
+                    return Err(StoreError::RecoveryOwed { key: hex(&key) });
+                }
+                _ => {}
+            }
+            if of == Some(era) && answers_at(settled, now) {
                 let held = stored_between(&transaction, &request.key, now, &mut || {})?;
                 let held = held.ok_or_else(|| broken("a row that answers and does not read"))?;
                 return Ok(RecordStarted::Held(Box::new(held)));
@@ -305,9 +342,9 @@ impl ControlStore {
                 "INSERT INTO record_changes
                    (key_id, command, caller, fingerprint, precondition, revision, result,
                     settled_at, journal, sequence, outcomes, serial, version, rule, list, line,
-                    excerpt, status, body)
+                    excerpt, status, body, counts_shared_quotas, era)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                         ?16, ?17, ?18, ?19)",
+                         ?16, ?17, ?18, ?19, ?20, ?21)",
                 params![
                     key.as_slice(),
                     id.as_str(),
@@ -328,6 +365,8 @@ impl ControlStore {
                     columns.excerpt,
                     columns.status,
                     columns.body,
+                    request.counts_shared_quotas,
+                    era,
                 ],
             )
             .map_err(failed)?;
@@ -451,6 +490,7 @@ mod tests {
             zone: "example-test",
             user: "operator",
             summary: "zone records example-test: 1 add",
+            counts_shared_quotas: true,
         }
     }
 
@@ -972,7 +1012,7 @@ mod tests {
 
     /// An expired row is replaced without a value of it being read but its key, its command where
     /// it is within its bound, and its result: under a connection that takes no value past 1,000
-    /// octets, a row with a caller of 5,000 is replaced, and its `unchanged` command goes. A row
+    /// octets, a row with a body of 5,000 is replaced, and its `unchanged` command goes. A row
     /// whose command passes its bound is replaced too, and that command stays as audit.
     #[test]
     fn an_expired_row_that_breaks_its_bounds_is_replaced() {
@@ -988,9 +1028,9 @@ mod tests {
                     .unwrap()
                     .as_str()
                     .to_string(),
-                "c".repeat(5000),
+                vec![b'b'; 5000],
             ),
-            (2, long_command.clone(), "account-1".to_string()),
+            (2, long_command.clone(), b"{}".to_vec()),
         ];
         {
             let connection = store.lock_for_tests();
@@ -1000,7 +1040,7 @@ mod tests {
                      DROP TRIGGER record_change_starts_unsettled;",
                 )
                 .unwrap();
-            for (octet, command, caller) in &written {
+            for (octet, command, body) in &written {
                 connection
                     .execute(
                         "INSERT INTO commands (id, origin, actor, summary, state, received_at,
@@ -1021,13 +1061,13 @@ mod tests {
                             "INSERT INTO record_changes (key_id, command, caller, fingerprint,
                                revision, result, settled_at, outcomes, serial, version, status,
                                body)
-                             VALUES (x'{}', ?1, ?2, x'{}', 4, 'unchanged', 1, x'00', 1, x'{}',
-                                     200, x'7b7d')",
+                             VALUES (x'{}', ?1, 'account-1', x'{}', 4, 'unchanged', 1, x'00', 1,
+                                     x'{}', 200, ?2)",
                             format!("{octet:02x}").repeat(16),
                             "11".repeat(32),
                             "05".repeat(16)
                         ),
-                        [command, caller],
+                        rusqlite::params![command, body],
                     )
                     .unwrap();
             }

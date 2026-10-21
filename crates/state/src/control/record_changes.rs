@@ -5,6 +5,8 @@
 //! outcomes, the rules and the body belongs to `config` and `api`. This store holds them, and
 //! holds each column to the result that needs it.
 
+#[cfg(test)]
+mod era;
 mod insert;
 mod kinds;
 mod settle;
@@ -269,6 +271,80 @@ pub(super) const MIGRATION_10: &str = "
       WHEN EXISTS (SELECT 1 FROM record_changes WHERE command = OLD.command)
     BEGIN
       SELECT RAISE(ABORT, 'the place of a record change is its own');
+    END;
+";
+
+/// Migration 11: what the quotas of record changes count, the era of a restore, and the indexes
+/// of the counts, of the prune of the window and of the bound of the audit (ADR-095 Decision 10).
+/// Every statement of it is here, so no later change of the stack edits a migration that a ledger
+/// may have recorded; the queries that read the indexes come with tasks 2c1b, 2c2 and 2c3.
+///
+/// - `counts_shared_quotas` says whether a row counts against the quotas of its zone and of the
+///   server, as config decides at the start: a caller of the socket and an account with the role
+///   `admin` count against their own caller quotas alone. A row from before is counted (1).
+/// - `era` is the era of the row, and `record_change_era` holds the current era, in one row. A row
+///   of an earlier era never answers and is new to a start. A row from before is of era 1. The era
+///   of a row never changes, the row starts in the current era, and the current era only moves up:
+///   no update moves it down, no delete takes it, and no insert, `INSERT OR REPLACE` included,
+///   puts another row in, because a replace fires no trigger of a delete. Task 2c4 moves it up at a
+///   restore.
+/// - The indexes of the counts of the quotas: the rows of a caller, and the journal rows that
+///   count against the shared quotas, whose index holds each of them, so the count of the server
+///   reads no row of the table. A flag that is not the integer 0 counts, so a damaged one, a real
+///   0.0 or a NULL included, counts against more quotas, not fewer.
+/// - The index of the window: the settled rows by era, time and key, so the prune seeks the rows
+///   of an earlier era, and the rows of the current era past the window, each in its order, and
+///   reads no row that it keeps on the way.
+/// - The indexes of the bound of the audit: the pending rows by their command, which count as
+///   pinned, and the commands of record changes by the time they came and their id, which the
+///   count of the audit reads and its prune walks oldest first.
+pub(super) const MIGRATION_11: &str = "
+    ALTER TABLE record_changes ADD COLUMN counts_shared_quotas INTEGER NOT NULL DEFAULT 1
+      CHECK (counts_shared_quotas IN (0, 1));
+    ALTER TABLE record_changes ADD COLUMN era INTEGER NOT NULL DEFAULT 1 CHECK (era >= 1);
+    CREATE TABLE record_change_era (
+        id   INTEGER PRIMARY KEY CHECK (id = 1),
+        era  INTEGER NOT NULL CHECK (era >= 1)
+    ) STRICT;
+    INSERT INTO record_change_era (id, era) VALUES (1, 1);
+    CREATE INDEX record_changes_caller ON record_changes (caller, era, settled_at)
+      WHERE settled_at IS NOT NULL;
+    CREATE INDEX record_changes_shared
+      ON record_changes (era, settled_at, counts_shared_quotas, result)
+      WHERE NOT (typeof(counts_shared_quotas) = 'integer' AND counts_shared_quotas = 0)
+        AND result IN ('applied', 'failed', 'unknown');
+    CREATE INDEX record_changes_window ON record_changes (era, settled_at, key_id)
+      WHERE settled_at IS NOT NULL;
+    CREATE INDEX record_changes_pending ON record_changes (command) WHERE result = 'pending';
+    CREATE INDEX commands_records_audit ON commands (received_at, id)
+      WHERE id GLOB 'records:*';
+    CREATE TRIGGER record_change_keeps_its_era
+      BEFORE UPDATE ON record_changes
+      WHEN NEW.era IS NOT OLD.era OR NEW.counts_shared_quotas IS NOT OLD.counts_shared_quotas
+    BEGIN
+      SELECT RAISE(ABORT, 'a record change keeps its era and what it counts against');
+    END;
+    CREATE TRIGGER record_change_starts_in_its_era
+      BEFORE INSERT ON record_changes
+      WHEN NEW.era IS NOT (SELECT era FROM record_change_era WHERE id = 1)
+    BEGIN
+      SELECT RAISE(ABORT, 'a record change starts in the current era');
+    END;
+    CREATE TRIGGER record_change_era_starts_once
+      BEFORE INSERT ON record_change_era
+    BEGIN
+      SELECT RAISE(ABORT, 'the era of record changes moves up alone');
+    END;
+    CREATE TRIGGER record_change_era_moves_up
+      BEFORE UPDATE ON record_change_era
+      WHEN NEW.era <= OLD.era OR NEW.id IS NOT OLD.id
+    BEGIN
+      SELECT RAISE(ABORT, 'the era of record changes moves up alone');
+    END;
+    CREATE TRIGGER record_change_era_stays
+      BEFORE DELETE ON record_change_era
+    BEGIN
+      SELECT RAISE(ABORT, 'the era of record changes moves up alone');
     END;
 ";
 
@@ -998,11 +1074,16 @@ pub(super) mod tests {
         };
         let expected = [
             "acme_removal_settles",
+            "record_change_era_moves_up",
+            "record_change_era_starts_once",
+            "record_change_era_stays",
+            "record_change_keeps_its_era",
             "record_change_pending_stays",
             "record_change_place_on_delete",
             "record_change_place_on_insert",
             "record_change_place_on_update",
             "record_change_settles_once",
+            "record_change_starts_in_its_era",
             "record_change_starts_unsettled",
             "record_change_state_follows_result",
             "record_change_zone_stays_on_delete",

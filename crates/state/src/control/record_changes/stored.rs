@@ -17,9 +17,11 @@ use super::kinds::{
 use crate::error::StoreError;
 
 impl ControlStore {
-    /// The row of the key `key`, where it answers at `now` ([`super::RECORD_CHANGE_WINDOW`]). A
-    /// row past its window is `None` before any other column of it is read, so a row past its
-    /// window that does not read is `None` too. A row inside it that does not read, or whose
+    /// The row of the key `key`, where it answers at `now` ([`super::RECORD_CHANGE_WINDOW`]) and is
+    /// of the current era. A row past its window is `None` before any other column of it is read,
+    /// so a row past its window that does not read is `None` too. A row of an earlier era is
+    /// `None`, and a row whose era is not one that the ledger has had is
+    /// [`StoreError::Unreadable`]. A row inside it that does not read, or whose
     /// command, zone or witnesses break the rules of migration 10, is
     /// [`StoreError::Unreadable`]. The probes and the read share one snapshot.
     pub fn stored_record_change(
@@ -140,18 +142,32 @@ pub(super) fn stored_between(
     let id = key.octets();
     let settled = connection
         .query_row(
-            "SELECT settled_at FROM record_changes WHERE key_id = ?1",
+            "SELECT settled_at, CASE WHEN typeof(era) = 'integer' THEN era END,
+                    (SELECT era FROM record_change_era WHERE id = 1)
+             FROM record_changes WHERE key_id = ?1",
             [id.as_slice()],
-            |row| Ok(row.get_ref(0)?.as_i64_or_null()),
+            |row| {
+                Ok((
+                    row.get_ref(0)?.as_i64_or_null(),
+                    row.get::<_, Option<i64>>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            },
         )
         .optional()
         .map_err(failed)?;
-    let Some(settled) = settled else {
+    let Some((settled, of, era)) = settled else {
         return Ok(None);
     };
     let settled = settled.map_err(|_| broken("a time of settlement that is no number"))?;
     if !answers_at(settled, now) {
         return Ok(None);
+    }
+    // A row of an earlier era, from before a restore, never answers.
+    match of.filter(|of| (1..=era).contains(of)) {
+        None => return Err(broken("an era that the ledger has not had")),
+        Some(of) if of < era => return Ok(None),
+        Some(_) => {}
     }
     between();
     raw_record_change(connection, key)
@@ -183,6 +199,22 @@ pub(super) fn raw_record_change(
     };
     if !bounded {
         return Err(broken("a column past its bound"));
+    }
+    let kept = connection
+        .query_row(
+            "SELECT typeof(r.era) = 'integer'
+                    AND r.era BETWEEN 1 AND (SELECT era FROM record_change_era WHERE id = 1)
+                    AND typeof(r.counts_shared_quotas) = 'integer'
+                    AND r.counts_shared_quotas IN (0, 1)
+             FROM record_changes r WHERE r.key_id = ?1",
+            [id.as_slice()],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(failed)?;
+    if !kept {
+        return Err(broken(
+            "an era or a flag of the quotas that a row does not keep",
+        ));
     }
     let related = connection
         .query_row(
