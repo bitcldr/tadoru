@@ -527,8 +527,15 @@ that records the command that caused the change (`04-command-write-path.md`).
 Two writers cannot get the same number, and a number is never allocated for a
 change that was not recorded.
 
-The number is not the directory's creation time and not a counter in a file:
-both of those can go backwards after a restore.
+The number is not the directory's creation time and not a counter in a file, because both of
+those can go backwards after a restore. The number of the database comes back after a restore
+too. A restore puts the ledger of the archive back, and the next revision is the one after the
+last revision of the archive. That number can be one that the server gave to other files before
+the restore. So a number names a generation only together with its record. Each record holds a
+nonce of 16 random bytes, and the ledger writes a record once, for a command at `received`. What
+tells two records of one number apart names the record too: the entity tag of a read
+(`09-http-api.md`, ADR-099) and the version of the records of a zone
+(`09-authoritative-zones/07-zone-types.md`).
 
 That database does not exist yet, so `stage` takes the revision as an argument
 rather than allocating one. Counting the directories instead would be the

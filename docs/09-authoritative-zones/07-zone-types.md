@@ -621,8 +621,9 @@ every ten seconds. The gauge and the report come from one sample, so a state is 
 old. A report of another revision than the view gives every owner the state `pending`, because an
 owner whose targets changed keeps its name. An owner that the report does not hold reads `missing`.
 The list leaves `stub` and `anames` out, so it stays small. The states move with no new revision,
-so the answer carries `Cache-Control: no-store`, and its entity tag stays the revision that
-`If-Match` of a change takes.
+so the answer carries `Cache-Control: no-store`, and its entity tag stays the tag of the revision
+and its record, which `If-Match` of a change takes (ADR-099). The list `GET /api/zones` carries no
+entity tag, because its states move with no new revision.
 
 `GET /api/zones/{id}/records` gives the records in pages, with a version of the records. The version
 is opaque to a client, and only the cursor of the pages reads it: a page after the first names the
@@ -653,7 +654,8 @@ turns off an ANAME is refused too. ANAME has no wire form for the journal, and t
 follows the revisions of the configuration (`03-aname.md`). An ANAME changes through a hand edit of
 the file.
 
-`If-Match` carries the revision for the routes that change files, as for every other file. A record
+`If-Match` carries the entity tag of the read for the routes that change files, as for every
+other file. A record
 change carries the version of the records instead: the version of the records that `GET /api/zones/{id}/records`
 returns. The serial is not that version, because a hand edit
 of a static zone can change records and keep the serial. A change against a version that is no longer
@@ -664,8 +666,8 @@ The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records
 
 As built, `tadoru zone list`, `create`, `delete`, `enable` and `disable` go to the running server
 over its socket, and refuse with no server. 07 asks for no offline form. They send no
-`Idempotency-Key`. `enable` and `disable` read the zone, send the change against the revision of
-that read as `If-Match`, and the server decides whether it changes anything. `create` and `delete`
+`Idempotency-Key`. `enable` and `disable` read the zone, send the change against the entity tag
+of that read as `If-Match`, and the server decides whether it changes anything. `create` and `delete`
 send none, and after the refusal of a zone that exists or one that is gone, they say that the change
 sent before can have landed, or that the id names a stub zone, which these commands do not change
 (ADR-087 point 3). `zone list` prints the kind of each zone and a frozen zone with the time of its

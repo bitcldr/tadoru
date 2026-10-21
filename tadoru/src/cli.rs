@@ -1546,9 +1546,9 @@ fn turn_zone(roots: &Roots, zone: &str, on: bool) -> Result<(), String> {
              in its `zone.toml` under `zones/` in the configuration root"
         ));
     }
-    let Some(before) = read.revision.as_deref() else {
+    let Some(before) = read.tag.as_deref() else {
         return Err(format!(
-            "the server did not say which revision it read zone {id} at, so this cannot send the \
+            "the server gave no entity tag with its read of zone {id}, so this cannot send the \
              change against it"
         ));
     };
@@ -1577,7 +1577,7 @@ fn turned(
         return Err(zone_refused(answer, word, id));
     }
     let revision = landed(answer, &format!("zone {id} is {state}"))?;
-    if before.parse::<u64>().is_ok_and(|before| revision <= before) {
+    if revision_of_tag(before).is_some_and(|before| revision <= before) {
         return Ok(format!(
             "zone {id} is {state} already, and this run changed nothing"
         ));
@@ -5270,7 +5270,7 @@ fn apply_online(
     // be a comparison of what was true a moment ago, and another writer landing in
     // between would make "unchanged" a lie about a configuration this never looked at.
     // The server decides that under its own lock. Found by review.
-    let before = asking(server.read(route))?.revision;
+    let before = asking(server.read(route))?.tag;
 
     let answer = asking(server.change("PUT", route, &text, None))?;
     said(&name, before.as_deref(), &answer)
@@ -5302,8 +5302,8 @@ fn edit_online(roots: &Roots, server: &crate::socket::Running, name: &str) -> Re
     // unconditional, and `edit` is the command that refuses a change which arrived while
     // somebody was typing. The server always sends it, so its absence is a server this
     // command does not understand. Found by review.
-    let against = current.revision.clone().ok_or_else(|| {
-        format!("the server answered {name} with no revision, so a safe edit is not possible")
+    let against = current.tag.clone().ok_or_else(|| {
+        format!("the server answered {name} with no entity tag, so a safe edit is not possible")
     })?;
     let scratch = new_scratch(&roots.runtime.path, name, current.body.as_bytes())?;
 
@@ -5394,7 +5394,7 @@ fn said(name: &str, before: Option<&str>, answer: &crate::socket::Answer) -> Res
         ));
     };
     let made_nothing = before
-        .and_then(|before| before.parse::<u64>().ok())
+        .and_then(revision_of_tag)
         .is_some_and(|before| revision <= before);
     if made_nothing {
         println!("{name} is unchanged");
@@ -5402,6 +5402,17 @@ fn said(name: &str, before: Option<&str>, answer: &crate::socket::Answer) -> Res
         println!("revision {revision}");
     }
     Ok(())
+}
+
+/// The revision that the entity tag `tag` of a read names, without its quotes: the digits before
+/// the dot of `"<revision>.<record>"`, or the whole tag where a server before ADR-099 gave the
+/// revision alone. The tag goes back to the server as it came, and only this reads into it.
+fn revision_of_tag(tag: &str) -> Option<u64> {
+    let tag = tag.trim_matches('"');
+    tag.split_once('.')
+        .map_or(tag, |(revision, _)| revision)
+        .parse()
+        .ok()
 }
 
 /// The revision in an `Applied` answer.
@@ -5993,6 +6004,25 @@ fn submit_against(
     )
 }
 
+/// What an edit with the server stopped read: `revision` and its record, as the entity tag of a
+/// read through the API names them, so the applier holds the edit to both (ADR-099). A ledger
+/// that does not read is the error, and not a stale edit (ETC2-001). A revision with no record
+/// gives no tag, which nothing matches.
+fn read_against(manager: &ConfigManager, revision: u64) -> Result<config::Against, String> {
+    let tags = manager
+        .record_identity(revision)
+        .map_err(|error| {
+            format!("the record of revision {revision} does not read, so this cannot write against it: {error}")
+        })?
+        .map(|identity| config::RecordTag::of(revision, &identity))
+        .into_iter()
+        .collect();
+    Ok(config::Against {
+        tags,
+        said: format!("revision {revision}"),
+    })
+}
+
 /// Submit one payload through the manager, and say which revision took.
 fn submit_payload(
     manager: &ConfigManager,
@@ -6009,7 +6039,9 @@ fn submit_payload(
         // review.
         id: config::command_id("cli", &payload, attempt_salt(manager)),
         origin: config::ChangeOrigin::Api { user: whoami() },
-        revision: against,
+        revision: against
+            .map(|revision| read_against(manager, revision))
+            .transpose()?,
         payload,
     };
 
@@ -6370,16 +6402,41 @@ mod tests {
         assert!(!roots.config.path.exists(), "a root was made");
     }
 
-    /// `zone disable` sends the revision that its read gave as `If-Match`, with `enabled` false and
-    /// no key, and where the server answers that the revision moved, it says that a disable sent
-    /// before can have landed (ADR-087 point 3).
+    /// An edit with the server stopped holds itself to the record of the revision that it read.
+    /// A record that does not read is the error of the edit, and not an edit sent against no tag
+    /// (ETC2-001).
+    #[test]
+    fn an_offline_edit_says_that_the_record_does_not_read() {
+        let (_dir, roots) = adopted();
+        let manager = open(&roots).unwrap();
+        let revision = manager.generations().current().unwrap().unwrap();
+        assert!(super::read_against(&manager, revision).is_ok());
+        state::ControlStore::open(&roots.state.path)
+            .unwrap()
+            .lock_for_tests()
+            .execute(
+                "UPDATE commands SET generation = ?1 WHERE revision = ?2",
+                (
+                    b"not a generation".to_vec(),
+                    i64::try_from(revision).unwrap(),
+                ),
+            )
+            .unwrap();
+        let refused =
+            super::read_against(&manager, revision).expect_err("a record that does not read");
+        assert!(refused.contains("does not read"), "{refused}");
+    }
+
+    /// `zone disable` sends the entity tag that its read gave as `If-Match`, as it came, with
+    /// `enabled` false and no key, and where the server answers that the revision moved, it says
+    /// that a disable sent before can have landed (ADR-087 point 3, ADR-099).
     #[test]
     fn a_disable_sends_the_revision_it_read() {
         let dir = tempfile::tempdir().unwrap();
         let seen = fake_server(dir.path(), |method| match method {
             "GET" => http(
                 "200 OK",
-                "ETag: \"5\"\r\nContent-Type: application/json\r\n",
+                "ETag: \"5.0123456789abcdef0123456789abcdef\"\r\nContent-Type: application/json\r\n",
                 r#"{"id": "lab", "name": "lab.test.", "kind": "primary", "enabled": true, "state": "static", "serial": 1}"#,
             ),
             _ => problem(
@@ -6405,7 +6462,10 @@ mod tests {
             patch.starts_with("patch http://localhost/api/zones/lab "),
             "{patch}"
         );
-        assert!(patch.contains("if-match: \"5\""), "{patch}");
+        assert!(
+            patch.contains("if-match: \"5.0123456789abcdef0123456789abcdef\""),
+            "{patch}"
+        );
         assert!(patch.ends_with(r#"{"enabled":false}"#), "{patch}");
         assert!(!patch.contains("idempotency-key"), "{patch}");
     }
@@ -6447,7 +6507,7 @@ mod tests {
         let id = zone::ZoneId::new("lab").unwrap();
         let answer = |revision: u64| crate::socket::Answer {
             status: 200,
-            revision: None,
+            tag: None,
             body: format!(r#"{{"revision": {revision}, "command": "api:x"}}"#),
         };
         assert_eq!(
@@ -6460,11 +6520,40 @@ mod tests {
         );
         let unclear = crate::socket::Answer {
             status: 200,
-            revision: None,
+            tag: None,
             body: String::from("{}"),
         };
         let said = super::turned(&id, true, "5", &unclear).expect_err("no revision");
         assert!(said.contains("tadoru zone list"), "{said}");
+
+        // The tag of a revision and its record reads as its revision (ADR-099).
+        assert_eq!(
+            super::turned(&id, false, "5.0123456789abcdef0123456789abcdef", &answer(5)).unwrap(),
+            "zone lab is off already, and this run changed nothing"
+        );
+        assert_eq!(
+            super::turned(&id, true, "5.0123456789abcdef0123456789abcdef", &answer(6)).unwrap(),
+            "turned zone lab on as revision 6. It answers its names again"
+        );
+    }
+
+    /// The revision of an entity tag is the number before its dot, or the whole of a bare
+    /// revision, and nothing for a tag that does not start with one (ADR-099).
+    #[test]
+    fn the_revision_of_a_tag_is_its_number() {
+        assert_eq!(
+            super::revision_of_tag("5.0123456789abcdef0123456789abcdef"),
+            Some(5)
+        );
+        assert_eq!(super::revision_of_tag("5"), Some(5));
+        // As the `ETag` header carries it, in its quotes, which is how the read keeps it.
+        assert_eq!(
+            super::revision_of_tag("\"5.0123456789abcdef0123456789abcdef\""),
+            Some(5)
+        );
+        for none in ["", ".0123", "x.0123", "five"] {
+            assert_eq!(super::revision_of_tag(none), None, "{none}");
+        }
     }
 
     /// A page of records of the fake server, at `version`, with `next` where one follows.
@@ -6762,7 +6851,7 @@ mod tests {
         );
         let moving = crate::socket::Answer {
             status: 503,
-            revision: None,
+            tag: None,
             body: serde_json::json!({"type": "/problems/configuration-moving", "detail": "d"})
                 .to_string(),
         };

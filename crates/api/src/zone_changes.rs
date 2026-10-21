@@ -64,7 +64,7 @@ pub struct NewZone {
     path = "/api/zones",
     tag = "zones",
     params(
-        ("if-match" = Option<String>, Header, description = "The revision you read, as an entity tag. A change written against an older one is refused with 409"),
+        ("if-match" = Option<String>, Header, description = "The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409"),
         ("idempotency-key" = Option<String>, Header, description = "Names this change, so sending it again answers with the first outcome rather than applying it twice"),
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
     ),
@@ -78,7 +78,7 @@ pub struct NewZone {
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body that is not JSON, or a header this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "A zone of this id exists (`zone-exists`), a revision that moved, or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "A zone of this id exists (`zone-exists`), a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The body names no zone this server can make (`invalid-zone`), the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
@@ -310,7 +310,7 @@ async fn repeated(
     tag = "zones",
     params(
         ("id" = String, Path, description = "The id of the zone, the name of its directory under `zones/`"),
-        ("if-match" = Option<String>, Header, description = "The revision you read, as an entity tag. A change written against an older one is refused with 409"),
+        ("if-match" = Option<String>, Header, description = "The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409"),
         ("idempotency-key" = Option<String>, Header, description = "Names this change, so sending it again answers with the first outcome rather than applying it twice"),
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
     ),
@@ -320,7 +320,7 @@ async fn repeated(
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is frozen (`zone-frozen`): thaw it first. Or a revision that moved, or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is frozen (`zone-frozen`): thaw it first. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The configuration without the zone would not be valid"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, reading the credential failed, or the files of the zone could not be listed, in which case nothing was submitted"),
@@ -447,7 +447,7 @@ fn unlisted(why: &str) -> axum::response::Response {
     tag = "zones",
     params(
         ("id" = String, Path, description = "The id of the zone, the name of its directory under `zones/`"),
-        ("if-match" = Option<String>, Header, description = "The revision you read, as an entity tag. A change written against an older one is refused with 409"),
+        ("if-match" = Option<String>, Header, description = "The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409"),
         ("idempotency-key" = Option<String>, Header, description = "Names this change, so sending it again answers with the first outcome rather than applying it twice"),
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
     ),
@@ -462,7 +462,7 @@ fn unlisted(why: &str) -> axum::response::Response {
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is frozen (`zone-frozen`): edit the files in the configuration root, then thaw it. Or a revision that moved, or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is frozen (`zone-frozen`): edit the files in the configuration root, then thaw it. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "`name` or `kind` (`zone-key`), a key that does not read as a key of TOML (`unreadable-key`), or a setting the server cannot use"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
@@ -715,7 +715,7 @@ mod tests {
     async fn a_stale_revision_is_a_conflict() {
         let (_dir, router, manager) = four_zones_as(Role::Operator);
         let current = manager.generations().current().unwrap().unwrap();
-        let stale = format!("\"{}\"", current - 1);
+        let stale = crate::entity_tag::tag_of_for_tests(&manager, current - 1);
         let (status, _, body) = call(
             &router,
             send(
@@ -1262,7 +1262,7 @@ mod tests {
         let (status, _, body) =
             call(&router, patch("static-zone", r#"{"no_such_key": 1}"#, &[])).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-        let stale = format!("\"{}\"", before - 1);
+        let stale = crate::entity_tag::tag_of_for_tests(&manager, before - 1);
         let (status, _, body) = call(
             &router,
             patch(
@@ -1790,7 +1790,7 @@ mod tests {
             turn_into_a_stub(&manager);
             let revision = manager.generations().current().unwrap().unwrap();
             stale_view(&manager, &before);
-            let newest = format!("\"{revision}\"");
+            let newest = crate::entity_tag::tag_of_for_tests(&manager, revision);
             let headers = [
                 ("content-type", "application/json"),
                 ("if-match", newest.as_str()),
@@ -1816,7 +1816,7 @@ mod tests {
     async fn a_refusal_meets_if_match_first() {
         let (_dir, router, manager) = four_zones_as(Role::Operator);
         let current = manager.generations().current().unwrap().unwrap();
-        let stale = format!("\"{}\"", current - 1);
+        let stale = crate::entity_tag::tag_of_for_tests(&manager, current - 1);
         let (status, _, body) = call(
             &router,
             send(
@@ -1840,6 +1840,36 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+        // A bare revision, and the running revision with another record, meet the applier under
+        // its lock on this path too, with a key and without one. A keyed refusal is recorded, so a
+        // retry of its key gets the same answer (ADR-099, ETN1-09).
+        let running = crate::entity_tag::tag_of_for_tests(&manager, current);
+        let mut other = running.clone().into_bytes();
+        let last = other.len() - 2;
+        other[last] = if other[last] == b'0' { b'1' } else { b'0' };
+        let other = String::from_utf8(other).unwrap();
+        let bare = format!("\"{current}\"");
+        for (sent, key) in [
+            (bare.as_str(), None),
+            (other.as_str(), None),
+            (bare.as_str(), Some("bare-refusal")),
+            (other.as_str(), Some("other-refusal")),
+        ] {
+            let mut headers = vec![("if-match", sent)];
+            if let Some(key) = key {
+                headers.push(("idempotency-key", key));
+            }
+            for _ in 0..2 {
+                let (status, _, body) = call(
+                    &router,
+                    send("DELETE", "/api/zones/nothing-here", &headers, ""),
+                )
+                .await;
+                assert_eq!(status, StatusCode::CONFLICT, "{sent} {key:?}: {body}");
+            }
+        }
+        assert_eq!(manager.generations().current().unwrap(), Some(current));
     }
 
     /// Two requests with one key that race both get the first answer, whatever the order in which

@@ -22,6 +22,7 @@
 
 pub mod auth;
 pub mod cache;
+mod entity_tag;
 pub mod guard;
 pub mod problem;
 pub mod reference;

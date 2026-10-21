@@ -75,16 +75,35 @@ that says what changed about the promise.
 
 ### A change carries the revision it was made against
 
-`PUT` and `PATCH` take the revision the client last read, in an `If-Match`
-header carrying the revision as the entity tag. The command write path turns a
-stale one into a conflict (`04-command-write-path.md`), and the API returns 409
-with the current revision.
+`PUT` and `PATCH` take the entity tag of the client's last read of the configuration, in an
+`If-Match` header. The tag names the revision and the record of that revision, as
+`"<revision>.<record>"`. `<record>` is 32 hexadecimal digits of the identity of the record, a
+digest of its nonce (`03-generations.md`). A restore can bring a revision number back for other
+files, and the record of that number then has another nonce. So a tag from before a restore does
+not match after it.
 
-Every read of a resource answers with that revision in an `ETag` header, which is
-where the client gets the value to send back. Without it a client has to read the
-revision from somewhere else, and that read races with whatever else is changing
-the configuration. Found by review. The history and the schema document carry no
-tag, because neither is a resource a client sends back.
+`If-Match` is `*`, or a list of entity tags over its field lines, as RFC 9110 section 13.1.1
+writes it, read as bytes. The applier compares the tags strongly, byte for byte, with the tag of
+the running revision, under its lock. So a keyed repeat gets its first answer, and a change that
+reaches the applier keeps its refusal in the ledger (`04-command-write-path.md`). A stale tag is
+a 409 with the current revision. A bare revision, as a server before ADR-099 gave it, a weak tag,
+a revision with a leading zero and `"*"` in quotes never match. A running revision whose record
+is missing is a failure of the store, a 500, and not a stale tag.
+
+Only a read whose body is the configuration answers with that tag in an `ETag` header:
+`/api/server` and `/api/node`, as JSON and as text, `/api/clients` and `/api/zones/{id}`. A read
+of state that moves with no new revision, such as `/api/health`, carries none, on every door,
+because a strong tag says that the bytes stay the same. A row of `/api/revisions` that is staged
+or activated carries the tag of its revision in `tag`. The client sends a tag back as it read it,
+and it does not build one from a revision in a body. Without the tag a client has to read the
+revision from somewhere else, and that read races with whatever else is changing the
+configuration. Found by review. The history and the schema document carry no `ETag`, because
+neither is a resource that a client sends back.
+
+**A deviation from RFC 9110.** A stale `If-Match` answers `409 stale-revision`, and not the `412`
+of section 13.1.1. ADR-099 already breaks a client that sends a bare revision, so the reason is
+not compatibility. It is one answer for every stale precondition of this API, which the maintainer
+kept on 2026-10-20 (ADR-099).
 
 A client that means to overwrite omits the header. That is the same choice the
 command path offers, spelled the way HTTP spells it.
@@ -422,7 +441,11 @@ history must not delay a configuration change.
       (`guard::Remote`, ADR-089). Nothing reaches the socket through a proxy.
 - [x] A request body size limit and a request timeout, and a change that outlasts
       the write timeout answers that its outcome is unknown.
-- [x] An `ETag` on every read, carrying the revision to send back in `If-Match`.
+- [x] An `ETag` on every read of the configuration, carrying the revision and its record to send
+      back in `If-Match` (ADR-099).
+- [x] The entity tag names the record of its revision, and the applier checks it under its lock, so
+      a tag from before a restore, a bare revision and a weak tag are a conflict (ADR-099, decided
+      by the maintainer on 2026-10-20).
 - [ ] An array of tables through the JSON body of a `PATCH`. `json_as_value` refuses a JSON
       object, because a table is a group of settings rather than a value. So `[[source]]`,
       `[[block]]`, `[[allow]]`, `[[client]]`, `[[group]]`, `[[regex]]` and `[[forward]]` are sent
@@ -446,15 +469,16 @@ history must not delay a configuration change.
   for every documented path, a method the schema names is a method the router
   accepts, and every other method on that path answers 405.
 - **A stale `If-Match` is 409**, carrying the current revision, and the file is
-  unchanged.
+  unchanged. A tag of the running revision with another record is stale too, as after a restore,
+  and so are a bare revision, a weak tag and a revision with a leading zero.
 - **A repeated idempotency key applies once**, and the second response matches
   the first. One key sent with two different bodies applies both, and an empty key
   is refused.
 - **A, then B, then A again applies three times.** Without a key and without
   `If-Match`, the same change twice applies twice, and with `If-Match` the retry
   gets the first attempt's answer.
-- **A read carries the revision as an `ETag`**, and that value is accepted in
-  `If-Match`.
+- **A read of the configuration carries the revision and its record as an `ETag`**, and that
+  value is accepted in `If-Match`.
 - **A refusal reaches `/health`** as the last failure, and does not move the
   revision.
 - **A TCP listener is refused** by the preflight the write

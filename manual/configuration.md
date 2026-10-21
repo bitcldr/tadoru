@@ -1889,7 +1889,7 @@ the text in the body. [API Reference](api.md) has every parameter and every answ
 S=./data/run/api.sock
 A="authorization: Bearer $TOK"
 
-# What is running, with the revision as an entity tag.
+# What is running, with the revision and its record as an entity tag.
 curl -s -D - --unix-socket $S -H "$A" http://localhost/api/server
 
 # Change one setting.
@@ -1916,9 +1916,17 @@ These four govern the configuration routes: `PATCH` and `PUT` of `/api/server` a
 `/api/node`, and the rollback. An account, a token, a password, a session and a redaction
 are their own operations, and they use neither `If-Match` nor an idempotency key.
 
-- `If-Match` carries the revision you read. A read answers with that revision in an `ETag`
-  header. A change written against a revision that moved on gets 409 and the current
-  revision. A client that means to overwrite sends no `If-Match`.
+- `If-Match` carries the `ETag` of your read, as the read gave it, such as
+  `"12.4f1c09a2be57d3e8106fa9c4d2b0e771"`. The tag names the revision and its record. So a tag from
+  before a restore is refused, also where the restore brings the same revision number back. A
+  change written against a tag that no longer runs gets 409 and the current revision. Read again to
+  get the new tag. A tag of a revision alone, as an older server gave it, gets 409 too, and so does a
+  weak tag, because the server compares tags strongly. A list of tags matches where one of them
+  does. A client that means to overwrite sends no `If-Match`, or `*` without quotes.
+- The reads of the configuration carry the tag: `/api/server` and `/api/node`, as JSON and as
+  text, `/api/clients` and `/api/zones/{id}`. A row of `/api/revisions` carries the tag of its
+  revision in `tag`. Reads of state that changes with no new revision, such as `/api/health`, the
+  list of the zones and the blocklist sources, carry none.
 - `Idempotency-Key` makes a retry safe. The key is hashed with the change, so one key
   cannot answer for a change it was never sent with. Without the header, a bare retry
   against an unmoved revision is still one command.

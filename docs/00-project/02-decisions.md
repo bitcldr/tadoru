@@ -3721,3 +3721,88 @@ with the phase files, and asked that each of its functions work in the server an
   - The GitHub milestones keep their numbers in the URL and change their titles. The issue of each
     moved phase changes its `NN.00` the same way.
   - Phase 11 starts after phase 10, as the work order says.
+
+## ADR-099: The entity tag of a read of the configuration names the record of its revision
+
+- **Context:** a read answers with the revision that it is from in its `ETag`, and a change sends
+  it back in `If-Match` (`03-config-store-and-api/09-http-api.md`). The tag was the revision number
+  alone. A restore puts the ledger of its archive back. The revision that records the restore is
+  the one after the last revision of the archive. That number can be one that the server gave to
+  other files before the restore. So a tag from before the restore matched other files after it.
+  A change against it then applied over a configuration that the client never saw. Each
+  generation record holds a nonce of 16 random bytes, which the version of the records of a zone
+  already names (`09-authoritative-zones/07-zone-types.md`).
+
+- **Decision:** the maintainer decided on 2026-10-20 that the tag names the nonce of the record,
+  that a bare revision is stale, which reads carry the tag, and that a stale tag stays a 409.
+  1. A read whose body is the configuration answers with `ETag: "<revision>.<record>"`. These
+     reads are `/api/server` and `/api/node`, as JSON and as text, `/api/clients` and
+     `/api/zones/{id}`. `<record>` is 32 lowercase hexadecimal digits: the first 16 bytes of
+     `ConfigGeneration::identity`. That identity is a digest of the nonce. A record that an older
+     build wrote has no nonce, and its identity is a digest of its stored bytes. So every record
+     has one.
+  2. A read of state that moves with no new revision carries no tag: `/api/health`, the list of
+     the zones, the blocklist sources and their refresh and accept. A strong tag says that the
+     bytes stay the same, and those bytes do not.
+  3. A row of `GET /api/revisions` carries the tag of its revision in `tag`, made by the same
+     function as the header. A refused change has none.
+  4. `If-Match` is read as RFC 9110 section 13.1.1 writes it. A bare `*` means whatever is
+     current, as no header does. Otherwise it is a list of entity tags over every field line. The
+     change applies where one tag of the list is the tag of the running revision, compared
+     strongly, byte for byte. `"*"` in quotes, a weak tag, a bare revision such as `"12"`, a
+     revision with a leading zero, and a tag of another server never match. The field is read as
+     bytes, so a tab and obs-text are read as RFC 9110 allows. A field that is not a list of entity
+     tags is a 400.
+  5. The applier compares the tags under its lock, with the revision, and not the API before it.
+     So a keyed repeat gets its first answer, whatever tag it sends. A keyed stale refusal is
+     recorded under its key. A change that reaches the applier is recorded with its refusal, as
+     before, but a refusal of a route without a key records nothing, as before too. A record of
+     the running revision that does not read, is gone, or names another revision is a failure of
+     the store, and not a stale tag.
+  6. The ledger writes a record once, and only for a command at `received`
+     (`ControlStore::stage`). A second write of the record of a command is refused, and so is a
+     record for a command that was refused. A row tags its revision only where it is staged or
+     activated.
+  7. The answer of a stale tag stays `409 stale-revision` with `current_revision`, and not the
+     412 of RFC 9110 section 13.1.1. This decision breaks every client that sends a bare revision
+     already, so compatibility is not the reason. The reason is one answer for every stale
+     precondition of this API: a tag of another record, a revision that moved, and a bare
+     revision all say "read again", and a client handles one status and one problem type for
+     them. This is a deviation from RFC 9110, and `09-http-api.md` records it.
+  8. The contract number of the API goes from 1 to 2 (ADR-020).
+
+- **Why the record and not the revision alone:** the revision number is not unique across a
+  restore, and the record is. The nonce of each record is random, so two records of one number have
+  two tags.
+- **Why the identity and not the nonce:** a record that an older build wrote has no nonce. Its
+  identity is a digest of its stored bytes, which no code writes again, so it stays one tag.
+- **Why under the lock:** a check before the command answered a keyed repeat with a 409 rather
+  than its first answer, and it left a stale refusal without its row (ET1-001). Under the lock,
+  the order of the applier holds for the record as it holds for the revision.
+
+- **Rejected:**
+  - A bare revision accepted as before. Scripts that build `If-Match` from a revision in a JSON
+    body keep working, but they keep the defect of the context. The maintainer chose the 409.
+  - A header of its own for the tag of the configuration, beside a tag of each representation.
+    The maintainer chose to keep `ETag` and `If-Match` on the reads of the configuration alone.
+  - 412 for a stale tag. It is what RFC 9110 says, and a generic HTTP client knows it. The
+    maintainer kept the 409, so that every stale precondition of this API has one answer.
+  - `current_tag` in the answer of a 409. A client that sends it back without a new read defeats
+    the check.
+
+- **Consequences:**
+  - A client sends the `ETag` back as it read it. A script that sends a revision number gets 409,
+    and `manual/configuration.md` says so. `tadoru config edit` and `tadoru zone enable` and
+    `disable` send the tag that they read, as it came.
+  - A change against a tag from before a restore is refused, also where the number came back.
+  - The tag is a tag of one node. Each node writes its own records with their own nonces, so a tag
+    read from one node does not match on another. That holds until a replicated generation carries
+    its record to every node (ADR-005), and the cluster of phase 13 decides that.
+  - Docs: `03-config-store-and-api/03-generations.md`, `09-http-api.md`,
+    `09-authoritative-zones/07-zone-types.md`, `99-reference/admin-portal-gaps.md` and the owner
+    of RFC 9110 in `00-project/03-rfc-index.md`. The console docs change on the phase 10 laptop.
+  - Manual: `manual/configuration.md` and `manual/troubleshooting.md`, and `manual/api.md`
+    regenerated.
+  - Tests in `crates/config`, `crates/state` and `crates/api` hold each point. A test over the
+    socket restores an archive that brings a revision number back. A change against the tag from
+    before is then a 409, and a change against the tag of a new read applies.

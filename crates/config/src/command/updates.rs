@@ -11477,13 +11477,27 @@ pub(super) mod tests {
             .unwrap();
         assert_eq!(rows(), recorded);
         let stale = manager
-            .refuse_on(None, None, Some(base - 1), "no zone x", base, 360)
+            .refuse_on(
+                None,
+                None,
+                Some(&super::super::tests::against(&manager, base - 1)),
+                "no zone x",
+                base,
+                360,
+            )
             .expect_err("a stale If-Match");
         assert!(matches!(stale, CommandError::Stale { .. }), "{stale}");
         assert_eq!(rows(), recorded);
         let keyed = super::super::tests::command("off-stale", note());
         let stale = manager
-            .refuse_on(Some(&keyed), None, Some(base - 1), "no zone x", base, 370)
+            .refuse_on(
+                Some(&keyed),
+                None,
+                Some(&super::super::tests::against(&manager, base - 1)),
+                "no zone x",
+                base,
+                370,
+            )
             .expect_err("a stale If-Match with a key");
         assert!(matches!(stale, CommandError::Stale { .. }), "{stale}");
         let row = manager.control.get(&keyed.id).unwrap().unwrap();

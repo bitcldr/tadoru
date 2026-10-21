@@ -686,80 +686,78 @@ async fn health(
         .as_ref()
         .map(|gate| seconds(gate.report(wall, instant).floor));
     let zones = with_frozen(&snapshot.zones, zones, seconds(wall), floor);
-    tagged(
-        snapshot.revision,
-        Json(Health {
-            live: true,
-            revision: snapshot.revision,
-            listen: snapshot
-                .node
-                .listen()
-                .iter()
-                .map(ToString::to_string)
-                .collect(),
-            upstreams: snapshot.server.forwarders().len(),
-            last_failure,
-            blocking: state
-                .blocking
-                .as_ref()
-                .map(|blocking| blocking_health(blocking, snapshot.blocking.sources())),
-            dnssec: state
-                .signatures
-                .as_ref()
-                .and_then(|found| found.report())
-                .map(|report| {
-                    let clock = state
-                        .clock
-                        .as_ref()
-                        .map_or(tadoru_core::Clock::Assumed, |gate| {
-                            gate.clock(wall, instant)
-                        });
-                    let anchors = state
-                        .anchors
-                        .as_ref()
-                        .map(|published| anchors_health(&published.load(), wall, clock));
-                    DnssecHealth {
-                        ok: report.ok() && anchors.as_ref().is_none_or(|anchors| anchors.ok),
-                        signatures_stripped: report.stripping,
-                        no_answer: report.no_answer,
-                        negative_trust_anchors: negative_health(
-                            snapshot.server.negative_anchors(),
-                            wall,
-                            clock,
-                            &state.lifted.load(),
-                        ),
-                        anchors,
-                    }
-                }),
-            clock: state
-                .clock
-                .as_ref()
-                .map(|gate| clock_health(&gate.report(wall, instant))),
-            certificates: state
-                .certificates
-                .as_ref()
-                .map_or_else(Vec::new, |reports| {
-                    reports
-                        .load()
-                        .iter()
-                        .map(|report| certificate_health(report, wall))
-                        .collect()
-                }),
-            discovery: state
-                .discovery
-                .as_ref()
-                .and_then(|report| discovery_health(&report.load())),
-            zones,
-            blocking_disabled: {
-                // One reading of the clock for the test and for the body. Two readings let a
-                // disable expire between them, which put `state: "on"` inside a field that is
-                // absent while blocking is on. Found by review.
-                let switch = **state.switch.load();
-                let now = std::time::Instant::now();
-                switch.is_off(now).then(|| blocking_state_of(switch, now))
-            },
-        }),
-    )
+    Json(Health {
+        live: true,
+        revision: snapshot.revision,
+        listen: snapshot
+            .node
+            .listen()
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+        upstreams: snapshot.server.forwarders().len(),
+        last_failure,
+        blocking: state
+            .blocking
+            .as_ref()
+            .map(|blocking| blocking_health(blocking, snapshot.blocking.sources())),
+        dnssec: state
+            .signatures
+            .as_ref()
+            .and_then(|found| found.report())
+            .map(|report| {
+                let clock = state
+                    .clock
+                    .as_ref()
+                    .map_or(tadoru_core::Clock::Assumed, |gate| {
+                        gate.clock(wall, instant)
+                    });
+                let anchors = state
+                    .anchors
+                    .as_ref()
+                    .map(|published| anchors_health(&published.load(), wall, clock));
+                DnssecHealth {
+                    ok: report.ok() && anchors.as_ref().is_none_or(|anchors| anchors.ok),
+                    signatures_stripped: report.stripping,
+                    no_answer: report.no_answer,
+                    negative_trust_anchors: negative_health(
+                        snapshot.server.negative_anchors(),
+                        wall,
+                        clock,
+                        &state.lifted.load(),
+                    ),
+                    anchors,
+                }
+            }),
+        clock: state
+            .clock
+            .as_ref()
+            .map(|gate| clock_health(&gate.report(wall, instant))),
+        certificates: state
+            .certificates
+            .as_ref()
+            .map_or_else(Vec::new, |reports| {
+                reports
+                    .load()
+                    .iter()
+                    .map(|report| certificate_health(report, wall))
+                    .collect()
+            }),
+        discovery: state
+            .discovery
+            .as_ref()
+            .and_then(|report| discovery_health(&report.load())),
+        zones,
+        blocking_disabled: {
+            // One reading of the clock for the test and for the body. Two readings let a
+            // disable expire between them, which put `state: "on"` inside a field that is
+            // absent while blocking is on. Found by review.
+            let switch = **state.switch.load();
+            let now = std::time::Instant::now();
+            switch.is_off(now).then(|| blocking_state_of(switch, now))
+        },
+    })
+    .into_response()
 }
 
 /// The `discovery` object, or `None` where the node names no host.
@@ -1150,15 +1148,13 @@ async fn blocking_sources(
         .iter()
         .map(|source| report_of(source, &held, &records))
         .collect();
-    let revision = snapshot.revision;
     drop(records);
     drop(held);
     drop(snapshot);
 
-    // The revision it answered under, like every other read here. What is serving depends on the
-    // configuration, so a caller comparing two answers needs to know whether the configuration moved
-    // between them (`03-config-store-and-api/09-http-api.md`). Found by review.
-    tagged(revision, Json(reports))
+    // No entity tag: the reports move with each pass and with no new revision, and a strong tag
+    // says that the bytes stay the same (ADR-099). A tag carried the revision here before.
+    Json(reports).into_response()
 }
 
 /// One source's row, from what is serving and what the last pass did.
@@ -1530,9 +1526,9 @@ async fn pass_over_one(
         .into_response();
     };
     let report = report_of(source, &blocking.held.load(), &blocking.records.load());
-    let revision = snapshot.revision;
     drop(snapshot);
-    tagged(revision, Json(report))
+    // No entity tag, as for the list of the sources (ADR-099).
+    Json(report).into_response()
 }
 
 /// Whether blocking is on, and until when it is not.
@@ -1720,13 +1716,27 @@ fn unusable_switch(detail: impl Into<String>) -> Problem {
     )
 }
 
-/// A read, with the revision it answered from as its entity tag.
+/// A read, with the revision it answered from and the record of that revision as its entity tag
+/// (ADR-099).
 ///
 /// This is where a client gets the value it sends back in `If-Match`. Reading it
 /// from somewhere else, such as a second call to `/health`, races with whatever
 /// else is changing the configuration. Found by review.
-pub(crate) fn tagged(revision: u64, body: impl IntoResponse) -> axum::response::Response {
-    ([(header::ETAG, format!("\"{revision}\""))], body).into_response()
+///
+/// Only a read whose body is the configuration carries it: the settings and the text of a file,
+/// the clients, and one zone (ADR-099). A read of state that moves with no new revision, such as
+/// `/health`, carries none, because a strong tag says that the bytes are the same. Where the
+/// record of the revision does not read, the answer carries no tag, and the log says why, once
+/// for each revision.
+pub(crate) async fn tagged(
+    state: &ApiState,
+    revision: u64,
+    body: impl IntoResponse,
+) -> axum::response::Response {
+    match crate::entity_tag::tag_of(state, revision).await {
+        Some(tag) => ([(header::ETAG, crate::entity_tag::header(&tag))], body).into_response(),
+        None => body.into_response(),
+    }
 }
 
 /// The OpenAPI document for this API.
@@ -1781,7 +1791,7 @@ fn wants_text(headers: &HeaderMap) -> bool {
 /// (`ConfigManager::file_of`). Reading the whole generation for it held up to
 /// `MAX_TOTAL_BYTES` for each request, and served a damaged file as if it were what
 /// runs. Review found the first.
-fn file_text(state: &ApiState, name: &str) -> axum::response::Response {
+async fn file_text(state: &ApiState, name: &str) -> axum::response::Response {
     let revision = state.live.snapshot().revision;
     let contents = match state.config.file_of(revision, std::path::Path::new(name)) {
         Ok(Some(contents)) => contents,
@@ -1812,9 +1822,11 @@ fn file_text(state: &ApiState, name: &str) -> axum::response::Response {
     // The same entity tag a JSON read carries, so a caller that edits this text can
     // send it back as `If-Match` and have the write refused when the revision moved.
     tagged(
+        state,
         revision,
         ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text),
     )
+    .await
 }
 
 /// How this server resolves.
@@ -1836,7 +1848,7 @@ fn file_text(state: &ApiState, name: &str) -> axum::response::Response {
             status = 200,
             body = config::raw::Server,
             description = "The resolver settings that are running. Every field is present in an answer: the shape is the file's, where a key can be absent and the default applies. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag",
-            headers(("etag" = String, description = "The revision this answer is from. Send it back as If-Match to write against it")),
+            headers(("etag" = String, description = "The revision this answer is from, with its record. Send it back as If-Match to write against it")),
             example = json!({"forwarders": ["1.1.1.1", "9.9.9.9"], "resolution_deadline_ms": 3000, "upstream_timeout_ms": 2000, "max_retries": 2, "latency_alpha": 20, "cache_bytes": 67108864, "minimum_ttl": 0, "maximum_ttl": 86400, "failure_ttl": 60, "rebind_protection": true, "rebind_allow": ["nas.example.com"], "rebind_inside": ["2001:db8:1234::/56"], "rebind_nat64": ["64:ff9b::/96"], "local_zones": true, "store_names": true, "store_clients": true, "retention_days": 30, "forward": []}),
         ),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "Asked for the text, and the running generation has no such file"),
@@ -1859,12 +1871,14 @@ async fn read_server(
     // activation, which is exactly when somebody is watching.
     let snapshot = state.live.snapshot();
     if wants_text(&headers) {
-        return file_text(&state, config::server::FILE);
+        return file_text(&state, config::server::FILE).await;
     }
     tagged(
+        &state,
         snapshot.revision,
         Json(config::raw::Server::from(&snapshot.server)),
     )
+    .await
 }
 
 /// What this machine does.
@@ -1884,7 +1898,7 @@ async fn read_server(
             status = 200,
             body = config::raw::Node,
             description = "The node settings that are running. Every field is present in an answer: the shape is the file's, where a key can be absent and the default applies. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag",
-            headers(("etag" = String, description = "The revision this answer is from. Send it back as If-Match to write against it")),
+            headers(("etag" = String, description = "The revision this answer is from, with its record. Send it back as If-Match to write against it")),
             example = json!({"listen": ["127.0.0.1:5300"], "metrics_listen": "127.0.0.1:9153", "api_listen": [], "udp_workers": 0, "allow_recursion": ["127.0.0.0/8", "::1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fe80::/10", "fc00::/7"]}),
         ),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "Asked for the text, and the running generation has no such file"),
@@ -1904,12 +1918,14 @@ async fn read_node(
     }
     let snapshot = state.live.snapshot();
     if wants_text(&headers) {
-        return file_text(&state, config::node::FILE);
+        return file_text(&state, config::node::FILE).await;
     }
     tagged(
+        &state,
         snapshot.revision,
         Json(config::raw::Node::from(&snapshot.node)),
     )
+    .await
 }
 
 /// Who has an account, and what each of them is allowed to do.
@@ -2471,7 +2487,7 @@ pub struct ChangeAccount {
     path = "/api/server",
     tag = "configuration",
     params(
-        ("if-match" = Option<String>, Header, description = "The revision you read, as an entity tag. A change written against an older one is refused with 409"),
+        ("if-match" = Option<String>, Header, description = "The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409"),
         ("idempotency-key" = Option<String>, Header, description = "Names this change, so sending it again answers with the first outcome rather than applying it twice"),
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
     ),
@@ -2486,7 +2502,7 @@ pub struct ChangeAccount {
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved, a change already refused, or a key that names a change of the records of a zone"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), a change already refused, or a key that names a change of the records of a zone"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A setting the server cannot use"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
@@ -2626,7 +2642,7 @@ async fn still_carried(
     path = "/api/node",
     tag = "configuration",
     params(
-        ("if-match" = Option<String>, Header, description = "The revision you read, as an entity tag. A change written against an older one is refused with 409"),
+        ("if-match" = Option<String>, Header, description = "The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409"),
         ("idempotency-key" = Option<String>, Header, description = "Names this change, so sending it again answers with the first outcome rather than applying it twice"),
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
     ),
@@ -2641,7 +2657,7 @@ async fn still_carried(
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved, a change already refused, or a key that names a change of the records of a zone"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), a change already refused, or a key that names a change of the records of a zone"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A setting the server cannot use"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
@@ -2686,7 +2702,7 @@ async fn patch_node(
     path = "/api/server",
     tag = "configuration",
     params(
-        ("if-match" = Option<String>, Header, description = "The revision you read, as an entity tag. A change written against an older one is refused with 409"),
+        ("if-match" = Option<String>, Header, description = "The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409"),
         ("idempotency-key" = Option<String>, Header, description = "Names this change, so sending it again answers with the first outcome rather than applying it twice"),
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
     ),
@@ -2701,7 +2717,7 @@ async fn patch_node(
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved, a change already refused, or a key that names a change of the records of a zone"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), a change already refused, or a key that names a change of the records of a zone"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A file the server cannot use"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
@@ -2741,7 +2757,7 @@ async fn replace_server(
     path = "/api/node",
     tag = "configuration",
     params(
-        ("if-match" = Option<String>, Header, description = "The revision you read, as an entity tag. A change written against an older one is refused with 409"),
+        ("if-match" = Option<String>, Header, description = "The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409"),
         ("idempotency-key" = Option<String>, Header, description = "Names this change, so sending it again answers with the first outcome rather than applying it twice"),
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
     ),
@@ -2756,7 +2772,7 @@ async fn replace_server(
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved, a change already refused, or a key that names a change of the records of a zone"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), a change already refused, or a key that names a change of the records of a zone"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A file the server cannot use"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
@@ -3418,7 +3434,7 @@ pub struct ClientGroup {
             status = 200,
             body = ClientPolicy,
             description = "The clients and the groups of the running revision",
-            headers(("etag" = String, description = "The revision this answer is from. Send it back as If-Match to write against it")),
+            headers(("etag" = String, description = "The revision this answer is from, with its record. Send it back as If-Match to write against it")),
             example = json!({"clients": [{"name": "default", "group": "default"}, {"name": "kids-tablet", "group": "kids"}], "groups": [{"name": "default", "sources": "all", "resolved_sources": ["hagezi-pro"], "blocking": true, "blocks": 0, "allows": 0}, {"name": "kids", "sources": "named", "resolved_sources": ["hagezi-pro"], "blocking": true, "blocks": 2, "allows": 1, "mode": "nxdomain"}]}),
         ),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
@@ -3519,7 +3535,7 @@ async fn clients(
     let revision = snapshot.revision;
     drop(snapshot);
 
-    tagged(revision, Json(ClientPolicy { clients, groups }))
+    tagged(&state, revision, Json(ClientPolicy { clients, groups })).await
 }
 
 /// What a range query asks for.
@@ -4613,6 +4629,11 @@ pub struct Revision {
     pub problem: Option<String>,
     /// When it was recorded, in seconds since the Unix epoch.
     pub at: i64,
+    /// The entity tag of this revision, as a read of it carries in `ETag`, quotes and all: the
+    /// value that `If-Match` takes (ADR-099). Absent for a change that made no generation, such as
+    /// a refused one, and where the record does not read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
 }
 
 /// The generation history, newest first.
@@ -4623,7 +4644,7 @@ pub struct Revision {
     path = "/api/revisions",
     tag = "revisions",
     responses(
-        (status = 200, body = Vec<Revision>, description = "What was asked for, newest first, and at most 200 of them. A refused change is here too, with the reason", example = json!([{"revision": 2, "command": "api:2644e6b680cedf4d73fba923", "summary": "set max_retries to 4 in server.toml", "origin": "api", "actor": "alice", "state": "activated", "at": 1789137416}])),
+        (status = 200, body = Vec<Revision>, description = "What was asked for, newest first, and at most 200 of them. A refused change is here too, with the reason", example = json!([{"revision": 2, "command": "api:2644e6b680cedf4d73fba923", "summary": "set max_retries to 4 in server.toml", "origin": "api", "actor": "alice", "state": "activated", "at": 1789137416, "tag": "\"2.4f1c09a2be57d3e8106fa9c4d2b0e771\""}])),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the history failed"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
@@ -4640,16 +4661,25 @@ async fn revisions(
     }
     // On a blocking thread, because SQLite is synchronous and a transaction must
     // never span an `await` (`08-state-stores.md`).
+    // The tag of each row reads its record, so it is made on the same thread.
     let config = std::sync::Arc::clone(&state.config);
-    let read = tokio::task::spawn_blocking(move || config.revisions(200)).await;
+    let read = tokio::task::spawn_blocking(move || {
+        config.revisions(200).map(|rows| {
+            rows.into_iter()
+                .map(|row| (config::record_tag_of(&row), row))
+                .collect::<Vec<_>>()
+        })
+    })
+    .await;
 
     match read {
         Ok(Ok(rows)) => {
             // `revisions` reads the rows with a revision alone, so `filter_map` drops nothing.
             let history: Vec<Revision> = rows
                 .into_iter()
-                .filter_map(|row| {
+                .filter_map(|(tag, row)| {
                     Some(Revision {
+                        tag: tag.as_ref().map(crate::entity_tag::header),
                         revision: row.revision?,
                         command: row.id.to_string(),
                         summary: row.summary,
@@ -4689,7 +4719,7 @@ async fn revisions(
     tag = "revisions",
     params(
         ("revision" = u64, Path, description = "The revision whose content to restore", example = 4),
-        ("if-match" = Option<String>, Header, description = "The revision you read, as an entity tag. A change written against an older one is refused with 409"),
+        ("if-match" = Option<String>, Header, description = "The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409"),
         ("idempotency-key" = Option<String>, Header, description = "Names this change, so sending it again answers with the first outcome rather than applying it twice"),
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
     ),
@@ -4697,7 +4727,7 @@ async fn revisions(
         (status = 200, body = Applied, description = "Applied, with the new revision it became", example = json!({"revision": 5, "command": "api:6c11a254b8879d46b4680d06"})),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved, a change already refused, a key that names a change of the records of a zone, or a rollback that changes the files of a frozen zone (`zone-frozen`). A request with a key that was refused goes again with a new key, or with none"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), a change already refused, a key that names a change of the records of a zone, or a rollback that changes the files of a frozen zone (`zone-frozen`). A request with a key that was refused goes again with a new key, or with none"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "There is no such revision to restore"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
@@ -5081,7 +5111,7 @@ pub(crate) async fn refuse_keyed_as(
         base,
         deadline,
     } = refusal;
-    let against = match revision_from(headers) {
+    let against = match crate::entity_tag::against(headers) {
         Ok(revision) => revision,
         Err(refused) => return Step::Answer(refused.into_response()),
     };
@@ -5091,7 +5121,7 @@ pub(crate) async fn refuse_keyed_as(
             origin: config::ChangeOrigin::Api {
                 user: caller.name.clone(),
             },
-            revision: against,
+            revision: against.clone(),
             payload: identity.clone(),
         }),
         Err(refused) => return Step::Answer(refused.into_response()),
@@ -5111,7 +5141,7 @@ pub(crate) async fn refuse_keyed_as(
         config.refuse_on(
             keyed.as_ref(),
             summary.as_deref(),
-            against,
+            against.as_ref(),
             &detail,
             base,
             now,
@@ -5312,7 +5342,7 @@ pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Cha
         return Step::Answer(out_of_time().into_response());
     }
     let identity = identity.unwrap_or(&payload);
-    let against = match revision_from(headers) {
+    let against = match crate::entity_tag::against(headers) {
         Ok(revision) => revision,
         Err(problem) => return Step::Answer(problem.into_response()),
     };
@@ -5334,11 +5364,10 @@ pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Cha
     let keyed = headers.contains_key("idempotency-key");
     let id = match keyed_id(headers, identity, caller) {
         Ok(Some(id)) => id,
-        Ok(None) => config::command_id(
-            "api",
-            identity,
-            against.or(base).unwrap_or(state.live.revision()),
-        ),
+        Ok(None) => match &against {
+            Some(against) => config::command_id_against("api", identity, against),
+            None => config::command_id("api", identity, base.unwrap_or(state.live.revision())),
+        },
         Err(problem) => return Step::Answer(problem.into_response()),
     };
 
@@ -5416,31 +5445,6 @@ pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Cha
             error.to_string(),
         )
         .into_response(),
-    })
-}
-
-/// The revision a change was written against, from `If-Match`.
-///
-/// An entity tag holding the revision, which is how HTTP spells "the version I
-/// read". A client that means to overwrite omits the header, which is the same
-/// choice the write path offers.
-fn revision_from(headers: &HeaderMap) -> Result<Option<u64>, Problem> {
-    let Some(value) = headers.get(header::IF_MATCH) else {
-        return Ok(None);
-    };
-    let text = value
-        .to_str()
-        .map_err(|_| Problem::bad_request("If-Match is not text"))?;
-    let trimmed = text.trim().trim_matches('"');
-    if trimmed == "*" {
-        // "any current version", which is what no header means here.
-        return Ok(None);
-    }
-    trimmed.parse().map(Some).map_err(|_| {
-        Problem::bad_request(format!(
-            "If-Match has to be the revision you read, as an entity tag. \
-             {text:?} is not a revision"
-        ))
     })
 }
 
@@ -5656,7 +5660,11 @@ impl utoipa::Modify for HealthIsEither {
 /// release and it does not move during development, so a client watching it learns
 /// both too much and nothing. Review was right that the first version of ADR-020
 /// promised a discriminator the default did not give.
-pub const CONTRACT_VERSION: &str = "1";
+///
+/// - 2: the entity tag of a read names the revision and its record, `If-Match` takes a list of
+///   such tags and a bare revision matches nothing, only the reads of the configuration carry a
+///   tag, and a row of `/api/revisions` carries the tag of its revision (ADR-099).
+pub const CONTRACT_VERSION: &str = "2";
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -5809,6 +5817,8 @@ mod tests {
         let (_, body) = call(&router, get("/api/openapi.json")).await;
         let document: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(document["info"]["version"], CONTRACT_VERSION);
+        // ADR-099 changed the entity tag and `If-Match`, which breaks a client (ADR-020).
+        assert_eq!(CONTRACT_VERSION, "2");
     }
 
     /// The DNSSEC part of the health answer names each route once, and it says nothing where every
@@ -6427,14 +6437,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        // The revision it answered under, like every other read here.
-        assert_eq!(
-            response
-                .headers()
-                .get(header::ETAG)
-                .and_then(|tag| tag.to_str().ok()),
-            Some("\"7\"")
-        );
+        // The revision it answered under names its record, like every other read here. Revision 7
+        // of this test has no record in the ledger, so the answer carries no tag, and the read
+        // still answers (ADR-099).
+        assert_eq!(response.headers().get(header::ETAG), None);
         let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
             .await
             .unwrap();
@@ -7065,17 +7071,11 @@ mod tests {
     #[tokio::test]
     async fn a_stale_if_match_is_a_conflict() {
         let (_dir, router, manager) = served();
+        let first = crate::entity_tag::tag_of_for_tests(&manager, 1);
         call(&router, patch(r#"{"max_retries":4}"#)).await;
         let running = manager.generations().current().unwrap().unwrap();
 
-        let request = signed()
-            .method("PATCH")
-            .header("content-type", "application/json")
-            .uri("/api/server")
-            .header("if-match", "\"1\"")
-            .body(Body::from(r#"{"max_retries":5}"#))
-            .unwrap();
-        let (status, body) = call(&router, request).await;
+        let (status, body) = call(&router, patch_against(&first, r#"{"max_retries":5}"#)).await;
 
         assert_eq!(status, StatusCode::CONFLICT);
         let problem: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -7085,6 +7085,81 @@ mod tests {
             Some(running),
             "the conflicting change was applied"
         );
+    }
+
+    /// A `PATCH` of `/api/server` with `body`, written against the entity tag `tag`.
+    fn patch_against(tag: &str, body: &str) -> Request<Body> {
+        signed()
+            .method("PATCH")
+            .header("content-type", "application/json")
+            .uri("/api/server")
+            .header("if-match", tag)
+            .body(Body::from(body.to_owned()))
+            .unwrap()
+    }
+
+    /// A tag of the running revision with another record, as a tag from before a restore that
+    /// brought the revision number back, is the conflict of a stale tag, for each digit of its
+    /// record, and nothing is applied. The applier decides it under its lock (ADR-099, ET1-001).
+    #[tokio::test]
+    async fn a_tag_of_another_record_is_a_conflict() {
+        let (_dir, router, manager) = served();
+        let tag = crate::entity_tag::tag_of_for_tests(&manager, 1);
+        let start = tag.find('.').unwrap() + 1;
+        for position in start..start + 32 {
+            let mut other = tag.clone().into_bytes();
+            other[position] = if other[position] == b'0' { b'1' } else { b'0' };
+            let other = String::from_utf8(other).unwrap();
+            // A key of its own for each, so each is a command of its own and not the repeat of
+            // the refusal before it.
+            let mut request = patch_against(&other, r#"{"max_retries":5}"#);
+            request.headers_mut().insert(
+                "idempotency-key",
+                format!("digit-{position}").parse().unwrap(),
+            );
+            let (status, body) = call(&router, request).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{other}: {body}");
+            assert!(body.contains("stale-revision"), "{body}");
+            assert!(body.contains("written against If-Match"), "{body}");
+        }
+        assert_eq!(manager.generations().current().unwrap(), Some(1));
+        let (status, body) = call(&router, patch_against(&tag, r#"{"max_retries":5}"#)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    /// A change with no key against a tag of another record is refused, and the same change
+    /// against the tag of a read then applies: the two are two commands, because the identifier of
+    /// a change with no key names its tags and not the revision alone. The test over the socket
+    /// found the second refused as the repeat of the first (ADR-099).
+    #[tokio::test]
+    async fn a_refused_tag_does_not_answer_the_change_against_a_new_read() {
+        let (_dir, router, manager) = served();
+        let tag = crate::entity_tag::tag_of_for_tests(&manager, 1);
+        let mut other = tag.clone().into_bytes();
+        let last = other.len() - 2;
+        other[last] = if other[last] == b'0' { b'1' } else { b'0' };
+        let other = String::from_utf8(other).unwrap();
+        let (status, body) = call(&router, patch_against(&other, r#"{"max_retries":5}"#)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body.contains("stale-revision"), "{body}");
+        let (status, body) = call(&router, patch_against(&tag, r#"{"max_retries":5}"#)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    /// A bare revision, as a server before ADR-099 gave it, is the conflict of a stale tag even
+    /// where it is the running revision, and nothing is applied.
+    #[tokio::test]
+    async fn a_bare_revision_is_a_conflict() {
+        let (_dir, router, manager) = served();
+        let (status, body) = call(&router, patch_against("\"1\"", r#"{"max_retries":5}"#)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        let problem: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(problem["current_revision"], 1);
+        assert!(body.contains("names no record"), "{body}");
+        // Without its quotes it is no entity tag at all, so it does not read.
+        let (status, body) = call(&router, patch_against("1", r#"{"max_retries":5}"#)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(manager.generations().current().unwrap(), Some(1));
     }
 
     /// A repeated idempotency key applies once, and the second answer is the
@@ -7313,15 +7388,8 @@ mod tests {
     #[tokio::test]
     async fn with_if_match_a_retry_cannot_apply_twice() {
         let (_dir, router, manager) = served();
-        let against = || {
-            signed()
-                .method("PATCH")
-                .header("content-type", "application/json")
-                .uri("/api/server")
-                .header("if-match", "\"1\"")
-                .body(Body::from(r#"{"max_retries":4}"#))
-                .unwrap()
-        };
+        let tag = crate::entity_tag::tag_of_for_tests(&manager, 1);
+        let against = || patch_against(&tag, r#"{"max_retries":4}"#);
 
         let (first, first_body) = call(&router, against()).await;
         let (second, second_body) = call(&router, against()).await;
@@ -7530,26 +7598,93 @@ mod tests {
     /// somewhere else, and that races with whatever is changing the configuration.
     #[tokio::test]
     async fn a_read_carries_the_revision_as_an_entity_tag() {
-        let (_dir, router, _) = served();
-        for path in ["/api/server", "/api/node", "/api/health"] {
+        let (_dir, router, manager) = served();
+        let tag = crate::entity_tag::tag_of_for_tests(&manager, 1);
+        let record = tag.trim_matches('"').strip_prefix("1.").unwrap();
+        assert_eq!(record.len(), 32, "{tag}");
+        for path in ["/api/server", "/api/node", "/api/clients"] {
             let response = router.clone().oneshot(get(path)).await.unwrap();
             assert_eq!(
                 response.headers().get("etag").unwrap(),
-                "\"1\"",
-                "{path} answered without the revision it answered from"
+                tag.as_str(),
+                "{path} answered without the revision it answered from and its record"
             );
+        }
+        // A read of state that moves with no new revision carries no tag (ADR-099).
+        for path in ["/api/health", "/api/blocking/sources"] {
+            let response = router.clone().oneshot(get(path)).await.unwrap();
+            assert_eq!(response.headers().get("etag"), None, "{path}");
         }
 
         // And the tag a read gives is a tag a change is accepted against.
-        let request = signed()
-            .method("PATCH")
-            .header("content-type", "application/json")
-            .uri("/api/server")
-            .header("if-match", "\"1\"")
-            .body(Body::from(r#"{"max_retries":4}"#))
-            .unwrap();
-        let (status, body) = call(&router, request).await;
+        let (status, body) = call(&router, patch_against(&tag, r#"{"max_retries":4}"#)).await;
         assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    /// The row of the running revision in `/api/revisions` carries the tag that a read of the
+    /// configuration carries, and a change against it applies. A refused change has no tag
+    /// (ADR-099, ETN1-07).
+    #[tokio::test]
+    async fn the_running_row_carries_the_tag_of_a_read() {
+        let (_dir, router, _manager) = served();
+        call(&router, patch(r#"{"max_retries":900}"#)).await;
+        let response = router.clone().oneshot(get("/api/server")).await.unwrap();
+        let read = response.headers()["etag"].to_str().unwrap().to_owned();
+        let (status, body) = call(&router, get("/api/revisions")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let rows: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let rows = rows.as_array().unwrap();
+        let running = rows.iter().find(|row| row["revision"] == 1).unwrap();
+        assert_eq!(running["tag"], read.as_str(), "{body}");
+        let refused = rows.iter().find(|row| row["state"] == "failed").unwrap();
+        assert!(refused.get("tag").is_none(), "{body}");
+        let (status, body) = call(&router, patch_against(&read, r#"{"max_retries":4}"#)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    /// The health answer carries no entity tag on any door, with a credential and without one: its
+    /// body moves with no new revision (ADR-099).
+    #[tokio::test]
+    async fn health_carries_no_tag_on_any_door() {
+        for door in [crate::Door::Socket, crate::Door::Api, crate::Door::Console] {
+            let (_dir, state, _manager, token) = crate::testing::served();
+            let router = crate::testing::router(state, door);
+            for credential in [None, Some(format!("Bearer {token}"))] {
+                let mut request = Request::builder().uri("/api/health");
+                if let Some(credential) = &credential {
+                    request = request.header("authorization", credential);
+                }
+                let response = router
+                    .clone()
+                    .oneshot(request.body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::OK, "{door:?} {credential:?}");
+                assert_eq!(response.headers().get("etag"), None, "{door:?}");
+            }
+        }
+    }
+
+    /// A keyed change that applied gets its first answer from a retry of its key, whatever tag
+    /// the retry sends: the ledger answers a repeat before the tag is compared (ET1-001).
+    #[tokio::test]
+    async fn a_keyed_retry_gets_its_first_answer_whatever_its_tag() {
+        let (_dir, router, manager) = served();
+        let tag = crate::entity_tag::tag_of_for_tests(&manager, 1);
+        let keyed = |tag: &str| {
+            let mut request = patch_against(tag, r#"{"max_retries":4}"#);
+            request
+                .headers_mut()
+                .insert("idempotency-key", "the-one".parse().unwrap());
+            request
+        };
+        let (first, first_body) = call(&router, keyed(&tag)).await;
+        assert_eq!(first, StatusCode::OK, "{first_body}");
+        for retry in ["\"1\"", "W/\"1\"", tag.as_str()] {
+            let (status, body) = call(&router, keyed(retry)).await;
+            assert_eq!((status, &body), (first, &first_body), "{retry}");
+        }
+        assert_eq!(manager.generations().current().unwrap(), Some(2));
     }
 
     /// A read answers the change once it is applied, which is the whole promise of
@@ -10132,7 +10267,7 @@ mod tests {
         )
         .expect("a checked clients file");
         config::Snapshot::new(
-            7,
+            1,
             config::Node::default(),
             config::Server::default(),
             blocking,
@@ -10150,7 +10285,7 @@ mod tests {
     /// (`06-client-groups.md`).
     #[tokio::test]
     async fn the_clients_answer_names_every_group_and_what_it_uses() {
-        let (_dir, state, _manager, _token) = crate::testing::served();
+        let (_dir, state, manager, _token) = crate::testing::served();
         let live = std::sync::Arc::clone(&state.live);
         let router = crate::testing::router(state, crate::Door::Socket);
         live.publish(house());
@@ -10206,7 +10341,7 @@ mod tests {
         assert_eq!(groups[2]["sources"], "all");
         assert_eq!(groups[2]["resolved_sources"][1], "extra");
 
-        // The revision it answered under, like every other read here.
+        // The revision it answered under and its record, like every other read here.
         let response = router
             .clone()
             .oneshot(get("/api/clients"))
@@ -10217,7 +10352,7 @@ mod tests {
                 .headers()
                 .get(header::ETAG)
                 .and_then(|value| value.to_str().ok()),
-            Some("\"7\"")
+            Some(crate::entity_tag::tag_of_for_tests(&manager, 1).as_str())
         );
     }
 
