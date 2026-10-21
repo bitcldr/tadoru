@@ -123,9 +123,9 @@ already runs, the API read of a file and the held zones of an update read one fi
 time. The stage step links an unchanged master file of a zone, so the kept generations share a zone that did not change. A zone
 that changes in each revision is still one copy per revision, and the configuration files, 4 MiB
 each at most, are copied. One million records of about 50 octets each fit in 256 MiB, with room for
-the rest of the configuration. The API bounds a request body at 8 MiB. A route that carries the text
-of a zone will take a body of 32 MiB. None does yet: the record change and the import over the API
-come with `07-zone-types.md`.
+the rest of the configuration. The API bounds a request body at 8 MiB. The import of a master file
+over the API, `PUT /api/zones/{id}/import`, takes one master file, 16 MiB, on its route alone
+(ADR-150). The record change of `07-zone-types.md` is still to come, with a limit of its own.
 
 ## Design
 
@@ -464,11 +464,20 @@ that changes. A link also costs no `fsync` of its own, where a copy costs one pe
       above, which review found: at 256 MiB each of them held a whole set or two for each command,
       request or update. The `sha2` crate builds optimized in a debug build, so the test hashes
       256 MiB in seconds.
-- [ ] A body of 32 MiB on the zone routes, with a test at its edge (needs a route that carries
-      the text of a zone: the record change of `POST /api/zones/{id}/records`, or a route that
-      imports a master file for `tadoru zone import` against a running server; and the
-      credential before the body, ZW1-06 of `03-config-store-and-api/09-http-api.md`, so the
-      larger limit is not one that a caller with no credential can fill).
+- [x] A body of 16 MiB on `PUT /api/zones/{id}/import`, the bound of one master file, with a test
+      at its edge, on that route alone (ADR-150). A valid zone padded to 16 MiB lands, and one byte
+      more is a 413, with a declared length and streamed. The guard checks the credential before
+      it reads the body (ZW1-06 of `03-config-store-and-api/09-http-api.md`), so a large body with
+      no credential gets 401, not 413, which a test holds. Every other route keeps its limit, and
+      `MAX_BODY` stays 8 MiB. The plan said 32 MiB for the zone routes. The route that carries a
+      master file took the bound of one, and the record change takes its own limit when it comes.
+- [x] One large body at a time: a body that its row lets take more than half of its budget takes
+      the one place of the large bodies before it reads a byte, and a second waits 1 second, then
+      answers 503 `busy`. Its place and its bytes go with a `Charge` that each blocking task
+      holding the text keeps, so they stay taken until the last one ends. A declared length is
+      taken whole at the first part. Review found a second import waiting in the budget ahead of
+      every small body, and a change that answered `still-writing` holding its text outside every
+      budget.
 - [x] Lifetimes with units, read in any case and written as seconds, in the lifetime column and in the
       four timer fields of the SOA, through one reader in `dns_proto::text`.
 - [x] The tokenizer reads `key="value"` as one word, and `Word` keeps the quoted part.

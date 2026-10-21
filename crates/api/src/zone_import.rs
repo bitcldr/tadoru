@@ -4,7 +4,9 @@
 //! The route sends the change that `tadoru zone import` sends with the server stopped
 //! (`config::zone_import`), through the command write path. With `name` it makes the zone, and
 //! with none it replaces the records of a zone that exists. The guard of the role checks the
-//! credential before it reads the body.
+//! credential before it reads the body, which is up to one master file. The body is large, so the
+//! guard reads one such body at a time, and its place and its bytes stay taken until the last
+//! blocking task that holds the text ends ([`crate::guard::Charge`]).
 //!
 //! The text is parsed once, on a blocking thread, and only after the cheap checks: the headers,
 //! the name, whether the zone is there, and an `If-Match` that does not name the revision of the
@@ -64,7 +66,7 @@ pub struct ImportQuery {
     request_body(
         content = String,
         content_type = "text/plain",
-        description = "The text of the master file, up to 1 MiB, with every record of the zone. It is read as UTF-8 text, whatever the `Content-Type` says",
+        description = "The text of the master file, up to 16 MiB, with every record of the zone. It is read as UTF-8 text, whatever the `Content-Type` says. The body has to arrive within 10 seconds of the head, on every door: 16 MiB takes about 13.4 Mbit/s, which a TCP door over a slow link does not reach",
         example = "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\nns IN A 192.0.2.1\n",
     ),
     responses(
@@ -74,13 +76,14 @@ pub struct ImportQuery {
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "With no `name`: the running revision holds no zone of an operator with this id, or the id is that of a stub zone, which an import does not change"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "With `name`: a zone or a stub zone of this id exists (`zone-exists`). The zone is frozen (`zone-frozen`): its records are then edited in the configuration root, and `tadoru zone thaw` reads them. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none"),
-        (status = 413, body = Problem, content_type = "application/problem+json", description = "The body is larger than 1 MiB"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The text is no zone of this apex (`invalid-import`), such as a line that does not read or an `$INCLUDE` line, the name is not a domain name (`invalid-zone`), or the configuration with the zone would not be valid, such as a hand edit of a zone that takes updates, which no state of the zone lets an import make"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, reading the credential failed, or the record of the running revision does not say which files the zone holds, in which case nothing was submitted"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout (`still-writing`), the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key"),
     ),
 )]
+// axum takes each part of the request that the handler reads as one argument.
+#[allow(clippy::too_many_arguments)]
 pub async fn import(
     State(state): State<ApiState>,
     headers: HeaderMap,
@@ -88,8 +91,10 @@ pub async fn import(
     client: crate::guard::Client,
     path: Result<Path<String>, PathRejection>,
     query: Result<Query<ImportQuery>, QueryRejection>,
+    charge: Option<axum::Extension<Arc<crate::guard::Charge>>>,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
+    let charge = charge.map(|axum::Extension(charge)| charge);
     let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds()) {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
@@ -119,7 +124,7 @@ pub async fn import(
         None => (Import::Replace, None),
     };
     let deadline = tokio::time::Instant::now() + crate::WRITE_TIMEOUT;
-    let (text, digest) = match read_text(body, deadline).await {
+    let (text, digest) = match read_text(body, charge.clone(), deadline).await {
         Ok(read) => read,
         Err(problem) => return problem.into_response(),
     };
@@ -148,7 +153,7 @@ pub async fn import(
                 None => {
                     let seen = match verdict.take() {
                         Some((read, seen)) if read == apex => seen,
-                        _ => match zone_check(&id, &apex, &text, deadline).await {
+                        _ => match zone_check(&id, &apex, &text, charge.clone(), deadline).await {
                             Ok(seen) => seen,
                             Err(problem) => return problem.into_response(),
                         },
@@ -192,7 +197,7 @@ pub async fn import(
                     if headers.contains_key("idempotency-key") {
                         same
                     } else {
-                        match zone_rules(&state, same, base, deadline).await {
+                        match zone_rules(&state, same, charge.clone(), base, deadline).await {
                             Ok(same) => same,
                             Err(Step::Again) => continue,
                             Err(Step::Answer(answer)) => return answer,
@@ -213,6 +218,7 @@ pub async fn import(
             },
             base: Some(base),
             deadline: Some(deadline),
+            keep: charge.clone(),
         };
         if let Step::Answer(answer) = crate::routes::change_on(&state, &headers, change).await {
             return answer;
@@ -234,12 +240,15 @@ fn apex_of(name: &str) -> Result<dns_proto::Name<'static>, Problem> {
 }
 
 /// The body as text, with its digest, read on a blocking thread by `deadline`: a body that is not
-/// UTF-8 is a 400. The bytes become the text without a copy.
+/// UTF-8 is a 400. The bytes become the text without a copy. The task holds `charge` until it
+/// ends.
 async fn read_text(
     body: axum::body::Bytes,
+    charge: Option<Arc<crate::guard::Charge>>,
     deadline: tokio::time::Instant,
 ) -> Result<(Arc<String>, [u8; 32]), Problem> {
     let reading = tokio::task::spawn_blocking(move || {
+        let _charge = charge;
         let text = String::from_utf8(Vec::from(body)).map_err(|error| {
             Problem::new(
                 StatusCode::BAD_REQUEST,
@@ -309,11 +318,13 @@ async fn stale(state: &ApiState, against: Option<&config::Against>, base: u64) -
     }))
 }
 
-/// Read `text` as the records of zone `id` at `apex`, on a blocking thread, by `deadline`.
+/// Read `text` as the records of zone `id` at `apex`, on a blocking thread, by `deadline`. The
+/// task holds `charge` until it ends, as it holds the text.
 async fn zone_check(
     id: &zone::ZoneId,
     apex: &dns_proto::Name<'static>,
     text: &Arc<String>,
+    charge: Option<Arc<crate::guard::Charge>>,
     deadline: tokio::time::Instant,
 ) -> Result<Result<(), ImportRefused>, Problem> {
     #[cfg(test)]
@@ -321,8 +332,10 @@ async fn zone_check(
         checks.push(id.to_string());
     }
     let (id, apex, text) = (id.clone(), apex.clone(), Arc::clone(text));
-    let reading =
-        tokio::task::spawn_blocking(move || config::zone_import::checked(&id, apex, &text));
+    let reading = tokio::task::spawn_blocking(move || {
+        let _charge = charge;
+        config::zone_import::checked(&id, apex, &text)
+    });
     match tokio::time::timeout_at(deadline, reading).await {
         Ok(Ok(verdict)) => Ok(verdict),
         Ok(Err(error)) => Err(internal(&error)),
@@ -397,11 +410,12 @@ async fn listed(state: &ApiState, base: u64, deadline: tokio::time::Instant) -> 
 /// Check `same`, the same text again, against the rules of a frozen zone and of a hand edit of a
 /// zone that takes updates, under the lock of the applier where `base` still runs, by
 /// `deadline` ([`config::ConfigManager::check_zone_edit_on`]). It gives the payload back where
-/// the rules let it through. Review found the same text again answered 200 for a frozen zone
+/// the rules let it through. The task holds `charge` until it ends, as it holds the text. Review found the same text again answered 200 for a frozen zone
 /// and for a zone that takes updates, which the import of any other text is refused for.
 async fn zone_rules(
     state: &ApiState,
     same: config::Payload,
+    charge: Option<Arc<crate::guard::Charge>>,
     base: u64,
     deadline: tokio::time::Instant,
 ) -> Result<config::Payload, Step> {
@@ -413,6 +427,7 @@ async fn zone_rules(
     let config = Arc::clone(&state.config);
     let checking = tokio::task::spawn_blocking(move || {
         let _place = place;
+        let _charge = charge;
         let checked = config.check_zone_edit_on(&same, base);
         (checked, same)
     });
@@ -483,6 +498,7 @@ fn unlisted(why: &str) -> axum::response::Response {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    use axum::Router;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use tadoru_core::Role;
@@ -687,6 +703,237 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
         assert_eq!(manager.generations().current().unwrap(), Some(before));
+    }
+
+    /// The reference names each problem that the route can answer: the 401 of the guard with no
+    /// reason of the handler beside it, the 413 at one master file, and every 503. Review found
+    /// the 401 doubled and three 503s missing.
+    #[test]
+    fn the_reference_names_every_answer_of_the_import() {
+        let document: serde_json::Value =
+            serde_json::to_value(<crate::routes::ApiDoc as utoipa::OpenApi>::openapi()).unwrap();
+        let said = |status: &str| {
+            document["paths"]["/api/zones/{id}/import"]["put"]["responses"][status]["description"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        };
+        assert!(!said("401").contains("Any other reason"), "{}", said("401"));
+        assert!(said("413").contains("16 MiB"), "{}", said("413"));
+        for kind in [
+            "configuration-moving",
+            "still-writing",
+            "too-many-changes",
+            "out-of-time",
+            "ledger-unread",
+            "busy",
+            "Another large body",
+        ] {
+            assert!(said("503").contains(kind), "{kind}: {}", said("503"));
+        }
+        for kind in ["zone-exists", "zone-frozen", "If-Match"] {
+            assert!(said("409").contains(kind), "{kind}: {}", said("409"));
+        }
+        assert!(said("422").contains("invalid-import"), "{}", said("422"));
+    }
+
+    /// A body that sends its parts and ends, with no length declared.
+    struct Streamed(std::collections::VecDeque<axum::body::Bytes>);
+
+    impl hyper::body::Body for Streamed {
+        type Data = axum::body::Bytes;
+        type Error = std::convert::Infallible;
+
+        fn poll_frame(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
+            std::task::Poll::Ready(
+                self.0
+                    .pop_front()
+                    .map(|part| Ok(hyper::body::Frame::data(part))),
+            )
+        }
+    }
+
+    /// The records of a zone at `apex`, with comments after them, `size` bytes in all.
+    fn padded(apex: &str, serial: u32, size: usize) -> String {
+        let mut padded = text(apex, serial, "");
+        while size - padded.len() >= 200 {
+            padded.push_str(&format!(";{}\n", "x".repeat(98)));
+        }
+        let left = size - padded.len();
+        padded.push_str(&format!(";{}\n", "x".repeat(left - 2)));
+        assert_eq!(padded.len(), size);
+        padded
+    }
+
+    /// `text` as a body of four parts with no declared length, or as one with its length.
+    fn body_of(text: &str, streamed: bool) -> (Body, Option<usize>) {
+        if !streamed {
+            return (Body::from(text.to_owned()), Some(text.len()));
+        }
+        let quarter = text.len() / 4 + 1;
+        let parts = text
+            .as_bytes()
+            .chunks(quarter)
+            .map(|part| axum::body::Bytes::from(part.to_vec()))
+            .collect();
+        (Body::new(Streamed(parts)), None)
+    }
+
+    /// The body is up to one master file, exactly: a zone padded to 16 MiB lands, and one byte
+    /// more is a 413, with a declared length and streamed alike. A caller with no credential gets
+    /// 401 before any byte is read, however large the body says it is, and a viewer 403
+    /// (ADR-150). Review found a body that the guard let through and the applier refused.
+    #[tokio::test]
+    async fn the_body_is_read_after_the_credential_and_up_to_one_master_file() {
+        assert_eq!(
+            u64::try_from(crate::IMPORT_BODY).unwrap(),
+            config::zone_import::MAX_IMPORT_BYTES
+        );
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        let at = padded("static.test", 8, crate::IMPORT_BODY);
+        let past = format!("{at};");
+        for streamed in [false, true] {
+            let before = manager.generations().current().unwrap();
+            let (body, length) = body_of(&past, streamed);
+            let mut request = put("static-zone", "", &[], body);
+            if let Some(length) = length {
+                request
+                    .headers_mut()
+                    .insert("content-length", length.into());
+            }
+            let (status, _, answer) = call(&router, request).await;
+            assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{answer}");
+            assert_eq!(problem_type(&answer), "/problems/body-too-large");
+            assert_eq!(manager.generations().current().unwrap(), before);
+
+            let (body, length) = body_of(&at, streamed);
+            let mut request = put("static-zone", "", &[], body);
+            if let Some(length) = length {
+                request
+                    .headers_mut()
+                    .insert("content-length", length.into());
+            }
+            let (status, _, answer) = call(&router, request).await;
+            assert_eq!(status, StatusCode::OK, "{answer}");
+            assert_eq!(
+                file_of(&manager, "static-zone", "records.zone").map(|held| held.len()),
+                Some(crate::IMPORT_BODY)
+            );
+        }
+        let anonymous = Request::builder()
+            .method("PUT")
+            .uri("/api/zones/static-zone/import")
+            .header("content-length", past.len())
+            .body(Body::from(past))
+            .unwrap();
+        let (status, _, body) = call(&router, anonymous).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        let (_dir, viewer, _manager): (_, Router, _) = four_zones_as(Role::Viewer);
+        let (status, _, body) = call(
+            &viewer,
+            put("static-zone", "", &[], text("static.test", 8, "")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    }
+
+    use crate::testing::Hold;
+    use std::sync::atomic::Ordering::SeqCst;
+
+    /// Clears the hold of a held write path when the test ends, on a failure too.
+    struct Release(std::sync::Arc<Hold>);
+
+    impl Drop for Release {
+        fn drop(&mut self) {
+            self.0.held.store(false, SeqCst);
+        }
+    }
+
+    /// Run the runtime until `ready` holds, a bounded number of times.
+    async fn until(ready: impl Fn() -> bool) {
+        for _ in 0..2000 {
+            if ready() {
+                return;
+            }
+            tokio::task::yield_now().await;
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(ready(), "the state the test waits for never came");
+    }
+
+    /// One import at a time. While the write path holds one, a second answers 503 `busy` after a
+    /// second and reads nothing, so it never waits in the budget of protected bodies ahead of the
+    /// small ones. The first answers `still-writing` at its deadline, and its place and its bytes
+    /// stay taken until the write path lets it land. Review found a second import waiting in the
+    /// budget ahead of every small body, and a change that had answered holding its text outside
+    /// every budget.
+    #[tokio::test(start_paused = true)]
+    async fn a_large_body_waits_for_the_one_before_it_outside_the_budget() {
+        use crate::guard::{OPEN_BUDGET, PROTECTED_BUDGET};
+        let hold = std::sync::Arc::new(Hold::default());
+        let (_dir, state, manager, _token, _writer) =
+            crate::testing::served_holding(Role::Operator, std::sync::Arc::clone(&hold));
+        let _release = Release(std::sync::Arc::clone(&hold));
+        let bodies = std::sync::Arc::clone(&state.bodies);
+        let router = crate::testing::router(state, crate::Door::Socket);
+        let before = manager.generations().current().unwrap();
+        let entered = hold.entered.load(SeqCst);
+        hold.held.store(true, SeqCst);
+        let first = {
+            let router = router.clone();
+            let request = put(
+                "held-zone",
+                "?name=held.test",
+                &[],
+                text("held.test", 1, ""),
+            );
+            tokio::spawn(async move { call(&router, request).await })
+        };
+        until(|| hold.entered.load(SeqCst) == entered + 1).await;
+        assert!(!bodies.large_free());
+        let charged = PROTECTED_BUDGET - bodies.left().1;
+        assert!(charged > 0);
+
+        let start = tokio::time::Instant::now();
+        let second = {
+            let router = router.clone();
+            let request = put(
+                "other-zone",
+                "?name=other.test",
+                &[],
+                text("other.test", 1, ""),
+            );
+            tokio::spawn(async move { call(&router, request).await })
+        };
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(std::time::Duration::from_secs(1)).await;
+        until(|| second.is_finished()).await;
+        let (status, _, body) = second.await.unwrap();
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(problem_type(&body), "/problems/busy");
+        assert_eq!(start.elapsed(), std::time::Duration::from_secs(1));
+        assert_eq!(
+            PROTECTED_BUDGET - bodies.left().1,
+            charged,
+            "the second read nothing"
+        );
+
+        tokio::time::advance(crate::WRITE_TIMEOUT).await;
+        until(|| first.is_finished()).await;
+        let (status, _, body) = first.await.unwrap();
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(problem_type(&body), "/problems/still-writing");
+        assert!(!bodies.large_free(), "the held change still holds the text");
+        assert_eq!(PROTECTED_BUDGET - bodies.left().1, charged);
+
+        hold.held.store(false, SeqCst);
+        until(|| bodies.large_free() && bodies.left() == (OPEN_BUDGET, PROTECTED_BUDGET)).await;
+        assert_ne!(manager.generations().current().unwrap(), before);
     }
 
     /// The server's own uid on the socket proves an operator, with no credential, and so does
@@ -1040,5 +1287,35 @@ mod tests {
                 .unwrap()
                 .contains("192.0.2.2")
         );
+    }
+
+    /// On a TCP door of phase 10, an account alone proves a caller: a request with no credential
+    /// is a 401, whatever kernel's word it carries, and the token of an operator passes (ADR-150).
+    #[tokio::test]
+    async fn a_tcp_door_takes_an_account_alone() {
+        let (_dir, state, manager) = crate::zones::tests::four_zones_state(Role::Operator);
+        let router = crate::testing::router(state, crate::Door::Api);
+        let remote = crate::guard::Remote {
+            peer: "192.0.2.50:40000".parse().unwrap(),
+            client: "192.0.2.50".parse().unwrap(),
+        };
+        let mut forged = Request::builder()
+            .method("PUT")
+            .uri("/api/zones/static-zone/import")
+            .body(Body::from(text("static.test", 8, "")))
+            .unwrap();
+        forged.extensions_mut().insert(crate::Local {
+            uid: 998,
+            pid: None,
+        });
+        forged.extensions_mut().insert(remote);
+        let (status, _, body) = call(&router, forged).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        let mut account = put("static-zone", "", &[], text("static.test", 8, ""));
+        account.extensions_mut().insert(remote);
+        let (status, _, body) = call(&router, account).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let actor = manager.audit(0, 1).unwrap()[0].origin.to_string();
+        assert!(!actor.contains("uid:"), "{actor}");
     }
 }

@@ -238,7 +238,8 @@ pub fn router(state: ApiState, door: Door) -> Router {
         // `guard::body` bounds every body by the limit of its route, and answers past it with a
         // problem document. This is what the `Bytes` extractors read, and axum's own default for
         // it is 2 MiB, so without this line a zone of 8 MiB that the guard let through would be
-        // refused by the extractor. The layer of tower-http that once refused a long
+        // refused by the extractor. The import of a zone sets its own, `IMPORT_BODY`, on its
+        // route. The layer of tower-http that once refused a long
         // `content-length` here answered with bare text, and before the guard. Found by review.
         .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY))
         .layer(tower_http::timeout::TimeoutLayer::with_status_code(
@@ -325,12 +326,17 @@ async fn wrong_method(
     answer
 }
 
-/// The largest request body this accepts.
+/// The largest request body this accepts, but for the import of a zone.
 ///
 /// A config file is kilobytes and a zone is bigger; this is room for a large zone
 /// and a refusal past it. Without a limit, a request body is memory a caller
 /// chooses the size of.
 pub const MAX_BODY: usize = 8 * 1024 * 1024;
+
+/// The largest body of the import of a zone: one master file, the bound of a `records.zone`
+/// (`config::zone_import::MAX_IMPORT_BYTES`, ADR-150). Its route alone takes it, and the row of
+/// the route in the guard bounds it, so a body one byte longer is a 413 before any handler.
+pub const IMPORT_BODY: usize = 16 * 1024 * 1024;
 
 /// How long one request may take.
 ///
