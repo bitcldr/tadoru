@@ -91,6 +91,9 @@ pub enum StubError {
     },
     /// An ANAME, which a stub does not hold.
     Aname { line: usize, name: Name<'static> },
+    /// A `;refreshed=` mark, at the line of its record where the reader names one. A stub is no
+    /// primary, so its records never age (ADR-156).
+    Refreshed { line: Option<usize> },
     /// A record that is neither of the NS set of the apex nor an address of one of its servers.
     Other {
         line: usize,
@@ -146,6 +149,7 @@ impl StubError {
             | Self::TooManyServers { line, .. }
             | Self::TooManyAddresses { line, .. }
             | Self::Unsendable { line, .. } => Some(*line),
+            Self::Refreshed { line } => *line,
             Self::NoServers { .. } | Self::Unreachable { .. } => None,
         }
     }
@@ -171,6 +175,10 @@ impl StubError {
             Self::Aname { name, .. } => {
                 format!("the stub holds an ANAME record at {name}, and {ALONE}")
             }
+            Self::Refreshed { .. } => String::from(
+                "the stub holds a ;refreshed= mark, and the records of a stub never age. Delete \
+                 the mark",
+            ),
             Self::Other { name, rtype, .. } => {
                 format!("the stub holds a {rtype} record at {name}, and {ALONE}")
             }
@@ -222,6 +230,23 @@ impl fmt::Display for StubError {
 
 impl std::error::Error for StubError {}
 
+/// The refusal of the marks of `marks`, where there is one (ADR-156). A mark gives a record a
+/// time, and a stub is no primary. One file holds every record, so the place of a mark among the
+/// records is its place among the `entries` that hold one, and its line is theirs. A place that
+/// names no entry is refused too, with no line, so no mark ever passes.
+fn refreshed(
+    marks: &[(usize, core::num::NonZeroU64)],
+    entries: &[(usize, &Held)],
+) -> Option<StubError> {
+    let &(at, _) = marks.first()?;
+    let line = entries
+        .iter()
+        .filter(|(_, held)| matches!(held, Held::Record(_)))
+        .nth(at)
+        .map(|(line, _)| *line);
+    Some(StubError::Refreshed { line })
+}
+
 impl StubServers {
     /// The servers of the stub at `apex`, from the text of its `records.zone`.
     ///
@@ -236,19 +261,24 @@ impl StubServers {
     /// refreshes.
     pub fn read(apex: &Name<'_>, text: &str) -> Result<Self, StubError> {
         let apex = apex.clone().into_owned();
-        let (_, document) = master::read_document(&Files::one(text), &apex).map_err(|in_file| {
-            let line = in_file.refused.line;
-            match in_file.refused.problem {
-                // One file holds every file that an include can name, so an include of any
-                // name is refused here, as a stub reads no `$INCLUDE`.
-                Problem::IncludeName { .. }
-                | Problem::IncludeMissing { .. }
-                | Problem::IncludeLoop { .. }
-                | Problem::IncludeDepth { .. } => StubError::Include { line },
-                problem => StubError::Line { line, problem },
-            }
-        })?;
+        let (file, document) =
+            master::read_document(&Files::one(text), &apex).map_err(|in_file| {
+                let line = in_file.refused.line;
+                match in_file.refused.problem {
+                    // One file holds every file that an include can name, so an include of any
+                    // name is refused here, as a stub reads no `$INCLUDE`.
+                    Problem::IncludeName { .. }
+                    | Problem::IncludeMissing { .. }
+                    | Problem::IncludeLoop { .. }
+                    | Problem::IncludeDepth { .. } => StubError::Include { line },
+                    problem => StubError::Line { line, problem },
+                }
+            })?;
         let entries: Vec<(usize, &Held)> = document.lines().collect();
+
+        if let Some(refused) = refreshed(&file.refreshed, &entries) {
+            return Err(refused);
+        }
 
         // Every owner inside the zone first: the reader leaves that rule to the compile of a zone,
         // which a stub never runs. Review found an address outside the zone read.
@@ -560,6 +590,50 @@ mod tests {
         let refused = stub("").expect_err("no NS set");
         assert!(matches!(refused, StubError::NoServers { .. }), "{refused}");
         assert_eq!(refused.line(), None, "about the file as a whole");
+    }
+
+    /// A `;refreshed=` mark on any record of a stub is refused at the line of that record,
+    /// because a stub is no primary and its records never age (ADR-156). A comment that is no mark
+    /// reads.
+    #[test]
+    fn a_mark_in_a_stub_is_refused() {
+        let mark = ";refreshed=2026-10-21T12:00:00Z";
+        for (text, line) in [
+            (format!("@ IN NS dc1 {mark}\ndc1 IN A 10.0.0.53"), 2),
+            (format!("@ IN NS dc1\ndc1 IN A 10.0.0.53 {mark}"), 3),
+            (
+                format!("@ IN NS dc1\n  IN NS dc2\ndc1 IN A 10.0.0.53\ndc2 IN A 10.0.0.54 {mark}"),
+                5,
+            ),
+        ] {
+            let error = stub(&text).expect_err(&text);
+            assert_eq!(error, StubError::Refreshed { line: Some(line) }, "{text}");
+            assert_eq!(error.line(), Some(line));
+            assert!(error.to_string().contains("never age"), "{error}");
+        }
+        assert!(stub("@ IN NS dc1\ndc1 IN A 10.0.0.53 ; refreshed=2026").is_ok());
+        // A place that names no entry of a record is refused all the same, with no line.
+        let time = core::num::NonZeroU64::new(1).unwrap();
+        let record = Record::new(
+            name("dc1.corp.example"),
+            dns_proto::Class::IN,
+            dns_proto::Ttl::new(300).unwrap(),
+            RData::A(std::net::Ipv4Addr::new(10, 0, 0, 53)),
+        );
+        let held = Held::Record(record);
+        let entries = [(3, &held)];
+        assert_eq!(
+            refreshed(&[(1, time)], &entries),
+            Some(StubError::Refreshed { line: None })
+        );
+        assert_eq!(
+            refreshed(&[(0, time)], &entries),
+            Some(StubError::Refreshed { line: Some(3) })
+        );
+        assert_eq!(refreshed(&[], &entries), None);
+        let none = StubError::Refreshed { line: None };
+        assert_eq!(none.line(), None);
+        assert!(!none.to_string().starts_with("line "), "{none}");
     }
 
     /// A record outside the zone is refused at its line, through a whole name or through

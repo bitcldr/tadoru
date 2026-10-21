@@ -1859,6 +1859,34 @@ types = ["A"]
   `udp = true`. Over TCP, the connection proves that a reply reached the address. That is trust in
   a network, not proof of a sender: any program on that machine, or behind that NAT, can send.
 
+### Aging: `[update.aging]`
+
+A record that an update adds can age. Where nobody refreshes it for the two intervals, the server
+removes it, so the name of a laptop that left the network goes. This release reads and checks
+`[update.aging]`, and a later release acts on it. The table goes under `[update]`, beside its rules:
+
+```toml
+# zones/home-arpa/zone.toml
+[update.aging]
+no_refresh_interval = "7d"
+refresh_interval = "7d"
+```
+
+| Key                   | Default | Range                    | What it does                                                             |
+| --------------------- | ------- | ------------------------ | ------------------------------------------------------------------------ |
+| `update.aging`        |         | A table under `[update]` | Turns aging on for the records that updates add                          |
+| `no_refresh_interval` | `"7d"`  | 1 hour to 365 days       | How long after a refresh a further refresh of the record changes nothing |
+| `refresh_interval`    | `"7d"`  | 1 hour to 365 days       | How long after that a record that nobody refreshed stays                 |
+
+- A time takes the units of a lifetime in `records.zone`: `w`, `d`, `h`, `m` and `s` in any case,
+  such as `36h` or `1w`, or seconds alone.
+- A DHCP server must send an update at each renewal, and the refresh interval must be longer than
+  the time between two renewals.
+- Where you turn aging on or change an interval, the server removes no record of the zone for one
+  refresh interval. A stub takes no `[update]`, so it takes no aging either.
+- Before you install an older build, remove `[update.aging]` from each zone. An older build refuses
+  the key, so it refuses the zone.
+
 If you remove the rules of a zone while it holds updates that its `records.zone` does not, the
 server writes them into that file as a revision of its own. It looks once a minute, and writes them
 five minutes after the last update, or at its next look where that update is older. While other

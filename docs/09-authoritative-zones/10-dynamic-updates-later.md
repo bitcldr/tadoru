@@ -154,11 +154,22 @@ the design of each stays in `05-dynamic-updates.md`.
       its newest member, the addresses of the NS targets of the apex and the glue never removed, a
       bound of 1,000 records and 1 MiB oldest first, and a larger group alone. Tests: in-zone
       targets, glue, cuts in a cycle, a group of 1,001 records, and a group past 1 MiB.
-- [ ] Aging, A5: `[update.aging]` with `no_refresh_interval` and `refresh_interval`, 7 days each,
-      from 1 hour to 365 days, `aging_since` in the record of a generation from the clock of aging,
-      the refusal of a mark in a stub, and `manual/configuration.md`.
+- [x] Aging, A5: `[update.aging]` with `no_refresh_interval` and `refresh_interval`, 7 days each,
+      from 1 hour to 365 days, the typed `Aging` of the policy, the refusal of any mark in a stub,
+      and `manual/configuration.md` with the way back to an older build. `aging_since` moved to
+      A6a, because no clock of aging exists before it, and a stamp from the wall clock is unsafe.
 - [ ] Aging, A6a: the clock of aging on the boot-time clock. A step of 5 minutes holds it, and one
       quiet hour with the gate `Synchronized` or `tadoru zone aging resume` moves its anchor.
+      `aging_since` in the record of each generation, stamped from the clock of aging at the
+      activation, never from the time of the command. A generation staged and not activated gets
+      its stamp again at the recovery, or a full grace. A time that is negative or that the record
+      cannot hold stamps nothing. The entries come from the policy of the checked zones, not from
+      the bytes of `zone.toml`. A read or a reopen of a record holds aging unless it has one entry
+      for each primary zone with `[update.aging]`, none for any other zone, each id once, and the
+      intervals of the checked configuration. The recovery carries the entries of the record.
+      Tests: a backward step of the wall clock, an activation during a hold, a late lock of the
+      applier, a change of `no_refresh_interval` alone, and a damaged record with a duplicate, a
+      missing entry, a wrong interval and an unsafe time.
       `STATE_ROOT/aging.clock` holds a version and every piece of the state of aging, and fails
       closed. That is the hold, its start and the sum of its steps, for each zone an open outage,
       the end of its grace and a mark of a full grace, and the running mark of a start that a clean

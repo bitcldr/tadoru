@@ -8,6 +8,7 @@
 
 use std::collections::HashSet;
 use std::net::IpAddr;
+use std::time::Duration;
 
 use dns_proto::{IpNet, Name, Prerequisite, RecordType, Update, UpdateRecord};
 
@@ -95,21 +96,73 @@ impl Zone {
     }
 }
 
-/// The rules of a zone, in the order `zone.toml` writes them. A zone without a policy takes no
-/// update, so a policy holds at least one rule.
+/// The rules of a zone, in the order `zone.toml` writes them, and its aging. A zone without a
+/// policy takes no update, so a policy holds at least one rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdatePolicy {
     rules: Vec<UpdateRule>,
+    aging: Option<Aging>,
 }
 
 impl UpdatePolicy {
-    /// The policy of these rules, or `None` for no rule at all, which is no policy.
+    /// The policy of these rules with no aging, or `None` for no rule at all, which is no policy.
     pub fn new(rules: Vec<UpdateRule>) -> Option<Self> {
-        (!rules.is_empty()).then_some(Self { rules })
+        (!rules.is_empty()).then_some(Self { rules, aging: None })
+    }
+
+    /// The same policy with `aging`, or with none for `None` (ADR-156).
+    pub fn with_aging(self, aging: Option<Aging>) -> Self {
+        Self { aging, ..self }
     }
 
     pub fn rules(&self) -> &[UpdateRule] {
         &self.rules
+    }
+
+    /// The aging of the zone, `[update.aging]` of `zone.toml`, or `None` where the records that
+    /// updates add never age.
+    pub fn aging(&self) -> Option<&Aging> {
+        self.aging.as_ref()
+    }
+}
+
+/// `[update.aging]` of `zone.toml`: how long a record that an update added keeps its time before a
+/// refresh moves it, and how long after that the record goes where nobody refreshes it (ADR-156).
+/// [`Aging::new`] is the one way to make one, so each interval is within its bounds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Aging {
+    no_refresh_interval: Duration,
+    refresh_interval: Duration,
+}
+
+impl Aging {
+    /// The interval where `zone.toml` names none: 7 days.
+    pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(7 * 86_400);
+    /// The shortest interval: 1 hour.
+    pub const MIN_INTERVAL: Duration = Duration::from_secs(3_600);
+    /// The longest interval: 365 days.
+    pub const MAX_INTERVAL: Duration = Duration::from_secs(365 * 86_400);
+
+    /// The aging of these intervals, or `None` where one is outside
+    /// [`Aging::MIN_INTERVAL`]..=[`Aging::MAX_INTERVAL`].
+    pub fn new(no_refresh_interval: Duration, refresh_interval: Duration) -> Option<Self> {
+        let bounds = Self::MIN_INTERVAL..=Self::MAX_INTERVAL;
+        (bounds.contains(&no_refresh_interval) && bounds.contains(&refresh_interval)).then_some(
+            Self {
+                no_refresh_interval,
+                refresh_interval,
+            },
+        )
+    }
+
+    /// The interval after a refresh where a further refresh moves no time.
+    pub fn no_refresh_interval(&self) -> Duration {
+        self.no_refresh_interval
+    }
+
+    /// The interval after the no-refresh interval where a refresh still keeps the record.
+    pub fn refresh_interval(&self) -> Duration {
+        self.refresh_interval
     }
 }
 
@@ -286,5 +339,42 @@ mod tests {
         let only = UpdateTypes::Only(vec![RecordType::A, RecordType::DHCID]);
         assert!(only.covers(RecordType::A) && !only.covers(RecordType::TXT));
         assert!(UpdateTypes::Every.covers(RecordType::TXT));
+        assert_eq!(policy.aging(), None);
+    }
+
+    /// Each interval of aging is from 1 hour to 365 days, both ends taken, and a policy keeps the
+    /// aging that it is given (ADR-156).
+    #[test]
+    fn an_interval_of_aging_is_from_an_hour_to_a_year() {
+        let hour = Duration::from_secs(3_600);
+        let year = Duration::from_secs(365 * 86_400);
+        let week = Aging::DEFAULT_INTERVAL;
+        assert_eq!(week, Duration::from_secs(604_800));
+        for (no_refresh, refresh, holds) in [
+            (hour, hour, true),
+            (year, year, true),
+            (week, week, true),
+            (hour - Duration::from_secs(1), week, false),
+            (week, hour - Duration::from_secs(1), false),
+            (year + Duration::from_secs(1), week, false),
+            (week, year + Duration::from_secs(1), false),
+            (Duration::ZERO, week, false),
+        ] {
+            let aging = Aging::new(no_refresh, refresh);
+            assert_eq!(aging.is_some(), holds, "{no_refresh:?} {refresh:?}");
+            if let Some(aging) = aging {
+                assert_eq!(
+                    (aging.no_refresh_interval(), aging.refresh_interval()),
+                    (no_refresh, refresh)
+                );
+            }
+        }
+        let net = IpNet::parse("192.168.1.2").unwrap();
+        let names = vec![NamePattern::parse("*.dhcp.home.arpa").unwrap()];
+        let rule = UpdateRule::new(vec![net], names, UpdateTypes::Every, true).unwrap();
+        let aging = Aging::new(hour, week);
+        let policy = UpdatePolicy::new(vec![rule]).unwrap().with_aging(aging);
+        assert_eq!(policy.aging(), aging.as_ref());
+        assert_eq!(policy.with_aging(None).aging(), None);
     }
 }

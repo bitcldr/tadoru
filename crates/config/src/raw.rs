@@ -913,6 +913,21 @@ pub struct Zone {
 pub struct ZoneUpdate {
     /// The rules, each one `[[update.allow]]`. An update must be covered by them.
     pub allow: Option<Vec<UpdateAllow>>,
+    /// How the records that updates add age, `[update.aging]`. Without it, they never age. This
+    /// release reads and checks it, and a later release acts on it.
+    pub aging: Option<UpdateAging>,
+}
+
+/// `[update.aging]` of `zone.toml`: the two intervals of aging (ADR-156). Each is a time with the
+/// units of a lifetime in a zone file, such as `"7d"` or `"36h"`, from 1 hour to 365 days, and 7
+/// days unless set.
+#[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateAging {
+    /// How long after a refresh a further refresh of the record changes nothing.
+    pub no_refresh_interval: Option<String>,
+    /// How long after the no-refresh interval a record that nobody refreshed stays.
+    pub refresh_interval: Option<String>,
 }
 
 /// One `[[update.allow]]`: who can change which names and types of the zone.
@@ -1194,7 +1209,8 @@ mod tests {
 
     /// Every key a zone's `zone.toml` can carry.
     ///
-    /// `name` and `kind`, `update`, and the keys of one `[[update.allow]]` under it. The records
+    /// `name` and `kind`, `update`, the keys of one `[[update.allow]]` under it, and the keys of
+    /// `[update.aging]`. The records
     /// beside it are a master file rather than TOML, so no key of this list is about them.
     fn zones_keys() -> Vec<String> {
         let example = Zone {
@@ -1204,7 +1220,10 @@ mod tests {
             primaries: Some(vec![String::from("192.0.2.53")]),
             dnssec: Some(String::from("validate")),
             rebind_protection: Some(true),
-            update: Some(ZoneUpdate { allow: None }),
+            update: Some(ZoneUpdate {
+                allow: None,
+                aging: None,
+            }),
             default_ttl: Some(3600),
             serial: Some(String::from("increment")),
             query_from: Some(vec![String::from("192.168.1.0/24")]),
@@ -1215,9 +1234,15 @@ mod tests {
             types: Some(vec![String::from("A")]),
             udp: Some(true),
         };
+        let aging = UpdateAging {
+            no_refresh_interval: Some(String::from("7d")),
+            refresh_interval: Some(String::from("7d")),
+        };
         let mut out = settings(&example);
         out.push(String::from("update.allow"));
         out.extend(settings(&rule));
+        out.push(String::from("update.aging"));
+        out.extend(settings(&aging));
         out
     }
 
