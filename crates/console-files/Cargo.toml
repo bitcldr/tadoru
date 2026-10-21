@@ -3,24 +3,37 @@ name = "console-files"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Reads the pin of one web console release, checks each of its files against it, and writes the content security policy. Pure: it opens no file and reads no socket, and only its tests run the checks until its build script arrives."
+description = "Reads the pin of one web console release, checks each of its files against it, and writes the content security policy. The library is pure: it opens no file and reads no socket. With the feature `embed`, its build script checks the unpacked console and puts its files into the build."
 
 # Rule: pure, and depends on nothing in the workspace (`docs/00-project/01-architecture.md`).
-# `src/check.rs` holds the checks that `build.rs` runs, so the build and the tests run one file
-# (`docs/10-web-console/01-console-listener.md`). Until `build.rs` arrives, only the tests use it.
-[dev-dependencies]
+# `build.rs` takes `src/check.rs` and `src/walk.rs` with `#[path]`, so the build and the tests run
+# one file each (`docs/10-web-console/01-console-listener.md`). The library compiles them only for
+# its tests, so the crates they need are both build-dependencies and dev-dependencies.
+[features]
+# Check the unpacked console in `build.rs` and embed its files.
+embed = []
+
+[build-dependencies]
 # The digest of each file, compared with the pin.
 sha2.workspace = true
 # The pin, `console.toml`.
 toml.workspace = true
-# The hashes of the policy, `csp-hashes.json`.
-serde_json.workspace = true
-# The derived reader of `csp-hashes.json`, which refuses a duplicate key. Part two needs it, and
-# `serde_json`, as build-dependencies too.
+# The hashes of the policy, `csp-hashes.json`, read by a derived reader that refuses a duplicate key.
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
+# The walk opens each step relative to the one above it, with `O_NOFOLLOW` (ADR-030).
+rustix.workspace = true
+
+[dev-dependencies]
+sha2.workspace = true
+toml.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+rustix.workspace = true
 # The tests of `scripts/fetch-console.sh`: a certificate for the local HTTPS server that serves a
-# release, and the temporary tree that the script runs in.
+# release, and the temporary tree that the script runs in. The tests of `walk.rs` use the tree too.
 rcgen.workspace = true
 tempfile.workspace = true
 

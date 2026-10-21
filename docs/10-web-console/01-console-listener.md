@@ -870,14 +870,48 @@ What was built adds these details:
   reads a file of mode 000, and where that check of `unzip` or `curl` does not hold. With
   `TADORU_REQUIRE_FETCH_TESTS=1`, which CI sets, each of those skips fails the test instead.
 
-**The build.** `build.rs` runs its checks only with the feature `embed`. It fetches nothing and
-unpacks nothing. A build script that downloads breaks an offline build and a sandboxed one. It
-reads the directory that `TADORU_CONSOLE_DIR` names, or `crates/console-files/unpacked/`:
+**The build.** `build.rs` runs its checks only with the feature `embed`. Without it, it does
+nothing. It fetches nothing and unpacks nothing. A build script that downloads breaks an offline
+build and a sandboxed one. It reads `console.toml` beside the manifest of the crate, then the
+directory that `TADORU_CONSOLE_DIR` names, or `crates/console-files/unpacked/`. A relative
+`TADORU_CONSOLE_DIR` is read from `crates/console-files/`, where cargo runs the script. An empty
+one counts as unset:
 
+- **No pin.** A build with the feature and no `console.toml` fails. The message names
+  `scripts/fetch-console.sh --pin VERSION`. A pin past 8 MiB fails before it is parsed. The
+  script writes at most 1120 bytes for a file, a name of 512 bytes of `"` escaped to 1024
+  included, so 4096 files take 4.4 MiB.
 - **No directory.** A build with the feature and no directory fails. The message names
   `scripts/fetch-console.sh` and `TADORU_CONSOLE_DIR`.
-- **The walk.** It walks the directory with `std::fs::symlink_metadata`, so it follows no link. A
-  link, or anything that is not a regular file or a directory, fails the build.
+- **The walk.** It follows no link at any step (ADR-030). It opens the root with `O_NOFOLLOW`, after
+  it drops a `.` after the first segment and each trailing `/`, so `link/` and `link/.` fail too. A
+  root with a `..` fails. A `..` makes the kernel resolve the segment before it, which `O_NOFOLLOW`
+  on the last segment does not cover. So name `TADORU_CONSOLE_DIR` without a `..`. An empty root
+  fails as no directory. It opens each directory and each file relative to the directory above it,
+  with `O_NOFOLLOW`, through `rustix`. It looks at each entry with `statat` without following it. A
+  link, or anything that is not a regular file or a directory, fails the build, and the message
+  names the path. The walk keeps its own list of directories still to read, rather than calling
+  itself, so a deep tree cannot overflow the stack. It opens each directory again from the root when
+  it reads it, one name at a time. So besides the root it holds at most three directories open, and
+  a wide tree cannot use up the descriptors. It reads at most as many names of a directory as the
+  bound of 4096 entries has room for, so a huge directory fails before it is read whole. A path
+  under the root past 512 bytes fails at once, which bounds the depth. A path is the bytes of its
+  segments with `/` between them. So a name that is not UTF-8 reaches the rules of a name below, and
+  fails there. A root path that is not UTF-8 fails at once. A build for a platform other than Unix
+  checks each entry by its path and opens it by its path. A link swapped in between the two is then
+  followed, and the code says so. Three limits of ADR-030 stay. The path of the root is resolved
+  once, and `O_NOFOLLOW` covers only its last part, so a link above it points the walk elsewhere. A
+  hard link reads its target, because it is that file under a second name. A mount under the root
+  redirects the walk.
+- **The bounds of the walk.** `check` takes bodies already read, so the walk first lists every
+  entry and its metadata, and reads no body until the list is done. A listing past 4096 entries,
+  files and directories counted together, fails the build. So does a sum of the sizes in the
+  metadata past 64 MiB. One count for both kinds keeps the rule simple: a console holds a few
+  hundred files, far from the bound.
+- **The read.** It opens each file with `O_NONBLOCK` as well, so a pipe swapped in never makes it
+  wait. It compares the metadata of the open file with the listing: the same device and inode, and
+  still a regular file. It reads at most one byte more than the size that the listing gave. A file
+  that was replaced, or whose size changed, fails the build.
 - **The list decides.** It computes the SHA-256 of each file with `sha2`. A file that the list
   of the pin lacks fails the build, and so does a listed file that is missing or whose digest
   differs. Each message names the path. So the build embeds the files of the pinned release and
@@ -899,33 +933,44 @@ reads the directory that `TADORU_CONSOLE_DIR` names, or `crates/console-files/un
   characters of base64, then `='`. The 43 characters are the canonical encoding of 32 bytes, so the
   last one has its two padding bits zero. Anything else fails the build. So no release of the
   console can put `'unsafe-inline'`, a host or another keyword into the policy of this server.
-- **The output.** `build.rs` writes `files.rs` into `OUT_DIR`. It holds a table sorted by path.
-  Each row has `include_bytes!` of the absolute path of the checked file, its type and its tag. It
-  also holds the policy as one constant. The tag is the first 16 hexadecimal digits of the SHA-256
-  of the file, in quotes. `cargo:rerun-if-changed` names the pin and the directory, and
-  `cargo:rerun-if-env-changed` names `TADORU_CONSOLE_DIR`.
+- **The policy.** Each build with the feature prints one `cargo:warning` line with the length of
+  the policy in bytes. Past 4 KiB, the line adds that a proxy with a 4 KiB buffer for the headers
+  of an answer refuses it, as nginx does with its default `proxy_buffer_size`. Past 16 KiB, the
+  checks fail the build.
+- **The output.** `build.rs` writes each checked body to `OUT_DIR/console/<index>`, and
+  `files.rs` into `OUT_DIR`. It copies the bodies because a file of the unpacked directory can
+  change between the check and the moment `rustc` reads it. The copy holds the bytes that the
+  checks passed. `files.rs` holds `POLICY`, the policy as one constant, and `FILES`, a table sorted
+  by path. Each row is the path, `include_bytes!` of the absolute path of the copy, the type and
+  the tag. The tag is the first 16 hexadecimal digits of the SHA-256 of the file, in double quotes,
+  as the value of `ETag`. Each string goes in with the debug format of Rust, which writes a valid
+  string literal. `cargo:rerun-if-changed` names the pin and the directory, and
+  `cargo:rerun-if-env-changed` names `TADORU_CONSOLE_DIR`. A write that fails names the file it
+  writes. A refusal prints its one line and exits nonzero, with no panic.
 
 The checks of the build are pure functions in `crates/console-files/src/check.rs`: they take the
-text of the pin and a list of paths with their bytes. `build.rs` takes the same file with
-`#[path = "src/check.rs"]`, so the tests of the crate test the code that the build runs.
-`build.rs` itself only walks the directory and writes `files.rs`.
+text of the pin and a list of paths with their bytes. The walk, the read of the pin and the writer
+of `files.rs` are in `crates/console-files/src/walk.rs`. `build.rs` takes both files with
+`#[path]`, so the tests of the crate test the code that the build runs. `build.rs` itself only
+joins them.
 
-As built in part one, `check.rs` is compiled only for the tests of the crate until `build.rs`
-includes it in part two. Its crates, `sha2`, `toml`, `serde`, `serde_json` and `thiserror`, are
-dependencies of the tests until then. Part one A holds the reader of the pin, the rules of a name
-and the table of types. Part one B adds the match of the files with the list, the bounds of the
-directory, the reader of `csp-hashes.json` and the policy. `serde` derives the reader of
-`csp-hashes.json`, so a key that comes twice is refused, and `thiserror` derives the one error enum
-of the crate, `Refusal`. A refusal prints each value from the
-download with the debug format of Rust, so a message is one line with its control characters
-escaped. A pin key that this page does not name is refused. A digest is 64 lower case hexadecimal
-digits, as `sha256sum` writes them. The folded form of case has no NFC because the standard library
-has none, and no crate of the workspace brings one. The rules of a name are for a build on Linux or
-macOS. A build on Windows would also need to refuse, among others, a drive prefix, the characters
-`:`, `"`, `<`, `>`, `|` and `*`, a segment that ends in `.` or a space, and the reserved names of
-devices. The text types of the table are the `text/` types: `html`, `js`, `mjs`, `css` and `txt`.
-`json` is `application/json` and `webmanifest` is `application/manifest+json`, with no charset, as
-RFC 8259 defines no charset parameter. `ico` is `image/x-icon`.
+The library compiles `check.rs` and `walk.rs` only for its tests, so it opens no file. With the
+feature `embed`, it includes `files.rs` in a private module, which part three turns into `Files`.
+The crates of the checks and the walk, `sha2`, `toml`, `serde`, `serde_json`, `thiserror` and
+`rustix`, are build-dependencies and dev-dependencies both. Part one A holds the reader of the pin,
+the rules of a name and the table of types. Part one B adds the match of the files with the list,
+the bounds of the directory, the reader of `csp-hashes.json` and the policy. `serde` derives the
+reader of `csp-hashes.json`, so a key that comes twice is refused, and `thiserror` derives the one
+error enum of the crate, `Refusal`. A refusal prints each value from the download with the debug
+format of Rust, so a message is one line with its control characters escaped. A pin key that this
+page does not name is refused. A digest is 64 lower case hexadecimal digits, as `sha256sum` writes
+them. The folded form of case has no NFC because the standard library has none, and no crate of the
+workspace brings one. The rules of a name are for a build on Linux or macOS. A build on Windows
+would also need to refuse, among others, a drive prefix, the characters `:`, `"`, `<`, `>`, `|` and
+`*`, a segment that ends in `.` or a space, and the reserved names of devices. The text types of the
+table are the `text/` types: `html`, `js`, `mjs`, `css` and `txt`. `json` is `application/json` and
+`webmanifest` is `application/manifest+json`, with no charset, as RFC 8259 defines no charset
+parameter. `ico` is `image/x-icon`.
 
 **`include_bytes!`, not `rust-embed`.** RustFS embeds its folder with the `rust-embed` crate. Here
 the table that `build.rs` writes embeds the files with `include_bytes!`, for three reasons:
@@ -1040,14 +1085,14 @@ Three directives are new to the console: `object-src 'none'`, `base-uri 'none'` 
 does. The console's own `scripts/serve-csp.ts` must send the same value, so a test of the
 console sees what the server sends. That change goes into the console release that the pin names.
 
-The list of script hashes covers every inline script of every page, because `csp-hashes.json` is
-one list for the whole export. A Next.js page carries several inline scripts, so the header can
-grow to some kilobytes. A proxy with a small buffer for the headers of an answer refuses it. nginx
-keeps one memory page by default, through `proxy_buffer_size`, which is 4 KiB on most machines. So
-`build.rs` measures the policy. It prints a `cargo:warning` past 4 KiB, and it fails the build past
-16 KiB. The manual names the nginx setting to raise. A map of hashes per page needs a change of
-`csp-hashes.json` in the console, and this file asks the console for it now. Until it arrives, the
-server sends the one list that the console tests.
+The list of script hashes covers every inline script of every page, because `csp-hashes.json` is one
+list for the whole export. A Next.js page carries several inline scripts, so the header can grow to
+some kilobytes. A proxy with a small buffer for the headers of an answer refuses it. nginx keeps one
+memory page by default, through `proxy_buffer_size`, which is 4 KiB on most machines. So `build.rs`
+measures the policy. It prints its size in a `cargo:warning` on each build. Past 4 KiB the warning
+names the buffer of the proxy, and past 16 KiB the build fails. The manual names the nginx setting
+to raise. A map of hashes per page needs a change of `csp-hashes.json` in the console, and this file
+asks the console for it now. Until it arrives, the server sends the one list that the console tests.
 
 ### Where the code lives
 
@@ -1387,7 +1432,7 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       directory whole. A run against a zip whose digest differs unpacks nothing and leaves the old
       directory as it was. A run of `--pin` writes a pin that the reader of part one takes. The
       tests run the script against a local HTTPS server. Exit criteria 1 and 2 need it.
-- [ ] `console-files`, part two: `build.rs` behind `embed`. It walks the directory, refuses a link,
+- [x] `console-files`, part two: `build.rs` behind `embed`. It walks the directory, refuses a link,
       runs the checks of part one and writes `files.rs` with `include_bytes!`. The walk stops at
       4097 entries, and at 64 MiB by the sizes of the metadata, before it reads a body, because
       `check` takes bodies already read. `serde` and `serde_json` join `sha2`, `toml` and
