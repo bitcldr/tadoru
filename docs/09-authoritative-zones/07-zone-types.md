@@ -942,7 +942,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       follows the result, that the state of a command moves with its result alone through every
       method that moves a state, that a pending row settles once at its place, and that the
       triggers stand after the last migration.
-- [ ] The record change of ADR-095, task 2b1: `state`: the types of a row, of its result and of
+- [x] The record change of ADR-095, task 2b1: `state`: the types of a row, of its result and of
       its answer, each with its bounds, and the read of a row by its key, in the window, which
       holds each column to its bound and its result. Tests that each result reads back as the
       ledger holds it, inside its window and not past it, that a pending row has no end, and that a
