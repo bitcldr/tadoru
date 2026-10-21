@@ -398,15 +398,22 @@ impl Shard {
     pub(crate) fn blocks(
         &self,
         generation: tadoru_core::Generation,
+        forwards: &[tadoru_core::Partition],
         out: &mut Vec<crate::snapshot::Block>,
         mut kept: impl FnMut(Option<RecordType>, &Cached) -> Option<crate::snapshot::Saved>,
         tick: u64,
     ) {
         for (key, held) in &self.names {
-            // The snapshot form has no place for the route of a stub or a forward, so their entries
-            // stay out, and come back after a restart through their route
-            // (`09-authoritative-zones/07-zone-types.md`).
-            if key.generation != generation || key.route != tadoru_core::PartRoute::Shared {
+            // The shared part, and the part of each validating forward of `forwards` at its trust
+            // epoch: what a query reads now. The snapshot form has no place for the route of a
+            // stub, so its entries stay out, and come back after a restart through the walk of the
+            // stub (`09-authoritative-zones/07-zone-types.md`).
+            let read = match &key.route {
+                tadoru_core::PartRoute::Shared => key.generation == generation,
+                tadoru_core::PartRoute::Forward(_) => forwards.iter().any(|part| key.is_in(part)),
+                tadoru_core::PartRoute::Stub(_) => false,
+            };
+            if !read {
                 continue;
             }
             let values = held.entry.saved(&mut kept);
@@ -417,6 +424,7 @@ impl Shard {
             out.push(crate::snapshot::Block {
                 name: key.name.clone(),
                 class: key.class,
+                forward: key.route.forward().cloned(),
                 wanted: self.asked.estimate(held.hash),
                 idle: u32::try_from(idle).unwrap_or(u32::MAX),
                 values,

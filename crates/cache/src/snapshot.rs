@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! magic        4 bytes  "ARCS"
-//! version      u16      3
+//! version      u16      4
 //! written      i64      wall-clock seconds since the Unix epoch
 //! identity     u32 length, then that many bytes
 //! anchors      u32 length, then that many bytes
@@ -14,6 +14,10 @@
 //! name block, repeated:
 //!   name       the owner name in DNS wire form, uncompressed
 //!   class      u16
+//!   route      u8       0 the shared part, 1 the part of a validating `[[forward]]`
+//!   suffix     for route 1 alone: the suffix of the forward in DNS wire form, uncompressed.
+//!              The name need not be below it: the part of a forward holds the targets of
+//!              its aliases too
 //!   wanted     u8       the admission count of the name
 //!   idle       u32      seconds since any type at the name was last used
 //!   values     u16      how many values follow, one at least
@@ -39,8 +43,10 @@ pub const MAGIC: [u8; 4] = *b"ARCS";
 
 /// The format this build writes and reads. A file of another version is refused, and that costs
 /// one cold start. A scheme of fields a reader can skip has to decide, per field, that skipping it
-/// changes no answer, and one wrong decision serves a wrong answer.
-pub const VERSION: u16 = 3;
+/// changes no answer, and one wrong decision serves a wrong answer. Version 4 gives each name the
+/// part of the cache it is in: the shared part, or the part of a validating `[[forward]]`
+/// (`09-authoritative-zones/07-zone-types.md`).
+pub const VERSION: u16 = 4;
 
 /// The length of the trailing checksum.
 const CHECKSUM: usize = 32;
@@ -51,8 +57,8 @@ const LEAST_RECORD: usize = 1 + 2 + 2 + 4 + 2;
 /// The fewest bytes a value takes: its fixed fields and one record.
 const LEAST_VALUE: usize = 1 + 2 + 4 + 8 + 1 + 2 + LEAST_RECORD;
 
-/// The fewest bytes a block takes: the root name, its fixed fields and one value.
-const LEAST_BLOCK: usize = 1 + 2 + 1 + 4 + 2 + LEAST_VALUE;
+/// The fewest bytes a block takes: the root name, its fixed fields, the route, and one value.
+const LEAST_BLOCK: usize = 1 + 2 + 1 + 1 + 4 + 2 + LEAST_VALUE;
 
 /// The whole file, read back.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,6 +80,10 @@ pub struct Snapshot {
 pub struct Block {
     pub name: Name<'static>,
     pub class: Class,
+    /// The suffix of the validating `[[forward]]` whose part of the cache held the name, or `None`
+    /// for the shared part. A load files the name in the part of the same forward at the trust
+    /// epoch that runs, or leaves it out where no such forward validates.
+    pub forward: Option<Name<'static>>,
     /// The admission count of the name, so a restored name keeps its place against a flood.
     pub wanted: u8,
     /// Seconds since any type at the name was last used, so eviction keeps its order.
@@ -179,6 +189,9 @@ pub enum SnapshotProblem {
     /// A validation state this build does not know.
     #[error("holds a validation state {found}, which this build does not know")]
     Validation { found: u8 },
+    /// A route other than 0 and 1.
+    #[error("holds a name of route {found}, which this build does not know")]
+    Route { found: u8 },
     /// Two blocks for one name in one class, which is an encoder bug.
     #[error("holds one name twice")]
     Repeated,
@@ -199,6 +212,7 @@ impl SnapshotProblem {
             Self::MoreTimeThanStored => "more_time_than_stored",
             Self::Kind { .. } => "kind",
             Self::Validation { .. } => "validation",
+            Self::Route { .. } => "route",
             Self::Repeated => "repeated",
         }
     }
@@ -286,6 +300,13 @@ fn encode_block(block: &Block) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     block.name.write(&mut out);
     out.extend_from_slice(&block.class.value().to_le_bytes());
+    match &block.forward {
+        None => out.push(0),
+        Some(suffix) => {
+            out.push(1);
+            suffix.write(&mut out);
+        }
+    }
     out.push(block.wanted);
     out.extend_from_slice(&block.idle.to_le_bytes());
     out.extend_from_slice(&written.to_le_bytes());
@@ -391,13 +412,20 @@ pub fn decode(bytes: &[u8]) -> Result<Snapshot, SnapshotProblem> {
     read.room_for(count, LEAST_BLOCK)?;
 
     let mut blocks = Vec::new();
-    let mut seen: HashSet<(Vec<u8>, u16)> = HashSet::new();
+    let mut seen: HashSet<(Vec<u8>, u16, Option<Vec<u8>>)> = HashSet::new();
     for _ in 0..count {
         let start = read.at;
         let block = read.block(written)?;
         let mut name = Vec::new();
         block.name.write(&mut name);
-        if !seen.insert((name, block.class.value())) {
+        // One name of one class once in each part: the shared part and the part of a forward are
+        // two entries of the cache.
+        let part = block.forward.as_ref().map(|suffix| {
+            let mut wire = Vec::new();
+            suffix.write(&mut wire);
+            wire
+        });
+        if !seen.insert((name, block.class.value(), part)) {
             return Err(SnapshotProblem::Repeated);
         }
         // The block written again is the block that was read. That one rule refuses a compressed
@@ -483,6 +511,19 @@ impl<'a> Reader<'a> {
         self.at = next;
         let name = name.into_owned();
         let class = Class::new(u16::from_le_bytes(self.array::<2>()?));
+        let forward = match self.array::<1>()?[0] {
+            0 => None,
+            1 => {
+                let (suffix, next) =
+                    Name::parse(self.body, self.at).map_err(|_| SnapshotProblem::NotWire)?;
+                self.at = next;
+                // No rule ties the name to the suffix: the part of a forward holds every name of
+                // its answers, an alias out of its suffix and its target included. Review found
+                // such a name refused, which made every start cold while it lived (FN1-001).
+                Some(suffix.into_owned())
+            }
+            found => return Err(SnapshotProblem::Route { found }),
+        };
         let wanted = self.array::<1>()?[0];
         let idle = u32::from_le_bytes(self.array::<4>()?);
         let count = u16::from_le_bytes(self.array::<2>()?) as usize;
@@ -523,6 +564,7 @@ impl<'a> Reader<'a> {
         Ok(Block {
             name,
             class,
+            forward,
             wanted,
             idle,
             values,
@@ -638,6 +680,7 @@ mod tests {
                 Block {
                     name: name("www.example.com"),
                     class: Class::IN,
+                    forward: None,
                     wanted: 3,
                     idle: 12,
                     values: vec![
@@ -659,6 +702,7 @@ mod tests {
                 Block {
                     name: name("gone.example.com"),
                     class: Class::IN,
+                    forward: None,
                     wanted: 1,
                     idle: 0,
                     values: vec![saved(Held::NoName { soa: soa() }, 60, written + 60)],
@@ -666,6 +710,7 @@ mod tests {
                 Block {
                     name: name("alias.example.com"),
                     class: Class::IN,
+                    forward: None,
                     wanted: 0,
                     idle: 5,
                     values: vec![saved(
@@ -737,14 +782,20 @@ mod tests {
         assert_eq!(decode(&sealed(other)), Err(SnapshotProblem::NotASnapshot));
     }
 
+    /// A file of version 3, the version before the route of each name, and of version 2 is
+    /// refused (ADR-153).
     #[test]
     fn another_version_is_refused() {
-        let mut body = body_of(&encode(&sample()));
-        body[4] = 2;
-        assert_eq!(
-            decode(&sealed(body)),
-            Err(SnapshotProblem::Version { found: 2 })
-        );
+        for found in [3, 2] {
+            let mut body = body_of(&encode(&sample()));
+            body[4] = found;
+            assert_eq!(
+                decode(&sealed(body)),
+                Err(SnapshotProblem::Version {
+                    found: u16::from(found)
+                })
+            );
+        }
     }
 
     #[test]
@@ -802,7 +853,8 @@ mod tests {
             ..sample()
         };
         let body = body_of(&encode(&snapshot));
-        let value = count_at(&snapshot) + 4 + name("gone.example.com").wire_len() + 2 + 1 + 4 + 2;
+        let value =
+            count_at(&snapshot) + 4 + name("gone.example.com").wire_len() + 2 + 1 + 1 + 4 + 2;
         let mut kind = body.clone();
         kind[value] = 4;
         assert_eq!(
@@ -830,6 +882,7 @@ mod tests {
         let mut swapped = Vec::new();
         block.name.write(&mut swapped);
         swapped.extend_from_slice(&block.class.value().to_le_bytes());
+        swapped.push(0);
         swapped.push(block.wanted);
         swapped.extend_from_slice(&block.idle.to_le_bytes());
         swapped.extend_from_slice(&2u16.to_le_bytes());
@@ -839,7 +892,7 @@ mod tests {
                 ..block.clone()
             };
             let bytes = encode_block(&lone).unwrap();
-            let head = block.name.wire_len() + 2 + 1 + 4 + 2;
+            let head = block.name.wire_len() + 2 + 1 + 1 + 4 + 2;
             bytes[head..].to_vec()
         };
         swapped.extend_from_slice(&one(&block.values[1]));
@@ -904,6 +957,54 @@ mod tests {
         assert_eq!(decode(&encode(&not_soa)), Err(SnapshotProblem::Unholdable));
     }
 
+    /// The sample with the name of its first block again, in the part of the validating forward
+    /// of `example.com`.
+    fn with_a_forward() -> Snapshot {
+        let mut snapshot = sample();
+        let mut forward = snapshot.blocks[0].clone();
+        forward.forward = Some(name("example.com"));
+        snapshot.blocks.push(forward);
+        snapshot
+    }
+
+    /// A name in the part of a forward reads back with its suffix, beside the same name in the
+    /// shared part, which is another entry. A name outside the suffix reads back too, because the
+    /// part of a forward holds the alias chain of its answers (FN1-001). A route other than 0 and 1
+    /// is refused (`09-authoritative-zones/07-zone-types.md`).
+    #[test]
+    fn a_name_of_a_forward_reads_back_with_its_suffix() {
+        let snapshot = with_a_forward();
+        let read = decode(&encode(&snapshot)).expect("the file this build wrote");
+        assert_eq!(read, snapshot);
+        assert_eq!(read.blocks[3].forward, Some(name("example.com")));
+        assert_eq!(read.blocks[0].forward, None);
+
+        // The route byte of the first block, after its name and its class.
+        let lone = Snapshot {
+            blocks: vec![snapshot.blocks[3].clone()],
+            ..sample()
+        };
+        let body = body_of(&encode(&lone));
+        let route = count_at(&lone) + 4 + name("www.example.com").wire_len() + 2;
+        assert_eq!(body[route], 1);
+        let mut unknown = body.clone();
+        unknown[route] = 2;
+        assert_eq!(
+            decode(&sealed(unknown)),
+            Err(SnapshotProblem::Route { found: 2 })
+        );
+        let mut elsewhere = lone;
+        elsewhere.blocks[0].forward = Some(name("example.net"));
+        assert_eq!(
+            decode(&encode(&elsewhere)).expect("a name out of the suffix"),
+            elsewhere
+        );
+        // Twice in one part is twice.
+        let mut twice = with_a_forward();
+        twice.blocks.push(twice.blocks[3].clone());
+        assert_eq!(decode(&encode(&twice)), Err(SnapshotProblem::Repeated));
+    }
+
     /// A count that fits the bytes left but not at the smallest size of a block is refused before
     /// anything is reserved. Found by review.
     #[test]
@@ -936,6 +1037,7 @@ mod tests {
                     ..sample()
                 }),
             ),
+            ("forward", encode(&with_a_forward())),
         ];
         if std::env::var_os("TADORU_WRITE_FUZZ_SEEDS").is_some() {
             regression_fixtures();

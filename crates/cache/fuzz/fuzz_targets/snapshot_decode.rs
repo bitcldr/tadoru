@@ -23,7 +23,7 @@
 
 #![no_main]
 
-use tadoru_core::{CacheKey, Generation, Value};
+use tadoru_core::{CacheKey, Generation, Partition, Value};
 use cache::snapshot::{self, Held};
 use cache::{Cache, StaleLimits, TtlLimits};
 use dns_proto::{RecordType, Ttl};
@@ -65,9 +65,21 @@ fuzz_target!(|data: &[u8]| {
     // failure, because the format has no kind for one.
     let window = StaleLimits::new(Ttl::new(604_800).unwrap(), Ttl::new(30).unwrap()).unwrap();
     let cache = Cache::new(TtlLimits::default(), window, 1 << 20);
-    if cache.restore(read.clone(), Generation::INITIAL, || true).is_ok() {
+    // The part of each forward that the file names, as a server where each one validates.
+    let mut forwards: Vec<Partition> = Vec::new();
+    for suffix in read.blocks.iter().filter_map(|block| block.forward.clone()) {
+        let part = Partition::in_forward(Generation::INITIAL, suffix);
+        if !forwards.contains(&part) {
+            forwards.push(part);
+        }
+    }
+    if cache.restore(read.clone(), Generation::INITIAL, &forwards, || true).is_ok() {
         for block in &read.blocks {
-            let key = CacheKey::new(block.name.clone(), block.class, Generation::INITIAL);
+            let part = match &block.forward {
+                Some(suffix) => Partition::in_forward(Generation::INITIAL, suffix.clone()),
+                None => Partition::from(Generation::INITIAL),
+            };
+            let key = CacheKey::within(block.name.clone(), block.class, &part);
             for rtype in [
                 RecordType::A,
                 RecordType::AAAA,

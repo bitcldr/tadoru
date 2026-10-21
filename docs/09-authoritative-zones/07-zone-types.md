@@ -803,8 +803,9 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       learned stub above it leaves the rest of the cache. The tailored store and the browse
       follow. This takes away the cost that review FE2-003 left. `DnsService::settle_generation`
       is gone.
-- [ ] A trust epoch of a validating forward, task 3: `cache`: the snapshot keeps the part of each
-      validating forward at its epoch (version 4).
+- [x] A trust epoch of a validating forward, task 3: `cache`: the snapshot keeps the part of each
+      validating forward at its epoch (version 4), with every name of its answers, an alias out
+      of its suffix included.
 - [ ] A trust epoch of a validating forward, task 4: docs: ADR-153, and the texts of this file, of
       `06-advanced-cache/03-persistent-cache.md`, of the glossary and of the manual.
 - [x] `Policy::local_answer` and `LeadsTo::of` read a name under a stub by its `rebind_protection`,

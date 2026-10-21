@@ -1858,6 +1858,17 @@ impl Policy {
         above
     }
 
+    /// The part of the cache of each validating `[[forward]]`, at its trust epoch: what a snapshot
+    /// holds beside the shared part, and where a load files the names of each forward
+    /// (`06-advanced-cache/03-persistent-cache.md`).
+    fn forward_parts(&self) -> Vec<tadoru_core::Partition> {
+        self.by_suffix
+            .iter()
+            .map(|(_, forwarder)| forwarder.partition(self.cache_generation))
+            .filter(|part| part.route.forward().is_some())
+            .collect()
+    }
+
     /// The identity of the answers of this policy, which a snapshot carries
     /// (`06-advanced-cache/03-persistent-cache.md`): that of its settings, and the routes above its
     /// validating forwards ([`Policy::routes_above`]).
@@ -3988,9 +3999,10 @@ impl DnsService {
         };
         let identity = policy.identity().to_bytes();
         let seen = self.flushes.seen();
+        let forwards = policy.forward_parts();
         let copy = |anchors: Vec<u8>| {
             self.cache
-                .write_snapshot(policy.cache_generation, identity, anchors, since)
+                .write_snapshot(policy.cache_generation, &forwards, identity, anchors, since)
         };
         let bytes = match policy.settings.dnssec.as_deref() {
             Some(validator) => validator
@@ -4093,13 +4105,7 @@ impl DnsService {
         let ds_part = policy.part_of(name, RecordType::DS);
         let parts: Vec<tadoru_core::Partition> = std::iter::once(generation.into())
             .chain(policy.stubs.iter().map(|stub| stub.partition(generation)))
-            .chain(
-                policy
-                    .by_suffix
-                    .iter()
-                    .map(|(_, forwarder)| forwarder.partition(generation))
-                    .filter(|part| part.route.forward().is_some()),
-            )
+            .chain(policy.forward_parts())
             .collect();
         let shown = cache::Shown::new(&parts);
         let mut answers = self
@@ -4283,9 +4289,10 @@ impl DnsService {
                 .any(|entry| block.name.is_subdomain_of(entry.suffix()))
         });
         let negative_dropped = before - read.blocks.len();
+        let forwards = policy.forward_parts();
         let restored = self
             .cache
-            .restore(read, policy.cache_generation, || {
+            .restore(read, policy.cache_generation, &forwards, || {
                 going() && !self.flushes.since(seen)
             })
             .map_err(|_| RestoreProblem::ClockBehind)?;
@@ -37597,6 +37604,91 @@ mod tests {
                 let again = answer_from(&service, &www).await;
                 assert!(!again.flags.authentic_data(), "the old proof was read");
                 assert_eq!(dc.heard("www.corp.test", RecordType::A), 2, "asked again");
+            }
+
+            /// A snapshot holds what a validating forward answered, in the part of the forward at
+            /// its trust epoch, and a new service under the same routes files it there and answers
+            /// from it. After the epoch of the forward moves, the next snapshot holds nothing of the
+            /// epoch before (`06-advanced-cache/03-persistent-cache.md`).
+            #[tokio::test]
+            async fn a_snapshot_keeps_the_answers_of_a_validating_forward() {
+                let (_, dc, service) = corp_forward(tadoru_core::Dnssec::Validate).await;
+                let www = query_for(b"\x03www\x04corp\x04test\x00", RecordType::A);
+                assert_eq!(answer_from(&service, &www).await.rcode(), Rcode::NOERROR);
+                let bytes = service.cache_snapshot().expect("store_names is on");
+                let read = cache::snapshot::decode(&bytes).expect("a snapshot");
+                assert!(
+                    read.blocks
+                        .iter()
+                        .any(|block| block.name == name("www.corp.test")
+                            && block.forward == Some(name("corp.test"))),
+                    "{:?}",
+                    read.blocks
+                        .iter()
+                        .map(|block| &block.name)
+                        .collect::<Vec<_>>()
+                );
+                let again = DnsService::new().built_with(service.settings());
+                again.restore_cache(bytes, || true).expect("a load");
+                assert_eq!(answer_from(&again, &www).await.rcode(), Rcode::NOERROR);
+                assert_eq!(
+                    dc.heard("www.corp.test", RecordType::A),
+                    1,
+                    "from the snapshot"
+                );
+
+                let mut settings = service.settings();
+                settings.forwarding.latency_alpha += 10;
+                service.reload(2, settings);
+                let bytes = service.cache_snapshot().expect("store_names is on");
+                let read = cache::snapshot::decode(&bytes).expect("a snapshot");
+                assert!(
+                    read.blocks.iter().all(|block| block.forward.is_none()),
+                    "the epoch before is in the snapshot"
+                );
+            }
+
+            /// The part of a validating forward holds every name of its answers, an alias out of
+            /// its suffix and its target included, and a snapshot of it reads back, and loads into
+            /// a new service, which answers from it. Review found the reader refusing such a
+            /// name, which made every start cold while the entry lived (FN1-001).
+            #[tokio::test]
+            async fn a_snapshot_keeps_an_alias_of_a_forward_out_of_its_suffix() {
+                let root = Signed::around_now(".");
+                let (public, dc) = (Served::at(60), Served::at(61));
+                let corp = delegated(&root, &public, "corp.test", &[&dc]);
+                let cloud = delegated(&root, &public, "cloud.example", &[&public]);
+                let mut chain = corp.sign(vec![record(
+                    "app.corp.test",
+                    RData::Cname(name("app.cloud.example")),
+                )]);
+                chain.extend(cloud.sign(vec![record("app.cloud.example", RData::A(GOOD))]));
+                dc.put(chain);
+                let service = forward_over(&root, &public, &dc).await;
+                let app = query_for(b"\x03app\x04corp\x04test\x00", RecordType::A);
+                let want = [RData::Cname(name("app.cloud.example")), RData::A(GOOD)];
+                assert_eq!(data_of(&answer_from(&service, &app).await), want);
+                let bytes = service.cache_snapshot().expect("store_names is on");
+                let read = cache::snapshot::decode(&bytes).expect("a snapshot");
+                assert!(
+                    read.blocks
+                        .iter()
+                        .any(|block| block.name == name("app.cloud.example")
+                            && block.forward == Some(name("corp.test"))),
+                    "{:?}",
+                    read.blocks
+                        .iter()
+                        .map(|block| (&block.name, &block.forward))
+                        .collect::<Vec<_>>()
+                );
+                let again = DnsService::new().built_with(service.settings());
+                again.restore_cache(bytes, || true).expect("a load");
+                assert_eq!(data_of(&answer_from(&again, &app).await), want);
+                assert_eq!(
+                    dc.heard("app.corp.test", RecordType::A),
+                    1,
+                    "from the snapshot"
+                );
             }
 
             /// A forward that does not validate has no part of its own and no trust epoch: its

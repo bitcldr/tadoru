@@ -1170,6 +1170,7 @@ impl Cache {
     pub fn write_snapshot(
         &self,
         generation: Generation,
+        forwards: &[Partition],
         identity: Vec<u8>,
         anchors: Vec<u8>,
         since: Option<Instant>,
@@ -1192,6 +1193,7 @@ impl Cache {
             };
             shard.blocks(
                 generation,
+                forwards,
                 &mut blocks,
                 |slot, entry| {
                     if !entry.within(now, window) {
@@ -1273,6 +1275,9 @@ impl Cache {
     }
 
     /// File each name of `snapshot` under `generation` (`06-advanced-cache/03-persistent-cache.md`).
+    /// A name of the part of a forward goes into the part of the same suffix in `forwards`, the
+    /// validating forwards that run, at its trust epoch. A name of a forward that no longer
+    /// validates is counted `not_admitted`, because no query would read it.
     ///
     /// The rules, in the order of that file. A clock behind the write refuses the whole file. A name
     /// that holds data here is left alone, because an answer that arrived after the start is newer.
@@ -1290,6 +1295,7 @@ impl Cache {
         &self,
         snapshot: snapshot::Snapshot,
         generation: Generation,
+        forwards: &[Partition],
         mut going: impl FnMut() -> bool,
     ) -> Result<Restored, RestoreRefusal> {
         let now = Instant::now();
@@ -1311,6 +1317,22 @@ impl Cache {
                 restored.not_admitted += 1;
                 continue;
             }
+            // The part of the name: the shared part, or the part of its forward that runs.
+            let part = match &block.forward {
+                None => Partition::from(generation),
+                Some(suffix) => {
+                    let found = forwards.iter().find(|part| {
+                        part.generation == generation && part.route.forward() == Some(suffix)
+                    });
+                    match found {
+                        Some(part) => part.clone(),
+                        None => {
+                            restored.not_admitted += 1;
+                            continue;
+                        }
+                    }
+                }
+            };
             let mut values = Vec::new();
             for saved in block.values {
                 let Some((expires_at, ttl)) = restored_expiry(&saved, now, wall, window, maximum)
@@ -1351,7 +1373,7 @@ impl Cache {
             if values.is_empty() {
                 continue;
             }
-            let key = CacheKey::new(block.name, block.class, generation);
+            let key = CacheKey::within(block.name, block.class, &part);
             let hash = self.counted(&key);
             let idle_tick = tick.saturating_sub(u64::from(block.idle).saturating_mul(1_000));
             // Asked last before the lock, so a flush that starts while this name is built stops the
@@ -2639,6 +2661,7 @@ mod tests {
 
         let bytes = cache.write_snapshot(
             Generation::INITIAL,
+            &[],
             b"an identity".to_vec(),
             Vec::new(),
             None,
@@ -2675,7 +2698,7 @@ mod tests {
         );
         std::thread::sleep(std::time::Duration::from_secs(2));
         let restored = fresh
-            .restore(read, Generation::INITIAL, || true)
+            .restore(read, Generation::INITIAL, &[], || true)
             .expect("a file this build wrote");
         assert!(restored.expired >= 1, "{restored:?}");
         let at = Instant::now();
@@ -4926,7 +4949,7 @@ mod tests {
         let read = snapshot::decode(bytes).expect("a file this build wrote");
         let fresh = snapshot_cache();
         let restored = fresh
-            .restore(read, Generation::INITIAL, || true)
+            .restore(read, Generation::INITIAL, &[], || true)
             .expect("the clock is not behind");
         (fresh, restored)
     }
@@ -4956,8 +4979,13 @@ mod tests {
         cache.record(&key(&gone));
         assert!(deny_name(&cache, &gone, 200, now));
 
-        let bytes =
-            cache.write_snapshot(Generation::INITIAL, b"identity".to_vec(), Vec::new(), None);
+        let bytes = cache.write_snapshot(
+            Generation::INITIAL,
+            &[],
+            b"identity".to_vec(),
+            Vec::new(),
+            None,
+        );
         let (_, restored) = restore_into(&bytes);
         assert_eq!(restored.filed, 1, "the bare denial alone: {restored:?}");
     }
@@ -4993,8 +5021,13 @@ mod tests {
         };
         assert_eq!(set.proof(), Some(&proof), "the memory keeps the proof");
 
-        let bytes =
-            cache.write_snapshot(Generation::INITIAL, b"identity".to_vec(), Vec::new(), None);
+        let bytes = cache.write_snapshot(
+            Generation::INITIAL,
+            &[],
+            b"identity".to_vec(),
+            Vec::new(),
+            None,
+        );
         let (_, restored) = restore_into(&bytes);
         assert_eq!(
             restored.filed, 1,
@@ -5019,8 +5052,13 @@ mod tests {
         let cache = snapshot_cache();
         let now = Instant::now();
         filled(&cache, now);
-        let bytes =
-            cache.write_snapshot(Generation::INITIAL, b"identity".to_vec(), Vec::new(), None);
+        let bytes = cache.write_snapshot(
+            Generation::INITIAL,
+            &[],
+            b"identity".to_vec(),
+            Vec::new(),
+            None,
+        );
         let mut read = snapshot::decode(&bytes).expect("a file this build wrote");
         let addresses = read
             .blocks
@@ -5034,7 +5072,7 @@ mod tests {
         addresses.expires -= 100;
         let fresh = snapshot_cache();
         let restored = fresh
-            .restore(read, Generation::INITIAL, || true)
+            .restore(read, Generation::INITIAL, &[], || true)
             .expect("the clock is not behind");
         assert_eq!(restored.filed, 3, "{restored:?}");
         let later = Instant::now();
@@ -5087,6 +5125,7 @@ mod tests {
         ));
         let read = snapshot::decode(&cache.write_snapshot(
             Generation::INITIAL,
+            &[],
             Vec::new(),
             Vec::new(),
             None,
@@ -5104,6 +5143,7 @@ mod tests {
         filled(&cache, now);
         let read = snapshot::decode(&cache.write_snapshot(
             Generation::INITIAL,
+            &[],
             Vec::new(),
             Vec::new(),
             None,
@@ -5113,7 +5153,9 @@ mod tests {
         let fresh = snapshot_cache();
         assert!(miss_then_insert(&fresh, addresses(EXAMPLE, 60, 1), now));
         assert!(fail(&fresh, &host(40), RecordType::A, 30, now));
-        let restored = fresh.restore(read, Generation::INITIAL, || true).unwrap();
+        let restored = fresh
+            .restore(read, Generation::INITIAL, &[], || true)
+            .unwrap();
         assert_eq!(restored.kept, 1, "{restored:?}");
         let a = fresh
             .get(&key(EXAMPLE), RecordType::A, now)
@@ -5140,7 +5182,7 @@ mod tests {
         let now = Instant::now();
         let mut read = snapshot::decode(&{
             assert!(miss_then_insert(&cache, addresses(EXAMPLE, 300, 1), now));
-            cache.write_snapshot(Generation::INITIAL, Vec::new(), Vec::new(), None)
+            cache.write_snapshot(Generation::INITIAL, &[], Vec::new(), Vec::new(), None)
         })
         .unwrap();
         // Expired twenty seconds ago, inside the minute of the window; and a second name past it.
@@ -5152,7 +5194,9 @@ mod tests {
         read.blocks.push(dead);
 
         let fresh = snapshot_cache();
-        let restored = fresh.restore(read, Generation::INITIAL, || true).unwrap();
+        let restored = fresh
+            .restore(read, Generation::INITIAL, &[], || true)
+            .unwrap();
         assert_eq!((restored.filed, restored.expired), (1, 1), "{restored:?}");
         let later = Instant::now();
         assert!(fresh.get(&key(EXAMPLE), RecordType::A, later).is_none());
@@ -5182,6 +5226,7 @@ mod tests {
         let cache = snapshot_cache();
         let mut read = snapshot::decode(&cache.write_snapshot(
             Generation::INITIAL,
+            &[],
             Vec::new(),
             Vec::new(),
             None,
@@ -5189,7 +5234,7 @@ mod tests {
         .unwrap();
         read.written += 3_600;
         assert_eq!(
-            snapshot_cache().restore(read, Generation::INITIAL, || true),
+            snapshot_cache().restore(read, Generation::INITIAL, &[], || true),
             Err(RestoreRefusal::ClockBehind)
         );
     }
@@ -5202,6 +5247,7 @@ mod tests {
         assert!(miss_then_insert(&cache, addresses(EXAMPLE, 3_000, 1), now));
         let read = snapshot::decode(&cache.write_snapshot(
             Generation::INITIAL,
+            &[],
             Vec::new(),
             Vec::new(),
             None,
@@ -5217,7 +5263,9 @@ mod tests {
             on,
             Cache::DEFAULT_BYTES,
         );
-        fresh.restore(read, Generation::INITIAL, || true).unwrap();
+        fresh
+            .restore(read, Generation::INITIAL, &[], || true)
+            .unwrap();
         let hit = fresh
             .get(&key(EXAMPLE), RecordType::A, now)
             .expect("restored");
@@ -5239,6 +5287,7 @@ mod tests {
         filled(&cache, now);
         let mut read = snapshot::decode(&cache.write_snapshot(
             Generation::INITIAL,
+            &[],
             Vec::new(),
             Vec::new(),
             None,
@@ -5258,7 +5307,7 @@ mod tests {
             .unwrap();
         with_a_set.values.push(denial);
         let restored = snapshot_cache()
-            .restore(read, Generation::INITIAL, || true)
+            .restore(read, Generation::INITIAL, &[], || true)
             .unwrap();
         assert_eq!(restored.not_admitted, 1, "{restored:?}");
     }
@@ -5271,6 +5320,7 @@ mod tests {
         filled(&cache, now);
         let read = snapshot::decode(&cache.write_snapshot(
             Generation::INITIAL,
+            &[],
             Vec::new(),
             Vec::new(),
             None,
@@ -5278,7 +5328,7 @@ mod tests {
         .unwrap();
         let mut left = 1;
         let restored = snapshot_cache()
-            .restore(read, Generation::INITIAL, || {
+            .restore(read, Generation::INITIAL, &[], || {
                 let going = left > 0;
                 left -= 1;
                 going
@@ -5295,6 +5345,7 @@ mod tests {
         assert!(miss_then_insert(&cache, addresses(EXAMPLE, 300, 1), now));
         let read = snapshot::decode(&cache.write_snapshot(
             Generation::INITIAL,
+            &[],
             Vec::new(),
             Vec::new(),
             Some(Instant::now() + Duration::from_secs(1)),
@@ -5322,7 +5373,7 @@ mod tests {
             let wire = host(n);
             miss_then_insert(&cache, addresses(&wire, 300, 1), now);
         }
-        let bytes = cache.write_snapshot(Generation::INITIAL, Vec::new(), Vec::new(), None);
+        let bytes = cache.write_snapshot(Generation::INITIAL, &[], Vec::new(), Vec::new(), None);
         assert!(
             (bytes.len() as u64) < cache.snapshot_limit() / 2,
             "{} bytes against a limit of {}",
@@ -5345,7 +5396,7 @@ mod tests {
             n += 1;
         }
         let started = Instant::now();
-        let bytes = cache.write_snapshot(Generation::INITIAL, Vec::new(), Vec::new(), None);
+        let bytes = cache.write_snapshot(Generation::INITIAL, &[], Vec::new(), Vec::new(), None);
         let whole = started.elapsed();
         let mut longest = Duration::ZERO;
         for shard in &cache.shards {
@@ -5354,6 +5405,7 @@ mod tests {
             let mut blocks = Vec::new();
             lock.blocks(
                 Generation::INITIAL,
+                &[],
                 &mut blocks,
                 |_, entry| {
                     entry.value.heap_size();
@@ -6182,8 +6234,13 @@ mod tests {
             assert!(cache.insert(stub(), addresses(EXAMPLE, 300, 2), Kept::UNCHECKED, now));
             let only = host(8);
             assert!(cache.insert(stub(), addresses(&only, 300, 2), Kept::UNCHECKED, now));
-            let bytes =
-                cache.write_snapshot(Generation::INITIAL, b"identity".to_vec(), Vec::new(), None);
+            let bytes = cache.write_snapshot(
+                Generation::INITIAL,
+                &[],
+                b"identity".to_vec(),
+                Vec::new(),
+                None,
+            );
             let read = snapshot::decode(&bytes).expect("a file this build wrote");
             let names: Vec<&Name<'static>> = read.blocks.iter().map(|block| &block.name).collect();
             assert_eq!(names, [&name(EXAMPLE)]);
@@ -6517,6 +6574,101 @@ mod tests {
             let flushed = cache.flush(&tadoru_core::cached::Flush::Name(name(EXAMPLE)));
             assert_eq!(flushed.answers, 3);
             assert_eq!(cache.len(), 0);
+        }
+
+        /// A snapshot holds the part of each validating forward it is given at its trust epoch,
+        /// beside the shared part, and no older epoch of it. A load files each name of a forward
+        /// in the part of the same forward at the epoch that runs then, and a name of a forward
+        /// that no longer validates is not filed (`09-authoritative-zones/07-zone-types.md`).
+        #[test]
+        fn a_snapshot_keeps_the_part_of_a_forward_at_its_epoch() {
+            let cache = snapshot_cache();
+            let now = Instant::now();
+            let current = forward().at_epoch(2);
+            let (only, old) = (host(9), host(10));
+            assert!(cache.insert(shared(), addresses(EXAMPLE, 300, 1), Kept::UNCHECKED, now));
+            assert!(cache.insert(
+                current.clone(),
+                addresses(&only, 300, 2),
+                Kept::UNCHECKED,
+                now
+            ));
+            assert!(cache.insert(
+                forward().at_epoch(1),
+                addresses(&old, 300, 3),
+                Kept::UNCHECKED,
+                now
+            ));
+            let stub = Partition::in_stub(Generation::INITIAL, suffix());
+            assert!(cache.insert(stub, addresses(&host(11), 300, 1), Kept::UNCHECKED, now));
+            let bytes = cache.write_snapshot(
+                Generation::INITIAL,
+                std::slice::from_ref(&current),
+                b"identity".to_vec(),
+                Vec::new(),
+                None,
+            );
+            let read = snapshot::decode(&bytes).expect("the file this build wrote");
+            let held: Vec<(Name<'static>, Option<Name<'static>>)> = read
+                .blocks
+                .iter()
+                .map(|block| (block.name.clone(), block.forward.clone()))
+                .collect();
+            assert_eq!(held.len(), 2, "{held:?}");
+            assert!(held.contains(&(name(EXAMPLE), None)));
+            assert!(held.contains(&(name(&only), Some(suffix()))));
+
+            // A new process, where the forward runs at epoch 0.
+            let fresh = snapshot_cache();
+            let restored = fresh
+                .restore(read.clone(), Generation::INITIAL, &[forward()], || true)
+                .expect("a load");
+            assert_eq!(restored.filed, 2);
+            let in_forward = CacheKey::within(name(&only), Class::IN, &forward());
+            let found = fresh
+                .get(&in_forward, RecordType::A, now)
+                .expect("the name of the forward");
+            assert_eq!(found.set().map(RecordSet::count), Some(2));
+            assert!(
+                fresh.get(&key(&only), RecordType::A, now).is_none(),
+                "in the shared part"
+            );
+
+            // A process where the forward does not validate.
+            let other = snapshot_cache();
+            let restored = other
+                .restore(read, Generation::INITIAL, &[], || true)
+                .expect("a load");
+            assert_eq!((restored.filed, restored.not_admitted), (1, 1));
+        }
+
+        /// The part of a forward holds a name outside its suffix where an alias of its answers
+        /// leads there, and a snapshot of it reads back and loads into the part of the forward.
+        /// Review found the reader refusing the whole file for it (FN1-001).
+        #[test]
+        fn a_snapshot_keeps_a_name_of_a_forward_outside_its_suffix() {
+            let cache = snapshot_cache();
+            let now = Instant::now();
+            let outside = b"\x04host\x07example\x03net\x00";
+            assert!(cache.insert(forward(), addresses(outside, 300, 1), Kept::UNCHECKED, now));
+            let bytes = cache.write_snapshot(
+                Generation::INITIAL,
+                &[forward()],
+                b"identity".to_vec(),
+                Vec::new(),
+                None,
+            );
+            let read = snapshot::decode(&bytes).expect("the file this build wrote");
+            assert_eq!(read.blocks.len(), 1);
+            assert_eq!(read.blocks[0].name, name(outside));
+            assert_eq!(read.blocks[0].forward, Some(suffix()));
+            let fresh = snapshot_cache();
+            let restored = fresh
+                .restore(read, Generation::INITIAL, &[forward()], || true)
+                .expect("a load");
+            assert_eq!(restored.filed, 1);
+            let key = CacheKey::within(name(outside), Class::IN, &forward());
+            assert!(fresh.get(&key, RecordType::A, now).is_some());
         }
 
         /// A key of a forward counts its suffix in the bytes it owns.
