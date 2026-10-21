@@ -15,11 +15,11 @@ use std::collections::BTreeMap;
 use sha2::{Digest, Sha256};
 
 /// More files than this, in the pin or in the directory, fails the build.
-const MAX_FILES: usize = 4096;
+pub const MAX_FILES: usize = 4096;
 /// More bytes than this, all files together, fails the build.
-const MAX_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_BYTES: usize = 64 * 1024 * 1024;
 /// The longest name, in bytes.
-const MAX_NAME: usize = 512;
+pub const MAX_NAME: usize = 512;
 /// A policy longer than this fills the 4 KiB buffer of a proxy, such as nginx, so the build warns.
 const POLICY_WARN: usize = 4 * 1024;
 /// A policy longer than this fails the build.
@@ -80,6 +80,29 @@ pub enum Refusal {
         at: usize,
         bytes: usize,
     },
+    #[error(
+        "{path:?} does not read: {error}. Write it with `scripts/fetch-console.sh --pin VERSION`"
+    )]
+    NoPin { path: String, error: String },
+    #[error(
+        "{path:?} holds no console. Run `scripts/fetch-console.sh`, or name an unpacked console \
+         in TADORU_CONSOLE_DIR"
+    )]
+    NoDirectory { path: String },
+    #[error("{path:?} is more than 8 MiB, the most that a pin holds")]
+    PinTooLarge { path: String },
+    #[error("{path:?} does not read: {error}")]
+    Read { path: String, error: String },
+    #[error("{path:?} does not write: {error}")]
+    Write { path: String, error: String },
+    #[error("{path:?} is a link, and the build follows no link")]
+    Link { path: String },
+    #[error("{path:?} is neither a regular file nor a directory")]
+    Special { path: String },
+    #[error("{path:?} changed while the build read it")]
+    Unstable { path: String },
+    #[error("the directory holds more than 4096 files and directories")]
+    Entries,
 }
 
 /// `console.toml`: one release of the console, and every file of it with its SHA-256.
