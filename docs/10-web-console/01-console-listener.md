@@ -1250,10 +1250,12 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       `crates/api/src/telemetry.rs`, with their rows in `manual/observability.md`, and the doors
       count them. A failed login logs at `info`, and the first 429 of a key in its window at
       `warn`. A test holds each metric to the event that counts it. Exit criterion 3 needs it.
-- [ ] `api_listen` exposed. The refusal of `api_listen` in `node_refusals` goes. The packaging
+- [x] `api_listen` exposed. The refusal of `api_listen` in `node_refusals` goes. The packaging
       test counts the door at 256. `manual/console.md` is a new page that starts with `api_listen`
       and a token. It joins the tables of `manual/README.md` and of `README.md`. Exit criterion 3
-      needs it.
+      needs it. As built, the test counts two door addresses, one of each list, at 256
+      connections and the listening socket each. That makes 6,570 descriptors, so `LimitNOFILE`
+      stays 8192.
 - [ ] `console-files`, part one: the crate, its `description`, its row in `manual/crates.md`,
       `01-architecture.md`, and `check.rs`. It holds the reader of the pin and the rules of a name.
       It matches the files with the list and holds the bounds and the table of types. It reads

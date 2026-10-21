@@ -82,7 +82,7 @@ The plan put this check in the validation of a generation. It runs in the prefli
 because `node.toml` is the file of one node and a generation is shared by every node. A generation
 cannot be refused for what the `node.toml` of one node says. The preflight runs after the generation
 is validated and before it becomes current on this node. `node_refusals` runs there, for
-`api_listen` and for a forward that points at this node. The `tadoru` command line runs it too,
+`console_listen` and for a forward that points at this node. The `tadoru` command line runs it too,
 before it activates a revision while the server is stopped. No ADR places the check, so this needs
 no new one. The wildcard rule needs `node.toml` alone, so `config` holds it where it reads the file.
 

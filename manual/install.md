@@ -354,7 +354,8 @@ The API socket is `RUNTIME/api.sock` at mode 0660, owned by the user and the gro
 server runs as. That user and that group reach it, and nobody else does. Reaching it also
 needs a runtime root the group can enter, which is how the server makes that directory. A
 directory that was there already keeps its own owner, group and mode. The socket is not on
-a port, and a network address is refused until the API listener can carry TLS.
+a port. `api_listen` serves the API on a network address, over TLS, and
+[Console and remote API](console.md) says how.
 
 ## Logging and stopping
 

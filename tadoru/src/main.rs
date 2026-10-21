@@ -1811,9 +1811,10 @@ fn cache_policy(settings: &config::Server) -> (TtlLimits, cache::StaleLimits, us
 /// served a moment later.
 /// The refusals that belong to this node rather than to a generation.
 ///
-/// Each reads a node-local setting. An address of `api_listen` is refused, until the doors carry
-/// TLS (ADR-018), and so is an address of `console_listen`, until this server serves the console
-/// (`10-web-console/01-console-listener.md`). And a `[[forward]]` whose destination is one of this
+/// Each reads a node-local setting. An address of `console_listen` is refused, until this server
+/// serves the console (`10-web-console/01-console-listener.md`). An address of `api_listen` passes,
+/// because its door carries TLS, and validation already asks it for a certificate source (ADR-018).
+/// And a `[[forward]]` whose destination is one of this
 /// machine's own listeners is refused, because a query for that suffix would come back here and
 /// wait for itself (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
 ///
@@ -1835,9 +1836,6 @@ pub(crate) fn node_refusals(
     node: &config::Node,
     zones: &zone::Zones,
 ) -> Result<(), String> {
-    if let Some(address) = node.api_listen().first() {
-        return Err(api::refuse_tcp_without_authentication(*address));
-    }
     if let Some(address) = node.console_listen().first() {
         return Err(api::refuse_console_not_served(*address));
     }
@@ -2577,18 +2575,19 @@ mod tests {
         );
         assert!(node_refusals(root, &server, &node, &none).is_ok());
 
-        // And the other refusal of this function still fires.
-        let (node, server) = checked(
-            "listen = [\"127.0.0.1:5300\"]\napi_listen = \"127.0.0.1:8453\"\ntls_certificate_file = \"/etc/tadoru/tls/chain.pem\"\ntls_private_key_file = \"/etc/tadoru/tls/key.pem\"\n",
-            "# nothing\n",
-        );
-        let refusal = node_refusals(root, &server, &node, &none).expect_err("api_listen");
-        assert!(
-            refusal.contains("api_listen names 127.0.0.1:8453"),
-            "{refusal}"
-        );
-        assert!(refusal.contains("ADR-018"), "{refusal}");
-        // And so is an address of console_listen, until this server serves the console.
+        // An address of api_listen with a certificate source passes, because its door carries
+        // TLS, in the old form of one string and in the list alike.
+        for api in ["\"127.0.0.1:8453\"", "[\"127.0.0.1:8453\", \"[::1]:8453\"]"] {
+            let (node, server) = checked(
+                &format!(
+                    "listen = [\"127.0.0.1:5300\"]\napi_listen = {api}\ntls_certificate_file = \"/etc/tadoru/tls/chain.pem\"\ntls_private_key_file = \"/etc/tadoru/tls/key.pem\"\n"
+                ),
+                "# nothing\n",
+            );
+            assert!(!node.api_listen().is_empty(), "{api}");
+            assert!(node_refusals(root, &server, &node, &none).is_ok(), "{api}");
+        }
+        // An address of console_listen is still refused, until this server serves the console.
         let (node, server) = checked(
             "listen = [\"127.0.0.1:5300\"]\nconsole_listen = [\"127.0.0.1:8443\"]\ntls_certificate_file = \"/etc/tadoru/tls/chain.pem\"\ntls_private_key_file = \"/etc/tadoru/tls/key.pem\"\n",
             "# nothing\n",
@@ -3578,18 +3577,31 @@ mod tests {
             .expect("the same files at 0600 pass");
     }
 
-    /// A generation asking for the API on a network address is refused by the
-    /// preflight, and the refusal names the setting to change. The whole point is
-    /// that the operator learns at apply time rather than at the next restart, so
-    /// the check has to be in the write path and not only in `main`.
+    /// A generation asking for the console on a network address is refused by the preflight, and
+    /// the refusal names the setting to change. The whole point is that the operator learns at
+    /// apply time rather than at the next restart, so the check has to be in the write path and
+    /// not only in `main`. The same generation with the API alone on that network, over TLS, is
+    /// bound, so the refusal is about the console and not about every door.
     #[test]
-    fn a_generation_that_puts_the_api_on_the_network_is_refused() {
+    fn a_generation_that_puts_the_console_on_the_network_is_refused() {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
             .unwrap();
-        let _dir = tempfile::tempdir().unwrap();
-        let reload = test_reload(&runtime, _dir.path());
+        let dir = tempfile::tempdir().unwrap();
+        let reload = test_reload(&runtime, dir.path());
+        let chain = certificates::tests::placed(
+            dir.path(),
+            "chain.pem",
+            &certificates::tests::fixture("p256.crt"),
+            0o644,
+        );
+        let key = certificates::tests::placed(
+            dir.path(),
+            "key.pem",
+            &certificates::tests::fixture("p256.key"),
+            0o600,
+        );
 
         // A port that is free over UDP and TCP now, because a generation cannot ask for port
         // zero and a fixed port collides with whatever else runs here. The ports of the tests of
@@ -3597,44 +3609,38 @@ mod tests {
         // that the kernel lent to such a socket, and another test that bound port 0 could take
         // it before `bind_for` did.
         let free = listeners::tests::free_address;
-        let node = |text: &str| {
-            let raw: config::raw::Node = toml::from_str(text).unwrap();
-            config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap()
+        let snapshot = |revision: u64, door: &str| {
+            let text = format!(
+                "listen = [\"{}\"]\n{door} = [\"{}\"]\ntls_certificate_file = {:?}\n\
+                 tls_private_key_file = {:?}\n",
+                free(),
+                free(),
+                chain.display().to_string(),
+                key.display().to_string(),
+            );
+            let raw: config::raw::Node = toml::from_str(&text).unwrap();
+            config::Snapshot::new(
+                revision,
+                config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap(),
+                config::Server::default(),
+                config::Blocking::default(),
+                config::clients::Checked::default(),
+                std::collections::BTreeMap::new(),
+                std::sync::Arc::default(),
+            )
         };
 
-        let asked = config::Snapshot::new(
-            2,
-            node(&format!(
-                "listen = [\"{}\"]\napi_listen = [\"127.0.0.1:8453\"]\ntls_certificate_file = \"/etc/tadoru/tls/chain.pem\"\ntls_private_key_file = \"/etc/tadoru/tls/key.pem\"\n",
-                free()
-            )),
-            config::Server::default(),
-            config::Blocking::default(),
-            config::clients::Checked::default(),
-            std::collections::BTreeMap::new(),
-            std::sync::Arc::default(),
-        );
+        let asked = snapshot(2, "console_listen");
         let refusal = reload
             .bind_for(&asked)
-            .expect_err("the API on a network address is refused");
-        assert!(refusal.contains("api_listen"), "{refusal}");
-        assert!(refusal.contains("127.0.0.1:8453"), "{refusal}");
+            .expect_err("the console on a network address is refused");
+        assert!(refusal.contains("console_listen"), "{refusal}");
+        assert!(refusal.contains("console_listen = []"), "{refusal}");
         assert_eq!(reload.listeners.serving(), 0, "it bound something anyway");
 
-        // And the same generation without it is bound, so the refusal is about
-        // that setting and not about everything.
-        let allowed = config::Snapshot::new(
-            3,
-            node(&format!("listen = [\"{}\"]\napi_listen = []\n", free())),
-            config::Server::default(),
-            config::Blocking::default(),
-            config::clients::Checked::default(),
-            std::collections::BTreeMap::new(),
-            std::sync::Arc::default(),
-        );
         reload
-            .bind_for(&allowed)
-            .expect("the socket alone is served");
+            .bind_for(&snapshot(3, "api_listen"))
+            .expect("the API alone is bound, with its certificate");
     }
 
     /// A walk that starts again after a generation that forwarded gets a new store, and a walk

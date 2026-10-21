@@ -70,6 +70,7 @@ the tests, the lints and the fuzz targets. [The crates](manual/crates.md) says w
 | [Configuration](manual/configuration.md)               | Every setting, its default and its range                        |
 | [The command line](manual/cli.md)                      | Every command and flag                                          |
 | [Accounts](manual/accounts.md)                         | Roles, the setup token, passwords, tokens and sessions          |
+| [Console and remote API](manual/console.md)            | The API over TLS for a script on another host, and a proxy      |
 | [API Reference](manual/api.md)                         | Every route, with a call you can run                            |
 | [Blocking](manual/blocking.md)                         | Name a blocklist, allow a name, and read the counts             |
 | [Clients](manual/clients.md)                           | Name a client, and which entry wins                             |

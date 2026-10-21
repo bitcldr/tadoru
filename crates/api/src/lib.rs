@@ -716,31 +716,14 @@ fn inode(_path: &std::path::Path) -> Option<u64> {
     None
 }
 
-/// Refuse a TCP listener while nothing encrypts it (ADR-018).
-///
-/// Authentication exists (`10-auth-tokens.md`), and that made a network listener
-/// possible rather than safe. A bearer token on plain HTTP is a token any machine
-/// on the path can read and reuse, and a session cookie without `Secure` is one a
-/// browser sends over plain HTTP too. TLS arrives with the listener of phase 10
-/// (ADR-086), and until then this says so and names the setting to change.
-pub fn refuse_tcp_without_authentication(address: std::net::SocketAddr) -> String {
-    format!(
-        "api_listen names {address}, and nothing encrypts that listener yet: a token \
-         or a session cookie sent over plain HTTP is one any machine on the path \
-         can read and reuse. Set api_listen = [] in node.toml. ADR-018 keeps the \
-         management API on the socket in the runtime directory until a listener \
-         with TLS arrives in phase 10"
-    )
-}
-
 /// Refuse an address of `console_listen` while this server serves no console
 /// (`10-web-console/01-console-listener.md`). The listener and the console files come in later
 /// tasks, and until then this says so and names the setting to change.
 pub fn refuse_console_not_served(address: std::net::SocketAddr) -> String {
     format!(
         "console_listen names {address}, and this release does not serve the console yet. Set \
-         console_listen = [] in node.toml. The management API stays on the socket in the \
-         runtime directory"
+         console_listen = [] in node.toml. The management API answers on the socket in the \
+         runtime directory, and on api_listen for a script on another host"
     )
 }
 
@@ -1611,15 +1594,5 @@ mod tests {
         }
         task.abort();
         panic!("the stale socket was never taken over");
-    }
-
-    /// The refusal names the setting and what to do, because a message that only
-    /// says no leaves an operator guessing.
-    #[test]
-    fn the_tcp_refusal_names_the_setting() {
-        let message = refuse_tcp_without_authentication("0.0.0.0:8053".parse().unwrap());
-        assert!(message.contains("0.0.0.0:8053"), "{message}");
-        assert!(message.contains("ADR-018"), "{message}");
-        assert!(message.contains("api_listen"), "{message}");
     }
 }
