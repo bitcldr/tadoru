@@ -1,7 +1,8 @@
 // The zone routes: list, read, add, remove and change a zone, read its
-// records in pages, export it as a zone file, and freeze and thaw it. The
-// design is in docs/06-serve/01-zones.md. Tests give their own fetch as the
-// last parameter.
+// records in pages, export it as a zone file, and freeze and thaw it. Also
+// make a zone from a zone file, and replace the records of one. The design is
+// in docs/06-serve/01-zones.md and 02-zone-files-and-stubs.md. Tests give
+// their own fetch as the last parameter.
 import { type Result, request } from "./client.ts"
 import { withQuery } from "./query-string.ts"
 import type { components } from "./schema.d.ts"
@@ -89,6 +90,27 @@ export function exportZone(id: string, signal?: AbortSignal, send?: typeof fetch
 export function freezeZone(id: string, guard: KeyGuard, send?: typeof fetch): Promise<Result<Frozen>> {
   const { idempotencyKey, signal } = guard
   return request<Frozen>("POST", `${zonePath(id)}/freeze`, { idempotencyKey, signal }, send)
+}
+
+// Makes the primary zone `id` at the apex `name` from the text of a master
+// file. The list has no tag, so the import sends a key and no If-Match.
+export function importZone(
+  id: string,
+  name: string,
+  text: string,
+  guard: KeyGuard,
+  send?: typeof fetch,
+): Promise<Result<Applied>> {
+  const { idempotencyKey, signal } = guard
+  const path = withQuery(`${zonePath(id)}/import`, { name })
+  return request<Applied>("PUT", path, { text, idempotencyKey, signal }, send)
+}
+
+// Replaces every record of the zone `id` with the text of a master file. It
+// sends the tag of a read of the zone in If-Match.
+export function replaceRecords(id: string, text: string, guard: Guard, send?: typeof fetch): Promise<Result<Applied>> {
+  const { ifMatch, idempotencyKey, signal } = guard
+  return request<Applied>("PUT", `${zonePath(id)}/import`, { text, ifMatch, idempotencyKey, signal }, send)
 }
 
 // With serialBump, the server moves the serial of the edited file first.

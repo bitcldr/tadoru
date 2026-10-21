@@ -11,8 +11,10 @@ import {
 
 export type Method = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE"
 
-export type RequestOptions = {
-  body?: unknown
+// What a request carries: a JSON body, or the text of a file, never both.
+type Payload = { body?: unknown; text?: undefined } | { text: string; body?: undefined }
+
+export type RequestOptions = Payload & {
   ifMatch?: string
   idempotencyKey?: string
   accept?: string
@@ -55,7 +57,11 @@ export async function request<T = unknown>(
     if (options.idempotencyKey) headers.set("idempotency-key", options.idempotencyKey)
   }
   let body: string | undefined
-  if (options.body !== undefined) {
+  if (options.text !== undefined) {
+    // The text of a file, such as a zone file, goes as it is, in UTF-8.
+    headers.set("content-type", "text/plain; charset=utf-8")
+    body = options.text
+  } else if (options.body !== undefined) {
     headers.set("content-type", "application/json")
     body = JSON.stringify(options.body)
   }

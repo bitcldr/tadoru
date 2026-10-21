@@ -430,7 +430,7 @@ These keys are new. The keys of `01-zones.md` stay as they are. Kind reuses `zon
 - [x] Turn Source into the choice of two sources: task 1 shows it as text, with one source.
       Add the rows of the servers of a static stub. Write `insideZone`, `oneLabel`, `serversBody`
       and `missingAddress`, with their tests. Update `manual/zones.md`.
-- [ ] Write the `text` option of `request`, and `importZone` and `replaceRecords` in
+- [x] Write the `text` option of `request`, and `importZone` and `replaceRecords` in
       `lib/api/zones.ts`, with their tests.
 - [ ] Add "From a zone file" to the Add dialog, with the shared field
       `components/zones/zone-file-field.tsx` and `lib/zones/import.ts` (`fileTooLarge`, `zoneText`,
