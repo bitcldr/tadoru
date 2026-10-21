@@ -1,0 +1,19 @@
+[package]
+name = "console-files"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Reads the pin of one web console release, and checks the names and the types of its files. Pure: it opens no file and reads no socket, and only its tests run the checks until its build script arrives."
+
+# Rule: pure, and depends on nothing in the workspace (`docs/00-project/01-architecture.md`).
+# `src/check.rs` holds the checks that `build.rs` runs, so the build and the tests run one file
+# (`docs/10-web-console/01-console-listener.md`). Until `build.rs` arrives, only the tests use it.
+[dev-dependencies]
+# The digest of each file, compared with the pin.
+sha2.workspace = true
+# The pin, `console.toml`.
+toml.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
