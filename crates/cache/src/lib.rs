@@ -34,8 +34,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dns_proto::{Class, Name, RecordType};
 use tadoru_core::{
-    BadAnswer, CacheKey, Denial, Fault, Generation, Kept, NegativeAnswer, Partition, RecordSet,
-    Validation, Value,
+    BadAnswer, CacheKey, Denial, Fault, Generation, Kept, NegativeAnswer, PartRoute, Partition,
+    RecordSet, Validation, Value,
 };
 
 use shard::{Denied, Failure, Incoming, Moment, Shard};
@@ -985,28 +985,37 @@ pub struct Cache {
 }
 
 /// The parts of the cache that a browse shows: the shared part of the current generation, and the
-/// part of each stub at its trust epoch (`09-authoritative-zones/07-zone-types.md`). Hashed by the
-/// apex of the stub, so a key is held to its part in one lookup while a shard is read.
+/// part of each stub and of each validating forward at its trust epoch
+/// (`09-authoritative-zones/07-zone-types.md`). Hashed by the apex of the stub and by the suffix of
+/// the forward, so a key is held to its part in one lookup while a shard is read.
 #[derive(Debug, Clone, Default)]
 pub struct Shown {
     /// The generation of the shared part, apart, so the key of most names is held to its part with
     /// no hash.
     shared: Option<Generation>,
     stubs: std::collections::HashMap<Name<'static>, (Generation, u64)>,
+    /// The part of each validating forward, by its suffix: its generation and its trust epoch.
+    forwards: std::collections::HashMap<Name<'static>, (Generation, u64)>,
 }
 
 impl Shown {
-    /// The parts `parts`. A stub names one part: its generation and its trust epoch.
+    /// The parts `parts`. A stub or a validating forward names one part: its generation and its
+    /// trust epoch.
     pub fn new(parts: &[Partition]) -> Self {
         let mut shown = Self::default();
         for part in parts {
-            match &part.stub {
-                Some(apex) => {
+            match &part.route {
+                PartRoute::Stub(apex) => {
                     shown
                         .stubs
                         .insert(apex.clone(), (part.generation, part.epoch));
                 }
-                None => shown.shared = Some(part.generation),
+                PartRoute::Forward(suffix) => {
+                    shown
+                        .forwards
+                        .insert(suffix.clone(), (part.generation, part.epoch));
+                }
+                PartRoute::Shared => shown.shared = Some(part.generation),
             }
         }
         shown
@@ -1014,22 +1023,29 @@ impl Shown {
 
     /// Whether `key` is of one of the parts.
     pub(crate) fn holds(&self, key: &CacheKey) -> bool {
-        match &key.stub {
-            None => key.epoch == 0 && self.shared == Some(key.generation),
-            Some(apex) => self.stubs.get(apex) == Some(&(key.generation, key.epoch)),
+        match &key.route {
+            PartRoute::Shared => key.epoch == 0 && self.shared == Some(key.generation),
+            PartRoute::Stub(apex) => self.stubs.get(apex) == Some(&(key.generation, key.epoch)),
+            PartRoute::Forward(suffix) => {
+                self.forwards.get(suffix) == Some(&(key.generation, key.epoch))
+            }
         }
     }
 
     /// Whether the spans of a zone proven on `via` under `generation` are of one of the parts: the
-    /// shared part for every route but a stub's, and the part of the stub at its epoch.
+    /// shared part for every route but a stub's and a validating forward's, the part of the stub at
+    /// its epoch, and the part of the validating forward at its epoch. A forward with no part of
+    /// its own does not validate, and its spans are of the shared part at epoch 0.
     pub(crate) fn holds_spans(&self, via: &tadoru_core::Via, generation: Generation) -> bool {
         match via {
             tadoru_core::Via::Stub(apex, epoch) => {
                 self.stubs.get(apex) == Some(&(generation, *epoch))
             }
-            tadoru_core::Via::Upstream | tadoru_core::Via::Forward(_) => {
-                self.shared == Some(generation)
-            }
+            tadoru_core::Via::Forward(suffix, epoch) => match self.forwards.get(suffix) {
+                Some(part) => *part == (generation, *epoch),
+                None => *epoch == 0 && self.shared == Some(generation),
+            },
+            tadoru_core::Via::Upstream => self.shared == Some(generation),
         }
     }
 }
@@ -1888,8 +1904,8 @@ impl Cache {
         flushed
     }
 
-    /// [`Cache::survey_within`] of the shared part of `generation` alone, which no stub shares: a
-    /// name of a stub counts as older.
+    /// [`Cache::survey_within`] of the shared part of `generation` alone, which no stub and no
+    /// validating forward shares: a name of their parts counts as older.
     pub fn survey(
         &self,
         name: &Name<'_>,
@@ -1905,13 +1921,15 @@ impl Cache {
     /// What the cache holds at `name` in `part`, the part of the route of the name, in the class
     /// IN, with each name below it counted into `below` where the caller passes one
     /// (`06-advanced-cache/04-cache-api.md`). A denial above is read in `part` too, and for the
-    /// part of a stub no higher than its apex, because the names above go to another route.
+    /// part of a stub or a forward no higher than its apex or its suffix, because the names above
+    /// go to another route.
     ///
-    /// The names below and the totals read every part of `shown`: the shared part and the part of
-    /// each stub at its trust epoch (`09-authoritative-zones/07-zone-types.md`). The totals count
-    /// each owner name once: `names` where a part of `shown` holds it, and `older` where another
-    /// part holds it, an older generation or an older trust epoch of a stub. The bytes are those of
-    /// the whole cache.
+    /// The names below and the totals read every part of `shown`: the shared part, and the part of
+    /// each stub and each validating forward at its trust epoch
+    /// (`09-authoritative-zones/07-zone-types.md`). The totals count each owner name once: `names`
+    /// where a part of `shown` holds it, and `older` where another part holds it, an older
+    /// generation or an older trust epoch of a stub or a forward. The bytes are those of the whole
+    /// cache.
     ///
     /// It touches nothing, so a browse does not make a name look used. The names below take each
     /// shard's read lock in turn, because the shard of a name comes from a hash and the names below
@@ -1928,8 +1946,9 @@ impl Cache {
         let window = stale.span();
         let mut answers = tadoru_core::cached::Answers::default();
         (answers.entries, answers.does_not_exist) = self.entries_within(name, part, now);
-        let mut above = match &part.stub {
-            Some(apex) if apex == name => None,
+        // The names above the apex of a stub, or the suffix of a forward, go to another route.
+        let mut above = match part.route.top() {
+            Some(top) if top == name => None,
             _ => name.parent().map(Name::into_owned),
         };
         while let Some(owner) = above {
@@ -1941,8 +1960,8 @@ impl Cache {
                 answers.denied_by = Some(key.name);
                 break;
             }
-            above = match &part.stub {
-                Some(apex) if *apex == key.name => None,
+            above = match part.route.top() {
+                Some(top) if *top == key.name => None,
                 _ => key.name.parent().map(Name::into_owned),
             };
         }
@@ -2056,7 +2075,7 @@ impl Cache {
         };
         let (mut entries, denied) = entry;
         for entry in &mut entries {
-            entry.stub.clone_from(&part.stub);
+            entry.stub = part.route.stub().cloned();
         }
         (entries, denied)
     }
@@ -2150,13 +2169,15 @@ impl Cache {
     /// Mixed rather than hashed again, because the name is the long part and it
     /// has already been hashed.
     fn counted(&self, key: &CacheKey) -> u64 {
-        // The route of a stub is folded in too, so the count of a private answer does not raise
-        // the count of the public one of the same name.
-        let stub = key.stub.as_ref().map_or(0, |apex| {
-            self.hasher
-                .hash_one((apex, key.epoch))
-                .wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
-        });
+        // The route of a stub or a forward is folded in too, so the count of a private answer does
+        // not raise the count of the public one of the same name.
+        let stub = match &key.route {
+            PartRoute::Shared => 0,
+            route => self
+                .hasher
+                .hash_one((route, key.epoch))
+                .wrapping_mul(0xC2B2_AE3D_27D4_EB4F),
+        };
         self.hash(key)
             ^ key.generation.value().wrapping_mul(0x9E37_79B9_7F4A_7C15)
             ^ u64::from(key.class.value()).wrapping_mul(0xFF51_AFD7_ED55_8CCD)
@@ -6305,6 +6326,158 @@ mod tests {
             assert_eq!(
                 in_stub(EXAMPLE).heap_size(),
                 key(EXAMPLE).heap_size() + apex().wire_len()
+            );
+        }
+    }
+
+    /// The part of a validating `[[forward]]`, at its trust epoch
+    /// (`09-authoritative-zones/07-zone-types.md`).
+    mod forward_route {
+        use super::*;
+
+        fn suffix() -> Name<'static> {
+            name(EXAMPLE)
+        }
+
+        fn forward() -> Partition {
+            Partition::in_forward(Generation::INITIAL, suffix())
+        }
+
+        fn shared() -> Partition {
+            Partition::from(Generation::INITIAL)
+        }
+
+        fn label(wire: &[u8]) -> tadoru_core::cached::Label {
+            let owner = name(wire);
+            let first = owner.labels().next().expect("a label");
+            tadoru_core::cached::Label::new(first).expect("a label")
+        }
+
+        /// A set of the shared part, a set of a forward and a set of the same forward at a later
+        /// epoch are three entries at one name. A key of one reads that one alone, and the key of
+        /// the forward at its new epoch reads nothing of the old one.
+        #[test]
+        fn a_forward_entry_is_of_its_part_and_its_epoch() {
+            let cache = stale_cache();
+            let now = Instant::now();
+            for (part, count) in [(shared(), 1), (forward(), 2), (forward().at_epoch(1), 3)] {
+                assert!(cache.insert(part, addresses(EXAMPLE, 300, count), Kept::UNCHECKED, now));
+            }
+            assert_eq!(cache.len(), 3);
+            for (part, count) in [(shared(), 1), (forward(), 2), (forward().at_epoch(1), 3)] {
+                let key = CacheKey::within(name(EXAMPLE), Class::IN, &part);
+                let found = cache
+                    .get(&key, RecordType::A, now)
+                    .expect("the set of its part");
+                assert_eq!(found.set().map(RecordSet::count), Some(count), "{part:?}");
+            }
+            let unread = CacheKey::within(name(EXAMPLE), Class::IN, &forward().at_epoch(2));
+            assert!(cache.get(&unread, RecordType::A, now).is_none());
+        }
+
+        /// A browse reads the part of a forward at its epoch: its names below, its entries, and its
+        /// names in the totals. A name of an older epoch of the forward counts as older, and the
+        /// shared part shows nothing of the forward.
+        #[test]
+        fn a_browse_reads_the_part_of_a_forward() {
+            let cache = stale_cache();
+            let now = Instant::now();
+            let only = host(9);
+            let old = host(10);
+            let current = forward().at_epoch(2);
+            assert!(cache.insert(
+                current.clone(),
+                addresses(&only, 300, 2),
+                Kept::UNCHECKED,
+                now
+            ));
+            assert!(cache.insert(
+                forward().at_epoch(1),
+                addresses(&old, 300, 3),
+                Kept::UNCHECKED,
+                now
+            ));
+            let shown = Shown::new(&[shared(), current.clone()]);
+            let mut counted = tadoru_core::cached::BelowNames::new();
+            let answers = cache.survey_within(&suffix(), &current, &shown, now, Some(&mut counted));
+            assert_eq!(answers.totals.names, 1);
+            assert_eq!(answers.totals.older, 1);
+            assert_eq!(
+                counted.names_under(&label(&only)),
+                1,
+                "the name of the forward"
+            );
+            assert_eq!(counted.names_under(&label(&old)), 0, "an older epoch");
+            let at = cache.survey_within(&name(&only), &current, &shown, now, None);
+            assert_eq!(at.entries.len(), 1, "{:?}", at.entries);
+            assert!(at.entries.iter().all(|entry| entry.stub.is_none()));
+            let in_shared = cache.survey_within(&name(&only), &shared(), &shown, now, None);
+            assert!(
+                in_shared.entries.is_empty(),
+                "the shared part shows the forward"
+            );
+            // A browse of the shared part alone counts the name of the forward as older.
+            let alone = cache.survey(&suffix(), Generation::INITIAL, now, None);
+            assert_eq!(alone.totals.names, 0);
+            assert_eq!(alone.totals.older, 2);
+        }
+
+        /// A denial above a name of a forward is read in the part of the forward up to its suffix,
+        /// and no higher: the names above the suffix go to another route.
+        #[test]
+        fn a_denial_above_a_name_of_a_forward_stops_at_its_suffix() {
+            let cache = stale_cache();
+            let now = Instant::now();
+            let below = name(&host(9));
+            let deny = |wire: &[u8]| {
+                assert!(cache.deny(forward(), &negative(wire, None, 300), Kept::UNCHECKED, now));
+            };
+            deny(b"\x03com\x00");
+            let shown = Shown::new(&[shared(), forward()]);
+            let answers = cache.survey_within(&below, &forward(), &shown, now, None);
+            assert_eq!(answers.denied_by, None, "a denial above the suffix");
+            deny(EXAMPLE);
+            let answers = cache.survey_within(&below, &forward(), &shown, now, None);
+            assert_eq!(answers.denied_by, Some(suffix()));
+        }
+
+        /// The spans of a forward with a part of its own are of that part at its epoch alone. The
+        /// spans of a forward with no part, one that does not validate, are of the shared part at
+        /// epoch 0.
+        #[test]
+        fn the_spans_of_a_forward_follow_its_part() {
+            let generation = Generation::INITIAL;
+            let with_part = Shown::new(&[shared(), forward().at_epoch(3)]);
+            let via = |epoch| tadoru_core::Via::Forward(suffix(), epoch);
+            assert!(with_part.holds_spans(&via(3), generation));
+            assert!(!with_part.holds_spans(&via(2), generation));
+            assert!(!with_part.holds_spans(&via(0), generation));
+            let without = Shown::new(&[shared()]);
+            assert!(without.holds_spans(&via(0), generation));
+            assert!(!without.holds_spans(&via(1), generation));
+            assert!(!without.holds_spans(&via(0), Generation::new(1)));
+        }
+
+        /// A flush of a name reaches the part of a forward, at every epoch.
+        #[test]
+        fn a_flush_of_a_name_reaches_the_part_of_a_forward() {
+            let cache = stale_cache();
+            let now = Instant::now();
+            for part in [shared(), forward(), forward().at_epoch(1)] {
+                assert!(cache.insert(part, addresses(EXAMPLE, 300, 1), Kept::UNCHECKED, now));
+            }
+            let flushed = cache.flush(&tadoru_core::cached::Flush::Name(name(EXAMPLE)));
+            assert_eq!(flushed.answers, 3);
+            assert_eq!(cache.len(), 0);
+        }
+
+        /// A key of a forward counts its suffix in the bytes it owns.
+        #[test]
+        fn a_key_of_a_forward_counts_its_suffix() {
+            let key_of = |part: &Partition| CacheKey::within(name(EXAMPLE), Class::IN, part);
+            assert_eq!(
+                key_of(&forward()).heap_size(),
+                key_of(&shared()).heap_size() + suffix().wire_len()
             );
         }
     }

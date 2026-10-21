@@ -793,9 +793,19 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       `AnswerIdentity`, so a change of it moves the cache generation
       (`Policy::routes_above`, `DnsService::settle_generation`). Review of the stub `dnssec`
       found the old links kept. Review of the first fix found a flush after the store unsafe.
-- [ ] A trust epoch of a validating forward, in its part of the cache, so a refresh that gives
-      other servers to a learned stub above it leaves the rest of the cache. Until then it
-      moves the cache generation (review FE2-003, a cost the maintainer accepted).
+- [x] A trust epoch of a validating forward, task 1 (ADR-153): `core` and `cache`: the part of a
+      forward in the cache key (`PartRoute::Forward`) and `Via::Forward(suffix, epoch)`, read by
+      the browse, its totals, a denial above a name and the spans. A forward that does not
+      validate stays in the shared part.
+- [ ] A trust epoch of a validating forward, task 2: `pipeline`: the forward reads and writes its
+      part at its epoch, which a new chain store moves, each new epoch from the issuer of the
+      cache, so a refresh that gives other servers to a learned stub above it leaves the rest of
+      the cache. The tailored store and the browse follow. Until then it moves the cache
+      generation (review FE2-003, a cost the maintainer accepted).
+- [ ] A trust epoch of a validating forward, task 3: `cache`: the snapshot keeps the part of each
+      validating forward at its epoch (version 4).
+- [ ] A trust epoch of a validating forward, task 4: docs: ADR-153, and the texts of this file, of
+      `06-advanced-cache/03-persistent-cache.md`, of the glossary and of the manual.
 - [x] `Policy::local_answer` and `LeadsTo::of` read a name under a stub by its `rebind_protection`,
       as for a forwarded suffix.
 - [x] The route of the stub in the cache key of its answers and of its chased aliases, and the cache

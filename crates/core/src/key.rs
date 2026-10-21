@@ -47,17 +47,59 @@ impl Default for Generation {
 ///
 /// The route of a stub is part of the key (`09-authoritative-zones/07-zone-types.md`). A private
 /// `corp.example` behind a stub and a public one are different zones, so the answer of one is no
-/// answer of the other, and a lookup under one route never reads an entry of the other.
+/// answer of the other, and a lookup under one route never reads an entry of the other. The route
+/// of a validating `[[forward]]` is part of it too, so its trust epoch keeps what an old chain
+/// store proved unread, and the rest of the cache stays.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CacheKey {
     pub name: Name<'static>,
     pub class: Class,
     pub generation: Generation,
-    /// The apex of the stub whose route answered, or `None` for every other route.
-    pub stub: Option<Name<'static>>,
-    /// The trust epoch of the route of the stub, which moves where its chain store is new, and 0
-    /// for every other route ([`Partition::at_epoch`]).
+    /// The route whose part of the cache holds the entry.
+    pub route: PartRoute,
+    /// The trust epoch of the route, which moves where its chain store is new, and 0 for the
+    /// shared part ([`Partition::at_epoch`]).
     pub epoch: u64,
+}
+
+/// Which route's part of the cache an entry is in (`09-authoritative-zones/07-zone-types.md`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub enum PartRoute {
+    /// The part of the ordinary route, of every forward that does not validate, and of the zones
+    /// of this server.
+    #[default]
+    Shared,
+    /// The part of the stub zone at this apex.
+    Stub(Name<'static>),
+    /// The part of the validating `[[forward]]` of this suffix.
+    Forward(Name<'static>),
+}
+
+impl PartRoute {
+    /// The apex of the stub of this part, where it is the part of a stub.
+    pub fn stub(&self) -> Option<&Name<'static>> {
+        match self {
+            Self::Stub(apex) => Some(apex),
+            Self::Shared | Self::Forward(_) => None,
+        }
+    }
+
+    /// The suffix of the forward of this part, where it is the part of a forward.
+    pub fn forward(&self) -> Option<&Name<'static>> {
+        match self {
+            Self::Forward(suffix) => Some(suffix),
+            Self::Shared | Self::Stub(_) => None,
+        }
+    }
+
+    /// The name of the route, the apex of a stub or the suffix of a forward, above which no name
+    /// is of this part. `None` for the shared part.
+    pub fn top(&self) -> Option<&Name<'static>> {
+        match self {
+            Self::Stub(name) | Self::Forward(name) => Some(name),
+            Self::Shared => None,
+        }
+    }
 }
 
 impl CacheKey {
@@ -67,7 +109,7 @@ impl CacheKey {
             name,
             class,
             generation,
-            stub: None,
+            route: PartRoute::Shared,
             epoch: 0,
         }
     }
@@ -80,7 +122,7 @@ impl CacheKey {
         apex: Name<'static>,
     ) -> Self {
         Self {
-            stub: Some(apex),
+            route: PartRoute::Stub(apex),
             ..Self::new(name, class, generation)
         }
     }
@@ -88,35 +130,35 @@ impl CacheKey {
     /// The key of `name` in `partition`.
     pub fn within(name: Name<'static>, class: Class, partition: &Partition) -> Self {
         Self {
-            stub: partition.stub.clone(),
+            route: partition.route.clone(),
             epoch: partition.epoch,
             ..Self::new(name, class, partition.generation)
         }
     }
 
-    /// Whether this key is of `partition`: its generation, its stub and its trust epoch.
+    /// Whether this key is of `partition`: its generation, its route and its trust epoch.
     pub fn is_in(&self, partition: &Partition) -> bool {
         self.generation == partition.generation
-            && self.stub == partition.stub
+            && self.route == partition.route
             && self.epoch == partition.epoch
     }
 
     /// Bytes this key owns, for the memory bound.
     pub fn heap_size(&self) -> usize {
-        self.name.wire_len() + self.stub.as_ref().map_or(0, Name::wire_len)
+        self.name.wire_len() + self.route.top().map_or(0, Name::wire_len)
     }
 }
 
 /// The part of the cache that an entry is kept in: the configuration that produced it, and the
-/// route of the stub that answered it, where a stub did. A write names it, and each key of the
-/// write is made from it ([`CacheKey::within`]). A generation alone is the part of every route but
-/// a stub's.
+/// route of the stub or the validating forward that answered it, where one did. A write names it,
+/// and each key of the write is made from it ([`CacheKey::within`]). A generation alone is the
+/// shared part.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Partition {
     pub generation: Generation,
-    /// The apex of the stub, or `None` for every other route.
-    pub stub: Option<Name<'static>>,
-    /// The trust epoch of the route of the stub, and 0 for every other route.
+    /// The route of the part.
+    pub route: PartRoute,
+    /// The trust epoch of the route, and 0 for the shared part.
     pub epoch: u64,
 }
 
@@ -125,14 +167,23 @@ impl Partition {
     pub fn in_stub(generation: Generation, apex: Name<'static>) -> Self {
         Self {
             generation,
-            stub: Some(apex),
+            route: PartRoute::Stub(apex),
             epoch: 0,
         }
     }
 
-    /// The same part at the trust epoch `epoch`. A reload that gives a stub a new chain store
-    /// moves its epoch, so what the old store proved, an answer that lands after the reload
-    /// included, is never read under the new one (`09-authoritative-zones/07-zone-types.md`).
+    /// The part of the validating forward of `suffix`, under `generation`, at epoch 0.
+    pub fn in_forward(generation: Generation, suffix: Name<'static>) -> Self {
+        Self {
+            generation,
+            route: PartRoute::Forward(suffix),
+            epoch: 0,
+        }
+    }
+
+    /// The same part at the trust epoch `epoch`. A reload that gives a stub or a validating forward
+    /// a new chain store moves its epoch, so what the old store proved, an answer that lands after
+    /// the reload included, is never read under the new one (`09-authoritative-zones/07-zone-types.md`).
     #[must_use]
     pub fn at_epoch(self, epoch: u64) -> Self {
         Self { epoch, ..self }
@@ -143,7 +194,7 @@ impl From<Generation> for Partition {
     fn from(generation: Generation) -> Self {
         Self {
             generation,
-            stub: None,
+            route: PartRoute::Shared,
             epoch: 0,
         }
     }
@@ -196,6 +247,32 @@ mod tests {
             key(b"\x07example\x03com\x00", 0),
             key(b"\x07example\x03com\x00", 1)
         );
+    }
+
+    /// The part of a forward and the part of a stub at one name, and the shared part, are three
+    /// keys, and two epochs of one forward are two keys. A key is in the part it was made in alone.
+    #[test]
+    fn the_route_and_its_epoch_are_part_of_the_key() {
+        let name = || name(b"\x04corp\x07example\x00");
+        let shared = Partition::from(Generation::INITIAL);
+        let stub = Partition::in_stub(Generation::INITIAL, name());
+        let forward = Partition::in_forward(Generation::INITIAL, name());
+        let later = forward.clone().at_epoch(1);
+        let keys: Vec<CacheKey> = [&shared, &stub, &forward, &later]
+            .iter()
+            .map(|part| CacheKey::within(name(), Class::IN, part))
+            .collect();
+        for (at, key) in keys.iter().enumerate() {
+            for (other, part) in [&shared, &stub, &forward, &later].iter().enumerate() {
+                assert_eq!(key.is_in(part), at == other, "{at} in {other}");
+            }
+        }
+        let distinct: std::collections::HashSet<&CacheKey> = keys.iter().collect();
+        assert_eq!(distinct.len(), 4);
+        assert_eq!(keys[2].route.forward(), Some(&name()));
+        assert_eq!(keys[2].route.stub(), None);
+        assert_eq!(keys[1].route.top(), Some(&name()));
+        assert_eq!(keys[0].heap_size() + name().wire_len(), keys[2].heap_size());
     }
 
     #[test]

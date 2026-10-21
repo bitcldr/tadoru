@@ -4047,7 +4047,7 @@ impl DnsService {
                     ttl: denied.ttl,
                     stale: denied.stale,
                     validation: denied.validation,
-                    stub: ds_part.stub.clone(),
+                    stub: ds_part.route.stub().cloned(),
                 });
             }
             answers.entries.extend(ds);
@@ -7714,7 +7714,7 @@ impl Forwarder {
     fn via(&self) -> Via {
         match (&self.walk, &self.suffix) {
             (Some(RouteWalk::Stub(walk)), _) => Via::Stub(walk.start().apex().clone(), self.epoch),
-            (_, Some(suffix)) => Via::Forward(suffix.clone()),
+            (_, Some(suffix)) => Via::Forward(suffix.clone(), 0),
             (_, None) => Via::Upstream,
         }
     }
@@ -21356,7 +21356,7 @@ mod tests {
         let message = answer_from(&ordinary, &asked).await;
         assert_eq!(message.rcode(), Rcode::NXDOMAIN);
         assert_eq!(spanned(&ordinary, &tadoru_core::Via::Upstream), Some(true));
-        let forward = tadoru_core::Via::Forward(name_of("example"));
+        let forward = tadoru_core::Via::Forward(name_of("example"), 0);
         assert_eq!(spanned(&ordinary, &forward), None, "another route");
 
         // The keys of the root and the DS set of `example` sit above the suffix, so the chain
@@ -36868,7 +36868,7 @@ mod tests {
                     Some(true)
                 );
                 assert_eq!(
-                    spanned(&tadoru_core::Via::Forward(name("corp"))),
+                    spanned(&tadoru_core::Via::Forward(name("corp"), 0)),
                     None,
                     "forward"
                 );

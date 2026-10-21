@@ -403,10 +403,10 @@ impl Shard {
         tick: u64,
     ) {
         for (key, held) in &self.names {
-            // The snapshot form has no place for the route of a stub, so its entries stay out, and
-            // come back after a restart through the walk of the stub
+            // The snapshot form has no place for the route of a stub or a forward, so their entries
+            // stay out, and come back after a restart through their route
             // (`09-authoritative-zones/07-zone-types.md`).
-            if key.generation != generation || key.stub.is_some() {
+            if key.generation != generation || key.route != tadoru_core::PartRoute::Shared {
                 continue;
             }
             let values = held.entry.saved(&mut kept);
@@ -535,8 +535,8 @@ impl Shard {
     }
 
     /// Add each name in the class IN strictly below `name` that a browse shows: a name of one of
-    /// the parts of `shown`, the shared part and the part of each stub at its trust epoch
-    /// (`09-authoritative-zones/07-zone-types.md`).
+    /// the parts of `shown`, the shared part and the part of each stub and of each validating
+    /// forward at its trust epoch (`09-authoritative-zones/07-zone-types.md`).
     pub(crate) fn count_below(
         &self,
         name: &Name<'_>,
@@ -553,9 +553,9 @@ impl Shard {
     }
 
     /// How many owner names a part of `shown` holds, and how many another part holds: an older
-    /// generation, or an older trust epoch of a stub, which no query reads. Each owner counts once
-    /// on each side, though several parts and classes hold it. Every key of one name is in one
-    /// shard, because the shard comes from the name alone.
+    /// generation, or an older trust epoch of a stub or a forward, which no query reads. Each
+    /// owner counts once on each side, though several parts and classes hold it. Every key of one
+    /// name is in one shard, because the shard comes from the name alone.
     pub(crate) fn generations(&self, shown: &crate::Shown) -> (usize, usize) {
         let mut current = std::collections::HashSet::new();
         let mut older = std::collections::HashSet::new();

@@ -188,7 +188,7 @@ impl Zone {
     fn measure(&self, apex: usize) -> usize {
         let via = match &self.via {
             Via::Upstream => 0,
-            Via::Forward(name) | Via::Stub(name, _) => name.wire_len(),
+            Via::Forward(name, _) | Via::Stub(name, _) => name.wire_len(),
         };
         let soa = self.soa.as_ref().map_or(0, |entry| entry.measure(0));
         let nsec: usize = self
@@ -1013,7 +1013,7 @@ mod tests {
     #[test]
     fn a_route_reads_only_its_own_spans() {
         let store = Store::new(0);
-        let forward = Via::Forward(name("corp.example."));
+        let forward = Via::Forward(name("corp.example."), 0);
         store.fill_via(
             &forward,
             1,
@@ -1045,12 +1045,12 @@ mod tests {
         };
         let route = name("corp.example.");
         let stub = accounted(&Via::Stub(route.clone(), 0));
-        assert_eq!(stub, accounted(&Via::Forward(route.clone())));
+        assert_eq!(stub, accounted(&Via::Forward(route.clone(), 0)));
         assert_eq!(stub, accounted(&Via::Upstream) + route.wire_len());
         let store = Store::new(0);
         let nsec = [nsec("b.example.", "d.example.", 3600)];
         store.fill_via(&Via::Stub(route.clone(), 0), 1, &nsec, None, 1);
-        store.fill_via(&Via::Forward(route.clone()), 1, &nsec, None, 1);
+        store.fill_via(&Via::Forward(route.clone(), 0), 1, &nsec, None, 1);
         assert_eq!(store.spans.zones(), 2);
     }
 

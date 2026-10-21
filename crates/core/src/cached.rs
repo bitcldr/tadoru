@@ -155,20 +155,20 @@ pub struct NameDenied {
 
 /// How much the answer cache holds, whole.
 ///
-/// The names count each owner once, over the shared part and the part of each stub at its trust
-/// epoch, as the browse lists them. The bytes count the whole cache, because the memory bound holds
-/// the whole cache, and each shard measures its tables rather than tracking them per part
-/// (`09-authoritative-zones/07-zone-types.md`).
+/// The names count each owner once, over the shared part and the part of each stub and of each
+/// validating forward at its trust epoch, as the browse lists them. The bytes count the whole
+/// cache, because the memory bound holds the whole cache, and each shard measures its tables
+/// rather than tracking them per part (`09-authoritative-zones/07-zone-types.md`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AnswerTotals {
-    /// Owner names that the shared part of the current generation or the part of a stub at its
-    /// trust epoch holds, each once.
+    /// Owner names that the shared part of the current generation, or the part of a stub or of a
+    /// validating forward at its trust epoch, holds, each once.
     pub names: usize,
     /// Owner names that another part holds, each once: an older generation, or an older trust
-    /// epoch of a stub. No query reaches them, and they stay until eviction or their time to live
-    /// removes them.
+    /// epoch of a stub or a forward. No query reaches them, and they stay until eviction or their
+    /// time to live removes them.
     pub older: usize,
-    /// The bytes the whole cache accounts for, the parts of the stubs included.
+    /// The bytes the whole cache accounts for, the parts of the stubs and the forwards included.
     pub bytes: usize,
 }
 
@@ -335,10 +335,10 @@ pub struct Below {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SpanTotals {
     /// Zones of the current generation, each the spans of one zone on one route, and for the walk
-    /// of a stub at its trust epoch.
+    /// of a stub or a validating forward at its trust epoch.
     pub zones: usize,
-    /// Zones of an older generation, or of an older trust epoch of a stub. No lookup reaches them,
-    /// and they stay until the bound of the store removes them.
+    /// Zones of an older generation, or of an older trust epoch of a stub or a forward. No lookup
+    /// reaches them, and they stay until the bound of the store removes them.
     pub older: usize,
     /// The bytes that the zones of both kinds account for.
     pub bytes: usize,
