@@ -27,6 +27,7 @@ tadoru/
 │   ├── acme/         # ACME client: gets and renews the listeners' certificate. Off the query path.
 │   ├── cluster/      # Replication: config generations, primary/secondary, gossip purge hints.
 │   ├── dhcpd/        # DHCP engine: scopes, leases. Emits DNS updates through a coordinator, not into zone directly.
+│   ├── console-files/ # The pinned web console: the pin, the checks of each file, the types, the policy. Pure.
 │   └── api/          # HTTP API (axum). Maps DTOs to control-plane commands. Never writes files or databases directly.
 └── tadoru/           # Thin binary crate: read bootstrap.toml, wire crates together, CLI subcommands.
 ```
@@ -59,6 +60,10 @@ Dependency rules that prevent cycles (from external review):
 - `api` holds the listeners of the management API, their TLS and their handshake included, and never
   depends on `server` (ADR-088). `server` depends on `pipeline`, so the handshake of `server` would
   put the query path under the API.
+- `console-files` is pure and depends on nothing in the workspace (ADR-090). It holds the pin of one
+  console release, the checks that its build runs on each file, the table of types and the content
+  security policy. `api` depends on it only with its feature `console`
+  (`10-web-console/01-console-listener.md`).
 - `api` depends on `dns-proto`, the pure leaf, for the cache routes: a name read from a request and
   a record written as text (`06-advanced-cache/04-cache-api.md`). It still never depends on
   `pipeline`. A request for the query path travels over a channel the binary answers.
