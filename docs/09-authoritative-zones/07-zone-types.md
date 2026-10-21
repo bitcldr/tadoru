@@ -754,6 +754,21 @@ triggers hold the rules of ADR-095 Decision 6 in the database:
   for `unknown`. It says what the repair knows, and no more.
 - A start keeps a row past its window that waits for the repair, and is `RecoveryOwed`, because
   the repair finds that row by its key.
+- Migration 11 gives each row its era, and `record_change_era` holds the current era in one row.
+  A start copies the current era into its row, and the era of a row never changes. Triggers hold
+  the era of a row, and hold the current era to one row that moves up alone: an update, a delete,
+  an insert and a replace of it are refused. A row of an earlier era never answers. A start of its
+  key replaces a settled row of an earlier era. A pending row of an earlier era stays, and a start
+  of its key is `RecoveryOwed`, because the recovery of the next start settles it. So the era, and
+  not a time, decides what a restore closes. Task 2c4 moves the era up at a restore, and until then
+  nothing moves it.
+- The read and the start hold the era of a row to an integer of the eras that the ledger has
+  had, 1 to the current one, and the flag of the shared quotas to an integer 0 or 1. A row that
+  breaks either is unreadable while it would answer, so a damaged row in its window is never
+  taken for a row of an earlier era and replaced.
+- The ledger keeps no watermark of the clock. A clock that steps back makes a row answer longer,
+  and one that steps forward makes it expire sooner. A change is a desired-state edit, so a repeat
+  that applies again lands the same state.
 
 `POST /api/zones` follows the same rule. A primary without a `records.zone` in the request gets one
 with the SOA and the NS set of the defaults (`08-zone-defaults.md`). A static stub needs its NS set
@@ -994,18 +1009,24 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       A start of a key whose row waits for the repair is `RecoveryOwed`. Tests of each result, of
       each pairing of a state and a problem, of each row that the repair refuses, of a damaged row
       beside the others, and of the order.
-- [ ] The record change of ADR-095, task 2c1: `state`: migration 11, with `counts_shared_quotas`,
-      the era of each row and the current era, and the indexes of the counts.
-      `counts_shared_quotas` is `DEFAULT 1` for the rows of migration 10. The start sets it from
-      config, and it never changes. The start copies the current era into its row, and the era of
-      a row never changes. Triggers refuse a change of either on a row, an insert at an era that
-      is not current, and a move of the current era down. A pending row of an earlier era stays,
-      and a start of its key is `RecoveryOwed`. A settled row of an earlier era neither answers
-      nor counts, and a start replaces it. The quotas by time inside the start, with `OverQuota`
-      of the latest release and nothing written. The window in SQL equal to `answers_at`, and the
-      era in every answering read. The as-built text says that no clock watermark is kept,
-      because a change is a desired-state edit. Tests at each limit, of the query plans, of two
-      stores, and of migration 10 to 11 with its rows kept.
+- [x] The record change of ADR-095, task 2c1a: `state`: migration 11, whole, with
+      `counts_shared_quotas`, the era of each row and the current era, and the indexes of the
+      counts and of the prune, whose queries come with 2c1b and 2c2. `counts_shared_quotas` is
+      `DEFAULT 1` for the rows of migration 10. The start sets it from config, and it never
+      changes. The start copies the current era into its row, and the era of a row never changes.
+      Triggers refuse a change of either on a row, an insert at an era that is not current, and a
+      move of the current era down, by an update, a delete, an insert or a replace. A pending row
+      of an earlier era stays, and a start of its key is `RecoveryOwed`. A settled row of an
+      earlier era answers no more, and a start replaces it. The era in every answering read, and
+      the era and the flag held by the read. The as-built text says that no clock watermark is
+      kept, because a change is a desired-state edit. Tests of the era, of the triggers, of a
+      damaged era and flag, and of migration 10 to 11 with its rows kept.
+- [ ] The record change of ADR-095, task 2c1b: `state`: the quotas by time inside the start, with
+      `OverQuota` of the latest release and nothing written, the indexes of the counts in
+      migration 11, and a read-only check of the quotas that config runs before `made_journal`.
+      The window in SQL equal to `answers_at`, rows of an earlier era not counted, and a flag
+      that is not 0 counted against the shared quotas. Tests at each limit, of the window and the
+      era for each quota, of the query plans, and of two stores.
 - [ ] The record change of ADR-095, task 2c2: `state`: the prune of the window, in batches,
       settled rows alone, each `unchanged` with its command, and the settled rows of an earlier
       era too. Tests of what goes and what stays, of the order, and of a prune beside a start of
