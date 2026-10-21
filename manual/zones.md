@@ -659,7 +659,9 @@ The query log holds a row for each update, with `kind` set to `update`
 
 Each update that changes a zone is one transaction in the file `zones/<zone-id>/updates.jnl` in the
 state root. The server writes it to the disk before it answers NOERROR, so a crash a moment later
-loses nothing. The journal is not text for you to edit. A backup archive carries no journal
+loses nothing. The journal is not text for you to edit. The server prunes it: once the checkpoints
+leave many transactions behind that no kept revision needs, it drops them, and writes the rest to
+`updates.jnl.prune` before it renames that file over the journal. A backup archive carries no journal
 ([Backup and restore](backup.md)). If the journal is lost or damaged, the zone stops, and
 [When something is refused](troubleshooting.md) says how to bring it back.
 

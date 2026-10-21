@@ -53,7 +53,8 @@ pub(crate) async fn answer(
 const CHECKPOINT_TICK: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Run the checkpoints that are due, at most one each [`CHECKPOINT_TICK`]
-/// ([`ConfigManager::run_one_due_checkpoint`]), until `stop` says so. The first tick comes at
+/// ([`ConfigManager::run_one_due_checkpoint`]), and after it the prune of at most one journal
+/// ([`ConfigManager::run_one_due_prune`], ADR-151), until `stop` says so. The first tick comes at
 /// once, for the checkpoints that the start found due.
 ///
 /// A checkpoint gives way while an update holds a place in `queue`: from before the query path
@@ -96,6 +97,9 @@ async fn checkpoints_every(
         let manager = Arc::clone(&manager);
         let ran = tokio::task::spawn_blocking(move || {
             manager.run_one_due_checkpoint(crate::unix_time(), std::time::Instant::now(), busy);
+            // The prune of a journal comes after the checkpoint of the tick, at most one, and
+            // logs what it did (ADR-151, point 3).
+            manager.run_one_due_prune(std::time::Instant::now(), busy);
         })
         .await;
         if let Err(error) = ran {

@@ -296,6 +296,27 @@ impl ConfigManager {
         }
     }
 
+    /// Move the key of the cached text bound of zone `id` at `place` from the history `old` to
+    /// `new`, as the prune of its journal moves its head (ADR-151, point 4). A bound under another
+    /// key stays as it is.
+    pub(super) fn move_text_bound(
+        &self,
+        id: &zone::ZoneId,
+        place: state::JournalPlace,
+        old: [u8; 32],
+        new: [u8; 32],
+    ) {
+        let mut checkpoints = self
+            .checkpoints
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(kept) = checkpoints.texts.get_mut(id)
+            && kept.key.place == Some((place, old))
+        {
+            kept.key.place = Some((place, new));
+        }
+    }
+
     /// Keep that the zone `id` served under `key` has the bound `octets`.
     fn note_text_bound(&self, id: &zone::ZoneId, key: BoundKey, octets: u64) {
         self.checkpoints

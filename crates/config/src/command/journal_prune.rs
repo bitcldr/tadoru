@@ -1,0 +1,757 @@
+//! The prune of the journal of a zone by the command applier (ADR-151, points 3 and 4).
+//!
+//! `config::journal::prune` chooses the base and the zone, and `config::journal::rewrite` writes
+//! the file. This holds the order: the lock of the prune, a short hold of the lock of the applier
+//! for the plans, the count of the octets and the copy outside it, and one hold of it for the
+//! plan of the chosen zone again, the last append, the rename, the ledger and the move of the
+//! head.
+//!
+//! Under the lock it reads the header of each journal and no more, the ledger and the records of
+//! the kept revisions. The octets of a plan, the copy and the history of the new journal come from
+//! reads outside it, so the hold of the lock does not grow with the journals on the disk. Review
+//! found every journal read whole under each hold.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Instant;
+
+use zone::journal::Header;
+
+use super::ConfigManager;
+use super::updates::{Head, ZoneState, history_start, history_step};
+use crate::journal::FILE;
+use crate::journal::JournalFileError;
+use crate::journal::chain::{Standing, named_by, recorded};
+use crate::journal::prune::{
+    DUE_FRAMES, DUE_OCTETS, Due, Kept, Left, Now, Plan, Unread, Zone, next, plan,
+};
+use crate::journal::rewrite::{Copy, Renamed};
+
+/// How many rounds a prune copies, outside the lock of the applier and back under it, before it
+/// gives up its tick. A proposal of ADR-151, which the build can move.
+pub const ROUNDS: usize = 3;
+
+/// The most octets of a header that a read of a header takes. A header is far shorter.
+const HEADER_READ: u64 = 4096;
+
+/// Where a due zone stands for the order of the ticks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Waiting {
+    /// When it became due, by the clock of the process.
+    since: Instant,
+    /// Its prune gave up a tick.
+    gave_up: bool,
+}
+
+/// The zones due for a prune, by zone.
+pub(super) type Prunes = BTreeMap<zone::ZoneId, Waiting>;
+
+/// What one prune did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pruned {
+    /// The journal took the new base, and the ledger with it, dropping `frames` frames of `octets`
+    /// octets.
+    Done { base: u64, frames: u64, octets: u64 },
+    /// The journal took the new base, and the sync of its directory failed, so the zone takes no
+    /// update until the next start.
+    Unsynced { base: u64 },
+    /// The updates outran the copy for every round, and the prune gave its tick up.
+    GaveUp,
+    /// The zone changed under the copy: another journal, a gate that closed, a lower base, or a
+    /// file that no longer holds the end of the copy.
+    Changed,
+}
+
+/// The plan of one zone at a tick, with the header base of its file when it was planned.
+#[derive(Debug)]
+struct Read {
+    id: zone::ZoneId,
+    plan: Plan,
+    file_base: u64,
+}
+
+/// The record of a kept revision, as the tick reads it once for every zone.
+enum Record {
+    Read {
+        revision: u64,
+        generation: Box<crate::generation::ConfigGeneration>,
+    },
+    Unread {
+        revision: u64,
+    },
+}
+
+/// The zones that a command at `received` holds: those it names, and every zone where one names
+/// none or the ledger cannot say.
+struct Waiters {
+    every: bool,
+    zones: Vec<String>,
+}
+
+/// What a test runs after the copy of a prune.
+#[cfg(test)]
+pub(crate) type AfterCopy = Box<dyn FnOnce(&ConfigManager)>;
+
+#[cfg(test)]
+thread_local! {
+    /// Set by a test to read the ledger of every zone as one that does not read.
+    pub(crate) static LEDGER_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set by a test to make a zone due with any frame to drop.
+    pub(crate) static DUE_AT_ONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// What a test runs after the copy, outside the lock of the applier, once.
+    pub(crate) static AFTER_COPY: std::cell::RefCell<Option<AfterCopy>> =
+        const { std::cell::RefCell::new(None) };
+    /// Set by a test to make the record of the new base in the ledger fail.
+    pub(crate) static RECORD_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// How many journals this thread read whole while it held the lock of the applier.
+    pub(crate) static WHOLE_UNDER_LOCK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Whether this thread holds the lock of the applier for a prune now.
+    static LOCKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The lock of the applier for a prune, which a test sees.
+struct Held<'a> {
+    _applying: super::updates::Applying<'a>,
+}
+
+impl<'a> Held<'a> {
+    fn take(manager: &'a ConfigManager) -> Option<Self> {
+        let applying = manager.hold_applying().ok()?;
+        #[cfg(test)]
+        LOCKED.with(|locked| locked.set(true));
+        Some(Self {
+            _applying: applying,
+        })
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        #[cfg(test)]
+        LOCKED.with(|locked| locked.set(false));
+    }
+}
+
+/// Read the journal at `path` whole, which is never done under the lock of the applier.
+fn read_whole(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+    #[cfg(test)]
+    if LOCKED.with(std::cell::Cell::get) {
+        WHOLE_UNDER_LOCK.with(|count| count.set(count.get() + 1));
+    }
+    std::fs::read(path)
+}
+
+/// The header of the journal at `path`, from its first octets alone.
+fn read_header(path: &std::path::Path) -> Option<Header> {
+    use std::io::Read as _;
+    let mut head = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(HEADER_READ)
+        .read_to_end(&mut head)
+        .ok()?;
+    Header::read(&head).ok().map(|(header, _)| header)
+}
+
+impl ConfigManager {
+    /// Run at most one due prune of a journal, as the timer does after the checkpoint of its tick
+    /// (ADR-151, point 3). `at` is the moment of the tick, and `busy` whether updates wait. `None`
+    /// where nothing runs: a backup or a restore holds the lock of the prune, no zone is due, each
+    /// due zone gives way, a kept record or the listing of the revisions does not read, or the
+    /// applier is closed.
+    pub fn run_one_due_prune(
+        &self,
+        at: Instant,
+        busy: bool,
+    ) -> Option<(zone::ZoneId, Result<Pruned, JournalFileError>)> {
+        let state_root = &self.roots.state.path;
+        let _prune = match state::prune_lock::PruneLock::try_take(state_root) {
+            Ok(Some(held)) => held,
+            Ok(None) => return None,
+            Err(error) => {
+                tracing::warn!(%error, "the lock of the prune of a journal does not open");
+                return None;
+            }
+        };
+        let reads = {
+            let _held = Held::take(self)?;
+            match self.plans(None) {
+                Ok(reads) => reads,
+                Err(why) => {
+                    tracing::warn!(%why, "no journal is pruned at this tick");
+                    return None;
+                }
+            }
+        };
+        // The octets of each plan that drops frames, and so whether it is due, outside the lock:
+        // the frames at or below the base do not change while the journal is current, and the
+        // last hold checks that it still is.
+        let reads: Vec<(Read, u64, bool)> = reads
+            .into_iter()
+            .map(|read| {
+                let (octets, due) = match read.plan {
+                    Plan::Base { base, frames, .. } if frames > 0 => {
+                        let octets = self.octets_through(&read.id, read.file_base, base);
+                        (
+                            octets,
+                            frames > DUE_FRAMES || octets > DUE_OCTETS || due_at_one(),
+                        )
+                    }
+                    _ => (0, false),
+                };
+                (read, octets, due)
+            })
+            .collect();
+        let (id, journal, base, file_base, frames, octets) = {
+            let (read, octets) = self.choose(&reads, busy, at)?;
+            let Plan::Base {
+                journal,
+                base,
+                frames,
+                ..
+            } = read.plan
+            else {
+                return None;
+            };
+            (
+                read.id.clone(),
+                journal,
+                base,
+                read.file_base,
+                frames,
+                octets,
+            )
+        };
+        let outcome = self.prune_zone(&id, journal, base);
+        let mut prunes = self
+            .prunes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &outcome {
+            Ok(Pruned::GaveUp) => {
+                if let Some(waiting) = prunes.get_mut(&id) {
+                    waiting.gave_up = true;
+                }
+                tracing::info!(zone = %id, "the updates outran the prune of a journal, so it waits for the next tick");
+            }
+            Ok(Pruned::Done { .. } | Pruned::Unsynced { .. }) => {
+                prunes.remove(&id);
+            }
+            // A zone that changed under the copy, or a failure, keeps its place in the order.
+            Ok(Pruned::Changed) => {}
+            Err(error) => {
+                tracing::warn!(zone = %id, %error, "the prune of a journal failed, and a later tick tries again");
+            }
+        }
+        drop(prunes);
+        let outcome = outcome.map(|done| match done {
+            Pruned::Done { .. } => {
+                tracing::info!(
+                    zone = %id,
+                    old_base = file_base,
+                    new_base = base,
+                    frames,
+                    octets,
+                    "pruned the journal of a zone"
+                );
+                Pruned::Done {
+                    base,
+                    frames,
+                    octets,
+                }
+            }
+            other => other,
+        });
+        Some((id, outcome))
+    }
+
+    /// The octets of the frames of the journal of zone `id`, past its header base `file_base`, at
+    /// or below `base`, read outside the lock of the applier. A file that does not read counts
+    /// none, and the prune of the zone meets the change under its copy.
+    fn octets_through(&self, id: &zone::ZoneId, file_base: u64, base: u64) -> u64 {
+        let path = self
+            .roots
+            .state
+            .path
+            .join(crate::zones::DIR)
+            .join(id.as_str())
+            .join(FILE);
+        let Ok(bytes) = read_whole(&path) else {
+            return 0;
+        };
+        let Ok(reading) = zone::journal::read(&bytes) else {
+            return 0;
+        };
+        reading
+            .transactions
+            .iter()
+            .filter(|(transaction, _)| {
+                transaction.sequence > file_base && transaction.sequence <= base
+            })
+            .map(|(transaction, _)| {
+                let mut written = Vec::new();
+                transaction
+                    .write(&mut written)
+                    .map_or(0, |_| u64::try_from(written.len()).unwrap_or(u64::MAX))
+            })
+            .sum()
+    }
+
+    /// The due zone that the tick takes, by the fair order of `next`, with the octets of its plan.
+    /// A due zone keeps the moment it became due and whether it gave up. A zone that a gate leaves
+    /// alone for a tick keeps them too, and a zone is forgotten only where its plan is not due, or
+    /// where it has no journal. Review found the order forgotten for a gate that closed once.
+    fn choose<'a>(
+        &self,
+        reads: &'a [(Read, u64, bool)],
+        busy: bool,
+        at: Instant,
+    ) -> Option<(&'a Read, u64)> {
+        let mut prunes = self
+            .prunes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        prunes.retain(|id, _| {
+            reads.iter().any(|(read, _, due)| {
+                &read.id == id && (*due || matches!(read.plan, Plan::Left(_)))
+            })
+        });
+        let due: Vec<&(Read, u64, bool)> = reads.iter().filter(|(_, _, due)| *due).collect();
+        let order: Vec<Due<'_>> = due
+            .iter()
+            .map(|(read, octets, _)| {
+                let waiting = *prunes.entry(read.id.clone()).or_insert(Waiting {
+                    since: at,
+                    gave_up: false,
+                });
+                let frames = match read.plan {
+                    Plan::Base { frames, .. } => frames,
+                    Plan::Left(_) => 0,
+                };
+                Due {
+                    name: read.id.as_str(),
+                    since: waiting.since,
+                    gave_up: waiting.gave_up,
+                    frames,
+                    octets: *octets,
+                }
+            })
+            .collect();
+        let taken = next(&order, busy, at)?;
+        due.into_iter()
+            .find(|(read, _, _)| read.id.as_str() == taken.name)
+            .map(|(read, octets, _)| (read, *octets))
+    }
+
+    /// Where zone `id` stands in the order of the prunes, for a test.
+    #[cfg(test)]
+    pub(super) fn prune_waiting(&self, id: &zone::ZoneId) -> Option<(Instant, bool)> {
+        self.prunes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(id)
+            .map(|waiting| (waiting.since, waiting.gave_up))
+    }
+
+    /// The plan of each zone whose directory under `zones/` of the state root holds a journal, or
+    /// of zone `only` alone, under the lock of the applier. It reads the header of each journal and
+    /// no more. A kept record, or the listing of the revisions, that does not read is an error for
+    /// the tick.
+    fn plans(&self, only: Option<&zone::ZoneId>) -> Result<Vec<Read>, String> {
+        let records = self.kept_records()?;
+        if let Some(Record::Unread { revision }) = records
+            .iter()
+            .find(|record| matches!(record, Record::Unread { .. }))
+        {
+            return Err(Unread {
+                revision: *revision,
+            }
+            .to_string());
+        }
+        let Ok(Some(running)) = self.generations.current() else {
+            return Ok(Vec::new());
+        };
+        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let ids: Vec<zone::ZoneId> = match only {
+            Some(id) => vec![id.clone()],
+            None => {
+                let Ok(entries) = std::fs::read_dir(&zones_dir) else {
+                    return Ok(Vec::new());
+                };
+                let mut ids: Vec<zone::ZoneId> = entries
+                    .flatten()
+                    .filter_map(|entry| zone::ZoneId::new(entry.file_name().to_str()?).ok())
+                    .collect();
+                ids.sort();
+                ids
+            }
+        };
+        let states = self
+            .live
+            .as_ref()
+            .map(|live| self.zone_states(&live.snapshot()))
+            .unwrap_or_default();
+        let waiters = self.waiters();
+        let mut reads = Vec::new();
+        for id in ids {
+            let path = zones_dir.join(id.as_str()).join(FILE);
+            if std::fs::symlink_metadata(&path).is_err() {
+                continue;
+            }
+            let kept: Vec<Kept> = records
+                .iter()
+                .filter_map(|record| match record {
+                    Record::Read {
+                        revision,
+                        generation,
+                    } => Some(Kept::Read {
+                        revision: *revision,
+                        standing: standing_in(generation, &id),
+                    }),
+                    Record::Unread { .. } => None,
+                })
+                .collect();
+            let (plan, file_base) = self
+                .plan_of(&id, running, &kept, &states, &waiters)
+                .map_err(|unread| unread.to_string())?;
+            reads.push(Read {
+                id,
+                plan,
+                file_base,
+            });
+        }
+        Ok(reads)
+    }
+
+    /// The plan of zone `id`, from the header of its journal, with that header base, and the octets
+    /// of the plan left at 0 for the caller to count. A ledger or a header that does not read leaves
+    /// the zone alone with [`Left::Unread`], and a file whose base breaks the rule of point 5 with
+    /// [`Left::Broken`]. The other zones go on.
+    fn plan_of(
+        &self,
+        id: &zone::ZoneId,
+        running: u64,
+        kept: &[Kept],
+        states: &[(zone::ZoneId, ZoneState, Arc<str>)],
+        waiters: &Waiters,
+    ) -> Result<(Plan, u64), Unread> {
+        let directory = self
+            .roots
+            .state
+            .path
+            .join(crate::zones::DIR)
+            .join(id.as_str());
+        let Some(header) = read_header(&directory.join(FILE)) else {
+            return Ok((Plan::Left(Left::Unread), 0));
+        };
+        let journals = match self
+            .control
+            .journals_of(id.as_str(), &named_by(Some(&header)))
+        {
+            Ok(journals) if !ledger_fails() => journals,
+            _ => return Ok((Plan::Left(Left::Unread), header.base)),
+        };
+        let row = journals
+            .iter()
+            .find(|journal| journal.journal == header.id.octets());
+        if let Some(row) = row
+            && crate::journal::base_pair(
+                (row.row.base, row.row.base_checksum),
+                (header.base, header.base_checksum),
+            ) == crate::journal::BasePair::Broken
+        {
+            return Ok((Plan::Left(Left::Broken), header.base));
+        }
+        let ledger = recorded(&journals);
+        let state = states
+            .iter()
+            .find(|(zone, _, _)| zone == id)
+            .map(|(_, state, _)| *state);
+        let now = Now {
+            held: matches!(state, Some(ZoneState::Stopped | ZoneState::AtFiles)),
+            unsettled: matches!(state, Some(ZoneState::Unsettled))
+                || matches!(self.head(id), Some(Head::Unsettled { .. })),
+            waiting: waiters.every || waiters.zones.iter().any(|zone| zone == id.as_str()),
+            pending: std::fs::symlink_metadata(directory.join("pending.jnl")).is_ok(),
+            in_place: row.is_some_and(|row| row.row.in_place),
+        };
+        let zone = Zone {
+            name: id.as_str(),
+            running,
+            kept,
+            ledger: &ledger,
+            file: &header,
+            now,
+        };
+        Ok((plan(&zone, |_| 0)?, header.base))
+    }
+
+    /// The records of the kept revisions of ADR-151, point 1: each revision directory on the disk,
+    /// but for those of revisions that never ran. A revision that the ledger does not hold is a
+    /// stage that never recorded, and a failed one never ran. Any other record that does not read
+    /// is [`Record::Unread`], and a listing of the directories that does not read is an error.
+    fn kept_records(&self) -> Result<Vec<Record>, String> {
+        let revisions = self
+            .generations
+            .revisions_strict()
+            .map_err(|error| format!("the revisions on the disk do not read: {error}"))?;
+        let mut records = Vec::new();
+        for revision in revisions {
+            let row = match self.control.by_revision(revision) {
+                Ok(Some(row)) => row,
+                Ok(None) => continue,
+                Err(_) => {
+                    records.push(Record::Unread { revision });
+                    continue;
+                }
+            };
+            if row.state == tadoru_core::CommandState::Failed
+                || (row.state == tadoru_core::CommandState::Received && row.generation.is_none())
+            {
+                continue;
+            }
+            match self.recorded_generation(revision) {
+                Ok(Some(generation)) => records.push(Record::Read {
+                    revision,
+                    generation: Box::new(generation),
+                }),
+                Ok(None) | Err(_) => records.push(Record::Unread { revision }),
+            }
+        }
+        Ok(records)
+    }
+
+    /// The zones that a command at `received` with no revision holds.
+    fn waiters(&self) -> Waiters {
+        let mut waiters = Waiters {
+            every: false,
+            zones: Vec::new(),
+        };
+        match self.control.unfinished() {
+            Ok(unfinished) => {
+                for command in unfinished.iter().filter(|command| {
+                    command.revision.is_none()
+                        && command.state == tadoru_core::CommandState::Received
+                }) {
+                    match self.control.zones_of(&command.id) {
+                        Ok(zones) if !zones.is_empty() => waiters.zones.extend(zones),
+                        _ => waiters.every = true,
+                    }
+                }
+            }
+            Err(_) => waiters.every = true,
+        }
+        waiters
+    }
+
+    /// Prune journal `journal` of zone `id` to `base`, by the order of ADR-151, point 4. A change
+    /// of the journal under the copy is [`Pruned::Changed`], and the copy deletes its file on every
+    /// path that gives it up.
+    fn prune_zone(
+        &self,
+        id: &zone::ZoneId,
+        journal: [u8; 16],
+        base: u64,
+    ) -> Result<Pruned, JournalFileError> {
+        match self.prune_copy(id, journal, base) {
+            Err(JournalFileError::Changed { .. }) => Ok(Pruned::Changed),
+            other => other,
+        }
+    }
+
+    /// The steps of [`ConfigManager::prune_zone`].
+    fn prune_copy(
+        &self,
+        id: &zone::ZoneId,
+        journal: [u8; 16],
+        base: u64,
+    ) -> Result<Pruned, JournalFileError> {
+        let zones = self.roots.state.path.join(crate::zones::DIR);
+        let mut copy = Copy::make(&zones, id, journal, base)?;
+        #[cfg(test)]
+        if let Some(after) = AFTER_COPY.with(|hook| hook.borrow_mut().take()) {
+            after(self);
+        }
+        let mut rounds = 1;
+        loop {
+            let delta = copy.delta(&zones)?;
+            if !delta.bounded() {
+                if rounds == ROUNDS {
+                    return Ok(Pruned::GaveUp);
+                }
+                copy.append(&delta)?;
+                rounds += 1;
+                continue;
+            }
+            let Some(held) = Held::take(self) else {
+                return Ok(Pruned::Changed);
+            };
+            // The chosen zone again, under the lock, from its header: the same journal, the
+            // gates open, and a base still at or past the base of the copy.
+            match self.plans(Some(id)).ok().and_then(|mut reads| reads.pop()) {
+                Some(Read {
+                    plan:
+                        Plan::Base {
+                            journal: same,
+                            base: now,
+                            ..
+                        },
+                    ..
+                }) if same == journal && now >= base => {}
+                _ => return Ok(Pruned::Changed),
+            }
+            let delta = copy.delta(&zones)?;
+            if !delta.bounded() {
+                drop(held);
+                if rounds == ROUNDS {
+                    return Ok(Pruned::GaveUp);
+                }
+                copy.append(&delta)?;
+                rounds += 1;
+                continue;
+            }
+            copy.append(&delta)?;
+            let checksum = copy.base_checksum();
+            let new_header = copy.header().clone();
+            let frames = copy.frames().to_vec();
+            let end = copy.end();
+            let old = self.head(id);
+            match copy.rename(&zones)? {
+                Renamed::Unsynced(error) => {
+                    tracing::warn!(zone = %id, %error, "the sync after the rename of a pruned journal failed, so the zone takes no update until the next start");
+                    let known = match old {
+                        Some(Head::At { place, .. } | Head::Unsettled { known: place }) => place,
+                        None => state::JournalPlace {
+                            journal,
+                            sequence: end,
+                        },
+                    };
+                    self.set_head(id, Head::Unsettled { known });
+                    return Ok(Pruned::Unsynced { base });
+                }
+                Renamed::Committed => {}
+            }
+            if let Err(error) = self.record_base(journal, base, checksum) {
+                tracing::warn!(zone = %id, %error, "the ledger does not take the base of a pruned journal, and the next start records it");
+            }
+            self.move_head(id, old, &new_header, &frames);
+            drop(held);
+            return Ok(Pruned::Done {
+                base,
+                frames: 0,
+                octets: 0,
+            });
+        }
+    }
+
+    /// Record the new base of `journal` in the ledger, which a test can make fail.
+    fn record_base(
+        &self,
+        journal: [u8; 16],
+        base: u64,
+        checksum: [u8; 32],
+    ) -> Result<(), state::StoreError> {
+        #[cfg(test)]
+        if RECORD_FAILS.with(|fails| fails.replace(false)) {
+            return Err(state::StoreError::Refused {
+                problem: String::from("a record that fails for a test"),
+            });
+        }
+        self.control.record_pruned_base(journal, base, checksum)
+    }
+
+    /// Move the head `old` of zone `id` to the history of its pruned journal, whose header is
+    /// `header` and whose frames are `frames`, at the same place and revision, with the base of the
+    /// new header and the key of its cached text bound. It reads no file: the copy knows each
+    /// frame it wrote. Where the frames do not reach the place, the head becomes unsettled at it.
+    fn move_head(
+        &self,
+        id: &zone::ZoneId,
+        old: Option<Head>,
+        header: &Header,
+        frames: &[(u64, [u8; 32])],
+    ) {
+        let Some(Head::At {
+            place,
+            history,
+            revision,
+            ..
+        }) = old
+        else {
+            return;
+        };
+        let moved = (place.journal == header.id.octets())
+            .then(|| history_through(header, frames, place.sequence))
+            .flatten();
+        match moved {
+            Some(moved) => {
+                self.set_head(
+                    id,
+                    Head::At {
+                        place,
+                        history: moved,
+                        revision,
+                        header_base: header.base,
+                    },
+                );
+                self.move_text_bound(id, place, history, moved);
+            }
+            None => self.set_head(id, Head::Unsettled { known: place }),
+        }
+    }
+}
+
+/// The history of a journal with `header` and `frames` up to `sequence`, or `None` where the
+/// frames do not reach it.
+fn history_through(header: &Header, frames: &[(u64, [u8; 32])], sequence: u64) -> Option<[u8; 32]> {
+    let mut history = history_start(header);
+    if sequence == header.base {
+        return Some(history);
+    }
+    for (at, checksum) in frames {
+        history = history_step(history, *at, checksum);
+        if *at == sequence {
+            return Some(history);
+        }
+    }
+    None
+}
+
+/// The standing of zone `id` in `generation`: marked with its base mark, listed, or neither.
+fn standing_in(generation: &crate::generation::ConfigGeneration, id: &zone::ZoneId) -> Standing {
+    if let Some(marks) = generation
+        .journals
+        .iter()
+        .find(|marks| marks.zone == id.as_str())
+    {
+        return Standing::Marked(marks.base);
+    }
+    if generation.unmarked.iter().any(|zone| zone == id.as_str()) {
+        return Standing::Listed;
+    }
+    Standing::Neither
+}
+
+/// Whether a test reads every ledger as one that does not read.
+fn ledger_fails() -> bool {
+    #[cfg(test)]
+    {
+        LEDGER_FAILS.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
+/// Whether a test makes a zone due with any frame to drop.
+fn due_at_one() -> bool {
+    #[cfg(test)]
+    {
+        DUE_AT_ONE.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
