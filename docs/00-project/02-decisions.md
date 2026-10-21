@@ -4953,3 +4953,45 @@ in point 4, 256 frames and 1 MiB, and its three rounds, are proposals that the b
     `10-dynamic-updates-later.md`. It needs a terminal state of the ledger that each reader and
     writer of ADR-079 knows, and a hold of the lock of the applier for the check and the deletion.
     The maintainer moved it out of this ADR on 2026-10-20.
+
+## ADR-152: The kernel's word on the socket also proves an operator for a new stub zone (extends ADR-087)
+
+Decided 2026-10-20 by the maintainer, with the task of `09-authoritative-zones/07-zone-types.md`
+for the files of a zone by kind in `POST /api/zones`.
+
+- **Context:**
+  - ADR-087 admits the kernel's peer credential on the socket for nine zone routes, `POST
+    /api/zones` among them, which made a primary alone. Its point 1 says that a route of the list
+    that later takes a kind of zone that it does not take today decides again.
+  - `POST /api/zones` now takes `"kind": "stub"`. A static stub gets `zone.toml` and a
+    `records.zone` of its servers. A learned stub gets `zone.toml` alone, with its primaries.
+  - A stub decides where the walk for the names under it starts, and a learned stub asks its
+    primaries over plain DNS. So a stub sends the questions under its apex to servers that its
+    files name. Review ZK1-001 found this power granted with no decision.
+  - The uid that the socket admits owns the configuration root. It can write
+    `zones/<id>/zone.toml`, and a `records.zone` beside it, and the watcher applies them as one
+    revision, with the same checks. The route is the narrower form of that power, as for ADR-098
+    and ADR-150, and it refuses what the watcher and the command applier refuse.
+- **Decision:**
+  1. The peer credential proves a caller for `POST /api/zones` of each kind that it takes: a
+     primary, a static stub and a learned stub, through `writer_or_socket`. The rest of ADR-025
+     and ADR-087 applies unchanged. Two uids count: the uid that the server runs as, and root. The
+     role is `operator`. A credential that arrives wins over the kernel's word. A change records
+     its actor as `uid:<n>` of the peer.
+  2. On the TCP doors of phase 10, an account alone proves a caller: a session with its forgery
+     token, or a bearer token, with the role `operator` or `admin`. The kernel's word exists on
+     the socket alone. The route opens no listener and binds nothing.
+  3. A kind that the route takes later, such as a secondary, decides again, as ADR-087 point 1
+     says.
+- **Why not an account for a stub alone:** the uid writes the same files into the configuration
+  root with no account, so an account on the route would protect nothing that the files do not
+  give. It would also take the route away from a person at a shell on the machine, the reason of
+  ADR-031 and ADR-087.
+- **Consequences:**
+  - Any program that runs as one of the two uids can make a stub with no credential, and so
+    direct the questions under its apex. That is the premise of ADR-025: such a program owns the
+    roots already.
+  - `tadoru zone create` makes primary zones alone, so the command line gains no stub through
+    this ADR.
+  - The deletion of a stub through `DELETE /api/zones/{id}` is a task of its own in
+    `07-zone-types.md`. Its peer credential follows ADR-087, which lists the route.

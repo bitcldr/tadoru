@@ -652,7 +652,16 @@ quotas and the bound of its audit.
 
 `POST /api/zones` follows the same rule. A primary without a `records.zone` in the request gets one
 with the SOA and the NS set of the defaults (`08-zone-defaults.md`). A static stub needs its NS set
-and its addresses in the request. A learned stub writes `zone.toml` alone, in a `Batch` of one. A
+and its addresses in the request. A learned stub writes `zone.toml` alone, in a `Batch` of one. As
+built, the request says `"kind": "stub"`, and names `servers`, each a name with its addresses where
+it is inside the zone, or `primaries`, as `zone.toml` takes them. The kind comes first, from which
+keys are there, an empty list included, and then the bounds of the lists of that kind. Each name is
+absolute and in ASCII, with an A-label for a label outside ASCII, and the route writes it in its
+presentation form, in the case of the request. Each primary goes in as one TOML string, so no text
+of the request becomes a line of a file. The applier then checks the files as it checks any zone:
+a primary over TLS, or an address of a server outside the zone, is a 422 from the configuration. The
+socket's peer credential makes a stub as it makes a primary (ADR-152). A stub has no route that
+deletes it (`DELETE` of a stub is a 404), so it goes by its files, until the task below. A
 record change is a `Payload::RecordChange` with origin `Api`, and it goes through the journal path
 of an update, under the same lock (ADR-095). A change of a static stub, or of a primary with
 `$INCLUDE`, is refused, because those zones take hand edits alone. A change that adds, removes or
@@ -763,7 +772,22 @@ says that the id can name a stub.
       the answers and spans of an old chain store unread (`Partition::at_epoch`, `Via::Stub`).
       `a_stub_that_turns_protected_or_off_keeps_no_private_answer` and
       `turning_on_the_protection_of_a_stub_drops_the_flattened_sets` hold it.
-- [ ] The files of a zone by kind, in `config` and in `POST /api/zones`.
+- [x] The files of a zone by kind, in `config` and in `POST /api/zones`. `config` refuses a learned
+      stub with a `records.zone` or another master file, and a primary or a stub with no
+      primaries without a `records.zone` (`the_kind_decides_the_files_of_a_zone`,
+      `a_static_stub_is_read_and_checked`). `POST /api/zones` takes `"kind": "stub"`: a static
+      stub with its `servers` gets `zone.toml` and a `records.zone` of its NS set and addresses,
+      and a learned stub with its `primaries` gets `zone.toml` alone. A key counts where it is
+      there, an empty list included. A stub with both lists or neither, a key of a primary on a
+      stub, a key of a stub on a primary, an empty list of a stub, a list past its bound and a
+      name outside ASCII are a 422 that writes nothing, and a viewer and a caller with no
+      credential write nothing either. The socket's peer credential makes a stub too (ADR-152).
+      A primary keeps the identity of its command from before, and every other request names
+      each key it holds.
+- [ ] `DELETE /api/zones/{id}` of a stub zone: one `Batch` that deletes its `zone.toml`, and its
+      `records.zone` where it is a static stub, while the `stub.zone` of a learned stub goes as it
+      goes when a stub leaves the configuration. Today the route answers 404 for a stub, so a stub
+      that `POST /api/zones` made is deleted by its files alone.
 - [x] `Policy::offers_recursion` counts the stub zones, for the RA bit and the recursion gate.
 - [x] Serving a static stub, which takes out the stub refusal. It comes after the route, the cache
       key, the rebinding rule, `Via::Stub` and `AnswerIdentity`, so no answer of a stub reaches the
