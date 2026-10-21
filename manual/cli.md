@@ -56,7 +56,7 @@ one command's own.
 | `zone enable`       | Needs it. The server turns the zone on                          |
 | `zone disable`      | Needs it. The server turns the zone off                         |
 | `zone export`       | Works. It asks the server for the zone at its head              |
-| `zone checkpoint`   | Refused. This build checkpoints a zone with the server stopped alone |
+| `zone checkpoint`   | Works. The server makes the checkpoint at once                  |
 | `zone import`       | Works. The server imports the master file                       |
 | `zone freeze`       | Works. The server waits for the updates of the zone, then freezes it |
 | `zone thaw`         | Works. The server reads the edit and thaws the zone             |
@@ -69,14 +69,13 @@ one command's own.
 | `backup`            | Works. With the lock where it is free, and live where it is not |
 | `restore`           | Refused. It replaces what the server is reading                 |
 
-Six commands need the server stopped. `restore` replaces the files the server is reading, so it
+Five commands need the server stopped. `restore` replaces the files the server is reading, so it
 takes the state root's lock. `blocklist import` writes `blocking.toml`, which no route of the socket
 takes yet, so it takes the lock as well. `acme rotate-account-key` writes the account key, which the
 running server writes too. `zone journal
 remake` and `zone journal cut` write the journal of a zone and `control.sqlite`, which the server
-holds. `zone checkpoint` writes a revision of the configuration and `control.sqlite`, and the server
-holds both. `zone freeze` and `zone thaw` write them too, and while the server runs they go to it over
-the socket, which does the freeze or the thaw itself.
+holds. `zone checkpoint`, `zone freeze` and `zone thaw` write them too. While the server runs, they
+go to it over the socket, which does the checkpoint, the freeze or the thaw itself.
 
 A `config` command asks the socket first. A configuration change writes files and flips
 one pointer, and only one writer at a time can do that. A server that answers does the
@@ -614,10 +613,18 @@ start repairs some journals first, such as a torn append that it cuts. Such a zo
 master file.
 Where that read fails, the command says why, and a checkpoint that it makes writes the export.
 
-The audit records the checkpoint with the origin `api` and the name of the user who ran it. The
-command needs the server stopped in this build, and takes the state root itself. It writes nothing
-where it refuses. It refuses these states, which a start settles first. Start the server once, stop
-it, and run the command again:
+The audit records the checkpoint with the origin `api` and the name of the user who ran it. While
+the server runs, the command goes to it over the socket as `POST /api/zones/{id}/checkpoint`. The
+server makes the checkpoint at once, and does not give way to the updates that wait, as its own
+checkpoints do. The audit then names the uid, such as `uid:998`. The command sends a key of its own
+run. The answer can be lost, or say that the checkpoint has not settled yet. The command then asks
+again with the same key, so it gets what the first try did and makes no second checkpoint. The
+server answers `409` for a frozen zone, a stopped zone, and a zone whose last update did not
+settle, and says what settles it.
+
+With the server stopped, the command takes the state root itself. It writes nothing where it
+refuses. It refuses these states, which a start settles first. Start the server once, stop it, and
+run the command again:
 - a restore of the state root that did not finish
 - a command that the last run left unfinished, which the checkpoint overtakes
 - an edit in the configuration root that the running revision does not hold yet, which the

@@ -251,7 +251,8 @@ pub enum ZoneCommand {
     ///
     /// The server makes such a checkpoint on its own, but not of a zone that the configuration
     /// lists as unmarked, which this binds to its files again, and not of a zone below its limits.
-    /// It needs the server stopped, because it writes the configuration and `control.sqlite`.
+    /// While the server runs, the server makes it over the socket. With the server stopped, the
+    /// command takes the state root itself.
     Checkpoint {
         /// The zone, by the name of its directory under `zones/`.
         #[arg(value_name = "ZONE")]
@@ -1108,16 +1109,117 @@ fn thaw_said(id: &zone::ZoneId, thawed: config::Thaw) -> Result<(), String> {
 const ZONE_CHECKPOINT_WAY_OUT: &str = "Nothing answers on the socket, so another command holds \
                                        it. Wait for that command to finish, then run this again";
 
-/// `zone checkpoint`, by whether a server answers on the socket. This build checkpoints a zone with
-/// the server stopped alone, so a running server is a refusal.
+/// `zone checkpoint`, by whether a server answers on the socket: the server makes the checkpoint
+/// where one runs, and the command takes the state root itself where none does.
 fn checkpoint_command(roots: &Roots, zone: &str) -> Result<(), String> {
     match answering(roots)? {
-        Some(_) => Err(String::from(
-            "the server is running, and this build checkpoints a zone with the server stopped \
-             alone. Stop the server, run this again, and start it afterwards",
-        )),
+        Some(server) => checkpoint_online(&server, zone),
         None => checkpoint_zone(roots, zone),
     }
+}
+
+/// How many times `zone checkpoint` asks a running server again, under the same key, where the
+/// answer is lost or says that the checkpoint has not settled. Each try waits up to the write
+/// timeout of the server, so this covers a checkpoint of a large zone (`benchmarks.md`).
+const CHECKPOINT_TRIES: usize = 12;
+
+/// How long `zone checkpoint` waits before it asks again, where the server has too many changes
+/// waiting.
+const CHECKPOINT_PAUSE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// `zone checkpoint` against a server that is running: `POST /api/zones/{id}/checkpoint` over the
+/// socket, whose kernel's word proves an operator (ADR-098). It sends an `Idempotency-Key` of its
+/// own run and no `If-Match`. Where the answer is lost, or says `still-writing`, it asks again
+/// with the same key, so the server answers what the first try did and makes no second
+/// checkpoint. It says whether the new file kept the layout of the old one.
+fn checkpoint_online(server: &crate::socket::Running, zone: &str) -> Result<(), String> {
+    let id = zone_id(zone)?;
+    // One key for this run: the process and the time name it, so two runs never share one.
+    let since = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let key = format!(
+        "zone-checkpoint:{}:{}.{:09}",
+        std::process::id(),
+        since.as_secs(),
+        since.subsec_nanos()
+    );
+    let route = format!("/api/zones/{id}/checkpoint");
+    let mut last = String::new();
+    for _ in 0..CHECKPOINT_TRIES {
+        match asking(server.change_keyed("POST", &route, "", None, &key)) {
+            Ok(answer) if answer.status == 503 && answer.body.contains("still-writing") => {
+                eprintln!(
+                    "tadoru zone checkpoint: the server has not settled the checkpoint yet. \
+                     Asking again with the same key"
+                );
+                last = answer.problem();
+            }
+            // The tries before wait for the lock of the server and hold its places for changes,
+            // so this waits before it asks again, with the same key. Review found it giving up
+            // here and losing the key.
+            Ok(answer) if answer.status == 503 && answer.body.contains("too-many-changes") => {
+                eprintln!(
+                    "tadoru zone checkpoint: the server has too many changes waiting. Asking \
+                     again with the same key in a moment"
+                );
+                last = answer.problem();
+                std::thread::sleep(CHECKPOINT_PAUSE);
+            }
+            Ok(answer) if !answer.ok() => return Err(answer.problem()),
+            Ok(answer) => return checkpoint_answered(&id, &answer),
+            Err(lost) => {
+                eprintln!(
+                    "tadoru zone checkpoint: {lost}. Asking again with the same key, which \
+                     answers what the first try did"
+                );
+                last = lost;
+            }
+        }
+    }
+    Err(format!(
+        "the server gave no settled answer in {CHECKPOINT_TRIES} tries, so the checkpoint can \
+         have landed, under the key {key}. `tadoru zone list` shows the revision that runs. A \
+         new run of this command sends a key of its own, and a checkpoint that it makes changes \
+         no answer. The last answer: {last}"
+    ))
+}
+
+/// What `zone checkpoint` prints for the answer of a running server.
+fn checkpoint_answered(id: &zone::ZoneId, answer: &crate::socket::Answer) -> Result<(), String> {
+    let done = serde_json::from_str::<serde_json::Value>(&answer.body).ok();
+    let field = |name: &str| done.as_ref().and_then(|done| done.get(name).cloned());
+    let result = field("result").and_then(|result| result.as_str().map(str::to_owned));
+    let revision = field("revision").and_then(|revision| revision.as_u64());
+    let text = field("text").and_then(|text| text.as_str().map(str::to_owned));
+    match (result.as_deref(), revision) {
+        (Some("made"), Some(revision)) => {
+            println!(
+                "checkpointed zone {id} as revision {revision}. Its files hold the updates of its \
+                 journal"
+            );
+            if text.as_deref() == Some("export") {
+                println!(
+                    "The new records.zone of zone {id} is the export of the zone, so the comments \
+                     and the layout of the old file are gone. The revisions before {revision} \
+                     keep the old text"
+                );
+            }
+        }
+        (Some("already"), Some(revision)) => println!(
+            "zone {id} is at its files already in revision {revision}, and the server wrote \
+             nothing"
+        ),
+        _ => {
+            return Err(format!(
+                "the server answered {} and said nothing about a revision, so this cannot say \
+                 whether the zone is at its files: {}",
+                answer.status,
+                answer.body.trim()
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// `zone checkpoint`: write the updates of the journal of a zone into its files as a revision, with
@@ -10317,18 +10419,103 @@ mod tests {
         assert!(said[0].contains("this run wrote nothing"), "{said:?}");
     }
 
-    /// `zone checkpoint` against a server that answers on the socket is refused: this build
-    /// checkpoints a zone with the server stopped alone, and the server holds the files.
+    /// The header `name` of the request `request`, as the fake server kept it.
+    fn header_of(request: &str, name: &str) -> Option<String> {
+        request.lines().find_map(|line| {
+            let (field, value) = line.split_once(':')?;
+            field
+                .eq_ignore_ascii_case(name)
+                .then(|| value.trim().to_string())
+        })
+    }
+
+    /// `zone checkpoint` against a server that answers on the socket asks the server, with a key
+    /// of its run and no `If-Match`, and says what it did. A refusal of the server is the refusal
+    /// of the command, and an answer with no revision is no success.
     #[test]
-    fn a_zone_checkpoint_is_refused_while_the_server_runs() {
+    fn a_zone_checkpoint_goes_to_the_server_while_it_runs() {
         let dir = tempfile::tempdir().unwrap();
-        let seen = fake_server(dir.path(), |_| http("200 OK", "", "{}"));
-        let error =
-            checkpoint_command(&fake_roots(dir.path()), "home-arpa").expect_err("a server answers");
-        assert!(error.contains("the server is running"), "{error}");
+        let seen = fake_server(dir.path(), |_| {
+            http(
+                "200 OK",
+                "Content-Type: application/json\r\n",
+                r#"{"zone": "home-arpa", "result": "made", "revision": 14, "command": "c", "text": "export"}"#,
+            )
+        });
+        checkpoint_command(&fake_roots(dir.path()), "home-arpa").unwrap();
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 1, "{requests:?}");
         assert!(
-            seen.lock().unwrap().is_empty(),
-            "nothing asked of the server"
+            requests[0].starts_with("POST http://localhost/api/zones/home-arpa/checkpoint "),
+            "{requests:?}"
+        );
+        assert!(
+            header_of(&requests[0], "idempotency-key").is_some(),
+            "{requests:?}"
+        );
+        assert!(
+            header_of(&requests[0], "if-match").is_none(),
+            "{requests:?}"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        fake_server(dir.path(), |_| {
+            problem(
+                "422 Unprocessable Entity",
+                "invalid-configuration",
+                "zone home-arpa takes no checkpoint: it has no journal",
+            )
+        });
+        let error = checkpoint_command(&fake_roots(dir.path()), "home-arpa")
+            .expect_err("the server refuses");
+        assert!(error.contains("it has no journal"), "{error}");
+
+        let dir = tempfile::tempdir().unwrap();
+        fake_server(dir.path(), |_| http("200 OK", "", "{}"));
+        let error =
+            checkpoint_command(&fake_roots(dir.path()), "home-arpa").expect_err("no revision");
+        assert!(error.contains("said nothing about a revision"), "{error}");
+    }
+
+    /// Where the server answers that its changes are full, or that the checkpoint has not
+    /// settled, `zone checkpoint` asks again with the same key, and takes the answer of the first
+    /// try. Review found a retry that made a second checkpoint, and one that gave the key up.
+    #[test]
+    fn a_zone_checkpoint_asks_again_with_the_same_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let tries = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = std::sync::Arc::clone(&tries);
+        let seen = fake_server_of(dir.path(), move |_| {
+            match counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                0 => problem(
+                    "503 Service Unavailable",
+                    "too-many-changes",
+                    "8 changes are already waiting for the write path. Try again in a moment",
+                ),
+                1 => problem(
+                    "503 Service Unavailable",
+                    "still-writing",
+                    "It runs as command api:1. Send the request again with the same \
+                     Idempotency-Key, which answers what that command did",
+                ),
+                _ => http(
+                    "200 OK",
+                    "Content-Type: application/json\r\n",
+                    r#"{"zone": "home-arpa", "result": "made", "revision": 14, "command": "api:1"}"#,
+                ),
+            }
+        });
+        checkpoint_command(&fake_roots(dir.path()), "home-arpa").unwrap();
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 3, "{requests:?}");
+        let keys: Vec<_> = requests
+            .iter()
+            .map(|request| header_of(request, "idempotency-key"))
+            .collect();
+        assert!(keys[0].is_some(), "{requests:?}");
+        assert!(
+            keys.iter().all(|key| *key == keys[0]),
+            "one key for every try"
         );
     }
 
