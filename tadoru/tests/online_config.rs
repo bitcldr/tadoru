@@ -1275,7 +1275,24 @@ fn a_version_from_before_a_restore_is_a_conflict_after_it() {
 
     let (status, after, body) = over_the_socket(&runtime, "/api/zones/example-test");
     assert_eq!(status, 200, "{body}");
-    assert_eq!(after, before, "the restore gave the revision number again");
+    // The entity tag names the revision and its record (ADR-099): the same number, another record.
+    let revision_of = |tag: &Option<String>| {
+        let tag = tag.as_deref().expect("an entity tag");
+        let (revision, _) = tag
+            .trim_matches('"')
+            .split_once('.')
+            .expect("a revision and a record");
+        revision.to_owned()
+    };
+    assert_eq!(
+        revision_of(&after),
+        revision_of(&before),
+        "the restore gave the revision number again"
+    );
+    assert_ne!(
+        after, before,
+        "the tag from before the restore names its record"
+    );
     let (status, _, restored) = over_the_socket(&runtime, "/api/zones/example-test/records");
     assert_eq!(status, 200, "{restored}");
     assert!(!restored.contains("www.example.test."), "{restored}");

@@ -363,7 +363,7 @@ Role: `operator` or `admin`.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
-| header | `if-match` | string | no | The revision you read, as an entity tag. A change written against an older one is refused with 409 |
+| header | `if-match` | string | no | The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409 |
 | header | `idempotency-key` | string | no | Names this change, so sending it again answers with the first outcome rather than applying it twice |
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
 | body | `acme_challenge` | string | no | How the authority checks that the names are yours. `"http-01"` asks on port 80 of `acme_http_listen`, and `"tls-alpn-01"` asks on the TLS listeners. `"dns-01"` asks for a TXT record in a zone of this server, which the server writes and removes. The default is `"http-01"`. |
@@ -417,7 +417,7 @@ Role: `operator` or `admin`.
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
-| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved, a change already refused, or a key that names a change of the records of a zone |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), a change already refused, or a key that names a change of the records of a zone |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 1 MiB (`body-too-large`). |
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A setting the server cannot use |
@@ -447,7 +447,7 @@ Role: `operator` or `admin`.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
-| header | `if-match` | string | no | The revision you read, as an entity tag. A change written against an older one is refused with 409 |
+| header | `if-match` | string | no | The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409 |
 | header | `idempotency-key` | string | no | Names this change, so sending it again answers with the first outcome rather than applying it twice |
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
 | body | `text/plain` | string | yes | The whole file, as its own text. Not JSON: this replaces the file, comments and all |
@@ -459,7 +459,7 @@ Role: `operator` or `admin`.
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
-| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved, a change already refused, or a key that names a change of the records of a zone |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), a change already refused, or a key that names a change of the records of a zone |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 1 MiB (`body-too-large`). |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A file the server cannot use |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
@@ -548,7 +548,7 @@ Role: `operator` or `admin`.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
-| header | `if-match` | string | no | The revision you read, as an entity tag. A change written against an older one is refused with 409 |
+| header | `if-match` | string | no | The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409 |
 | header | `idempotency-key` | string | no | Names this change, so sending it again answers with the first outcome rather than applying it twice |
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
 | body | `aggressive_nsec` | boolean | no | Whether a cached, validated NSEC or NSEC3 record answers the other names it proves absent, with no question upstream, as RFC 8198 says. On by default. It does nothing while `dnssec_validation` is off. A name that a zone just added can stay absent here while the proof lives. That is three hours at most, and less where the zone's SOA says so. Turn it off to stop a checked denial answering the names it was not stored under. In the recursive mode, a name below a cached NXDOMAIN gets that NXDOMAIN with the setting on or off. A change keeps the answer cache. Turning it off drops the ranges that the server holds. |
@@ -613,7 +613,7 @@ Role: `operator` or `admin`.
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
-| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved, a change already refused, or a key that names a change of the records of a zone |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), a change already refused, or a key that names a change of the records of a zone |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 1 MiB (`body-too-large`). |
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A setting the server cannot use |
@@ -643,7 +643,7 @@ Role: `operator` or `admin`.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
-| header | `if-match` | string | no | The revision you read, as an entity tag. A change written against an older one is refused with 409 |
+| header | `if-match` | string | no | The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409 |
 | header | `idempotency-key` | string | no | Names this change, so sending it again answers with the first outcome rather than applying it twice |
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
 | body | `text/plain` | string | yes | The whole file, as its own text. Not JSON: this replaces the file, comments and all |
@@ -655,7 +655,7 @@ Role: `operator` or `admin`.
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
-| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved, a change already refused, or a key that names a change of the records of a zone |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), a change already refused, or a key that names a change of the records of a zone |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 1 MiB (`body-too-large`). |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A file the server cannot use |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
@@ -751,7 +751,7 @@ This takes no parameters and no body.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | array of [`ZoneRow`](#schema-zonerow) as `application/json` | Each zone of an operator that the running revision holds, by id. A zone that the server holds itself, such as `localhost`, is not listed. Carries `etag`. |
+| 200 | array of [`ZoneRow`](#schema-zonerow) as `application/json` | Each zone of an operator that the running revision holds, by id. A zone that the server holds itself, such as `localhost`, is not listed |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
@@ -798,7 +798,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
-| header | `if-match` | string | no | The revision you read, as an entity tag. A change written against an older one is refused with 409 |
+| header | `if-match` | string | no | The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409 |
 | header | `idempotency-key` | string | no | Names this change, so sending it again answers with the first outcome rather than applying it twice |
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
 | body | `addresses` | array of string | no | The addresses of the name server, where it is inside the zone, and only then. Sixteen at most. |
@@ -813,7 +813,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
-| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A zone of this id exists (`zone-exists`), a revision that moved, or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A zone of this id exists (`zone-exists`), a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | The body names no zone this server can make (`invalid-zone`), the defaults write no zone for it (`new-zone`), or the configuration with the zone would not be valid |
@@ -845,7 +845,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
 | path | `id` | string | yes | The id of the zone, the name of its directory under `zones/` |
-| header | `if-match` | string | no | The revision you read, as an entity tag. A change written against an older one is refused with 409 |
+| header | `if-match` | string | no | The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409 |
 | header | `idempotency-key` | string | no | Names this change, so sending it again answers with the first outcome rather than applying it twice |
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
 
@@ -857,7 +857,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
-| 409 | [`Problem`](#schema-problem) as `application/problem+json` | The zone is frozen (`zone-frozen`): thaw it first. Or a revision that moved, or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | The zone is frozen (`zone-frozen`): thaw it first. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | The configuration without the zone would not be valid |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
@@ -940,7 +940,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
 | path | `id` | string | yes | The id of the zone, the name of its directory under `zones/` |
-| header | `if-match` | string | no | The revision you read, as an entity tag. A change written against an older one is refused with 409 |
+| header | `if-match` | string | no | The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409 |
 | header | `idempotency-key` | string | no | Names this change, so sending it again answers with the first outcome rather than applying it twice |
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
 | body | `application/json` | object | yes | The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name. `name` and `kind`, however the key spells them, are refused: a zone with another apex or kind is another zone, so delete it and make it again |
@@ -953,7 +953,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
-| 409 | [`Problem`](#schema-problem) as `application/problem+json` | The zone is frozen (`zone-frozen`): edit the files in the configuration root, then thaw it. Or a revision that moved, or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | The zone is frozen (`zone-frozen`): edit the files in the configuration root, then thaw it. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 1 MiB (`body-too-large`). |
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | `name` or `kind` (`zone-key`), a key that does not read as a key of TOML (`unreadable-key`), or a setting the server cannot use |
@@ -1168,7 +1168,8 @@ curl -s --unix-socket $S -H "$A" \
     "origin": "api",
     "revision": 2,
     "state": "activated",
-    "summary": "set max_retries to 4 in server.toml"
+    "summary": "set max_retries to 4 in server.toml",
+    "tag": "\"2.4f1c09a2be57d3e8106fa9c4d2b0e771\""
   }
 ]
 ```
@@ -1182,7 +1183,7 @@ Role: `operator` or `admin`.
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
 | path | `revision` | integer | yes | The revision whose content to restore |
-| header | `if-match` | string | no | The revision you read, as an entity tag. A change written against an older one is refused with 409 |
+| header | `if-match` | string | no | The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409 |
 | header | `idempotency-key` | string | no | Names this change, so sending it again answers with the first outcome rather than applying it twice |
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
 
@@ -1193,7 +1194,7 @@ Role: `operator` or `admin`.
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
-| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved, a change already refused, a key that names a change of the records of a zone, or a rollback that changes the files of a frozen zone (`zone-frozen`). A request with a key that was refused goes again with a new key, or with none |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), a change already refused, a key that names a change of the records of a zone, or a rollback that changes the files of a frozen zone (`zone-frozen`). A request with a key that was refused goes again with a new key, or with none |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | There is no such revision to restore |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
@@ -2921,6 +2922,7 @@ One revision, as the history shows it.
 | `revision` | integer | yes | The number this change became. Numbers only ever go up, including for a rollback and for a change that was refused. |
 | `state` | string | yes | Where it got to: `activated` for a change that is running, `failed` for one that was refused, and `staged` or `received` for one a crash interrupted. |
 | `summary` | string | yes | What the change was, in words. |
+| `tag` | string | no | The entity tag of this revision, as a read of it carries in `ETag`, quotes and all: the value that `If-Match` takes. Absent for a change that made no generation, such as a refused one, and where the record does not read. |
 
 <a id="schema-server"></a>
 

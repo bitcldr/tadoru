@@ -30,8 +30,9 @@ const DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 #[derive(Debug)]
 pub struct Answer {
     pub status: u16,
-    /// The revision this read was of, from the entity tag, when it carried one.
-    pub revision: Option<String>,
+    /// The entity tag of the read, as the `ETag` header gave it, quotes and all, where it carried
+    /// one. It goes back in `If-Match` as it came (ADR-099).
+    pub tag: Option<String>,
     pub body: String,
 }
 
@@ -115,8 +116,8 @@ impl Running {
 
     /// Change something.
     ///
-    /// `against` is the revision the change was written against, which becomes
-    /// `If-Match`. Sending none means "whatever is current", which is what
+    /// `against` is the entity tag of the read that the change was written against, as the read
+    /// gave it, which becomes `If-Match`. Sending none means "whatever is current", which is what
     /// `tadoru config apply` means by design (`06-config-cli.md`).
     ///
     /// No `Idempotency-Key` goes with it, and that is deliberate. A key derived from the
@@ -203,7 +204,7 @@ impl Running {
             request = request.header(hyper::header::CONTENT_TYPE, content_type(route));
         }
         if let Some(against) = against {
-            request = request.header(hyper::header::IF_MATCH, format!("\"{against}\""));
+            request = request.header(hyper::header::IF_MATCH, against);
         }
         let request = request
             .body(body.unwrap_or_default().to_string())
@@ -214,11 +215,11 @@ impl Running {
             .await
             .map_err(|error| format!("{}: {error}", self.path.display()))?;
         let status = response.status().as_u16();
-        let revision = response
+        let tag = response
             .headers()
             .get(hyper::header::ETAG)
             .and_then(|value| value.to_str().ok())
-            .map(|tag| tag.trim_matches('"').to_string());
+            .map(str::to_owned);
         let collected = response.into_body().collect().await.map_err(|error| {
             format!(
                 "{}: the answer could not be read: {error}",
@@ -227,11 +228,7 @@ impl Running {
         })?;
         let body = String::from_utf8_lossy(&collected.to_bytes()).into_owned();
         pump.abort();
-        Ok(Answer {
-            status,
-            revision,
-            body,
-        })
+        Ok(Answer { status, tag, body })
     }
 }
 
@@ -280,7 +277,7 @@ mod tests {
     fn a_refusal_reads_as_its_detail() {
         let answer = Answer {
             status: 422,
-            revision: None,
+            tag: None,
             body: r#"{"type":"/problems/invalid-configuration","detail":"500 is outside 1 to 100","file":"/var/lib/tadoru/config/server.toml","setting":"latency_alpha","line":7}"#
                     .to_string(),
         };
@@ -295,7 +292,7 @@ mod tests {
         // carries.
         let gone = Answer {
             status: 422,
-            revision: None,
+            tag: None,
             body: r#"{"detail":"No such file or directory (os error 2)","file":"/var/lib/tadoru/state/generations/4"}"#.to_string(),
         };
         assert_eq!(
@@ -306,14 +303,14 @@ mod tests {
         // A refusal about no file reads as its sentence alone.
         let plain = Answer {
             status: 409,
-            revision: None,
+            tag: None,
             body: r#"{"detail":"revision 5 is running"}"#.to_string(),
         };
         assert_eq!(plain.problem(), "revision 5 is running");
 
         let bare = Answer {
             status: 500,
-            revision: None,
+            tag: None,
             body: "something else\n".to_string(),
         };
         assert_eq!(bare.problem(), "something else");

@@ -34,10 +34,62 @@ pub struct Command {
     /// Chosen by whoever submits it, and what makes a retry safe.
     pub id: CommandId,
     pub origin: ChangeOrigin,
-    /// The revision the submitter was looking at, or `None` for "whatever is
-    /// current". `None` is a choice rather than an accident.
-    pub revision: Option<u64>,
+    /// What the submitter was looking at, or `None` for "whatever is current". `None` is a
+    /// choice rather than an accident.
+    pub revision: Option<Against>,
     pub payload: Payload,
+}
+
+/// A revision and the record of that revision, as the entity tag of a read names them (ADR-099).
+/// A restore can bring a revision number back for other files, and the record of that number then
+/// has another nonce, so the record tells the two apart where the number does not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RecordTag {
+    pub revision: u64,
+    /// The first 16 bytes of the identity of the record ([`ConfigGeneration::identity`]).
+    pub record: [u8; 16],
+}
+
+impl RecordTag {
+    /// The tag of `revision`, whose record has the identity `identity`.
+    pub fn of(revision: u64, identity: &[u8; 32]) -> Self {
+        let mut record = [0; 16];
+        record.copy_from_slice(&identity[..16]);
+        Self { revision, record }
+    }
+}
+
+/// The tag of the record that `row` holds, where the row is staged or activated and its record reads
+/// and names the revision of the row: the tag that a read of that revision carries, from the same identity
+/// ([`ConfigGeneration::identity`], [`ConfigManager::record_identity`]). For a list of revisions,
+/// so a client sends the tag of a row back as it sends the tag of a read.
+pub fn record_tag_of(row: &Recorded) -> Option<RecordTag> {
+    // A generation of a change that was refused after its stage holds a record and never ran, so
+    // its row has no tag (ETC2-004).
+    if !matches!(row.state, CommandState::Staged | CommandState::Activated) {
+        return None;
+    }
+    let revision = row.revision?;
+    let bytes = row.generation.as_ref()?;
+    let generation = ConfigGeneration::from_bytes(bytes).ok()?;
+    (generation.revision == revision).then(|| RecordTag::of(revision, &generation.identity(bytes)))
+}
+
+/// What a submitter read before it wrote: the entity tags of its `If-Match` that name a revision
+/// and its record (ADR-099). The change applies where one of them is the tag of the running
+/// revision, which the applier checks under its lock. With none, nothing matches, as for a tag of a
+/// revision alone or a weak tag. `said` names what was sent, for the answer of a refusal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Against {
+    pub tags: Vec<RecordTag>,
+    pub said: String,
+}
+
+impl Against {
+    /// The revision that the first tag names, for the identifier of a command without a key.
+    pub fn revision(&self) -> Option<u64> {
+        self.tags.first().map(|tag| tag.revision)
+    }
 }
 
 /// What a command changes.
@@ -183,16 +235,17 @@ pub enum CommandError {
     #[error("{0}")]
     Missing(ConfigError),
 
-    /// Submitted against a revision that is no longer current.
+    /// Submitted against a revision that is no longer current, or against a record of its number
+    /// that does not run, as from before a restore (ADR-099). `submitted` names what was sent.
     ///
     /// Applying it would discard whatever the revisions in between did, without
     /// saying so. A submitter that meant to overwrite sends `None`.
     #[error(
-        "submitted against revision {submitted}, and the current one is \
-         {current}. The change was written against a configuration that no \
-         longer exists. Send no revision to mean whatever is current"
+        "submitted against {submitted}, and the current revision is {current}. The change was \
+         written against a configuration that does not run here. Send no revision to mean \
+         whatever is current"
     )]
-    Stale { submitted: u64, current: String },
+    Stale { submitted: String, current: String },
 
     /// Recorded, applied, and already answered.
     ///
@@ -884,7 +937,7 @@ impl ConfigManager {
         &self,
         keyed: Option<&Command>,
         summary: Option<&str>,
-        against: Option<u64>,
+        against: Option<&Against>,
         problem: &str,
         base: u64,
         now: i64,
@@ -899,12 +952,10 @@ impl ConfigManager {
         if current != Some(base) {
             return Err(CommandError::Moved { base });
         }
-        let stale = against
-            .filter(|submitted| Some(*submitted) != current)
-            .map(|submitted| CommandError::Stale {
-                submitted,
-                current: base.to_string(),
-            });
+        let stale = match against {
+            Some(against) => self.stale_against(against, current)?,
+            None => None,
+        };
         let Some(command) = keyed else {
             return stale.map_or(Ok(()), Err);
         };
@@ -1922,16 +1973,57 @@ impl ConfigManager {
 
     /// Refuse a command written against a configuration that has moved on.
     fn check_not_stale(&self, command: &Command, current: Option<u64>) -> Result<(), CommandError> {
-        let Some(submitted) = command.revision else {
-            return Ok(());
-        };
-        if Some(submitted) == current {
-            return Ok(());
+        match &command.revision {
+            Some(against) => self.stale_against(against, current)?.map_or(Ok(()), Err),
+            None => Ok(()),
         }
-        Err(CommandError::Stale {
-            submitted,
+    }
+
+    /// The refusal of a change written against `against` where revision `current` runs, or
+    /// `None` where one of its tags is the tag of `current` (ADR-099). Under the lock of the
+    /// applier, so the record that is compared is the record that runs. A record that does not read
+    /// is a failure of the store, not a stale tag: the tag cannot be checked.
+    fn stale_against(
+        &self,
+        against: &Against,
+        current: Option<u64>,
+    ) -> Result<Option<CommandError>, CommandError> {
+        let running = match current {
+            Some(revision) if against.tags.iter().any(|tag| tag.revision == revision) => {
+                let identity = self.recorded_identity(revision).map_err(|error| {
+                    CommandError::Storage(StoreError::Unreadable {
+                        table: "commands",
+                        id: format!("revision {revision}"),
+                        problem: format!(
+                            "the record of the running revision does not read, so the entity tag \
+                             of a change cannot be checked: {error}"
+                        ),
+                    })
+                })?;
+                // The running revision has a record, or nothing runs. A row that is gone, a record
+                // that holds no generation, or one that names another revision cannot check the tag,
+                // so it is a failure of the store too (ETC2-001).
+                let identity = identity.ok_or_else(|| {
+                    CommandError::Storage(StoreError::Unreadable {
+                        table: "commands",
+                        id: format!("revision {revision}"),
+                        problem: String::from(
+                            "the running revision has no record that names it, so the entity tag \
+                             of a change cannot be checked",
+                        ),
+                    })
+                })?;
+                Some(RecordTag::of(revision, &identity))
+            }
+            _ => None,
+        };
+        if running.is_some_and(|running| against.tags.contains(&running)) {
+            return Ok(None);
+        }
+        Ok(Some(CommandError::Stale {
+            submitted: against.said.clone(),
             current: current.map_or_else(|| "none yet".to_string(), |r| r.to_string()),
-        })
+        }))
     }
 
     /// The file set this command produces, and what a rollback logs of the serials that it moved
@@ -3368,6 +3460,35 @@ pub fn command_id(prefix: &str, payload: &Payload, revision: u64) -> CommandId {
 
     let mut hasher = sha2::Sha256::new();
     hasher.update(revision.to_le_bytes());
+    hash_payload(payload, &mut hasher);
+    named(prefix, hasher)
+}
+
+/// The identifier of a change without a key, written against `against`: the change and every tag
+/// it names, with the words of what was sent. A change against the tag of revision 12 with one
+/// record is another command than the same change against revision 12 with another record, so a
+/// refusal of a tag from before a restore does not answer the change against the tag of a new read
+/// (ADR-099). A bare retry with the same tags is still one command.
+pub fn command_id_against(prefix: &str, payload: &Payload, against: &Against) -> CommandId {
+    use sha2::Digest as _;
+
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(b"tadoru/command-against/1");
+    hasher.update(
+        u64::try_from(against.tags.len())
+            .unwrap_or(u64::MAX)
+            .to_le_bytes(),
+    );
+    for tag in &against.tags {
+        hasher.update(tag.revision.to_le_bytes());
+        hasher.update(tag.record);
+    }
+    hasher.update(
+        u64::try_from(against.said.len())
+            .unwrap_or(u64::MAX)
+            .to_le_bytes(),
+    );
+    hasher.update(against.said.as_bytes());
     hash_payload(payload, &mut hasher);
     named(prefix, hasher)
 }
@@ -5565,7 +5686,7 @@ mod tests {
             .unwrap();
 
         let mut stale = command("c2", replace("server.toml", "# stale\n"));
-        stale.revision = Some(99);
+        stale.revision = Some(against(&manager, 99));
         let error = manager.submit(stale, 200).expect_err("99 is not current");
         let text = error.to_string();
         assert!(text.contains("99"), "{text}");
@@ -5573,6 +5694,160 @@ mod tests {
 
         assert_eq!(running(&manager, "server.toml"), "# first\n");
         assert_eq!(manager.generations.current().unwrap(), Some(1));
+    }
+
+    /// What a read of `revision` of `manager` names, as the entity tag of the read gives it: the
+    /// revision and its record, or a record of zeros where the revision has none.
+    pub(crate) fn against(manager: &ConfigManager, revision: u64) -> Against {
+        let identity = manager
+            .recorded_identity(revision)
+            .unwrap()
+            .unwrap_or([0; 32]);
+        Against {
+            tags: vec![RecordTag::of(revision, &identity)],
+            said: format!("revision {revision}"),
+        }
+    }
+
+    /// The record is checked under the lock with the revision (ADR-099). The tag of the running
+    /// revision with another record is stale, as from before a restore, and so is a set of tags
+    /// that names no record. Each refusal is recorded under its key, and a repeat of a key that
+    /// applied gets its first answer, whatever it sends now (ET1-001).
+    #[test]
+    fn a_tag_of_another_record_is_stale_under_the_lock() {
+        let (_dir, manager) = manager();
+        manager
+            .submit(command("c1", replace("server.toml", "# first\n")), 100)
+            .unwrap();
+        let mut other = against(&manager, 1);
+        other.tags[0].record[0] ^= 1;
+        let none = Against {
+            tags: Vec::new(),
+            said: String::from("\"1\", a revision and no record"),
+        };
+        for (name, sent) in [("c2", other.clone()), ("c3", none)] {
+            let mut stale = command(name, replace("server.toml", "# stale\n"));
+            stale.revision = Some(sent);
+            let error = manager.submit(stale, 200).expect_err("another record");
+            assert!(matches!(error, CommandError::Stale { .. }), "{error}");
+            let row = manager.control.get(&id(name)).unwrap().unwrap();
+            assert_eq!(row.state, CommandState::Failed, "{name}");
+        }
+        assert_eq!(running(&manager, "server.toml"), "# first\n");
+
+        let refused = manager
+            .refuse_on(None, None, Some(&other), "no zone x", 1, 300)
+            .expect_err("another record");
+        assert!(matches!(refused, CommandError::Stale { .. }), "{refused}");
+        let keyed = command("c4", replace("server.toml", "# keyed\n"));
+        let refused = manager
+            .refuse_on(Some(&keyed), None, Some(&other), "no zone x", 1, 310)
+            .expect_err("another record, with a key");
+        assert!(matches!(refused, CommandError::Stale { .. }), "{refused}");
+        assert_eq!(
+            manager.control.get(&id("c4")).unwrap().unwrap().state,
+            CommandState::Failed
+        );
+
+        // A key that applied gets its first answer, whatever tag its repeat sends.
+        let mut right = command("c5", replace("server.toml", "# right\n"));
+        right.revision = Some(against(&manager, 1));
+        let applied = manager.submit(right.clone(), 400).unwrap();
+        right.revision = Some(other);
+        let again = manager.submit(right, 410).expect_err("a repeat");
+        assert!(
+            matches!(&again, CommandError::AlreadyApplied(first) if *first == applied),
+            "{again}"
+        );
+    }
+
+    /// A record of the running revision that does not read is a failure of the store, not a stale
+    /// tag: the tag cannot be checked (ET1-007).
+    #[test]
+    fn a_record_that_does_not_read_is_no_stale_tag() {
+        let (_dir, manager) = manager();
+        manager
+            .submit(command("c1", replace("server.toml", "# first\n")), 100)
+            .unwrap();
+        let sent = against(&manager, 1);
+        manager
+            .control
+            .lock_for_tests()
+            .execute(
+                "UPDATE commands SET generation = ?1 WHERE revision = 1",
+                [b"not a generation".to_vec()],
+            )
+            .unwrap();
+        let mut change = command("c2", replace("server.toml", "# second\n"));
+        change.revision = Some(sent.clone());
+        let error = manager
+            .submit(change, 200)
+            .expect_err("a record that does not read");
+        assert!(!matches!(error, CommandError::Stale { .. }), "{error}");
+        let error = manager
+            .refuse_on(None, None, Some(&sent), "no zone x", 1, 300)
+            .expect_err("a record that does not read");
+        assert!(matches!(error, CommandError::Storage(_)), "{error}");
+    }
+
+    /// A running revision whose row is gone, whose row holds no generation, or whose record names
+    /// another revision cannot check a tag: each is a failure of the store, and not a stale tag
+    /// (ETC2-001).
+    #[test]
+    fn a_running_revision_with_no_record_is_no_stale_tag() {
+        let cases = [
+            "DELETE FROM commands WHERE revision = 1",
+            "UPDATE commands SET generation = NULL WHERE revision = 1",
+            "",
+        ];
+        for case in cases {
+            let (_dir, manager) = manager();
+            manager
+                .submit(command("c1", replace("server.toml", "# first\n")), 100)
+                .unwrap();
+            let sent = against(&manager, 1);
+            if case.is_empty() {
+                // A record that names another revision.
+                let mut record = manager.recorded_generation(1).unwrap().unwrap();
+                record.revision = 7;
+                manager
+                    .control
+                    .stage_again_for_tests(&id("c1"), &record.to_bytes().unwrap());
+            } else {
+                manager.control.lock_for_tests().execute(case, []).unwrap();
+            }
+            let error = manager
+                .refuse_on(None, None, Some(&sent), "no zone x", 1, 300)
+                .expect_err("a record that does not name the running revision");
+            assert!(
+                matches!(error, CommandError::Storage(_)),
+                "{case:?}: {error}"
+            );
+        }
+    }
+
+    /// A row tags its revision only where it is staged or activated: a change refused after its
+    /// stage holds a record that never ran (ETC2-004).
+    #[test]
+    fn a_refused_row_has_no_tag() {
+        let (_dir, manager) = manager();
+        manager
+            .submit(command("c1", replace("server.toml", "# first\n")), 100)
+            .unwrap();
+        let row = manager.control.by_revision(1).unwrap().unwrap();
+        assert!(record_tag_of(&row).is_some());
+        manager
+            .control
+            .set_state(
+                &id("c1"),
+                CommandState::Failed,
+                Some("after its stage"),
+                110,
+            )
+            .unwrap();
+        let row = manager.control.by_revision(1).unwrap().unwrap();
+        assert!(row.generation.is_some());
+        assert_eq!(record_tag_of(&row), None);
     }
 
     /// Saying nothing means "whatever is current", which is a choice rather
@@ -5595,7 +5870,7 @@ mod tests {
         // only did this half, so it passed without the check at all.
         // Found by review.
         let mut third = command("c3", replace("server.toml", "# third\n"));
-        third.revision = Some(2);
+        third.revision = Some(against(&manager, 2));
         manager.submit(third, 300).unwrap();
         assert_eq!(running(&manager, "server.toml"), "# third\n");
     }

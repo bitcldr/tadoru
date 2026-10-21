@@ -229,12 +229,17 @@ impl From<&CommandError> for Problem {
                     inner.problem.clone(),
                 )
             },
+            // The words name what was sent, and say what matches: the entity tag of a read of the
+            // revision that runs, which names that revision and its record (ADR-099). A tag of the
+            // running number with another record is from before a restore, or from another node.
             CommandError::Stale { submitted, current } => Self::conflict(
                 current.parse().ok(),
                 format!(
-                    "this change was written against revision {submitted}, and \
-                     revision {current} is running. Read it again, or send no \
-                     revision to mean whatever is current"
+                    "this change was written against {submitted}, and revision {current} runs \
+                     here. Only the entity tag of a read of revision {current}, which names that \
+                     revision and its record, matches. A tag of a revision with another record \
+                     is from before a restore, or from another node. Read it again and send its \
+                     ETag, or send no If-Match to mean whatever is current"
                 ),
             ),
             // Not an error to the caller: the change they asked for is applied,

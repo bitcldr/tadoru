@@ -236,7 +236,6 @@ pub enum ZoneEdits {
             status = 200,
             body = Vec<ZoneRow>,
             description = "Each zone of an operator that the running revision holds, by id. A zone that the server holds itself, such as `localhost`, is not listed",
-            headers(("etag" = String, description = "The revision this answer is from")),
             example = json!([{"id": "example-net", "name": "example.net.", "kind": "primary", "enabled": true, "state": "dynamic", "serial": 2026101801, "records": 12, "records_off": 1}, {"id": "lab-test", "name": "lab.test.", "kind": "primary", "enabled": true, "state": "frozen", "frozen_since": 1789137404, "serial": 7, "records": 3, "records_off": 0}]),
         ),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
@@ -254,7 +253,7 @@ pub async fn list(
         return problem.into_response();
     }
     match rows(&state, None) {
-        Ok((revision, rows)) => tagged(revision, Json(rows)),
+        Ok((_, rows)) => Json(rows).into_response(),
         Err(problem) => problem.into_response(),
     }
 }
@@ -273,7 +272,7 @@ pub async fn list(
             body = ZoneRow,
             description = "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands",
             headers(
-                ("etag" = String, description = "The revision this answer is from, which `If-Match` of `PATCH` and `DELETE` takes. The stub state and the ANAME states move with no new revision"),
+                ("etag" = String, description = "The revision this answer is from, with its record, which `If-Match` of `PATCH` and `DELETE` takes. The stub state and the ANAME states move with no new revision"),
                 ("cache-control" = String, description = "`no-store`, because the states move with no new revision"),
             ),
             example = json!({"id": "corp-example", "name": "corp.example.", "kind": "stub", "enabled": true, "state": "static", "stub": {"source": "learned", "primaries": ["10.0.0.53:53"], "state": "fresh", "refreshed": 1789137404, "timers": {"refresh": 3600, "retry": 600, "expire": 604800}, "servers": [{"name": "dc1.corp.example.", "addresses": ["10.0.0.53"]}]}}),
@@ -328,9 +327,9 @@ pub async fn one(
                     .filter(|rows| !rows.is_empty());
                 row.anames = anames;
                 // The stub state moves with the clock and the ANAME states with each sample, with
-                // no new revision, so no cache keeps the answer. The entity tag is the revision,
-                // which `If-Match` of a change takes.
-                let answer = tagged(revision, Json(row));
+                // no new revision, so no cache keeps the answer. The entity tag is the revision
+                // and its record, which `If-Match` of a change takes.
+                let answer = tagged(&state, revision, Json(row)).await;
                 ([(axum::http::header::CACHE_CONTROL, "no-store")], answer).into_response()
             }
             None => Problem::not_found(format!("no zone {id}")).into_response(),
@@ -1214,10 +1213,13 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-        assert_eq!(
-            response.headers()[header::ETAG],
-            format!("\"{revision}\"").as_str()
-        );
+        // The tag names the revision and its record (ADR-099).
+        let tag = response.headers()[header::ETAG]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert!(tag.starts_with(&format!("\"{revision}.")), "{tag}");
+        assert_eq!(tag.len(), format!("\"{revision}.\"").len() + 32, "{tag}");
         let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
             .await
             .unwrap();
@@ -1533,13 +1535,14 @@ pub(crate) mod tests {
     }
 
     /// The list holds each zone of an operator by id, with its kind, its state, its freeze, its
-    /// serving state and its counts, and the revision as its entity tag.
+    /// serving state and its counts. It carries no entity tag, because its states move with no new
+    /// revision (ADR-099).
     #[tokio::test]
     async fn the_zones_are_listed_with_their_state() {
         let (_dir, router) = four_zones();
         let (status, tag, body) = call(&router, get("/api/zones")).await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        assert!(tag.is_some_and(|tag| tag.starts_with('"')), "no entity tag");
+        assert_eq!(tag, None, "an entity tag on the list");
         let rows: serde_json::Value = serde_json::from_str(&body).unwrap();
         let rows = rows.as_array().unwrap().clone();
         let ids: Vec<&str> = rows.iter().map(|row| row["id"].as_str().unwrap()).collect();
