@@ -64,7 +64,7 @@ Four routes answer without credentials: `GET /api/health`, `GET /api/openapi.jso
 
 One credential is not a header. A caller on the management socket whose user is the one the
 server runs as, or root, is accepted as an operator for the configuration routes, the
-revision routes, the blocking routes and the cache routes. That is what `tadoru config apply` and
+revision routes, the blocking routes, the cache routes and the zone routes. That is what `tadoru config apply` and
 `tadoru blocklist status` use, and it is why those commands need no token. Every other
 route still wants a header or a cookie.
 
@@ -73,9 +73,10 @@ includes a body this server cannot read: one that is not JSON, one whose JSON a 
 cannot use, a missing content type, and a `PUT` body that is not text. A failure about a
 file also names the setting and the line.
 
-Two answers are the framework's own, with a bare status and no problem document. A body
-past the size limit is one, and a request that outlives the timeout is the other. Neither
-reaches a handler.
+A body past the limit of its route is a problem document too, `body-too-large`, which the
+guard gives before any handler. The limit is 16 MiB for the import of a zone and smaller for
+every other route. One answer is the framework's own, with a bare status and no problem
+document: a request that outlives the timeout. It reaches no handler.
 
 Two kinds of example need a value of yours before they answer as printed. A path
 parameter carries a value of the shape a real one has, and it names nothing on your
@@ -1066,7 +1067,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | header | `if-match` | string | no | The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409, before the master file is parsed |
 | header | `idempotency-key` | string | no | Names this change, so sending it again answers with the first outcome rather than applying it twice |
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
-| body | `text/plain` | string | yes | The text of the master file, up to 1 MiB, with every record of the zone. It is read as UTF-8 text, whatever the `Content-Type` says |
+| body | `text/plain` | string | yes | The text of the master file, up to 16 MiB, with every record of the zone. It is read as UTF-8 text, whatever the `Content-Type` says. The body has to arrive within 10 seconds of the head, on every door: 16 MiB takes about 13.4 Mbit/s, which a TCP door over a slow link does not reach |
 
 | Answer | Body | Means |
 | --- | --- | --- |
@@ -1077,11 +1078,11 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | With no `name`: the running revision holds no zone of an operator with this id, or the id is that of a stub zone, which an import does not change |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | With `name`: a zone or a stub zone of this id exists (`zone-exists`). The zone is frozen (`zone-frozen`): its records are then edited in the configuration root, and `tadoru zone thaw` reads them. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none |
-| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body is larger than 1 MiB. Or: The body passes the limit of this route, 1 MiB (`body-too-large`). |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 MiB (`body-too-large`). |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | The text is no zone of this apex (`invalid-import`), such as a line that does not read or an `$INCLUDE` line, the name is not a domain name (`invalid-zone`), or the configuration with the zone would not be valid, such as a hand edit of a zone that takes updates, which no state of the zone lets an import make |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, reading the credential failed, or the record of the running revision does not say which files the zone holds, in which case nothing was submitted |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout (`still-writing`), the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout (`still-writing`), the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: Another large body of this route was in flight for 1 second, and nothing of this one was read (`busy`). |
 
 ```bash
 curl -s -X PUT --unix-socket $S -H "$A" \

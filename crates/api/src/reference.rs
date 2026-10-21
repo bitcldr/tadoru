@@ -790,7 +790,7 @@ Four routes answer without credentials: `GET /api/health`, `GET /api/openapi.jso
 
 One credential is not a header. A caller on the management socket whose user is the one the
 server runs as, or root, is accepted as an operator for the configuration routes, the
-revision routes, the blocking routes and the cache routes. That is what `tadoru config apply` and
+revision routes, the blocking routes, the cache routes and the zone routes. That is what `tadoru config apply` and
 `tadoru blocklist status` use, and it is why those commands need no token. Every other
 route still wants a header or a cookie.
 
@@ -799,9 +799,10 @@ includes a body this server cannot read: one that is not JSON, one whose JSON a 
 cannot use, a missing content type, and a `PUT` body that is not text. A failure about a
 file also names the setting and the line.
 
-Two answers are the framework's own, with a bare status and no problem document. A body
-past the size limit is one, and a request that outlives the timeout is the other. Neither
-reaches a handler.
+A body past the limit of its route is a problem document too, `body-too-large`, which the
+guard gives before any handler. The limit is 16 MiB for the import of a zone and smaller for
+every other route. One answer is the framework's own, with a bare status and no problem
+document: a request that outlives the timeout. It reaches no handler.
 
 Two kinds of example need a value of yours before they answer as printed. A path
 parameter carries a value of the shape a real one has, and it names nothing on your

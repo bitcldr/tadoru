@@ -86,7 +86,12 @@ pub fn router() -> Router<ApiState> {
         )
         .route("/zones/{id}/records", get(crate::zones::records))
         .route("/zones/{id}/export", get(crate::zones::export))
-        .route("/zones/{id}/import", put(crate::zone_import::import))
+        // One master file, which no other route takes (ADR-150).
+        .route(
+            "/zones/{id}/import",
+            put(crate::zone_import::import)
+                .layer(axum::extract::DefaultBodyLimit::max(crate::IMPORT_BODY)),
+        )
         .route("/zones/{id}/freeze", post(crate::zone_freeze::freeze))
         .route("/zones/{id}/thaw", post(crate::zone_freeze::thaw));
     // A probe that answers the door of its request, so a test of the real router can see it.
@@ -5213,6 +5218,7 @@ async fn apply_and_say(
         refine,
         base: None,
         deadline: None,
+        keep: None,
     };
     match change_on(state, headers, change).await {
         Step::Answer(answer) => answer,
@@ -5237,6 +5243,9 @@ pub(crate) struct Change<'a> {
     /// change still answers inside `REQUEST_TIMEOUT`. `None` is `WRITE_TIMEOUT` from now. Found
     /// by review.
     pub(crate) deadline: Option<tokio::time::Instant>,
+    /// What the blocking task of the change holds until it ends: the place and the bytes of a
+    /// large body whose text the payload carries ([`crate::guard::Charge`]).
+    pub(crate) keep: Option<std::sync::Arc<crate::guard::Charge>>,
 }
 
 /// What a route does next with a change.
@@ -5336,6 +5345,7 @@ pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Cha
         refine,
         base,
         deadline,
+        keep,
     } = change;
     let until = deadline.unwrap_or_else(|| tokio::time::Instant::now() + WRITE_TIMEOUT);
     // A try that starts with no time left would only report that it has not settled, so it is
@@ -5401,6 +5411,7 @@ pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Cha
     // that named the newest revision acted on a view of an older one.
     let writing = tokio::task::spawn_blocking(move || {
         let _place = place;
+        let _keep = keep;
         match base {
             Some(base) => config.submit_on(command, base, !keyed, now),
             None if keyed => config.submit(command, now),

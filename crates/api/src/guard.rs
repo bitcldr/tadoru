@@ -233,6 +233,9 @@ const SETTINGS_BODY: usize = 1024 * 1024;
 /// The most body of a small change, such as a login or a refresh.
 const SMALL_BODY: usize = 16 * 1024;
 
+/// The most body of the import of a zone: one master file (ADR-150).
+const IMPORT_BODY: usize = crate::IMPORT_BODY;
+
 const fn read(path: &'static str, needs: Needs, socket: bool) -> Route {
     Route {
         method: Method::GET,
@@ -375,7 +378,7 @@ pub const ROUTES: &[Route] = &[
         "/api/zones/{id}/import",
         Needs::Operator,
         true,
-        SETTINGS_BODY,
+        IMPORT_BODY,
     ),
     change(
         Method::POST,
@@ -547,6 +550,10 @@ const BUDGET_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 /// answers 408.
 const BODY_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// How long a large body waits for the one before it, before it answers 503. A large body is one
+/// that its row lets take more than half of its budget, so two of them never fit at once.
+const LARGE_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// The two budgets of request bodies in flight, in bytes
 /// (`10-web-console/01-console-listener.md`, "The guards of every door").
 ///
@@ -554,10 +561,18 @@ const BODY_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 /// gives them back when the handler has its answer. So the bodies that the API reads, and hands to
 /// its handlers, never pass 32 MiB, and a stranger who fills the open budget leaves the protected
 /// one whole. A head that sends no body takes nothing.
+///
+/// A large body, which its row lets take more than half of its budget, first takes the one place
+/// of the large bodies, before it reads a byte. A second large body waits `LARGE_WAIT` for it,
+/// then answers 503, so it never waits in the budget ahead of the small bodies behind it. Its
+/// place and its bytes go back when the work that holds its text ends ([`Charge`]). Review found a
+/// second import of 16 MiB waiting in the budget, and every protected body of every door waiting
+/// behind it.
 #[derive(Debug)]
 pub struct Budgets {
     open: std::sync::Arc<tokio::sync::Semaphore>,
     protected: std::sync::Arc<tokio::sync::Semaphore>,
+    large: std::sync::Arc<tokio::sync::Semaphore>,
 }
 
 impl Default for Budgets {
@@ -565,6 +580,7 @@ impl Default for Budgets {
         Self {
             open: std::sync::Arc::new(tokio::sync::Semaphore::new(OPEN_BUDGET)),
             protected: std::sync::Arc::new(tokio::sync::Semaphore::new(PROTECTED_BUDGET)),
+            large: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
         }
     }
 }
@@ -578,6 +594,25 @@ impl Budgets {
             self.protected.available_permits(),
         )
     }
+
+    /// Whether the place of the large bodies is free, for a test.
+    #[cfg(test)]
+    pub(crate) fn large_free(&self) -> bool {
+        self.large.available_permits() == 1
+    }
+}
+
+/// What a large body holds: the place of the large bodies and the bytes of its budget.
+///
+/// The guard of the body puts one in the extensions of the request, and keeps one of its own
+/// until the handler has its answer. A handler that gives the text of the body to a blocking task
+/// gives the task a clone as well, so the place and the bytes stay taken until the last task that
+/// holds the text ends, such as a change that the write path holds past its answer. Review found
+/// a change that had answered `still-writing` holding its 16 MiB outside every budget (ADR-150).
+#[derive(Debug)]
+pub struct Charge {
+    _place: tokio::sync::OwnedSemaphorePermit,
+    _bytes: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 
 /// The limits of a body (`10-web-console/01-console-listener.md`, "The guards of every door").
@@ -586,9 +621,12 @@ impl Budgets {
 /// route that reads no body passes, and its body stays unread. A declared `Content-Length` past
 /// the limit of the row answers 413 at once. Otherwise this layer reads the body, one part at a
 /// time, into one buffer. Each part takes its bytes from the budget of the row before it is kept,
-/// or the request answers 503 where the budget stays full for 5 seconds. Past the limit of the row
-/// it answers 413, and a body that is not whole 10 seconds after the head answers 408. The
-/// handler gets the body whole, and the bytes go back when the handler has its answer.
+/// or the request answers 503 where the budget stays full for 5 seconds. A declared length is
+/// taken whole at the first part, so a body of 9 MiB holds 9 MiB, not the 16 MiB that doubling
+/// its buffer would reach. Past the limit of the row it answers 413, and a body that is not whole
+/// 10 seconds after the head answers 408. The handler gets the body whole, and the bytes go back
+/// when the handler has its answer. A large body takes its place first, and its bytes go back
+/// with its [`Charge`].
 ///
 /// The parts are copied into one buffer, rather than kept as they came, because a part is a
 /// handle of 32 bytes however short it is. A body of 16,384 one-byte parts kept that way held 512
@@ -618,31 +656,51 @@ pub async fn body(
     if declared.is_some_and(|declared| declared > route.body) {
         return too_large(route.body).into_response();
     }
-    let budget = if route.needs == Needs::Open {
-        &state.bodies.open
+    let (budget, size) = if route.needs == Needs::Open {
+        (&state.bodies.open, OPEN_BUDGET)
     } else {
-        &state.bodies.protected
+        (&state.bodies.protected, PROTECTED_BUDGET)
     };
-    let (parts, body) = request.into_parts();
-    let (bytes, held) = match read_whole(body, route.body, budget, deadline).await {
+    let place = if route.body > size / 2 {
+        let waiting = deadline.min(tokio::time::Instant::now() + LARGE_WAIT);
+        let taking = std::sync::Arc::clone(&state.bodies.large).acquire_owned();
+        match tokio::time::timeout_at(waiting, taking).await {
+            Ok(Ok(place)) => Some(place),
+            _ => return one_at_a_time().into_response(),
+        }
+    } else {
+        None
+    };
+    let (mut parts, body) = request.into_parts();
+    let (bytes, held) = match read_whole(body, route.body, declared, budget, deadline).await {
         Ok(read) => read,
         Err(problem) => return problem.into_response(),
     };
+    let charge = place.map(|place| {
+        let charge = std::sync::Arc::new(Charge {
+            _place: place,
+            _bytes: held,
+        });
+        parts.extensions.insert(std::sync::Arc::clone(&charge));
+        charge
+    });
     let answer = next
         .run(axum::extract::Request::from_parts(
             parts,
             axum::body::Body::from(bytes),
         ))
         .await;
-    drop(held);
+    drop(charge);
     answer
 }
 
 /// Read `body` whole, at most `limit` bytes, by `deadline`, taking the bytes of each part from
-/// `budget` before it is kept. The bytes come back with the permit.
+/// `budget` before it is kept, and the `declared` length whole at the first part. The bytes come
+/// back with the permit.
 async fn read_whole(
     mut body: axum::body::Body,
     limit: usize,
+    declared: Option<usize>,
     budget: &std::sync::Arc<tokio::sync::Semaphore>,
     deadline: tokio::time::Instant,
 ) -> Result<(Vec<u8>, Option<tokio::sync::OwnedSemaphorePermit>), Problem> {
@@ -675,7 +733,14 @@ async fn read_whole(
         // room that the budget paid for first, and never past the limit of its row. Charging the
         // length let a buffer hold twice its charge. Found by review.
         if needed > bytes.capacity() {
-            let room = needed.max(2 * bytes.capacity()).min(limit);
+            // A declared length is the length of the body, which hyper holds the body to, so it
+            // is the room the buffer needs. Doubling took up to twice a large body. Found by
+            // review.
+            let room = match declared {
+                Some(declared) if declared >= needed => declared,
+                _ => needed.max(2 * bytes.capacity()),
+            }
+            .min(limit);
             // Every limit is far below `u32::MAX`, so this never saturates.
             let wanted = u32::try_from(room - bytes.capacity()).unwrap_or(u32::MAX);
             let waiting = deadline.min(tokio::time::Instant::now() + BUDGET_WAIT);
@@ -716,6 +781,17 @@ fn too_slow() -> Problem {
         "body-too-slow",
         "The body did not arrive in time",
         "the body has to arrive within 10 seconds of the head, the wait for room included",
+    )
+}
+
+/// The answer to a large body that found the place of the large bodies taken.
+fn one_at_a_time() -> Problem {
+    Problem::new(
+        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+        "busy",
+        "Another large body is in flight",
+        "this route reads one large body at a time, and the one before this held its place for 1 \
+         second. Nothing of this request was read. Try again when it is done",
     )
 }
 
@@ -821,6 +897,18 @@ impl utoipa::Modify for TheGuardAnswers {
                     ),
                 ] {
                     add(&mut operation.responses, status, &reason);
+                }
+                let budget = match route.needs {
+                    Needs::Open => OPEN_BUDGET,
+                    _ => PROTECTED_BUDGET,
+                };
+                if route.body > budget / 2 {
+                    add(
+                        &mut operation.responses,
+                        "503",
+                        "Another large body of this route was in flight for 1 second, and nothing \
+                         of this one was read (`busy`)",
+                    );
                 }
             }
             if route.needs == Needs::Open {
@@ -1758,7 +1846,7 @@ mod tests {
             then_stall: false,
         };
         let deadline = tokio::time::Instant::now() + BODY_WAIT;
-        let (bytes, held) = read_whole(Body::new(parts), SMALL_BODY, &budget, deadline)
+        let (bytes, held) = read_whole(Body::new(parts), SMALL_BODY, None, &budget, deadline)
             .await
             .unwrap();
         assert_eq!(bytes.len(), 4097);
@@ -1768,6 +1856,32 @@ mod tests {
         );
         assert!(bytes.capacity() <= SMALL_BODY);
         assert_eq!(OPEN_BUDGET - budget.available_permits(), bytes.capacity());
+        drop(held);
+        assert_eq!(budget.available_permits(), OPEN_BUDGET);
+    }
+
+    /// A body that declares its length takes that length whole at its first part, and no more,
+    /// whatever its parts are. Review found a body of 9 MiB holding the 16 MiB that doubling its
+    /// buffer reached.
+    #[tokio::test]
+    async fn a_declared_length_is_taken_whole_at_the_first_part() {
+        let budget = std::sync::Arc::new(tokio::sync::Semaphore::new(OPEN_BUDGET));
+        let parts = Parts {
+            parts: [
+                hyper::body::Bytes::from(vec![b' '; 1]),
+                hyper::body::Bytes::from(vec![b' '; 4096]),
+                hyper::body::Bytes::from(vec![b' '; 1000]),
+            ]
+            .into(),
+            then_stall: false,
+        };
+        let deadline = tokio::time::Instant::now() + BODY_WAIT;
+        let (bytes, held) = read_whole(Body::new(parts), SMALL_BODY, Some(5097), &budget, deadline)
+            .await
+            .unwrap();
+        assert_eq!(bytes.len(), 5097);
+        assert_eq!(bytes.capacity(), 5097);
+        assert_eq!(OPEN_BUDGET - budget.available_permits(), 5097);
         drop(held);
         assert_eq!(budget.available_permits(), OPEN_BUDGET);
     }
