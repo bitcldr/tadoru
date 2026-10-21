@@ -102,9 +102,12 @@ the design of each stays in `05-dynamic-updates.md`.
 - [ ] The copy of a prune reads the journal a frame at a time, as ADR-151 point 4 says, rather
       than whole, as every reader of a journal does today. (Needs a reader of frames from an
       offset in `zone::journal`.)
-- [ ] The prune, 4 of 4: the restore takes `prune.lock` exclusive after the lock of the state root,
+- [x] The prune, 4 of 4: the restore takes `prune.lock` exclusive after the lock of the state root,
       and holds it until `mark_finished`. Where a backup holds it, the restore says so and waits.
-      The restore keeps the file in place, and puts back nothing over it.
+      The restore keeps the file in place, and puts back nothing over it. `tadoru restore --yes`
+      takes it after its checks and before its mark, with `PruneLock::take_waiting`, whose
+      callback writes the line on standard error. A preview takes none, and a state root with no
+      lock file needs none, because no backup holds it.
 - [ ] The deletion of the journal of a deleted zone, once no kept revision holds the zone. It needs
       a terminal state of the ledger for a journal that is gone, whose meaning each reader and
       writer of ADR-079 knows: `journals_of`, `successor`, `replacement`, `zones_with_journals`,
