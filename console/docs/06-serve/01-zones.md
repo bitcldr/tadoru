@@ -88,11 +88,13 @@ These functions have no route yet. Each stays out of the pages until its route l
 
 ### The list
 
-- `zoneRows(zones, now)` in `lib/zones/view.ts` gives the rows, sorted by name. The server sorts
-  by id, and the user looks for a name. Each text is a `Phrase`.
+- `zoneRows(zones, now, lang)` in `lib/zones/view.ts` gives the rows, sorted by name whatever its
+  case. The server sorts by id, and the user looks for a name. `lang` is the language of i18next,
+  for the time of a freeze. Each text is a `Phrase`.
 - The name is a link to the page of the zone, in the mono font, without its final dot. The menu
   of the row is a cell of its own, beside the link and not inside it.
-- Kind: "Primary" or "Stub". Another kind shows the word of the server.
+- Kind: "Primary" or "Stub". Another kind shows the word of the server, through
+  `zones.kindWord.other`.
 - Records: `records`, and "9, 1 off" where `records_off` is more than 0. A dash where the server
   gives no count. A zone that is stopped for its journal has no count until a restart.
 - Serial: the number, with tabular figures, or a dash for a stub.
@@ -101,16 +103,17 @@ These functions have no route yet. Each stays out of the pages until its route l
 - An empty list says "No zones yet. A zone holds the names of your network, such as
   home.arpa." An `operator` or an `admin` gets "Add zone" there too.
 
-`zoneState(row, now)` gives the State column, by the first rule that holds:
+`zoneState(row, now, lang)` gives the State column, by the first rule that holds:
 
 1. `kind` is `stub`: "Stub", in gray. A stub holds no records here, and its `state` of `static`
    does not mean that it serves files. Its page shows the state of its servers.
 2. `serving` is set: "Off" for `off`, in gray. "Stopped" for `stopped`, and "Journal failed" for
    `at_files`, in `crimson`. "Unsettled" for `unsettled`, in `ochre`. The `reason` of the server
-   goes under the row. A zone that is frozen too adds ", frozen for 2 days" to the word.
+   goes under the row. A zone that is frozen too adds ", frozen for 2 days" to the word. Each
+   state has a key of its own for that, such as `zones.alsoFrozen.off`.
 3. `state` is `frozen`: "Frozen for 2 days", from `frozen_since`, in `ochre`.
 4. `state` is `dynamic`: "Takes updates", in `pine`. `static`: "Serves its files", in `pine`.
-5. Another value shows the word of the server, in `ochre`.
+5. Another value shows the word of the server, through `zones.stateWord.other`, in `ochre`.
 
 A freeze of more than 24 hours adds a line under the row, in rule 2 or 3. The line says "A
 forgotten freeze refuses every update of the zone." `GET /api/health` gives the same note.
@@ -306,15 +309,20 @@ breadcrumb then reads "Serve / Zones / home.arpa", and Zones is marked in the si
 | `zones.serial`               | Serial                                                                                                                                                |
 | `zones.kindWord.primary`     | Primary                                                                                                                                               |
 | `zones.kindWord.stub`        | Stub                                                                                                                                                  |
+| `zones.kindWord.other`       | {{kind}}                                                                                                                                              |
 | `zones.stateWord.stub`       | Stub                                                                                                                                                  |
 | `zones.stateWord.dynamic`    | Takes updates                                                                                                                                         |
 | `zones.stateWord.static`     | Serves its files                                                                                                                                      |
 | `zones.stateWord.frozen`     | Frozen for {{time}}                                                                                                                                   |
-| `zones.stateWord.alsoFrozen` | {{state}}, frozen for {{time}}                                                                                                                        |
+| `zones.alsoFrozen.off`       | Off, frozen for {{time}}                                                                                                                              |
+| `zones.alsoFrozen.stopped`   | Stopped, frozen for {{time}}                                                                                                                          |
+| `zones.alsoFrozen.atFiles`   | Journal failed, frozen for {{time}}                                                                                                                   |
+| `zones.alsoFrozen.unsettled` | Unsettled, frozen for {{time}}                                                                                                                        |
 | `zones.stateWord.off`        | Off                                                                                                                                                   |
 | `zones.stateWord.stopped`    | Stopped                                                                                                                                               |
 | `zones.stateWord.atFiles`    | Journal failed                                                                                                                                        |
 | `zones.stateWord.unsettled`  | Unsettled                                                                                                                                             |
+| `zones.stateWord.other`      | {{state}}                                                                                                                                             |
 | `zones.forgottenFreeze`      | A forgotten freeze refuses every update of the zone.                                                                                                  |
 | `zones.recordsOff`           | {{records}}, {{off}} off                                                                                                                              |
 | `zones.header`               | {{kind}}. {{state}}. Serial {{serial}}.                                                                                                               |
@@ -388,10 +396,10 @@ breadcrumb then reads "Serve / Zones / home.arpa", and Zones is marked in the si
 - [x] Write the API types from the OpenAPI document of the server on `main`, and `lib/api/zones.ts`
       with its tests. Add `sendKeyed` under `sendGuarded`, with its tests, and keep the tests of the
       forms and the rollback. Name it in `04-server/01-forms.md` and in a note under ADR-023.
-- [ ] Write `zoneRows`, `zoneState`, `idFromName`, `needsAddresses`, `splitRecord` and
-      `canChangeZone(row, role)` in `lib/zones/view.ts`. Write `zoneOutcome` and
-      `fieldOfZoneProblem` in `lib/zones/outcome.ts`, and `lib/zones/paging.ts`. Each with its
-      tests.
+- [x] Write `zoneRows`, `zoneState`, `idFromName`, `needsAddresses`, `splitRecord` and
+      `canChangeZone(row, role)` in `lib/zones/view.ts`, with their tests.
+- [ ] Write `zoneOutcome` and `fieldOfZoneProblem` in `lib/zones/outcome.ts`, and
+      `lib/zones/paging.ts`, with their tests.
 - [ ] Add the Serve group, Zones and the parent page rule to `lib/navigation.ts`, and Zones to the
       table of the page map. Build the Zones page with the list and the loading, empty and error
       states. Write the words test and `manual/zones.md`, and add the page to `manual/README.md`.

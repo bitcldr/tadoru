@@ -1,0 +1,199 @@
+// The rules of the Zones pages: the rows of the list, the word of a state, the
+// id of a new zone, the lines of the records, and who can change a zone. The
+// design is in docs/06-serve/01-zones.md. The component calls `t`, so this
+// file gives keys of common.json and no English, except the words of the
+// server. The server gives `frozen_since` in seconds since the Unix epoch, and
+// `now` is in milliseconds.
+import type { ZoneRow } from "../api/zones.ts"
+import { DAY_MS, HOUR_MS, SECOND_MS } from "../hours.ts"
+import type { Phrase } from "../phrase.ts"
+import { canWrite, type Role } from "../session/store.ts"
+
+// The word of a state. A state that the console does not know gets the key
+// `zones.stateWord.other`, with the word of the server. A `null` color is
+// gray: nothing is wrong, and nothing runs.
+export type StateWord = {
+  word: Phrase
+  color: "pine" | "ochre" | "crimson" | null
+}
+
+// One row of the table. `name` has no final dot. `records` is a count, a
+// Phrase for "9, 1 off", or null for a dash. `reason` is the words of the
+// server for a zone that is not served as usual. `forgottenFreeze` is the
+// line under a freeze of more than 24 hours.
+export type ZoneListRow = {
+  id: string
+  name: string
+  kind: Phrase
+  state: StateWord
+  records: number | Phrase | null
+  serial: number | null
+  reason: string | null
+  forgottenFreeze: Phrase | null
+}
+
+// The parts of one record line. The owner is relative to the apex, and the
+// type carries a class other than IN, such as "CH TXT".
+export type RecordParts = { owner: string; ttl: string; type: string; data: string }
+
+const MINUTE_MS = 60_000
+
+// The longest id that the server takes.
+const ID_LENGTH = 40
+
+// The name of the zone without its final dot.
+export function withoutFinalDot(name: string): string {
+  return name.endsWith(".") ? name.slice(0, -1) : name
+}
+
+// The rows sorted by name. The server sorts by id, and the user looks for a
+// name. `lang` shapes the time of a freeze.
+export function zoneRows(zones: readonly ZoneRow[], now: number, lang = "en"): ZoneListRow[] {
+  return zones
+    .map((zone) => ({
+      id: zone.id,
+      name: withoutFinalDot(zone.name),
+      kind: kindWord(zone.kind),
+      state: zoneState(zone, now, lang),
+      records: recordsOf(zone),
+      serial: zone.serial ?? null,
+      reason: zone.reason ?? null,
+      forgottenFreeze: forgottenFreeze(zone, now) ? { key: "zones.forgottenFreeze", values: {} } : null,
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" }))
+}
+
+function kindWord(kind: string): Phrase {
+  if (kind === "primary" || kind === "stub") return { key: `zones.kindWord.${kind}`, values: {} }
+  return { key: "zones.kindWord.other", values: { kind } }
+}
+
+// The word of a state that a newer server sends, as it comes, in ochre.
+function otherState(state: string): StateWord {
+  return { word: { key: "zones.stateWord.other", values: { state } }, color: "ochre" }
+}
+
+function recordsOf(zone: ZoneRow): number | Phrase | null {
+  if (zone.records === undefined) return null
+  if (zone.records_off !== undefined && zone.records_off > 0) {
+    return { key: "zones.recordsOff", values: { records: zone.records, off: zone.records_off } }
+  }
+  return zone.records
+}
+
+const SERVING: Readonly<Record<string, StateWord>> = {
+  off: { word: { key: "zones.stateWord.off", values: {} }, color: null },
+  stopped: { word: { key: "zones.stateWord.stopped", values: {} }, color: "crimson" },
+  at_files: { word: { key: "zones.stateWord.atFiles", values: {} }, color: "crimson" },
+  unsettled: { word: { key: "zones.stateWord.unsettled", values: {} }, color: "ochre" },
+}
+
+// The same states for a zone that is frozen too, with the time of the freeze.
+const SERVING_FROZEN: Readonly<Record<string, string>> = {
+  off: "zones.alsoFrozen.off",
+  stopped: "zones.alsoFrozen.stopped",
+  at_files: "zones.alsoFrozen.atFiles",
+  unsettled: "zones.alsoFrozen.unsettled",
+}
+
+const STATES: Readonly<Record<string, StateWord>> = {
+  dynamic: { word: { key: "zones.stateWord.dynamic", values: {} }, color: "pine" },
+  static: { word: { key: "zones.stateWord.static", values: {} }, color: "pine" },
+}
+
+// The State column, by the first rule that holds: a stub, a zone that is not
+// served as usual, a frozen zone, then the state of the server. A word that a
+// newer server sends shows as it comes, in `ochre`.
+export function zoneState(zone: ZoneRow, now: number, lang = "en"): StateWord {
+  if (zone.kind === "stub") return { word: { key: "zones.stateWord.stub", values: {} }, color: null }
+  const frozen = zone.state === "frozen" && typeof zone.frozen_since === "number"
+  const time = frozen ? frozenFor(zone.frozen_since ?? 0, now, lang) : null
+  if (zone.serving !== undefined) {
+    const serving = SERVING[zone.serving]
+    if (serving === undefined) return otherState(zone.serving)
+    const key = SERVING_FROZEN[zone.serving]
+    if (time === null || key === undefined) return serving
+    return { ...serving, word: { key, values: { time } } }
+  }
+  if (zone.state === "frozen") {
+    if (time === null) return otherState(zone.state)
+    return { word: { key: "zones.stateWord.frozen", values: { time } }, color: "ochre" }
+  }
+  return STATES[zone.state] ?? otherState(zone.state)
+}
+
+// True when the zone is frozen for more than 24 hours. A stub never is.
+export function forgottenFreeze(zone: ZoneRow, now: number): boolean {
+  if (zone.kind === "stub" || zone.state !== "frozen" || typeof zone.frozen_since !== "number") return false
+  return now - zone.frozen_since * SECOND_MS > DAY_MS
+}
+
+// The span of a freeze in whole days, hours or minutes, such as "2 days".
+// Under a minute shows "1 minute".
+function frozenFor(sinceSeconds: number, now: number, lang: string): string {
+  const span = Math.max(0, now - sinceSeconds * SECOND_MS)
+  const [unit, size] =
+    span >= DAY_MS
+      ? (["day", DAY_MS] as const)
+      : span >= HOUR_MS
+        ? (["hour", HOUR_MS] as const)
+        : (["minute", MINUTE_MS] as const)
+  const count = Math.max(1, Math.floor(span / size))
+  return new Intl.NumberFormat(lang, { style: "unit", unit, unitDisplay: "long" }).format(count)
+}
+
+// The id that fills as the user types the name: lower case, dots as hyphens,
+// no other character, no hyphen at either end, at most 40 characters.
+export function idFromName(name: string): string {
+  const id = name
+    .toLowerCase()
+    .replaceAll(".", "-")
+    .replace(/[^a-z0-9-]/g, "")
+  return id.slice(0, ID_LENGTH).replace(/^-+|-+$/g, "")
+}
+
+// True when the Add dialog asks for the addresses of the name server: it is
+// empty, so the default can be inside the zone, or it is inside the zone.
+// The final dot of each name goes first.
+export function needsAddresses(name: string, nameServer: string): boolean {
+  const server = withoutFinalDot(nameServer.trim()).toLowerCase()
+  if (server === "") return true
+  const zone = withoutFinalDot(name.trim()).toLowerCase()
+  return zone !== "" && (server === zone || server.endsWith(`.${zone}`))
+}
+
+const RECORD_LINE = /^(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S.*?)\s*$/s
+
+// Splits a master file line into its parts. The data is the rest of the line
+// after the type, as the server wrote it. A line with fewer than five fields
+// gives the whole line as data.
+export function splitRecord(line: string, apex: string): RecordParts {
+  const match = RECORD_LINE.exec(line)
+  if (match === null) return { owner: "", ttl: "", type: "", data: line }
+  const [, owner = "", ttl = "", recordClass = "", type = "", data = ""] = match
+  return {
+    owner: relativeOwner(owner, apex),
+    ttl,
+    type: recordClass.toUpperCase() === "IN" ? type : `${recordClass} ${type}`,
+    data,
+  }
+}
+
+// "@" for the apex, "ns" for ns.home.arpa. in home.arpa. A name outside the
+// zone stays absolute.
+function relativeOwner(owner: string, apex: string): string {
+  const bare = withoutFinalDot(owner)
+  const name = bare.toLowerCase()
+  const zone = withoutFinalDot(apex).toLowerCase()
+  if (name === zone) return "@"
+  if (name.endsWith(`.${zone}`)) return bare.slice(0, bare.length - zone.length - 1)
+  return owner
+}
+
+// "Remove zone", "Turn off" and "Turn on" are for an `operator` or an `admin`
+// on a primary zone that is not frozen, because the routes refuse a stub and a
+// frozen zone. Freeze and thaw have their own rule: the page offers one of the
+// two to a primary zone.
+export function canChangeZone(row: ZoneRow, role: Role): boolean {
+  return canWrite(role) && row.kind === "primary" && row.state !== "frozen"
+}

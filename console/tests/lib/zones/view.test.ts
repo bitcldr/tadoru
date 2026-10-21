@@ -1,0 +1,290 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+
+import type { ZoneRow } from "../../../lib/api/zones.ts"
+import { DAY_MS, HOUR_MS } from "../../../lib/hours.ts"
+import {
+  canChangeZone,
+  forgottenFreeze,
+  idFromName,
+  needsAddresses,
+  splitRecord,
+  zoneRows,
+  zoneState,
+} from "../../../lib/zones/view.ts"
+
+const NOW = Date.UTC(2026, 9, 21, 12, 0, 0)
+const NOW_S = NOW / 1000
+
+function zone(parts: Partial<ZoneRow> = {}): ZoneRow {
+  return { id: "home-arpa", name: "home.arpa.", kind: "primary", enabled: true, state: "dynamic", ...parts }
+}
+
+const frozenAgo = (ms: number, parts: Partial<ZoneRow> = {}) =>
+  zone({ state: "frozen", frozen_since: NOW_S - ms / 1000, ...parts })
+
+test("zoneState of a stub is gray whatever its state says", () => {
+  assert.deepEqual(zoneState(zone({ kind: "stub", state: "static" }), NOW), {
+    word: { key: "zones.stateWord.stub", values: {} },
+    color: null,
+  })
+  assert.equal(zoneState(frozenAgo(DAY_MS, { kind: "stub" }), NOW).color, null)
+})
+
+test("zoneState of each serving", () => {
+  const word = (serving: ZoneRow["serving"]) => zoneState(zone({ serving }), NOW)
+  assert.deepEqual(word("off"), { word: { key: "zones.stateWord.off", values: {} }, color: null })
+  assert.deepEqual(word("stopped"), { word: { key: "zones.stateWord.stopped", values: {} }, color: "crimson" })
+  assert.deepEqual(word("at_files"), { word: { key: "zones.stateWord.atFiles", values: {} }, color: "crimson" })
+  assert.deepEqual(word("unsettled"), { word: { key: "zones.stateWord.unsettled", values: {} }, color: "ochre" })
+})
+
+test("zoneState of a serving that a newer server sends shows its word in ochre", () => {
+  assert.deepEqual(zoneState(zone({ serving: "paused" as ZoneRow["serving"] }), NOW), {
+    word: { key: "zones.stateWord.other", values: { state: "paused" } },
+    color: "ochre",
+  })
+})
+
+test("zoneState of each state", () => {
+  assert.deepEqual(zoneState(zone({ state: "dynamic" }), NOW), {
+    word: { key: "zones.stateWord.dynamic", values: {} },
+    color: "pine",
+  })
+  assert.deepEqual(zoneState(zone({ state: "static" }), NOW), {
+    word: { key: "zones.stateWord.static", values: {} },
+    color: "pine",
+  })
+  assert.deepEqual(zoneState(frozenAgo(2 * DAY_MS), NOW), {
+    word: { key: "zones.stateWord.frozen", values: { time: "2 days" } },
+    color: "ochre",
+  })
+})
+
+test("zoneState of an unknown state shows the word of the server in ochre", () => {
+  assert.deepEqual(zoneState(zone({ state: "settling" as ZoneRow["state"] }), NOW), {
+    word: { key: "zones.stateWord.other", values: { state: "settling" } },
+    color: "ochre",
+  })
+})
+
+test("zoneState of a frozen zone with no time shows the word of the server", () => {
+  assert.deepEqual(zoneState(zone({ state: "frozen" }), NOW), {
+    word: { key: "zones.stateWord.other", values: { state: "frozen" } },
+    color: "ochre",
+  })
+})
+
+test("zoneState counts a freeze in days, hours and minutes", () => {
+  const time = (ms: number) => {
+    const word = zoneState(frozenAgo(ms), NOW).word
+    assert.ok(typeof word !== "string")
+    return word.values.time
+  }
+  assert.equal(time(5 * 60_000), "5 minutes")
+  assert.equal(time(1000), "1 minute")
+  assert.equal(time(23 * HOUR_MS), "23 hours")
+  assert.equal(time(HOUR_MS), "1 hour")
+  assert.equal(time(DAY_MS), "1 day")
+  assert.equal(time(5 * DAY_MS + 3 * HOUR_MS), "5 days")
+})
+
+test("zoneState of a zone that is off and frozen adds the freeze to the word", () => {
+  assert.deepEqual(zoneState(frozenAgo(2 * DAY_MS, { serving: "off" }), NOW), {
+    word: { key: "zones.alsoFrozen.off", values: { time: "2 days" } },
+    color: null,
+  })
+  const frozen = (serving: ZoneRow["serving"]) => zoneState(frozenAgo(2 * DAY_MS, { serving }), NOW)
+  assert.deepEqual(frozen("stopped"), {
+    word: { key: "zones.alsoFrozen.stopped", values: { time: "2 days" } },
+    color: "crimson",
+  })
+  assert.deepEqual(frozen("at_files"), {
+    word: { key: "zones.alsoFrozen.atFiles", values: { time: "2 days" } },
+    color: "crimson",
+  })
+  assert.deepEqual(frozen("unsettled"), {
+    word: { key: "zones.alsoFrozen.unsettled", values: { time: "2 days" } },
+    color: "ochre",
+  })
+})
+
+test("zoneRows sorts by name whatever its case, and names a kind that a newer server sends", () => {
+  const rows = zoneRows(
+    [
+      zone({ id: "a", name: "Home.arpa." }),
+      zone({ id: "b", name: "corp.example.", kind: "secondary" as ZoneRow["kind"] }),
+    ],
+    NOW,
+  )
+  assert.deepEqual(
+    rows.map((row) => row.name),
+    ["corp.example", "Home.arpa"],
+  )
+  assert.deepEqual(rows[0]?.kind, { key: "zones.kindWord.other", values: { kind: "secondary" } })
+})
+
+test("splitRecord makes the owner relative to an apex without its final dot too", () => {
+  assert.equal(splitRecord("home.arpa. 300 IN NS ns.home.arpa.", "home.arpa").owner, "@")
+  assert.equal(splitRecord("www.home.arpa. 300 IN A 192.168.1.10", "home.arpa").owner, "www")
+  assert.equal(splitRecord("WWW.Home.Arpa. 300 IN A 192.168.1.10", "home.arpa.").owner, "WWW")
+})
+
+test("a freeze of 23 hours has no line and one of 25 hours has the line of a forgotten freeze", () => {
+  assert.equal(forgottenFreeze(frozenAgo(23 * HOUR_MS), NOW), false)
+  assert.equal(forgottenFreeze(frozenAgo(25 * HOUR_MS), NOW), true)
+  assert.equal(forgottenFreeze(frozenAgo(25 * HOUR_MS, { serving: "off" }), NOW), true)
+  assert.equal(forgottenFreeze(zone({ state: "dynamic" }), NOW), false)
+  const rows = zoneRows([frozenAgo(23 * HOUR_MS), frozenAgo(25 * HOUR_MS, { id: "b", name: "z.test." })], NOW)
+  assert.equal(rows[0]?.forgottenFreeze, null)
+  assert.deepEqual(rows[1]?.forgottenFreeze, { key: "zones.forgottenFreeze", values: {} })
+})
+
+test("zoneRows sorts by name and drops the final dot", () => {
+  const rows = zoneRows(
+    [
+      zone({ id: "a", name: "old.lan." }),
+      zone({ id: "b", name: "home.arpa." }),
+      zone({ id: "c", name: "corp.example." }),
+    ],
+    NOW,
+  )
+  assert.deepEqual(
+    rows.map((row) => row.name),
+    ["corp.example", "home.arpa", "old.lan"],
+  )
+  assert.deepEqual(
+    rows.map((row) => row.id),
+    ["c", "b", "a"],
+  )
+})
+
+test("zoneRows gives the kind, the records, the serial and the reason", () => {
+  const rows = zoneRows(
+    [
+      zone({ name: "a.test.", records: 14, serial: 2026102103 }),
+      zone({ name: "b.test.", records: 9, records_off: 1, serial: 12, serving: "off", reason: "turned off" }),
+      zone({ name: "c.test.", kind: "stub", state: "static" }),
+      zone({ name: "d.test.", records_off: 0, records: 3 }),
+      zone({ name: "e.test.", kind: "other" as ZoneRow["kind"] }),
+    ],
+    NOW,
+  )
+  assert.deepEqual(rows[0]?.kind, { key: "zones.kindWord.primary", values: {} })
+  assert.equal(rows[0]?.records, 14)
+  assert.equal(rows[0]?.serial, 2026102103)
+  assert.equal(rows[0]?.reason, null)
+  assert.deepEqual(rows[1]?.records, { key: "zones.recordsOff", values: { records: 9, off: 1 } })
+  assert.equal(rows[1]?.reason, "turned off")
+  assert.deepEqual(rows[2]?.kind, { key: "zones.kindWord.stub", values: {} })
+  assert.equal(rows[2]?.records, null)
+  assert.equal(rows[2]?.serial, null)
+  assert.equal(rows[3]?.records, 3)
+  assert.deepEqual(rows[4]?.kind, { key: "zones.kindWord.other", values: { kind: "other" } })
+})
+
+test("idFromName of home.arpa, with a final dot and with capitals", () => {
+  assert.equal(idFromName("home.arpa"), "home-arpa")
+  assert.equal(idFromName("home.arpa."), "home-arpa")
+  assert.equal(idFromName("Home.ARPA"), "home-arpa")
+})
+
+test("idFromName drops characters that an id refuses", () => {
+  assert.equal(idFromName("my_home!.arpa"), "myhome-arpa")
+  assert.equal(idFromName("-home.arpa-"), "home-arpa")
+  assert.equal(idFromName("bücher.test"), "bcher-test")
+})
+
+test("idFromName of a name with no character that an id takes is empty", () => {
+  assert.equal(idFromName("___"), "")
+  assert.equal(idFromName("..."), "")
+  assert.equal(idFromName(""), "")
+})
+
+test("idFromName stops at 40 characters and leaves no hyphen at the end", () => {
+  assert.equal(idFromName("a".repeat(60)), "a".repeat(40))
+  assert.equal(idFromName(`${"a".repeat(39)}.bbbb`), "a".repeat(39))
+})
+
+test("needsAddresses for an empty name server", () => {
+  assert.equal(needsAddresses("home.arpa", ""), true)
+  assert.equal(needsAddresses("home.arpa", "  "), true)
+  assert.equal(needsAddresses("home.arpa", "."), true)
+})
+
+test("needsAddresses for a name server inside the zone, with and without a final dot", () => {
+  assert.equal(needsAddresses("home.arpa", "ns.home.arpa"), true)
+  assert.equal(needsAddresses("home.arpa.", "ns.home.arpa."), true)
+  assert.equal(needsAddresses("home.arpa.", "ns.home.arpa"), true)
+  assert.equal(needsAddresses("home.arpa", "home.arpa."), true)
+  assert.equal(needsAddresses("Home.Arpa", "NS.home.arpa"), true)
+})
+
+test("needsAddresses for a name server outside the zone", () => {
+  assert.equal(needsAddresses("home.arpa", "myhome.arpa"), false)
+  assert.equal(needsAddresses("home.arpa", "ns.example.com."), false)
+  assert.equal(needsAddresses("", "ns.example.com"), false)
+})
+
+test("splitRecord of the apex, of a name in the zone and of a name outside it", () => {
+  assert.deepEqual(splitRecord("home.arpa. 300 IN NS ns.home.arpa.", "home.arpa."), {
+    owner: "@",
+    ttl: "300",
+    type: "NS",
+    data: "ns.home.arpa.",
+  })
+  assert.deepEqual(splitRecord("www.home.arpa. 300 IN A 192.168.1.10", "home.arpa."), {
+    owner: "www",
+    ttl: "300",
+    type: "A",
+    data: "192.168.1.10",
+  })
+  assert.equal(splitRecord("a.b.home.arpa. 300 IN A 192.168.1.10", "home.arpa.").owner, "a.b")
+  assert.equal(splitRecord("www.other.test. 300 IN A 192.168.1.10", "home.arpa.").owner, "www.other.test.")
+  assert.equal(splitRecord("www.myhome.arpa. 300 IN A 192.168.1.10", "home.arpa.").owner, "www.myhome.arpa.")
+})
+
+test("splitRecord keeps the data of an SOA line as it is", () => {
+  const parts = splitRecord(
+    "home.arpa. 3600 IN SOA ns.home.arpa. hostmaster.home.arpa. 2026102103 7200 900 1209600 3600",
+    "home.arpa.",
+  )
+  assert.equal(parts.type, "SOA")
+  assert.equal(parts.data, "ns.home.arpa. hostmaster.home.arpa. 2026102103 7200 900 1209600 3600")
+})
+
+test("splitRecord keeps the quotes and the spaces of a TXT line", () => {
+  const parts = splitRecord('txt.home.arpa. 60 IN TXT "v=spf1  a mx" "two  parts"', "home.arpa.")
+  assert.equal(parts.owner, "txt")
+  assert.equal(parts.data, '"v=spf1  a mx" "two  parts"')
+})
+
+test("splitRecord of a generic line of RFC 3597", () => {
+  const parts = splitRecord("x.home.arpa. 300 IN TYPE65280 \\# 4 0a000001", "home.arpa.")
+  assert.equal(parts.type, "TYPE65280")
+  assert.equal(parts.data, "\\# 4 0a000001")
+})
+
+test("splitRecord keeps a class other than IN in the type", () => {
+  const parts = splitRecord('version.bind. 0 CH TXT "tadoru"', "home.arpa.")
+  assert.equal(parts.type, "CH TXT")
+  assert.equal(parts.data, '"tadoru"')
+})
+
+test("splitRecord of a line with fewer than five fields gives the whole line as data", () => {
+  assert.deepEqual(splitRecord("www.home.arpa. 300 IN A", "home.arpa."), {
+    owner: "",
+    ttl: "",
+    type: "",
+    data: "www.home.arpa. 300 IN A",
+  })
+  assert.equal(splitRecord("", "home.arpa.").data, "")
+})
+
+test("canChangeZone is for an operator and an admin on a primary zone that is not frozen", () => {
+  assert.equal(canChangeZone(zone(), "viewer"), false)
+  assert.equal(canChangeZone(zone(), "operator"), true)
+  assert.equal(canChangeZone(zone(), "admin"), true)
+  assert.equal(canChangeZone(zone({ kind: "stub" }), "admin"), false)
+  assert.equal(canChangeZone(zone({ state: "frozen" }), "admin"), false)
+})
