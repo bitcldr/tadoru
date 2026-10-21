@@ -1,7 +1,8 @@
 # What the Console Needs from the Server
 
 Each row is a change in the Tadoru server that a page of the console waits for. The IDs in the gap
-column are the IDs of `docs/99-reference/admin-portal-gaps.md` in the server repository. The
+column are the IDs of `docs/99-reference/admin-portal-gaps.md` in the server repository. A number
+such as (11.02) names the phase and the feature of the server that plans the request. The
 maintainer decides where each request goes there. This file only tracks what the console waits for.
 
 | Request                                                                    | Gap     | Needed by                             |
@@ -24,15 +25,35 @@ maintainer decides where each request goes there. This file only tracks what the
 | The addresses that pick each device, in `GET /api/clients`                 | none    | A link from a device to the query log |
 | Query log filters by name, type, response and group, and a cursor          | D4, D5  | The query log                         |
 | The servers that recursion asked, in each row of the query log             | none    | The path of one answer                |
-| Routes that forward a per-node request to another node                     | none    | Phase 05                              |
-| Which list or rule blocks a name for a device                              | E6      | Search lists                          |
+| Routes that forward a per-node request to another node (14.09)             | none    | Phase 05                              |
+| Which list or rule blocks a name for a device (10.05)                      | E6      | Search lists                          |
 | Top blocked names                                                          | D7      | The overview                          |
 | Active devices per hour                                                    | D8      | The overview                          |
 | Queries per hour by record type                                            | D9      | The overview                          |
 | Queries per hour by transport: UDP, TCP, DoT, DoH, DoQ                     | none    | The overview                          |
 | Queries per hour by source: authoritative, resolved, forwarded             | none    | The overview                          |
-| Zone routes                                                                | C2      | Phase 06                              |
+| Zone routes (09.07)                                                        | C2      | Phase 06                              |
 | The current hour in `GET /api/stats/hourly` and `GET /api/stats/top`       | none    | The overview                          |
+| A comment, an expiry time and a replace flag of a record (11.01)           | none    | Phase 06                              |
+| A zone file in `POST /api/zones`, and an import into a zone (11.01)        | none    | Phase 06                              |
+| An upload of a list file (11.02)                                           | C10     | The Blocklists page                   |
+| A source that allows its names, and the time of the next refresh (11.02)   | none    | The Blocklists page                   |
+| A catalog of known blocklists (11.02)                                      | none    | Add a known list                      |
+| One switch in `blocking.toml` that turns blocking on and off (11.02)       | none    | The blocking switch                   |
+| A DNS client that asks any server over any transport (11.03)               | none    | The DNS client page                   |
+| The recent lines of the server log, by level and by time (11.04)           | D15     | The Server log page                   |
+| A catalog of public forwarders (11.05)                                     | none    | The forwarders field                  |
+| The new settings of features 04 to 09 in the schema (11.04 to 11.09)       | none    | The settings forms                    |
+| A write of a secret setting: a PKCS #12 or a proxy password (11.07, 11.08) | none    | The This node page                    |
+| The newest release that the update check found (11.09)                     | none    | The health line                       |
+| TSIG keys, secondary and catalog zones, transfer and NOTIFY (12)           | none    | Phase 06                              |
+| A conversion of a zone to another kind, and the local root (12.08, 12.09)  | none    | Phase 06                              |
+| The signing of a zone and its keys (13.01, 13.03)                          | none    | Phase 06                              |
+| Start a cluster, and join, promote and remove a node (14.01)               | none    | Phase 05                              |
+| Groups, and permissions by section and by zone (16.01)                     | none    | The Accounts page                     |
+| The sessions of every account, and a token for another account (16.02)     | E11     | The Accounts page                     |
+| 2FA, OIDC and LDAP login (16.03, 16.04, 16.07)                             | none    | Log in, Your account, Sign-in         |
+| A query of the audit log (16.05)                                           | none    | The History page                      |
 
 ## What phase 02 learned
 

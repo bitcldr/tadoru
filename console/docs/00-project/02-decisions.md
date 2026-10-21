@@ -117,7 +117,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
 - **Consequences:** A manual page says what to click and what happens. Design history stays in
   `docs/`.
 
-## ADR-012: Settings is one section, and the blocking switch is in the top bar (supersedes part of ADR-006)
+## ADR-012: Settings is one section, and the blocking switch is in the top bar (supersedes part of ADR-006, sidebar groups and the count of Settings pages superseded by ADR-028)
 
 - **Context:** ADR-006 put the pages in four groups: Monitor, Filter, Serve and Server. The draft map
   then had a Resolution page for `server.toml`, and three Server pages: Settings, Revisions and
@@ -543,3 +543,27 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
     again answers.
   - Note, from the second review of phase 04: point 5 names `saveSettings`, which is now
     `sendGuarded` (ADR-023). The merge toast after a read is a notice too, from `afterRead`.
+
+## ADR-028: Parity is phase 07, accounts get a later phase, and Tools joins the sidebar (supersedes parts of ADR-012)
+
+- **Context:** The maintainer asked that each function of the console of the reference server work in Tadoru
+  and in the console. Server ADR-101 puts most of them in server phase 11. It moves zone
+  replication to 12, signing to 13, clustering to 14, DHCP to 15 and accounts to 16. Console
+  phases 05 and 06 wait for server phases 14, 09, 12, 13 and 15. Server phase 11 comes before
+  most of them. ADR-012 gives the sidebar three groups, and Serve returns with zones.
+- **Decision:**
+  1. Phase 07, `07-parity/`, offers the functions of server phase 11. A console phase that waits
+     for the server does not stop the next one. So phase 07 can start before 05 and 06 end.
+  2. Zone functions of server phases 11 to 13 join phase 06. Cluster functions join phase 05.
+  3. The account functions of server phase 16 get a later console phase, Access. They are groups,
+     permissions, the sessions of every account and a token for another account. 2FA (two-factor
+     login), OIDC (OpenID Connect), LDAP (a directory login) and the audit log join them. OIDC and LDAP get a Settings page, Sign-in (`/settings/sign-in/`).
+     Cluster gets one too, in phase 05. So Settings grows past the four pages of ADR-012.2.
+  4. The sidebar gets a Tools group, with DNS client and Search lists. Monitor gets Server log.
+  5. Parity adds no tab to the settings pages. Each new setting joins the tab of its topic
+     (ADR-024).
+- **Why not account functions in phase 07:** server phase 16 lands after 12 to 15. Phase 07 then
+  stays open for that whole time, for functions that share no task with it.
+- **Why not reopen phase 04:** a phase that is done stays done, and its exit criteria do not grow.
+- **Consequences:** The directory order is no longer the strict work order. `docs/README.md`
+  says which phase waits for which server phase.

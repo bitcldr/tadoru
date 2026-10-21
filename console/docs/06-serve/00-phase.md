@@ -4,11 +4,23 @@
 
 The user manages local zones and DHCP scopes in the console.
 
-This phase waits for the zone routes and the DHCP routes of the server.
+This phase waits for routes of five server phases. The zone routes come from phase 09
+(`09-authoritative-zones/07-zone-types.md`), and the fields of a record from phase 11
+(`11-console-parity/01-zone-editing.md`). Zone transfer and the TSIG keys come from phase 12,
+the signing of a zone from phase 13, and DHCP from phase 15. The features of the phase follow
+that order, so the zone editor does not wait for DHCP.
 
 ## Exit criteria
 
 - [ ] The user lists, creates and removes zones, and edits their records.
+- [ ] A record carries a comment and an expiry time. "Replace the records" replaces the records of
+      the same name and type.
+- [ ] A zone file makes a new zone with its serial scheme, and imports into a zone that exists.
+- [ ] The user adds secondary, catalog and stub zones and a local copy of the root zone. The user
+      sets the zone transfer and NOTIFY of a zone, and changes the kind of a zone.
+- [ ] The Shared keys page lists, creates and removes TSIG keys. When the server makes a
+      secret, the page shows it once.
+- [ ] The user signs a zone, manages its keys, and copies the DS record for the parent.
 - [ ] The user sees DHCP scopes and leases.
 
 ## Features

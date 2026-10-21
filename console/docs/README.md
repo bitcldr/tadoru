@@ -1,7 +1,7 @@
 # Tadoru Console Documentation
 
 This tree is the design of the console: what to build, why, and in what order. Directory names sort
-in work order. Start at `00-project/00-vision.md`.
+in work order. A phase that waits for the server does not stop the next one (ADR-028). Start at `00-project/00-vision.md`.
 
 A page that tells a user how to do something in the console is not in this tree. It belongs to the
 manual in `manual/`. Nothing here links into the manual, and the manual does not link here
@@ -20,8 +20,9 @@ When a phase changes state, update this table. "Docs written" means that the fea
 | 02 monitor    | done        | Exit criteria met. The cache design waits for the maintainer                  |
 | 03 filter     | done        | Exit criteria met. The blocklists and devices designs wait for the maintainer |
 | 04 server     | done        | Exit criteria met. The history and accounts designs wait for the maintainer   |
-| 05 cluster    | not started | Waits for clustering in the server (its phase 12)                             |
+| 05 cluster    | not started | Waits for clustering in the server (its phase 14)                             |
 | 06 serve      | not started | Zones and DHCP. Waits for the server routes                                   |
+| 07 parity     | not started | Functions of the reference server. Waits for phase 11 of the server                        |
 
 ## Map
 
@@ -34,6 +35,7 @@ When a phase changes state, update this table. "Docs written" means that the fea
 | `04-server/`     | Phase 04: settings, resolution, revisions, accounts                                       |
 | `05-cluster/`    | Phase 05: the node selector, and the cluster view of the overview                         |
 | `06-serve/`      | Phase 06: zones and DHCP                                                                  |
+| `07-parity/`     | Phase 07: the functions of the reference server, the Tools group and the server log       |
 | `99-reference/`  | What the console needs from the server, and the products this design learned from         |
 
 ## How the levels fit together

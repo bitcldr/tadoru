@@ -189,12 +189,22 @@ below. The panel of the path opens as a full screen.
 The server cannot read these yet, so they are not in the navigation (ADR-007):
 
 - Rules: `[[block]]`, `[[allow]]` and `[[regex]]`, in the Filter group.
-- Zones and DHCP, in a Serve group. They arrive with phases 09 and 13 of the server.
-- The cluster page, which arrives with phase 12 of the server.
-- A Tools group with "Search lists": which list or rule blocks a name for a device. It waits for a
-  server route.
+- Zones and DHCP, in a Serve group. They arrive with phases 09 and 15 of the server. Shared keys
+  (`/zones/keys/`), the TSIG keys of zone transfers and updates, arrive with its phase 12.
+- Cluster (`/settings/cluster/`), in the Settings group: start a cluster, and join, promote and
+  remove a node. It arrives with phase 14 of the server.
+- A Tools group with "Search lists" (`/tools/search-lists/`): which list or rule blocks a name for
+  a device. It waits for a route of phase 10 of the server. "DNS client" (`/tools/dns-client/`)
+  asks any server over any transport, with phase 11 of the server.
+- Server log (`/logs/`), in the Monitor group: the recent lines of the log of the server, by
+  level and by time. It arrives with phase 11 of the server.
+- Sign-in (`/settings/sign-in/`), in the Settings group: OIDC and LDAP for an administrator. It
+  arrives with phase 16 of the server, as do groups and permissions on the Accounts page.
 
-Forwarders are `[[forward]]` tables, and `PATCH` refuses them today. So the DNS page shows them
+These additions are a draft of 2026-10-21 for the review of the maintainer
+(`07-parity/00-phase.md`).
+
+Forwards of one suffix are `[[forward]]` tables, and `PATCH` refuses them today. So the DNS page shows them
 read-only (ADR-008).
 
 ## The settings forms
