@@ -32,6 +32,12 @@ export function stopped(message: string, problem: Problem, t: Translate): void {
   toast.error(message, { description: problemText(problem, t) })
 }
 
+// The change failed, and the words are the console's own and not the
+// server's, such as "Thaw the zone first."
+export function failedPhrase(message: string): void {
+  toast.error(message)
+}
+
 // A fact that needs no action. The description is a second line, such as
 // the words of the server.
 export function info(message: string, description?: string): void {
@@ -45,6 +51,7 @@ export type Notice =
   | { kind: "saved"; phrase: Phrase; revision: number }
   | { kind: "info"; phrase: Phrase; description?: Phrase }
   | { kind: "failed"; problem: Problem }
+  | { kind: "failedPhrase"; phrase: Phrase }
 
 // Shows each notice, in order. action gives the button of a saved toast.
 export function notify(notices: readonly Notice[], t: Translate, action?: (revision: number) => ToastAction): void {
@@ -61,6 +68,9 @@ export function notify(notices: readonly Notice[], t: Translate, action?: (revis
         break
       case "failed":
         failed(notice.problem, t)
+        break
+      case "failedPhrase":
+        failedPhrase(t(notice.phrase.key, notice.phrase.values))
         break
     }
   }

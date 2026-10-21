@@ -84,6 +84,7 @@ test("notify shows each notice in order, with the action of a saved toast", () =
       { kind: "saved", phrase: { key: "settings.savedAs", values: { revision: 42 } }, revision: 42 },
       { kind: "info", phrase: { key: "settings.stillStored.nameSome", values: {} } },
       { kind: "failed", problem: PASS_FAILED },
+      { kind: "failedPhrase", phrase: { key: "zones.thawFirst", values: {} } },
     ],
     t,
     (revision) => ({ label: `History ${revision}`, onClick }),
@@ -91,4 +92,5 @@ test("notify shows each notice in order, with the action of a saved toast", () =
   assert.deepEqual(success.mock.calls[0]?.arguments, ["settings.savedAs", { action: { label: "History 42", onClick } }])
   assert.deepEqual(shown.mock.calls[0]?.arguments, ["settings.stillStored.nameSome", undefined])
   assert.deepEqual(error.mock.calls[0]?.arguments, ["The pass failed", { description: "the body ends early" }])
+  assert.deepEqual(error.mock.calls[1]?.arguments, ["zones.thawFirst"])
 })
