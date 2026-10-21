@@ -759,9 +759,24 @@ path = "_next/static/chunks/app/(dashboard)/page-<hash>.js"
 sha256 = "<the 64 hexadecimal digits of the file>"
 ```
 
-The pin is checked as it is read. The URL must end in `tadoru-console-<version>.zip`, so the lines
-of the pin cannot name two releases. Each `path` follows the rules of a name below, no path comes
-twice, and `index.html`, `404.html` and `csp-hashes.json` are there.
+The pin is checked as it is read. The version starts with a digit and holds up to 64 ASCII
+letters, digits, `.` and `-`, with no `..`. The URL starts with `https://` and holds no `?` and no
+`#`. Its host is labels of ASCII letters, digits and `-`, joined by `.`, with an optional port of
+one to five digits. So it has no user information, and a host of IPv6 in brackets is refused. Its
+path is exactly `/<owner>/<repo>/releases/download/v<version>/tadoru-console-<version>.zip`, the
+shape of a release on GitHub. The owner and the repository are one segment each, of ASCII letters,
+digits, `.`, `_` and `-`, and neither is `.` or `..`. So the lines of the pin cannot name two
+releases. Each `path` follows the rules of a name below, and has a type in
+the table. No path comes twice, and no two paths or two directories differ by case alone, so a file
+system that ignores case, as macOS does by default, cannot merge two of them. No path is both a
+file and a directory, such as `a.js` beside `a.js/b.js`. Case is compared on a folded form: lower
+case, upper case, then lower case, so `ſ` meets `s` and `ς` meets `σ`. That approximates the
+folding of a file system that ignores case, without Unicode normalization (NFC). It can miss a
+pair that one file system merges, such as the Georgian `Ⴀ` and `ა` on HFS+, and it can refuse a
+pair that a file system keeps apart, such as `ß` and `ss`. A miss lets the build fail later with a
+message that names the wrong cause, because the walk of part one B compares every file with its
+digest, so no file reaches the binary unchecked. `index.html`, `404.html` and `csp-hashes.json`
+are there.
 
 **The script.** `scripts/fetch-console.sh` has two modes, and it needs `curl`, `unzip` and
 `sha256sum` (or `shasum -a 256` on macOS).
@@ -792,8 +807,10 @@ reads the directory that `TADORU_CONSOLE_DIR` names, or `crates/console-files/un
   of the pin lacks fails the build, and so does a listed file that is missing or whose digest
   differs. Each message names the path. So the build embeds the files of the pinned release and
   nothing else, whatever else stands in the directory.
-- **The names.** A path is UTF-8 with no control character, no `\`, no `%`, no `?` and no `#`. It
-  has no empty segment, no `.` or `..` segment, no leading `/`, and at most 512 bytes.
+- **The names.** A path is UTF-8 with no control character, no format character, no `\`, no `%`,
+  no `?` and no `#`. A control character is one of the Unicode category Cc: C0, DEL and C1. A format
+  character is one of the category Cf, such as U+200B, U+202E and U+FEFF, which hide what a name
+  says. It has no empty segment, no `.` or `..` segment, no leading `/`, and at most 512 bytes.
   Parentheses are allowed: the route groups of the console, such as `(dashboard)`, appear in the
   names of the chunks that Next.js writes. More than 4096 files, or more than 64 MiB in all, fails
   the build.
@@ -816,6 +833,22 @@ The checks of the build are pure functions in `crates/console-files/src/check.rs
 text of the pin and a list of paths with their bytes. `build.rs` takes the same file with
 `#[path = "src/check.rs"]`, so the tests of the crate test the code that the build runs.
 `build.rs` itself only walks the directory and writes `files.rs`.
+
+As built in part one, `check.rs` is compiled only for the tests of the crate until `build.rs`
+includes it in part two. Its readers, `sha2`, `toml` and `thiserror`, are dependencies of the tests
+until then. Part one A holds the reader of the pin, the rules of a name and the table of types. Part
+one B adds the match of the files with the list, the bounds of the directory, the reader of
+`csp-hashes.json` and the policy, with `serde_json`. `thiserror` is the one crate more than the text
+above names, for the one error enum of the crate, `Refusal`. A refusal prints each value from the
+download with the debug format of Rust, so a message is one line with its control characters
+escaped. A pin key that this page does not name is refused. A digest is 64 lower case hexadecimal
+digits, as `sha256sum` writes them. The folded form of case has no NFC because the standard library
+has none, and no crate of the workspace brings one. The rules of a name are for a build on Linux or
+macOS. A build on Windows would also need to refuse, among others, a drive prefix, the characters
+`:`, `"`, `<`, `>`, `|` and `*`, a segment that ends in `.` or a space, and the reserved names of
+devices. The text types of the table are the `text/` types: `html`, `js`, `mjs`, `css` and `txt`.
+`json` is `application/json` and `webmanifest` is `application/manifest+json`, with no charset, as
+RFC 8259 defines no charset parameter. `ico` is `image/x-icon`.
 
 **`include_bytes!`, not `rust-embed`.** RustFS embeds its folder with the `rust-embed` crate. Here
 the table that `build.rs` writes embeds the files with `include_bytes!`, for three reasons:
@@ -1110,7 +1143,7 @@ means a proxy that somebody set up wrong. No line carries a password, a token or
 
 ## Tasks
 
-The first twenty tasks give exit criterion 3, `api_listen` over TLS. The next nine give exit
+The first twenty tasks give exit criterion 3, `api_listen` over TLS. The next ten give exit
 criteria 1 and 2, the console. The guards and the failed attempts land before the task that
 exposes `api_listen`, so no build serves a TCP door without them. Each task that adds an answer or
 a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_REFERENCE=1`.
@@ -1256,14 +1289,22 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       needs it. As built, the test counts two door addresses, one of each list, at 256
       connections and the listening socket each. That makes 6,570 descriptors, so `LimitNOFILE`
       stays 8192.
-- [ ] `console-files`, part one: the crate, its `description`, its row in `manual/crates.md`,
-      `01-architecture.md`, and `check.rs`. It holds the reader of the pin and the rules of a name.
-      It matches the files with the list and holds the bounds and the table of types. It reads
-      `csp-hashes.json` and writes the policy, with its warning and its bound. Nothing depends on
-      the crate yet. The tests give the checks lists of paths and bytes. They refuse a file that
-      the pin lacks, a listed file that is missing and a digest that differs. They refuse a name
-      that holds `..`, a control character or `%`, and a hash string with `'unsafe-inline'`. They
-      take a UTF-8 name and a name with `(dashboard)`. Exit criteria 1 and 2 need it.
+- [x] `console-files`, part one A: the crate, its `description`, its row in `manual/crates.md`,
+      `01-architecture.md`, and `check.rs` with the reader of the pin, the rules of a name and the
+      table of types. Nothing depends on the crate yet. The tests refuse a name that holds `..`, a
+      control character, a format character or `%`, and take a UTF-8 name and a name with
+      `(dashboard)`. A property test holds that a name the rules take has no `.`, `..` or empty
+      segment, no control character, and no `%`, `?` or `#`. The tests refuse a URL with a query, a
+      fragment, user information, no host, a bad port or a path that is not the layout of a release,
+      a version that does not start with a digit, a digest that is not 64 hexadecimal digits, an
+      unknown key, an entry that is not a table, a file with no type, a path that comes twice, two
+      paths or two directories that differ by case once folded, a path that is both a file and a
+      directory, and more than 4096 files. No cut of a pin panics. Exit criteria 1 and 2 need it.
+- [ ] `console-files`, part one B: `check.rs` matches the files with the list and holds the
+      bounds of the directory, 4096 files and 64 MiB. It reads `csp-hashes.json` and writes the
+      policy, with its warning and its bound. The tests give the checks lists of paths and bytes.
+      They refuse a file that the pin lacks, a listed file that is missing and a digest that
+      differs, and a hash string with `'unsafe-inline'`. Exit criteria 1 and 2 need it.
 - [ ] `scripts/fetch-console.sh`, its two modes, the first `console.toml`, and the line of
       `.gitignore`. A run with no argument fetches the pinned release, checks it and unpacks it,
       and a second run replaces the directory whole. A run against a zip whose digest differs
