@@ -3,41 +3,74 @@
 import { useId } from "react"
 import { useTranslation } from "react-i18next"
 
-import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
+import { Field, FieldDescription, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field"
+import { Label } from "@/components/ui/label"
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Textarea } from "@/components/ui/textarea"
+import { StubServers } from "@/components/zones/stub-servers"
+import type { AddDraft, StubSourceKind } from "@/lib/zones/add"
+
+const SOURCES: { value: StubSourceKind; label: string; help: string }[] = [
+  { value: "learned", label: "zones.stub.learned", help: "zones.stub.learnedHelp" },
+  { value: "listed", label: "zones.stub.listed", help: "zones.stub.listedHelp" },
+]
 
 type StubSourceProps = {
-  primaries: string
-  onPrimaries: (primaries: string) => void
+  draft: AddDraft
+  onDraft: (draft: AddDraft) => void
+  // The row of the servers that the dialog refused for want of an address.
+  missing: number | null
+  idPrefix: string
 }
 
-// The fields of a new stub. Source is plain text until the stub can list its
-// servers, because it has one value yet. The primaries are one address on each
-// line.
-export function StubSource({ primaries, onPrimaries }: StubSourceProps) {
+// The fields of a new stub: the choice of Source, and the fields of the
+// chosen source. The other source keeps its text, but the body leaves it out.
+export function StubSource({ draft, onDraft, missing, idPrefix }: StubSourceProps) {
   const { t } = useTranslation()
   const id = useId()
   return (
     <>
-      <Field>
-        <p className="text-sm leading-snug font-medium">{t("zones.stub.source")}</p>
-        <p>{t("zones.stub.learned")}</p>
-        <FieldDescription>{t("zones.stub.learnedHelp")}</FieldDescription>
-      </Field>
-      <Field>
-        <FieldLabel htmlFor={id}>{t("zones.stub.primaries")}</FieldLabel>
-        <Textarea
-          id={id}
-          value={primaries}
-          onChange={(event) => onPrimaries(event.target.value)}
-          rows={3}
-          spellCheck={false}
-          autoComplete="off"
-          className="font-mono"
-          aria-describedby={`${id}-help`}
-        />
-        <FieldDescription id={`${id}-help`}>{t("zones.stub.primariesHelp")}</FieldDescription>
-      </Field>
+      <FieldSet>
+        <FieldLegend id={`${id}-source`} variant="label">
+          {t("zones.stub.source")}
+        </FieldLegend>
+        <RadioGroup
+          aria-labelledby={`${id}-source`}
+          value={draft.source}
+          onValueChange={(next) => onDraft({ ...draft, source: next === "listed" ? "listed" : "learned" })}
+          className="gap-3"
+        >
+          {SOURCES.map((source) => (
+            <div key={source.value} className="flex flex-col gap-1">
+              <Label className="font-medium">
+                <RadioGroupItem value={source.value} aria-describedby={`${id}-${source.value}`} />
+                {t(source.label)}
+              </Label>
+              <p id={`${id}-${source.value}`} className="text-muted-foreground pl-6 text-sm">
+                {t(source.help, { word: t("zones.stub.static") })}
+              </p>
+            </div>
+          ))}
+        </RadioGroup>
+      </FieldSet>
+      {draft.source === "learned" ? (
+        <Field>
+          <FieldLabel htmlFor={`${id}-primaries`}>{t("zones.stub.primaries")}</FieldLabel>
+          <Textarea
+            id={`${id}-primaries`}
+            value={draft.primaries}
+            onChange={(event) => onDraft({ ...draft, primaries: event.target.value })}
+            rows={3}
+            spellCheck={false}
+            autoComplete="off"
+            className="font-mono"
+            aria-describedby={`${id}-primaries-help`}
+          />
+          <FieldDescription id={`${id}-primaries-help`}>{t("zones.stub.primariesHelp")}</FieldDescription>
+        </Field>
+      ) : (
+        <StubServers draft={draft} onDraft={onDraft} idPrefix={idPrefix} missing={missing} />
+      )}
       <p className="text-muted-foreground text-sm">{t("zones.stub.defaults")}</p>
     </>
   )

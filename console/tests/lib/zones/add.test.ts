@@ -4,6 +4,13 @@ import { test } from "node:test"
 
 import {
   addBody,
+  addServer,
+  type AddDraft,
+  MAX_SERVERS,
+  missingAddress,
+  removeServer,
+  serversBody,
+  withServer,
   EMPTY_ADD,
   keepPending,
   lines,
@@ -135,4 +142,106 @@ test("a thaw keeps its key for the same checkbox and takes a new one for the oth
   const pending = startPending(new Map(), "thaw", "home-arpa", first)
   assert.equal(sentFor(pending, "thaw", "home-arpa", { serialBump: false }).key, first.key)
   assert.notEqual(sentFor(pending, "thaw", "home-arpa", { serialBump: true }).key, first.key)
+})
+
+const CORP: AddDraft = { ...withName(EMPTY_ADD, "corp.example"), kind: STUB, source: "listed" as const }
+
+test("a static stub sends its servers alone, and keeps the primaries out", () => {
+  const draft = {
+    ...CORP,
+    primaries: "10.0.0.53",
+    servers: [{ name: " dc1.corp.example ", addresses: " 10.0.0.53\n\n10.0.0.54 " }],
+  }
+  assert.deepEqual(addBody(draft), {
+    name: "corp.example",
+    id: "corp-example",
+    kind: "stub",
+    servers: [{ name: "dc1.corp.example", addresses: ["10.0.0.53", "10.0.0.54"] }],
+  })
+})
+
+test("a learned stub keeps the listed servers out of the body", () => {
+  const draft = { ...CORP, source: "learned" as const, primaries: "10.0.0.53" }
+  const body = addBody({ ...draft, servers: [{ name: "dc1.corp.example", addresses: "10.0.0.1" }] })
+  assert.deepEqual(body.primaries, ["10.0.0.53"])
+  assert.equal(body.servers, undefined)
+})
+
+test("serversBody drops an empty row and the addresses of a server outside the zone", () => {
+  const rows = [
+    { name: "dc1.corp.example", addresses: "10.0.0.53" },
+    { name: "   ", addresses: "10.0.0.1" },
+    { name: "ns.elsewhere.example.", addresses: "10.0.0.2" },
+  ]
+  assert.deepEqual(serversBody(rows, "corp.example"), [
+    { name: "dc1.corp.example", addresses: ["10.0.0.53"] },
+    { name: "ns.elsewhere.example." },
+  ])
+})
+
+test("serversBody sends a name of one label as typed", () => {
+  assert.deepEqual(serversBody([{ name: "dc1", addresses: "10.0.0.1" }], "corp.example"), [{ name: "dc1" }])
+})
+
+test("missingAddress gives the first server inside the zone with no address", () => {
+  const rows = [
+    { name: "ns.elsewhere.example", addresses: "" },
+    { name: "dc1.corp.example", addresses: "10.0.0.53" },
+    { name: "dc2.corp.example", addresses: "" },
+  ]
+  assert.equal(missingAddress(rows, "corp.example"), 2)
+})
+
+test("missingAddress gives null where each inside server has an address", () => {
+  const rows = [
+    { name: "dc1.corp.example", addresses: "10.0.0.53" },
+    { name: "ns.elsewhere.example", addresses: "" },
+    { name: "", addresses: "" },
+    { name: "   ", addresses: "" },
+  ]
+  assert.equal(missingAddress(rows, "corp.example"), null)
+})
+
+test("missingAddress counts a row of spaces as no address", () => {
+  assert.equal(missingAddress([{ name: "dc1.corp.example", addresses: " \n  " }], "corp.example"), 0)
+})
+
+test("the rows of the servers start with one, grow to eight and keep the last one", () => {
+  let draft = CORP
+  assert.equal(draft.servers.length, 1)
+  assert.equal(removeServer(draft, 0).servers.length, 1)
+  for (let count = 0; count < 10; count += 1) draft = addServer(draft)
+  assert.equal(draft.servers.length, MAX_SERVERS)
+  draft = withServer(draft, 1, { name: "dc2.corp.example" })
+  assert.equal(removeServer(draft, 0).servers[0]?.name, "dc2.corp.example")
+  assert.equal(removeServer(draft, 0).servers.length, MAX_SERVERS - 1)
+})
+
+test("a change of source gives a new key", () => {
+  const learned = { ...CORP, source: "learned" as const }
+  const first = sentFor(new Map(), "add", "", addBody(learned))
+  const pending = startPending(new Map(), "add", "", first)
+  assert.notEqual(sentFor(pending, "add", "", addBody(CORP)).key, first.key)
+})
+
+test("serversBody and missingAddress agree on an apex with capitals and a final dot", () => {
+  const rows = [
+    { name: "dc1.corp.example", addresses: "10.0.0.53" },
+    { name: "dc2.corp.example", addresses: "" },
+  ]
+  assert.equal(missingAddress(rows, "Corp.Example."), 1)
+  assert.deepEqual(serversBody(rows.slice(0, 1), "Corp.Example."), [
+    { name: "dc1.corp.example", addresses: ["10.0.0.53"] },
+  ])
+})
+
+test("a listed stub with all rows blank sends an empty list of servers", () => {
+  const draft: AddDraft = {
+    ...CORP,
+    servers: [
+      { name: "", addresses: "" },
+      { name: "  ", addresses: "10.0.0.1" },
+    ],
+  }
+  assert.deepEqual(addBody(draft).servers, [])
 })

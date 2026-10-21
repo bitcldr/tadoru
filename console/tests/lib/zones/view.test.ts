@@ -9,7 +9,9 @@ import {
   zoneMenu,
   forgottenFreeze,
   idFromName,
+  insideZone,
   needsAddresses,
+  oneLabel,
   splitRecord,
   zoneRows,
   zoneState,
@@ -327,4 +329,41 @@ test("zoneMenu is empty for a viewer, no role and a stub", () => {
   assert.deepEqual(zoneMenu(live, null), [])
   assert.deepEqual(zoneMenu({ kind: "stub", state: "static", enabled: true }, "admin"), [])
   assert.deepEqual(zoneMenu({ kind: "stub", state: "frozen", enabled: true }, "admin"), [])
+})
+
+test("insideZone takes the apex and the names below it, on a label boundary", () => {
+  assert.equal(insideZone("corp.example", "corp.example"), true)
+  assert.equal(insideZone("dc1.corp.example", "corp.example"), true)
+  assert.equal(insideZone("a.b.corp.example", "corp.example"), true)
+  assert.equal(insideZone("mycorp.example", "corp.example"), false)
+  assert.equal(insideZone("corp.example.org", "corp.example"), false)
+  assert.equal(insideZone("dc1", "corp.example"), false)
+})
+
+test("insideZone ignores final dots, case and spaces, and an empty name or apex gives false", () => {
+  assert.equal(insideZone("DC1.Corp.Example.", "corp.example"), true)
+  assert.equal(insideZone(" dc1.corp.example ", "corp.example."), true)
+  assert.equal(insideZone("", "corp.example"), false)
+  assert.equal(insideZone("dc1.corp.example", ""), false)
+})
+
+test("oneLabel suggests the name inside the zone for a name of one label", () => {
+  assert.equal(oneLabel("dc1", "corp.example"), "dc1.corp.example")
+  assert.equal(oneLabel(" dc1 ", "corp.example."), "dc1.corp.example")
+})
+
+test("oneLabel gives null for every other name", () => {
+  assert.equal(oneLabel("dc1.", "corp.example"), null)
+  assert.equal(oneLabel("dc1.corp.example", "corp.example"), null)
+  assert.equal(oneLabel("dc1", ""), null)
+  assert.equal(oneLabel("", "corp.example"), null)
+})
+
+test("oneLabel gives null for the apex itself and for a label that is no host name label", () => {
+  assert.equal(oneLabel("lan", "lan"), null)
+  assert.equal(oneLabel("LAN", "lan."), null)
+  assert.equal(oneLabel("dc1", "lan"), "dc1.lan")
+  assert.equal(oneLabel("@", "corp.example"), null)
+  assert.equal(oneLabel("dc_1", "corp.example"), null)
+  assert.equal(oneLabel("dc-1", "corp.example"), "dc-1.corp.example")
 })

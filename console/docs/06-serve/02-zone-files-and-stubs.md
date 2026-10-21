@@ -397,7 +397,7 @@ These keys are new. The keys of `01-zones.md` stay as they are. Kind reuses `zon
 | `zones.stub.server`          | Server {{number}}                                                                                                                                                                                                |
 | `zones.stub.serverHelp`      | The full name, such as dc1.corp.example.                                                                                                                                                                         |
 | `zones.stub.serverAddresses` | Addresses                                                                                                                                                                                                        |
-| `zones.stub.addressesHelp`   | The server is inside the zone, so this server needs its addresses. One on each line, eight at most.                                                                                                              |
+| `zones.stub.addressesHelp`   | One address on each line, such as 10.0.0.53. No port.                                                                                                                                                            |
 | `zones.stub.needsAddress`    | {{name}} is inside the zone, so it needs an address.                                                                                                                                                             |
 | `zones.stub.oneLabel`        | {{name}} is a name of its own, outside the zone. For a server inside the zone, write {{inside}}.                                                                                                                 |
 | `zones.stub.addServer`       | Add a server                                                                                                                                                                                                     |
@@ -427,7 +427,7 @@ These keys are new. The keys of `01-zones.md` stay as they are. Kind reuses `zon
       Extend `AddDraft` and `addBody`, and add the aliases `NewStubServer` and `NewZoneKind`, with
       their tests. Add the words, and extend `tests/lib/zones/words.test.ts` to this table. Update
       `manual/zones.md`.
-- [ ] Turn Source into the choice of two sources: task 1 shows it as text, with one source.
+- [x] Turn Source into the choice of two sources: task 1 shows it as text, with one source.
       Add the rows of the servers of a static stub. Write `insideZone`, `oneLabel`, `serversBody`
       and `missingAddress`, with their tests. Update `manual/zones.md`.
 - [ ] Write the `text` option of `request`, and `importZone` and `replaceRecords` in

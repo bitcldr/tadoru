@@ -90,11 +90,33 @@ These fields are for a primary zone:
 
 These fields are for a stub zone:
 
-- "Source": how the stub finds its servers. Today the only choice is "Learned from its primaries".
-  This server then asks the primaries for the servers of the zone, and asks again at each refresh.
+- "Source": how the stub finds its servers. Pick one of two choices. The fields below change with
+  the choice, and the other choice keeps what you typed.
+  - "Learned from its primaries": this server asks the primaries for the servers of the zone. It
+    asks again at each refresh. The field "Primaries" shows.
+  - "Servers that you list": you write the servers. This server keeps them in the files of the
+    zone. The page of the zone then says "From its files". The rows of the servers show.
 - "Primaries": the addresses of the servers that the stub asks. Write one address on each line, such
   as `192.168.1.2` or `192.168.1.2:5353`. An address with no port uses port 53. Write one to eight.
   The server checks the addresses.
+- "Server 1": the full name of a server that you list, such as `dc1.corp.example`. The first row
+  starts empty. Click "Add a server" for each other server, up to eight. When there are two or
+  more rows, each row has a button to remove it, such as "Remove server 2". The last row keeps no
+  such button. A row with an empty name is not sent.
+- "Addresses", under a server: one address on each line, eight at most. This field shows for a name inside the zone, such as `dc1.corp.example` in `corp.example`. A name such as
+  `mycorp.example` is not inside `corp.example`. A server outside the zone needs no address, and the
+  dialog does not send one.
+
+A name must be a full name. Say you write `dc1` alone. The server reads it as the name `dc1.` at the
+root. It is not a server of your zone. The row then says so in yellow-brown and shows the name to write,
+such as `dc1.corp.example`. The hint does not stop you from adding the zone.
+
+A server inside the zone must have an address. Say you leave "Addresses" empty. The dialog then
+sends nothing and moves the focus to the field. Under the field, it shows this line:
+
+> dc1.corp.example is inside the zone, so it needs an address.
+
+If no server can be reached, the server refuses a static stub.
 
 A new stub tests its answers with DNSSEC, and it refuses answers with private addresses, such as
 `10.0.0.53`. The dialog cannot change that yet. To change it, edit `rebind_protection` and `dnssec`

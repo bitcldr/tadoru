@@ -10,14 +10,17 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { Textarea } from "@/components/ui/textarea"
 import { KindBar } from "@/components/zones/kind-bar"
+import { addressesIdOf } from "@/components/zones/stub-servers"
 import { StubSource } from "@/components/zones/stub-source"
 import type { Problem } from "@/lib/api/problem"
 import { addZone } from "@/lib/api/zones"
 import { sendKeyed } from "@/lib/settings/save"
 import {
+  type AddDraft,
   addBody,
   EMPTY_ADD,
   keepPending,
+  missingAddress,
   sentFor,
   startPending,
   withId,
@@ -28,6 +31,7 @@ import { zoneOutcome } from "@/lib/zones/outcome"
 import { needsAddresses } from "@/lib/zones/view"
 
 const PROBLEM_ID = "add-zone-problem"
+const SERVER_ID = "add-zone-server"
 
 type AddZoneProps = {
   open: boolean
@@ -41,7 +45,7 @@ type AddZoneProps = {
 
 // "Add zone": the kind, the name, the id and, for a primary, the name server
 // and, where the server needs them, its addresses. A stub takes its
-// primaries. The form lives inside the dialog, so closing it drops what the
+// primaries or the servers that the user lists. The form lives inside the dialog, so closing it drops what the
 // user typed. An unknown outcome keeps the dialog and the key.
 export function AddZoneDialog({ open, onOpenChange, ...rest }: AddZoneProps) {
   const { t } = useTranslation()
@@ -69,11 +73,18 @@ type FormProps = Omit<AddZoneProps, "open" | "onOpenChange"> & {
 
 function AddZoneForm({ busy, setBusy, onClose, pendingRef, onAdded, signal }: FormProps) {
   const { t } = useTranslation()
-  const [draft, setDraft] = useState(EMPTY_ADD)
+  const [draft, setDraftState] = useState(EMPTY_ADD)
   const [problem, setProblem] = useState<Problem | null>(null)
   // The words of the server under Id.
   const [idError, setIdError] = useState<string | null>(null)
   const [unknown, setUnknown] = useState(false)
+  // The row of the servers that has no address, until the user edits the form.
+  const [missing, setMissing] = useState<number | null>(null)
+  // Every edit of the form goes through here, and clears the refusal.
+  function setDraft(next: AddDraft) {
+    setMissing(null)
+    setDraftState(next)
+  }
   const addressesId = useId()
   const idRef = useRef<HTMLInputElement>(null)
   const [refused, setRefused] = useState(0)
@@ -88,6 +99,14 @@ function AddZoneForm({ busy, setBusy, onClose, pendingRef, onAdded, signal }: Fo
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (draft.kind === "stub" && draft.source === "listed") {
+      const row = missingAddress(draft.servers, draft.name)
+      if (row !== null) {
+        setMissing(row)
+        document.getElementById(addressesIdOf(SERVER_ID, row))?.focus()
+        return
+      }
+    }
     const body = addBody(draft)
     const sent = sentFor(pendingRef.current, "add", "", body)
     pendingRef.current = startPending(pendingRef.current, "add", "", sent)
@@ -152,7 +171,7 @@ function AddZoneForm({ busy, setBusy, onClose, pendingRef, onAdded, signal }: Fo
             inputRef={idRef}
           />
           {draft.kind === "stub" ? (
-            <StubSource primaries={draft.primaries} onPrimaries={(primaries) => setDraft({ ...draft, primaries })} />
+            <StubSource draft={draft} onDraft={setDraft} missing={missing} idPrefix={SERVER_ID} />
           ) : (
             <>
               <TextField

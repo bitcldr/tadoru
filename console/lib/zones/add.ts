@@ -1,12 +1,24 @@
 // The rules of the Add dialog and of the keys of the zone changes. The design
 // is in docs/06-serve/01-zones.md, under "Add a zone". The component keeps
 // the text that the user typed, and these functions turn it into the body.
-import type { NewZone, NewZoneKind } from "../api/zones.ts"
+import type { NewStubServer, NewZone, NewZoneKind } from "../api/zones.ts"
 import type { Pending } from "../settings/draft.ts"
 import { keyFor, pendingAfter } from "../settings/key.ts"
 import type { SentOutcome } from "../settings/save.ts"
 import type { ZoneAction } from "./outcome.ts"
-import { idFromName, needsAddresses } from "./view.ts"
+import { idFromName, insideZone, needsAddresses } from "./view.ts"
+
+// The most servers that a static stub takes.
+export const MAX_SERVERS = 8
+
+// How a stub finds its servers.
+export type StubSourceKind = "learned" | "listed"
+
+// One server of a static stub, as typed: its name, and its addresses one on
+// each line.
+export type ServerRow = { name: string; addresses: string }
+
+const EMPTY_SERVER: ServerRow = { name: "", addresses: "" }
 
 // What the user typed. `idEdited` is true once the user changed Id by hand,
 // and then the name no longer fills it.
@@ -19,6 +31,9 @@ export type AddDraft = {
   addresses: string
   // The primaries of a stub that learns its servers, one address on each line.
   primaries: string
+  source: StubSourceKind
+  // The servers of a stub that lists them. It starts with one empty row.
+  servers: ServerRow[]
 }
 
 export const EMPTY_ADD: AddDraft = {
@@ -29,6 +44,8 @@ export const EMPTY_ADD: AddDraft = {
   nameServer: "",
   addresses: "",
   primaries: "",
+  source: "learned",
+  servers: [EMPTY_SERVER],
 }
 
 // The draft after the user typed a name: Id follows until the user edits it.
@@ -49,16 +66,57 @@ export function lines(text: string): string[] {
     .filter((line) => line !== "")
 }
 
+// The draft with one more empty server row, up to the most that the server takes.
+export function addServer(draft: AddDraft): AddDraft {
+  if (draft.servers.length >= MAX_SERVERS) return draft
+  return { ...draft, servers: [...draft.servers, EMPTY_SERVER] }
+}
+
+// The draft without the server row at `index`. The last row stays.
+export function removeServer(draft: AddDraft, index: number): AddDraft {
+  if (draft.servers.length <= 1) return draft
+  return { ...draft, servers: draft.servers.filter((_, at) => at !== index) }
+}
+
+// The draft with the row at `index` changed.
+export function withServer(draft: AddDraft, index: number, change: Partial<ServerRow>): AddDraft {
+  return { ...draft, servers: draft.servers.map((row, at) => (at === index ? { ...row, ...change } : row)) }
+}
+
+// The servers of the body: a row with an empty name goes, and so do the
+// addresses of a server outside the zone, which the server refuses.
+export function serversBody(rows: readonly ServerRow[], apex: string): NewStubServer[] {
+  return rows
+    .map((row) => ({ name: row.name.trim(), addresses: lines(row.addresses) }))
+    .filter((row) => row.name !== "")
+    .map(({ name, addresses }) => (insideZone(name, apex) && addresses.length > 0 ? { name, addresses } : { name }))
+}
+
+// The index of the first row with a server inside the zone and no address, or
+// null. Rows with an empty name do not count, as in serversBody. The server
+// takes such a server beside a reachable one and only logs a warning, so the
+// dialog refuses it before the send.
+export function missingAddress(rows: readonly ServerRow[], apex: string): number | null {
+  const at = rows.findIndex(
+    (row) => row.name.trim() !== "" && insideZone(row.name, apex) && lines(row.addresses).length === 0,
+  )
+  return at === -1 ? null : at
+}
+
 // The body of the add. A choice keeps the text of the fields that it hides,
 // but the body holds only the fields that show. A primary has no `kind`, as
-// before. A stub sends its primaries as they are, so the server refuses an
-// empty list or one over eight. A name server left empty is left out of a
+// before. A stub sends its primaries or its servers as they are, so the server
+// refuses an empty list or one over eight. A name server left empty is left out of a
 // primary, and so is a list of addresses that is empty or that the dialog does
 // not show. The server checks the rest.
 export function addBody(draft: AddDraft): NewZone {
   const name = draft.name.trim()
   const id = draft.id.trim()
-  if (draft.kind === "stub") return { name, id, kind: "stub", primaries: lines(draft.primaries) }
+  if (draft.kind === "stub") {
+    return draft.source === "listed"
+      ? { name, id, kind: "stub", servers: serversBody(draft.servers, name) }
+      : { name, id, kind: "stub", primaries: lines(draft.primaries) }
+  }
   const nameServer = draft.nameServer.trim()
   const addresses = needsAddresses(name, nameServer) ? lines(draft.addresses) : []
   return {
