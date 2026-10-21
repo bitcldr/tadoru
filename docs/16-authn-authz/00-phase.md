@@ -14,6 +14,8 @@ sign-on.
 - [ ] OIDC (OpenID Connect) login works against a real provider (for example Authentik or
       Keycloak in the homelab).
 - [ ] Every config change appears in the audit log with who/what/when.
+- [ ] An LDAP account logs in against a real directory, and its groups map to local groups.
+- [ ] Each route of this phase is in the OpenAPI document, and the console uses it.
 
 ## Features
 
@@ -23,10 +25,15 @@ sign-on.
    identity (ADR-021). Groups and per-object permissions join it there.
 2. `02-sessions-and-tokens.md` - session management API, token listing and revocation,
    token verifiers hashed at rest. All of it in `auth.sqlite`, never in a config file
-   (ADR-012).
+   (ADR-012). An administrator lists
+   the sessions of every account, and makes a token for another account (gap E11 of
+   `99-reference/admin-portal-gaps.md`).
 3. `03-totp.md` - TOTP 2FA: enrollment, verification, recovery codes.
 4. `04-oidc.md` - OIDC SSO: authorization code flow, JIT (just-in-time) user
-   provisioning, group mapping.
+   provisioning, group mapping. It takes the
+   configuration that Technitium has: the issuer, the client and its secret, a metadata address and
+   the scopes. It also takes a sign-up switch, a sign-up only for the accounts of a mapped group,
+   and the map of remote groups.
 5. `05-audit-log.md` - append-only audit of every command (the command log from phase
    03 makes this nearly free), retention, query API.
 6. `06-secrets-plan.md` - storage and rotation for: password verifiers (argon2), token
@@ -34,6 +41,12 @@ sign-on.
    client secrets. The rule from ADR-012: secrets live in `auth.sqlite` or mode-0600
    files under the state root, never in configuration. Cluster replication of secrets
    uses explicit secret commands, not ordinary config generations.
+7. `07-ldap.md` - a login against an LDAP
+   ([Lightweight Directory Access Protocol](https://datatracker.ietf.org/doc/html/rfc4511)) directory. It takes a bind account, a search base, a
+   filter for the user and the attribute of its groups. Plain LDAP, StartTLS (TLS after the connection opens)
+   and LDAPS (LDAP over TLS from the start). The same
+   sign-up switches and group map as OIDC, and 2FA on top of the directory password. Asked for
+   on 2026-10-21 (ADR-101). The bind password is a secret, so feature 06 stores it.
 
 ## Key design notes
 
