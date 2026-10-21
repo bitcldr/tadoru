@@ -141,6 +141,9 @@ pub struct Entry {
     /// part. A query of this type for the name reads that part: at the apex of a stub, a DS
     /// question goes to the route above it (`09-authoritative-zones/07-zone-types.md`).
     pub stub: Option<Name<'static>>,
+    /// The suffix of the validating `[[forward]]` whose part of the cache holds this entry, and
+    /// `None` for every other part.
+    pub forward: Option<Name<'static>>,
 }
 
 /// The denial of a whole name (RFC 2308 section 2.1).
@@ -361,6 +364,9 @@ pub struct Survey {
     /// The apex of the stub whose part of the cache the name is read in, where a stub routes the
     /// name, and `None` for the shared part (`09-authoritative-zones/07-zone-types.md`).
     pub stub: Option<Name<'static>>,
+    /// The suffix of the validating `[[forward]]` whose part of the cache the name is read in,
+    /// where one routes the name, and `None` for every other part.
+    pub forward: Option<Name<'static>>,
     pub entries: Vec<Entry>,
     pub does_not_exist: Option<NameDenied>,
     pub denied_by: Option<Name<'static>>,

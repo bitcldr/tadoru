@@ -744,6 +744,7 @@ impl NameEntry {
                 stale,
                 validation: entry.validation,
                 stub: None,
+                forward: None,
             });
         }
         for (rtype, entry) in &self.failures {
@@ -756,6 +757,7 @@ impl NameEntry {
                     stale: false,
                     validation: entry.validation,
                     stub: None,
+                    forward: None,
                 });
             }
         }
@@ -982,6 +984,8 @@ pub struct Cache {
     spans: spans::Spans,
     /// The highest generation that [`Cache::next_generation`] gave.
     issued: AtomicU64,
+    /// The highest trust epoch that [`Cache::next_epoch`] gave.
+    epochs: AtomicU64,
 }
 
 /// The parts of the cache that a browse shows: the shared part of the current generation, and the
@@ -1123,6 +1127,7 @@ impl Cache {
             hasher: NameHasher::default(),
             spans: spans::Spans::new(span_bytes),
             issued: AtomicU64::new(0),
+            epochs: AtomicU64::new(0),
         }
     }
 
@@ -2032,6 +2037,31 @@ impl Cache {
         }
     }
 
+    /// A trust epoch above `after` that this cache gave nobody before: one more than the higher of
+    /// `after` and the last one it gave. A stub or a validating forward with a new chain store
+    /// takes its next epoch here, so two policies that move the epoch of one route over this
+    /// cache, such as two services built from one, never share one, and neither reads what the
+    /// other proved. Review found both given the epoch after `after` (FW1-001).
+    ///
+    /// `None` where no such epoch is left, past `u64::MAX`: the count neither stops nor goes
+    /// round, because either would give one epoch twice (FW2-002). The caller then builds its
+    /// policy under a generation that the cache gives anew, where every part is new.
+    pub fn next_epoch(&self, after: u64) -> Option<u64> {
+        let mut issued = self.epochs.load(Ordering::Relaxed);
+        loop {
+            let next = issued.max(after).checked_add(1)?;
+            match self.epochs.compare_exchange_weak(
+                issued,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return Some(next),
+                Err(now) => issued = now,
+            }
+        }
+    }
+
     /// Drop the spans of every generation other than `current`, and answer how many zones went.
     /// A reload that moves the generation calls it, because nothing reads those zones again.
     pub fn retire_spans(&self, current: Generation) -> usize {
@@ -2076,6 +2106,7 @@ impl Cache {
         let (mut entries, denied) = entry;
         for entry in &mut entries {
             entry.stub = part.route.stub().cloned();
+            entry.forward = part.route.forward().cloned();
         }
         (entries, denied)
     }
@@ -2303,6 +2334,23 @@ mod tests {
             Generation::new(11)
         );
         assert_eq!(cache.next_generation(five), Generation::new(12));
+    }
+
+    /// Each trust epoch that the cache gives is above the one asked after and above every one it
+    /// gave, so two moves from one epoch get two. Past the last epoch the cache gives none, and
+    /// never one of before (FW2-002).
+    #[test]
+    fn each_epoch_given_is_new_and_none_past_the_last() {
+        let cache = Cache::new(TtlLimits::default(), StaleLimits::OFF, Cache::DEFAULT_BYTES);
+        assert_eq!(cache.next_epoch(0), Some(1));
+        assert_eq!(cache.next_epoch(0), Some(2));
+        assert_eq!(cache.next_epoch(9), Some(10));
+        assert_eq!(cache.next_epoch(4), Some(11));
+        assert_eq!(cache.next_epoch(u64::MAX - 1), Some(u64::MAX));
+        assert_eq!(cache.next_epoch(0), None);
+        assert_eq!(cache.next_epoch(5), None);
+        let other = Cache::new(TtlLimits::default(), StaleLimits::OFF, Cache::DEFAULT_BYTES);
+        assert_eq!(other.next_epoch(u64::MAX), None);
     }
 
     /// The span totals classify each zone by the parts shown: a zone of the walk of a stub at the

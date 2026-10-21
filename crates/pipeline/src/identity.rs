@@ -50,9 +50,10 @@ pub(crate) struct AnswerIdentity {
     nat64: Vec<IpNet>,
     /// The route of the DS question above each validating `[[forward]]`, and above each route it
     /// goes to, by name: a zone of this server, nobody, or the route that answers, with the servers
-    /// of a stub. A forward has no trust epoch of its own, so an answer it proved under one route
-    /// above is no proof under another. Empty in the identity of settings alone, because only the
-    /// routes built show it (`Policy::routes_above`). Review found a snapshot of the old route
+    /// of a stub. An answer that a forward proved under one route above is no proof under another.
+    /// The running server moves the trust epoch of the forward where this changes, and a snapshot
+    /// of other routes above does not load. Empty in the identity of settings alone, because only
+    /// the routes built show it (`Policy::routes_above`). Review found a snapshot of the old route
     /// accepted.
     above: Vec<(String, String)>,
 }

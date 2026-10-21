@@ -1,7 +1,8 @@
 //! Answers that are true for part of the internet only (RFC 7871 section 7.3).
 //!
-//! The plain cache is keyed by name and type inside a generation. A tailored answer needs a third
-//! dimension, the network it answers. Putting that on every entry costs memory and a comparison
+//! The plain cache is keyed by name and type inside a part of a generation: the shared part, or the
+//! part of a stub or a validating forward at its trust epoch. A tailored answer is kept in the same
+//! part, and needs a third dimension, the network it answers. Putting that on every entry costs memory and a comparison
 //! for a feature that is off by default, so tailored answers live here, beside the plain cache.
 //! See `docs/05-recursive-resolver/08-ecs.md`.
 
@@ -12,7 +13,10 @@ use std::time::Instant;
 
 use dns_proto::{Class, IpNet, Name, RecordType, Ttl};
 use tadoru_core::cached::{BelowNames, Flush, TailoredAnswer, TailoredTotals};
-use tadoru_core::{Generation, Prefetch, RecordSet, Validation};
+use tadoru_core::{Partition, Prefetch, RecordSet, Validation};
+
+#[cfg(test)]
+use tadoru_core::Generation;
 
 /// The most networks one name holds. A content network tailors a name to a handful of regions,
 /// and a name with a thousand networks is somebody filling the store.
@@ -30,7 +34,9 @@ struct Key {
     name: Name<'static>,
     qtype: RecordType,
     qclass: Class,
-    generation: Generation,
+    /// The part of the cache of the route that answered, as the plain cache keys it, so a new
+    /// trust epoch of a stub or a forward leaves its tailored answers unread too.
+    part: Partition,
     v6: bool,
 }
 
@@ -105,8 +111,8 @@ pub struct Scoped {
 }
 
 impl Scoped {
-    /// Store `sets` as the answer for `name`, `qtype` and `qclass` under `generation`, for the
-    /// clients `stored` and `matches` describe.
+    /// Store `sets` as the answer for `name`, `qtype` and `qclass` in `part`, for the clients
+    /// `stored` and `matches` describe.
     ///
     /// Only the answer section is tied to a network, so `sets` is the answer section alone. A
     /// denial and the records of the other sections go to the plain cache, which section 7.4 and
@@ -118,7 +124,7 @@ impl Scoped {
         name: &Name<'_>,
         qtype: RecordType,
         qclass: Class,
-        generation: Generation,
+        part: impl Into<Partition>,
         stored: IpNet,
         matches: Match,
         sets: Vec<RecordSet>,
@@ -128,7 +134,12 @@ impl Scoped {
         let Some(shortest) = sets.iter().map(|set| set.ttl().seconds()).min() else {
             return;
         };
-        let bytes = sets.iter().map(RecordSet::heap_size).sum::<usize>() + name.wire_len();
+        let part = part.into();
+        // The key holds the name of its route too, the suffix of a forward, so the bound counts
+        // it. Review found it left out (FW1-003).
+        let bytes = sets.iter().map(RecordSet::heap_size).sum::<usize>()
+            + name.wire_len()
+            + part.route.top().map_or(0, Name::wire_len);
         if bytes > MOST_BYTES {
             return;
         }
@@ -136,7 +147,7 @@ impl Scoped {
             name: name.clone().into_owned(),
             qtype,
             qclass,
-            generation,
+            part,
             v6: stored.address().is_ipv6(),
         };
         let mut held = lock(&self.held);
@@ -190,7 +201,7 @@ impl Scoped {
         name: &Name<'_>,
         qtype: RecordType,
         qclass: Class,
-        generation: Generation,
+        part: impl Into<Partition>,
         asker: Asker,
         prefetch: Option<Prefetch>,
         now: Instant,
@@ -199,7 +210,7 @@ impl Scoped {
             name: name.clone().into_owned(),
             qtype,
             qclass,
-            generation,
+            part: part.into(),
             v6: asker.address.is_ipv6(),
         };
         let mut held = lock(&self.held);
@@ -257,22 +268,24 @@ impl Scoped {
         count
     }
 
-    /// The live tailored answers at `name` for `generation` in the class IN, each with its network,
-    /// and each name below it that holds one counted into `below` where the caller passes one
-    /// (`06-advanced-cache/04-cache-api.md`). The caller leaves the network out where
-    /// `store_clients` is off. It reads the store and changes nothing.
+    /// The live tailored answers at `name` in `part`, the part of the route of the name, in the
+    /// class IN, each with its network, and each name below it that holds one in a part of `shown`
+    /// counted into `below` where the caller passes one (`06-advanced-cache/04-cache-api.md`). The
+    /// caller leaves the network out where `store_clients` is off. It reads the store and changes
+    /// nothing.
     pub fn survey(
         &self,
         name: &Name<'_>,
-        generation: Generation,
+        part: &Partition,
+        shown: &[Partition],
         now: Instant,
         below: Option<&mut BelowNames>,
     ) -> (Vec<TailoredAnswer>, TailoredTotals) {
         let held = lock(&self.held);
-        let current = |key: &Key| key.generation == generation && key.qclass == Class::IN;
+        let current = |key: &Key| shown.contains(&key.part) && key.qclass == Class::IN;
         let mut answers = Vec::new();
         for (key, networks) in &held.entries {
-            if !current(key) || key.name != *name {
+            if key.part != *part || key.qclass != Class::IN || key.name != *name {
                 continue;
             }
             for tailored in networks.iter().filter(|tailored| tailored.expires > now) {
@@ -788,9 +801,11 @@ mod tests {
         }
         let later = now + std::time::Duration::from_secs(100);
         let mut below = BelowNames::new();
+        let shared = Partition::from(Generation::INITIAL);
         let (answers, totals) = store.survey(
             &name("www.example.com"),
-            Generation::INITIAL,
+            &shared,
+            std::slice::from_ref(&shared),
             later,
             Some(&mut below),
         );
@@ -803,7 +818,95 @@ mod tests {
         let a = tadoru_core::cached::Label::new(b"a").unwrap();
         assert_eq!(below.names_under(&a), 1);
         assert_eq!(totals.answers, 3);
-        let (older, _) = store.survey(&name("www.example.com"), Generation::new(1), later, None);
+        let newer = Partition::from(Generation::new(1));
+        let (older, _) = store.survey(
+            &name("www.example.com"),
+            &newer,
+            std::slice::from_ref(&newer),
+            later,
+            None,
+        );
         assert!(older.is_empty(), "another generation is not shown");
+    }
+
+    /// A tailored answer is kept in the part of the route that answered: the part of a validating
+    /// forward at a trust epoch is read at that epoch alone, and the shared part reads nothing of
+    /// it (`09-authoritative-zones/07-zone-types.md`).
+    #[test]
+    fn a_tailored_answer_is_of_its_part_and_its_epoch() {
+        let store = Scoped::default();
+        let now = Instant::now();
+        let forward = Partition::in_forward(Generation::INITIAL, name("example.com"));
+        store.insert(
+            &name("www.example.com"),
+            RecordType::A,
+            Class::IN,
+            forward.clone(),
+            net("198.51.100.0/24"),
+            Match::Inside,
+            vec![set([192, 0, 2, 1], 300)],
+            Validation::Unchecked,
+            now,
+        );
+        let asker = Asker {
+            address: "198.51.100.7".parse().unwrap(),
+            source: None,
+        };
+        let get = |part: Partition| {
+            store.get(
+                &name("www.example.com"),
+                RecordType::A,
+                Class::IN,
+                part,
+                asker,
+                None,
+                now,
+            )
+        };
+        assert!(get(forward.clone()).is_some());
+        assert!(get(forward.clone().at_epoch(1)).is_none(), "the next epoch");
+        assert!(
+            get(Partition::from(Generation::INITIAL)).is_none(),
+            "the shared part"
+        );
+        let (shown, _) = store.survey(
+            &name("www.example.com"),
+            &forward.clone().at_epoch(1),
+            &[forward.clone().at_epoch(1)],
+            now,
+            None,
+        );
+        assert!(shown.is_empty(), "an older epoch is shown");
+    }
+
+    /// The bytes of a tailored answer in the part of a forward count the suffix of the forward,
+    /// which its key holds, so 4,096 keys of long suffixes stay inside the bound (FW1-003).
+    #[test]
+    fn the_bound_counts_the_suffix_of_a_forward() {
+        let bytes = |part: Partition| {
+            let store = Scoped::default();
+            store.insert(
+                &name("www.example.com"),
+                RecordType::A,
+                Class::IN,
+                part,
+                net("198.51.100.0/24"),
+                Match::Inside,
+                vec![set([192, 0, 2, 1], 300)],
+                Validation::Unchecked,
+                Instant::now(),
+            );
+            lock(&store.held).bytes
+        };
+        let suffix = format!(
+            "{}.{}.{}.example",
+            "a".repeat(60),
+            "b".repeat(60),
+            "c".repeat(60)
+        );
+        let shared = bytes(Partition::from(Generation::INITIAL));
+        let forward = bytes(Partition::in_forward(Generation::INITIAL, name(&suffix)));
+        // Three labels of 60 octets with their lengths, `example` with its length, and the root.
+        assert_eq!(forward - shared, 3 * 61 + 8 + 1);
     }
 }

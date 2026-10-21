@@ -1316,6 +1316,30 @@ impl Policy {
         }
     }
 
+    /// The part of the cache that a query of `qtype` for `name` reads, as the query path routes it:
+    /// the part of its stub, or of its validating `[[forward]]`, at the trust epoch of the route,
+    /// and the shared part for every other route. A name at or below a cut of a zone of this server
+    /// goes on past the cut, as [`Policy::stub_of`] reads it.
+    fn part_of(&self, name: &Name<'_>, qtype: RecordType) -> tadoru_core::Partition {
+        let generation = self.cache_generation;
+        let question = Question {
+            name: name.clone().into_owned(),
+            qtype,
+            qclass: Class::IN,
+        };
+        let route = match self.route(&question, false) {
+            Route::Zone(zone) if matches!(zone.look_up(name, qtype), zone::Found::Referral(_)) => {
+                self.elsewhere(name)
+            }
+            route => route,
+        };
+        match route {
+            Route::Stub(stub) => stub.partition(generation),
+            Route::Forwarded(forwarder) => forwarder.partition(generation),
+            Route::Zone(_) | Route::Upstream => generation.into(),
+        }
+    }
+
     /// The route of a name that no zone holds: the stub or the `[[forward]]` of the longest apex
     /// that covers `name`, and the ordinary route otherwise (ADR-067). A stub and a forward at one
     /// apex are refused where the revision is checked, so the two never tie. Never a zone.
@@ -1791,12 +1815,12 @@ impl Policy {
     /// value of the policy rather than of the settings, because a learned stub has its servers
     /// from its last refresh, and none before the first.
     ///
-    /// A forward shares the part of the cache of the ordinary route, with no trust epoch of its
-    /// own, and its answers rest on the DS set that this chain gave. So the cache generation moves
-    /// where this changes ([`DnsService::settle_generation`]), and a snapshot carries it
-    /// ([`Policy::identity`]). No pointer is in it, such as the chain store of a route, so a start
-    /// of the server under the same routes reads the same value
-    /// (`09-authoritative-zones/07-zone-types.md`).
+    /// The answers of a forward rest on the DS set that this chain gave. Where the route above one
+    /// forward changes, that forward gets a new chain store at the next trust epoch
+    /// ([`renew_chains`]), and the rest of the cache stays. A snapshot carries the whole list
+    /// ([`Policy::identity`]), so a snapshot of other routes above does not load. No pointer is in
+    /// it, such as the chain store of a route, so a start of the server under the same routes reads
+    /// the same value (`09-authoritative-zones/07-zone-types.md`).
     fn routes_above(&self) -> Vec<(String, String)> {
         let mut above = Vec::new();
         for (forward, forwarder) in &self.by_suffix {
@@ -1986,6 +2010,7 @@ impl Route<'_> {
 fn build_suffix_forwarders(
     settings: &Settings,
     running: Option<&Policy>,
+    epochs: &Epochs<'_>,
 ) -> Vec<(tadoru_core::Forward, Arc<Forwarder>)> {
     settings
         .forwards
@@ -2049,6 +2074,7 @@ fn build_suffix_forwarders(
             // A validating route sets DO and CD on every query it sends.
             let base = forwarder_of(&forwarding, keep);
             let resolution = base.resolution.clone().with_dnssec(validator.is_some());
+            let epoch = forward_epoch(running, forward.suffix(), validator.as_deref(), epochs);
             let client = Arc::new(Forwarder {
                 suffix: Some(forward.suffix().clone()),
                 exempt: match forward.rebind_protection() {
@@ -2057,11 +2083,84 @@ fn build_suffix_forwarders(
                 },
                 validator,
                 resolution,
+                epoch,
                 ..base
             });
             (forward.clone(), client)
         })
         .collect()
+}
+
+/// The trust epoch of the forward of `suffix` built with `validator` over the policy `running`. A
+/// forward that does not validate has none, so its part is the shared part. One that keeps the
+/// chain store of the forward of `running` keeps its epoch, and one with a new store takes a new
+/// one from `epochs` ([`Epochs::next`]), as a stub does, so no answer that the old store proved
+/// is read under the new one, nor one that another service over the cache proved under its own new
+/// store. A forward that `running` does not hold starts at 0: its suffix moved the cache
+/// generation, because the forwards are in `AnswerIdentity`
+/// (`09-authoritative-zones/07-zone-types.md`).
+fn forward_epoch(
+    running: Option<&Policy>,
+    suffix: &Name<'static>,
+    validator: Option<&resolver::Validator>,
+    epochs: &Epochs<'_>,
+) -> u64 {
+    let Some(validator) = validator else {
+        return 0;
+    };
+    let held = running.and_then(|running| {
+        running
+            .by_suffix
+            .iter()
+            .find(|(forward, _)| forward.suffix() == suffix)
+    });
+    match held {
+        Some((_, held)) => match held.validator.as_ref() {
+            Some(old) if Arc::ptr_eq(&old.chain, &validator.chain) => held.epoch,
+            _ => epochs.next(held.epoch),
+        },
+        None => 0,
+    }
+}
+
+/// Where the trust epochs of one build of a policy come from.
+///
+/// A build takes each new epoch from the cache ([`Cache::next_epoch`]), so two policies over one
+/// cache never share an epoch of one route (FW1-001). Where the cache has no epoch left, the build
+/// notes it, and must not be put in force: its caller builds again `apart`, under a generation
+/// that the cache gives anew. Every part of such a generation is new, so a route keeps the epoch
+/// it had, and no epoch is taken (FW2-002). A cache given to a service built over another one is
+/// built apart too, because the epochs of the service came from the other cache (FW2-001).
+struct Epochs<'c> {
+    cache: &'c Cache,
+    apart: bool,
+    short: std::cell::Cell<bool>,
+}
+
+impl<'c> Epochs<'c> {
+    fn of(cache: &'c Cache, apart: bool) -> Self {
+        Self {
+            cache,
+            apart,
+            short: std::cell::Cell::new(false),
+        }
+    }
+
+    /// The epoch of a route with a new chain store or a new start, whose epoch was `after`.
+    fn next(&self, after: u64) -> u64 {
+        if self.apart {
+            return after;
+        }
+        self.cache.next_epoch(after).unwrap_or_else(|| {
+            self.short.set(true);
+            after
+        })
+    }
+
+    /// Whether the cache had no epoch left for the build.
+    fn short(&self) -> bool {
+        self.short.get()
+    }
 }
 
 /// The walk that one route runs, where it walks rather than forwards: the walk from the root of the
@@ -2116,6 +2215,7 @@ fn build_stub_routes(
     ordinary: Option<&Arc<Forwarder>>,
     flushes: &Arc<tadoru_core::Flushes>,
     learned: &LearnedStubs,
+    epochs: &Epochs<'_>,
 ) -> Vec<StubRoute> {
     if settings.stubs.is_empty() {
         return Vec::new();
@@ -2237,8 +2337,9 @@ fn build_stub_routes(
                         ..resolver::Validator::clone(validator)
                     })
                 });
-            // The epoch of the stub as it ran, while its chain store and its start stay, and the
-            // next one where either is new. The servers of a stub that learns them change with no
+            // The epoch of the stub as it ran, while its chain store and its start stay, and a new
+            // one from the cache where either is new, so two services built from one over the
+            // cache never share one (FW1-001). The servers of a stub that learns them change with no
             // revision, so the generation of the cache stays, and the epoch alone keeps the
             // answers of the old servers unread, whether or not the stub validates.
             // The epoch is the route's, so it keeps rising across a time with no servers to start
@@ -2255,7 +2356,7 @@ fn build_stub_routes(
             let epoch = match (kept_route, same) {
                 (None, _) => 0,
                 (Some(kept), true) => kept.epoch,
-                (Some(kept), false) => kept.epoch + 1,
+                (Some(kept), false) => epochs.next(kept.epoch),
             };
             let forwarder = walk.map(|walk| {
                 Arc::new(Forwarder {
@@ -2291,13 +2392,14 @@ fn build_stub_routes(
 ///
 /// The routes are read outer first, stubs and forwards in one pass, so a stub inside a forward
 /// that got a new store gets one too, and a forward inside such a stub. A new store moves the trust
-/// epoch of the route ([`Forwarder::with_chain`]). The answers and the spans of a stub carry that
-/// epoch, so those of its old store answer nothing. A forward shares the part of the cache of the
-/// ordinary route, so its answers go by the cache generation, which moves where the kind of route
-/// above it changed ([`Policy::routes_above`]). That is decided apart from this, because a store
-/// that a reload made anew is not renewed here, and its answers still rest on the route above.
-/// Review found the answers kept where the store was not. Whether a forward got a new store.
-fn renew_chains(policy: &mut Policy, running: &Policy) -> bool {
+/// epoch of the route ([`Forwarder::with_chain`]). The answers and the spans of a stub or a
+/// validating forward carry that epoch, so those of its old store answer nothing, and the rest of
+/// the cache stays. A route above whose servers changed has a new store of its own, and the routes
+/// are read outer first, so a change two routes up reaches the forward too. A store that a build
+/// made anew is not renewed here:
+/// it is at a new epoch already ([`forward_epoch`]). Review found the answers kept where the
+/// store was not. Whether a forward got a new store.
+fn renew_chains(policy: &mut Policy, running: &Policy, epochs: &Epochs<'_>) -> bool {
     // Where the DS question at an apex goes: a zone of this server, nobody, or a route with the
     // chain store it validates with, where it validates.
     #[derive(PartialEq)]
@@ -2377,9 +2479,10 @@ fn renew_chains(policy: &mut Policy, running: &Policy) -> bool {
         if !kept || above(policy, &name) == above(running, &name) {
             continue;
         }
-        let fresh = Arc::new(forwarder.with_chain(Arc::new(resolver::Chain::new(
-            resolver::Chain::FORWARD_BYTES,
-        ))));
+        let fresh = Arc::new(forwarder.with_chain(
+            Arc::new(resolver::Chain::new(resolver::Chain::FORWARD_BYTES)),
+            epochs.next(forwarder.epoch),
+        ));
         match at {
             At::Stub(at) => {
                 policy.stubs[at].epoch = fresh.epoch;
@@ -2901,11 +3004,12 @@ struct Forwarder {
     /// measured against is the upstream list, the alpha and the timeout, and
     /// [`DnsService::reload`] compares all three.
     health: Arc<UpstreamHealth>,
-    /// The trust epoch of the route of a stub, and 0 for every other route. It moves where the
-    /// chain store of the stub is new, and the part of the cache and the spans of the stub carry it
-    /// ([`Forwarder::partition`], [`Forwarder::via`]). So an answer or a span that the old store
-    /// proved, one that lands after the reload included, is never read under the new store.
-    /// Review found such a proof read (`09-authoritative-zones/07-zone-types.md`).
+    /// The trust epoch of the route of a stub or a validating `[[forward]]`, and 0 for every other
+    /// route. It moves where the chain store of the route is new, and the part of the cache and the
+    /// spans of the route carry it ([`Forwarder::partition`], [`Forwarder::via`]). So an answer or a
+    /// span that the old store proved, one that lands after the reload included, is never read
+    /// under the new store. Review found such a proof read
+    /// (`09-authoritative-zones/07-zone-types.md`).
     epoch: u64,
 }
 
@@ -3231,12 +3335,14 @@ impl DnsService {
     /// with `reload` and `reload_zones`, as those two are.
     pub fn reload_learned_stubs(&self) {
         let running = self.policy.load();
+        let epochs = Epochs::of(&self.cache, false);
         let stubs = build_stub_routes(
             &running.settings,
             Some(&running),
             running.forwarder.as_ref(),
             &self.flushes,
             &self.learned,
+            &epochs,
         );
         let mut policy = Policy {
             revision: running.revision,
@@ -3249,9 +3355,16 @@ impl DnsService {
             names_epoch: Arc::clone(&running.names_epoch),
         };
         // A validating forward inside a stub whose servers changed rests on a DS set of other
-        // servers, so the generation moves, as a reload moves it.
-        self.settle_generation(&mut policy, &running, running.forwarder.as_deref());
-        let renewed = renew_chains(&mut policy, &running);
+        // servers, so it gets a new chain store at the next trust epoch, and the rest of the cache
+        // stays.
+        let renewed = renew_chains(&mut policy, &running, &epochs);
+        if epochs.short() {
+            // The cache gave its last epoch: a reload of the same settings builds the routes
+            // under a generation that the cache gives anew (FW2-002).
+            let (revision, settings) = (running.revision, running.settings.clone());
+            drop(running);
+            return self.reload_as(revision, settings, true);
+        }
         route_stub_servers(&mut policy);
         // A question in flight to the old servers of a stub whose epoch moved is no answer under
         // the new epoch, so no question joins it. A new table of questions in flight, as a reload
@@ -3833,42 +3946,6 @@ impl DnsService {
         }
     }
 
-    /// Move the cache generation of `policy`, built from `running` and still at its generation,
-    /// where the routes above its validating forwards differ from those of `running`
-    /// ([`Policy::routes_above`]): a zone of this server that comes or goes over a suffix, a cut
-    /// added or removed, a stub above that has servers or none, or other servers of a stub above.
-    /// The ordinary route and the stubs are built again at the new generation, with `keep` as the
-    /// forwarder whose latency history holds, because the walk from the root writes under the
-    /// generation it was built with.
-    ///
-    /// The answers, the tailored answers and the spans of a forward rest on the DS set that the
-    /// route above gave, and a forward has no trust epoch of its own. So the generation moves with
-    /// the policy in one store: a query of the new policy reads none of them, and a resolution of
-    /// the old policy that ends later writes them under the old generation, which nothing reads.
-    /// Review found a flush after the store leaving both open. The cost is a cold cache on a rare
-    /// reload (`07-dnssec-validation/01-chain-of-trust.md`).
-    fn settle_generation(&self, policy: &mut Policy, running: &Policy, keep: Option<&Forwarder>) {
-        if policy.cache_generation != running.cache_generation
-            || policy.routes_above() == running.routes_above()
-        {
-            return;
-        }
-        policy.cache_generation = self.cache.next_generation(running.cache_generation);
-        policy.forwarder = build_ordinary(
-            &policy.settings,
-            keep,
-            (&self.cache, policy.cache_generation),
-            &self.flushes,
-        );
-        policy.stubs = build_stub_routes(
-            &policy.settings,
-            Some(running),
-            policy.forwarder.as_ref(),
-            &self.flushes,
-            &self.learned,
-        );
-    }
-
     /// Whether these settings would move the cache generation, which is what makes every answer
     /// stored under the running one unreachable.
     ///
@@ -3877,11 +3954,10 @@ impl DnsService {
     /// (`07-dnssec-validation/01-chain-of-trust.md`). Asked before [`DnsService::reload`], because
     /// it answers about the settings that are about to be put in force.
     ///
-    /// It reads the settings alone. A reload also moves the generation where the route above a
-    /// validating forward changed, which only the routes built show
-    /// ([`DnsService::settle_generation`]). The store of the binary keeps its links then, because
-    /// they are links of the ordinary route, and no zone of this server changes what the public
-    /// tree says.
+    /// It reads the settings alone. Where the route above a validating forward changed, which only
+    /// the routes built show, that forward moves its trust epoch rather than the generation
+    /// ([`renew_chains`]). The store of the binary keeps its links then, because they are links of
+    /// the ordinary route, and no zone of this server changes what the public tree says.
     pub fn moves_cache_generation(&self, settings: &Settings) -> bool {
         let running = self.policy.load_full();
         Policy::cache_generation_after(&running, settings) != running.cache_generation
@@ -3997,11 +4073,13 @@ impl DnsService {
     ///
     /// The name is read in the part of the cache of its route, as a query reads it, and a name at
     /// or below a cut of a zone of this server is routed past the cut, as `route_kind` does. Each
-    /// entry names its part: the part of a stub where a stub routes the name, and for DS the part
-    /// of the route of a DS question, which at the apex of a stub is the route above it. The cut
-    /// comes from the store of the walk of the route of the name. The names below and the totals
-    /// read the shared part and the part of each stub at its trust epoch, and the cuts of every
-    /// walk, each owner and each cut name counted once (`09-authoritative-zones/07-zone-types.md`).
+    /// entry names its part: the part of a stub where a stub routes the name, the part of a
+    /// validating forward where one forwards it, and for DS the part of the route of a DS
+    /// question, which at the apex of a stub is the route above it. The cut comes from the store of
+    /// the walk of the route of the name. The names below and the totals read the shared part and
+    /// the part of each stub and of each validating forward at its trust epoch, and the cuts of
+    /// every walk, each owner and each cut name counted once
+    /// (`09-authoritative-zones/07-zone-types.md`).
     /// With `store_names` off, the apex of the stub and the servers of the cut are left out too,
     /// because they are names the caller did not send.
     pub fn survey(&self, name: &Name<'_>, page: &cached::Page, now: Instant) -> cached::Survey {
@@ -4011,18 +4089,19 @@ impl DnsService {
         let mut counted = cached::BelowNames::new();
         let mut below = settings.store_names.then_some(&mut counted);
         let stub = policy.stub_of(name, RecordType::A);
-        let part_of = |stub: Option<&StubRoute>| {
-            stub.map_or_else(
-                || tadoru_core::Partition::from(generation),
-                |stub| stub.partition(generation),
-            )
-        };
-        let part = part_of(stub);
-        let ds_part = part_of(policy.stub_of(name, RecordType::DS));
-        let shown: Vec<tadoru_core::Partition> = std::iter::once(generation.into())
+        let part = policy.part_of(name, RecordType::A);
+        let ds_part = policy.part_of(name, RecordType::DS);
+        let parts: Vec<tadoru_core::Partition> = std::iter::once(generation.into())
             .chain(policy.stubs.iter().map(|stub| stub.partition(generation)))
+            .chain(
+                policy
+                    .by_suffix
+                    .iter()
+                    .map(|(_, forwarder)| forwarder.partition(generation))
+                    .filter(|part| part.route.forward().is_some()),
+            )
             .collect();
-        let shown = cache::Shown::new(&shown);
+        let shown = cache::Shown::new(&parts);
         let mut answers = self
             .cache
             .survey_within(name, &part, &shown, now, below.as_deref_mut());
@@ -4048,6 +4127,7 @@ impl DnsService {
                     stale: denied.stale,
                     validation: denied.validation,
                     stub: ds_part.route.stub().cloned(),
+                    forward: ds_part.route.forward().cloned(),
                 });
             }
             answers.entries.extend(ds);
@@ -4055,7 +4135,7 @@ impl DnsService {
         }
         let (mut tailored, tailored_totals) =
             self.scoped
-                .survey(name, generation, now, below.as_deref_mut());
+                .survey(name, &part, &parts, now, below.as_deref_mut());
         if !settings.store_clients {
             for answer in &mut tailored {
                 answer.network = None;
@@ -4109,11 +4189,13 @@ impl DnsService {
         if !names {
             for entry in &mut answers.entries {
                 entry.stub = None;
+                entry.forward = None;
             }
         }
         cached::Survey {
             name: name.clone().into_owned(),
             stub: stub.filter(|_| names).map(|stub| stub.apex.clone()),
+            forward: part.route.forward().filter(|_| names).cloned(),
             entries: answers.entries,
             does_not_exist: answers.does_not_exist,
             denied_by: denied_by.filter(|_| names),
@@ -4250,7 +4332,13 @@ impl DnsService {
     /// review, which caught `with_deadline` changing the service it was cloned
     /// from.
     #[must_use]
-    fn built_with(mut self, settings: Settings) -> Self {
+    fn built_with(self, settings: Settings) -> Self {
+        self.built_as(settings, false)
+    }
+
+    /// [`DnsService::built_with`], where `apart` builds the policy under a generation that the
+    /// cache gives anew ([`Epochs`]). A build that finds the cache out of epochs is built apart.
+    fn built_as(mut self, settings: Settings, apart: bool) -> Self {
         let running = self.policy.load();
         // The cache and the names it may keep are shared with the clone, and a fetch under the
         // policy replaced here can still store an answer asked with `store_names` off. So a builder
@@ -4261,42 +4349,53 @@ impl DnsService {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .replaced(&running, &settings, &names_epoch, Instant::now());
-        let cache_generation = self.generation_after(&running, &settings);
         // A map of sets of its own, as it has a policy of its own: a set read under the zones of
         // the clone is no answer under these (`09-authoritative-zones/03-aname.md`).
         self.flattened = Arc::new(flattened::Flattened::at(running.revision));
-        let forwarder = build_ordinary(
-            &settings,
-            None,
-            (&self.cache, cache_generation),
-            &self.flushes,
-        );
-        let mut policy = Policy {
-            revision: running.revision,
-            cache_generation,
-            // The stubs of the policy in force, so a builder keeps their stores, their chain
-            // stores and their trust epochs, as a reload does. Review found a builder restarting
-            // each epoch at 0 over the shared cache.
-            stubs: build_stub_routes(
+        let build = |apart: bool| {
+            let cache_generation = match apart {
+                true => self.cache.next_generation(running.cache_generation),
+                false => self.generation_after(&running, &settings),
+            };
+            let epochs = Epochs::of(&self.cache, apart);
+            let forwarder = build_ordinary(
                 &settings,
-                Some(&running),
-                forwarder.as_ref(),
+                None,
+                (&self.cache, cache_generation),
                 &self.flushes,
-                &self.learned,
-            ),
-            forwarder,
-            // The forwards of the policy in force, as a reload keeps them, so a stub under a
-            // validating forward that stays the same keeps its chain store and its epoch. Review
-            // found a builder giving each forward a new chain store, which moved the epoch of the
-            // stub and left its answers unread.
-            by_suffix: build_suffix_forwarders(&settings, Some(&running)),
-            asking: Arc::new(InFlight::new(InFlight::<()>::DEFAULT_LIMIT)),
-            names_epoch,
-            settings,
+            );
+            let mut policy = Policy {
+                revision: running.revision,
+                cache_generation,
+                // The stubs of the policy in force, so a builder keeps their stores, their chain
+                // stores and their trust epochs, as a reload does. Review found a builder
+                // restarting each epoch at 0 over the shared cache.
+                stubs: build_stub_routes(
+                    &settings,
+                    Some(&running),
+                    forwarder.as_ref(),
+                    &self.flushes,
+                    &self.learned,
+                    &epochs,
+                ),
+                forwarder,
+                // The forwards of the policy in force, as a reload keeps them, so a stub under a
+                // validating forward that stays the same keeps its chain store and its epoch.
+                // Review found a builder giving each forward a new chain store, which moved the
+                // epoch of the stub and left its answers unread.
+                by_suffix: build_suffix_forwarders(&settings, Some(&running), &epochs),
+                asking: Arc::new(InFlight::new(InFlight::<()>::DEFAULT_LIMIT)),
+                names_epoch: Arc::clone(&names_epoch),
+                settings: settings.clone(),
+            };
+            renew_chains(&mut policy, &running, &epochs);
+            route_stub_servers(&mut policy);
+            (policy, epochs.short())
         };
-        self.settle_generation(&mut policy, &running, None);
-        renew_chains(&mut policy, &running);
-        route_stub_servers(&mut policy);
+        let policy = match build(apart) {
+            (_, true) => build(true).0,
+            (policy, false) => policy,
+        };
         self.in_force = Arc::new(ArcSwap::from_pointee(stubs_in_force_of(&policy)));
         self.policy = Arc::new(ArcSwap::from_pointee(policy));
         self
@@ -4324,6 +4423,12 @@ impl DnsService {
     /// the measurements away would send the next queries to whichever upstream
     /// comes first in the list rather than to the one answering fastest.
     pub fn reload(&self, revision: u64, settings: Settings) {
+        self.reload_as(revision, settings, false);
+    }
+
+    /// [`DnsService::reload`], where `apart` builds the policy under a generation that the cache
+    /// gives anew ([`Epochs`]). A build that finds the cache out of epochs is built apart.
+    fn reload_as(&self, revision: u64, settings: Settings, apart: bool) {
         let mut names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
         let running = self.policy.load_full();
         let names_epoch = Arc::new(());
@@ -4340,48 +4445,59 @@ impl DnsService {
                 && running.settings.forwarding.resolution.upstream_timeout()
                     == settings.forwarding.resolution.upstream_timeout()
         });
-        let cache_generation = self.generation_after(&running, &settings);
-        let forwarder = build_ordinary(
-            &settings,
-            unchanged.map(Arc::as_ref),
-            (&self.cache, cache_generation),
-            &self.flushes,
-        );
-        // The same rule per suffix, matched by suffix rather than by place in the file
-        // (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
-        let by_suffix = build_suffix_forwarders(&settings, Some(&running));
-        let stubs = build_stub_routes(
-            &settings,
-            Some(&running),
-            forwarder.as_ref(),
-            &self.flushes,
-            &self.learned,
-        );
         let aggressive = settings
             .dnssec
             .as_ref()
             .is_some_and(|validator| validator.aggressive);
         let dropped = dropped_after(&running.settings, &settings);
-        let mut policy = Policy {
-            revision,
-            settings,
-            forwarder,
-            by_suffix,
-            stubs,
-            cache_generation,
-            // One map per policy. Carrying it while the upstream list was
-            // unchanged looked like a saving and let a query under new timeouts
-            // wait on a leader running the old ones, so the answer it got was
-            // fetched under a policy it never saw. Found by review. The cost is
-            // that a reload stops the questions in flight being shared with the
-            // ones that arrive next, which lasts as long as those questions do.
-            asking: Arc::new(InFlight::new(InFlight::<()>::DEFAULT_LIMIT)),
-            names_epoch,
+        let build = |apart: bool| {
+            let cache_generation = match apart {
+                true => self.cache.next_generation(running.cache_generation),
+                false => self.generation_after(&running, &settings),
+            };
+            let epochs = Epochs::of(&self.cache, apart);
+            let forwarder = build_ordinary(
+                &settings,
+                unchanged.map(Arc::as_ref),
+                (&self.cache, cache_generation),
+                &self.flushes,
+            );
+            // The same rule per suffix, matched by suffix rather than by place in the file
+            // (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+            let by_suffix = build_suffix_forwarders(&settings, Some(&running), &epochs);
+            let stubs = build_stub_routes(
+                &settings,
+                Some(&running),
+                forwarder.as_ref(),
+                &self.flushes,
+                &self.learned,
+                &epochs,
+            );
+            let mut policy = Policy {
+                revision,
+                settings: settings.clone(),
+                forwarder,
+                by_suffix,
+                stubs,
+                cache_generation,
+                // One map per policy. Carrying it while the upstream list was
+                // unchanged looked like a saving and let a query under new timeouts
+                // wait on a leader running the old ones, so the answer it got was
+                // fetched under a policy it never saw. Found by review. The cost is
+                // that a reload stops the questions in flight being shared with the
+                // ones that arrive next, which lasts as long as those questions do.
+                asking: Arc::new(InFlight::new(InFlight::<()>::DEFAULT_LIMIT)),
+                names_epoch: Arc::clone(&names_epoch),
+            };
+            renew_chains(&mut policy, &running, &epochs);
+            route_stub_servers(&mut policy);
+            (policy, epochs.short())
         };
-        self.settle_generation(&mut policy, &running, unchanged.map(Arc::as_ref));
+        let policy = match build(apart) {
+            (_, true) => build(true).0,
+            (policy, false) => policy,
+        };
         let cache_generation = policy.cache_generation;
-        renew_chains(&mut policy, &running);
-        route_stub_servers(&mut policy);
         // The flattened sets take the revision before any query reads it, so no query under the
         // new policy meets a set that its rebinding check forbids, that answers for other targets,
         // or whose chain the new policy refuses, and no lookup under the old one writes a set after
@@ -4420,7 +4536,7 @@ impl DnsService {
     ///
     /// One exception: an update that adds or removes a cut can change the kind of route above a
     /// validating forward or stub ([`Policy::routes_above`]). That route then gets a new chain
-    /// store, and above a forward the cache generation moves, as a reload moves it.
+    /// store at the next trust epoch, as a reload gives it.
     ///
     /// One pointer swap, as [`DnsService::reload`] is, so a query in flight finishes under the
     /// zones it started with. It takes no lock and blocks on nothing. It allocates one policy, and
@@ -4449,11 +4565,18 @@ impl DnsService {
             names_epoch: Arc::clone(&running.names_epoch),
         };
         // An update can add or remove a cut above a validating forward or stub, which sends the DS
-        // question at its name to another kind of route. The forward then moves the generation,
-        // and the route gets a new chain store, as a reload gives it. The spans of the generation
-        // before stay until the bound removes them, as nothing reads them.
-        self.settle_generation(&mut policy, &running, running.forwarder.as_deref());
-        let renewed = renew_chains(&mut policy, &running);
+        // question at its name to another kind of route. The route then gets a new chain store at
+        // the next trust epoch, as a reload gives it, and the rest of the cache stays.
+        let epochs = Epochs::of(&self.cache, false);
+        let renewed = renew_chains(&mut policy, &running, &epochs);
+        if epochs.short() {
+            // The cache gave its last epoch: a reload of the same settings builds the routes
+            // under a generation that the cache gives anew, and takes the lock of the names as a
+            // reload does, once in the life of a cache (FW2-002).
+            let (revision, settings) = (running.revision, policy.settings.clone());
+            drop(running);
+            return self.reload_as(revision, settings, true);
+        }
         let moved = policy.stubs.iter().any(|stub| {
             running
                 .stubs
@@ -4486,10 +4609,17 @@ impl DnsService {
     /// The cache arrives built rather than as its settings, because the caller
     /// already holds it: the binary reports its size on a timer, and building a
     /// second one here would report the wrong one.
+    ///
+    /// The policy is built again under a generation that the new cache gives, so the parts of
+    /// the cache that the service reads are new to it. The generation and the trust epochs of the
+    /// service came from another cache, and a second service built apart and given the same cache
+    /// could hold the same ones under other chains of trust. Review found the two reading each
+    /// other's answers (FW2-001).
     #[must_use]
     pub fn with_cache(mut self, cache: Arc<Cache>) -> Self {
         self.cache = cache;
-        self
+        let settings = self.settings();
+        self.built_as(settings, true)
     }
 
     /// How long a query with stale data behind it waits for a refresh, 1.8 seconds as RFC 8767
@@ -6182,7 +6312,7 @@ impl DnsService {
         if !request.flags.recursion_desired() {
             return match bypassed(&forward, &forwarder) {
                 false => self
-                    .tailored(&forward, policy, deciding.asker(), None)
+                    .tailored(&forwarder, &forward, policy, deciding.asker(), None)
                     .map(|(answer, _)| answer)
                     .or_else(|| self.cached(&forward, policy, &forwarder))
                     .map(|answer| {
@@ -6630,7 +6760,9 @@ impl DnsService {
         // A tailored answer for this client's network comes before the plain cache, for a name the
         // store holds one for. The plain cache first answered from the general entry for ever, and
         // broke the longest-prefix rule of RFC 7871 section 7.3.2.
-        if !bypass && let Some((answer, claimed)) = self.tailored(request, policy, asker, prefetch)
+        if !bypass
+            && let Some((answer, claimed)) =
+                self.tailored(forwarder, request, policy, asker, prefetch)
         {
             // A due hit on a tailored answer refreshes with the client's own request, whose option
             // `outbound_subnet` built. That carries the longest SOURCE this server caches, unless
@@ -6783,7 +6915,10 @@ impl DnsService {
                 // window exists, which is that a late subscriber hears nothing.
                 // The network-aware store as well, which the leader can have written instead of
                 // the plain cache. Found by review.
-                if !bypass && let Some((answer, _)) = self.tailored(&request, policy, asker, None) {
+                if !bypass
+                    && let Some((answer, _)) =
+                        self.tailored(forwarder, &request, policy, asker, None)
+                {
                     return answer;
                 }
                 // A failure found here reads stale data the way `resolve` does, or a waiter that
@@ -6927,7 +7062,7 @@ impl DnsService {
             }
             Ok(Err(_)) => served("failed"),
             Err(_) => {
-                if let Some((answer, _)) = self.tailored(&request, policy, asker, None) {
+                if let Some((answer, _)) = self.tailored(forwarder, &request, policy, asker, None) {
                     return answer;
                 }
                 match self.look(&request, policy, forwarder, None) {
@@ -7118,6 +7253,7 @@ impl DnsService {
     /// whose option has that length (RFC 7871 section 7.3.2).
     fn tailored(
         &self,
+        forwarder: &Forwarder,
         request: &Request<'_>,
         policy: &Policy,
         asker: Option<scoped::Asker>,
@@ -7131,7 +7267,7 @@ impl DnsService {
             &request.question.name,
             request.question.qtype,
             request.question.qclass,
-            policy.cache_generation,
+            forwarder.partition(policy.cache_generation),
             asker,
             prefetch,
             Instant::now(),
@@ -7357,10 +7493,11 @@ impl DnsService {
         // asked still get it, and the SCOPE they are told is the same either way.
         // Asked again before each write, so the time between two writes is not a window as well.
         let unflushed = || !self.flushes.since(seen);
-        // The part of the cache of the route that answered: the route of a stub keeps its answers
-        // apart, so a lookup of another route never reads them (`09-authoritative-zones/07-zone-types.md`).
-        // The spans of a proof are kept apart by `Forwarder::via` instead, which names the route of
-        // a stub on its own, `Via::Stub`.
+        // The part of the cache of the route that answered: the route of a stub or a validating
+        // forward keeps its answers apart, so a lookup of another route never reads them, and a new
+        // trust epoch of the route leaves them unread (`09-authoritative-zones/07-zone-types.md`).
+        // The spans of a proof are kept apart by `Forwarder::via` instead, which names the route
+        // and its epoch, `Via::Stub` and `Via::Forward`.
         let partition = forwarder.partition(policy.cache_generation);
         // An answer a server tailored to the client's network goes to the network-aware store,
         // under the network the rules of RFC 7871 section 7.3.1 decide, and not to the plain cache.
@@ -7368,10 +7505,10 @@ impl DnsService {
         // to the plain cache below whatever its scope.
         // A chain whose alias was tailored and whose target is denied stores the alias as tailored
         // and the denial as general. Found by review.
-        // The route of a stub stores no tailored answer: the scoped store keys no route and no
-        // trust epoch, so an answer there would leave the part of the stub. The walk of a stub
-        // sends no option, so a scope in its reply was not asked for either, and the answer goes to
-        // the plain cache, in the part of the stub. Review found the scoped store open to it.
+        // The route of a stub stores no tailored answer. The walk of a stub sends no option, so a
+        // scope in its reply was not asked for, and the answer goes to the plain cache, in the part
+        // of the stub. Review found the scoped store open to it. The scoped store is keyed by the
+        // part as the plain cache is, so a tailored answer of another route stays in its part.
         let tailored = request
             .client_subnet
             .filter(|_| !matches!(forwarder.walk, Some(RouteWalk::Stub(_))))
@@ -7422,7 +7559,7 @@ impl DnsService {
                     &request.question.name,
                     request.question.qtype,
                     request.question.qclass,
-                    policy.cache_generation,
+                    partition.clone(),
                     stored,
                     matches,
                     sets,
@@ -7693,16 +7830,22 @@ impl DnsService {
 
 impl Forwarder {
     /// The part of the cache this route reads and writes under `generation`: the part of its stub
-    /// for the route of a stub, and the shared part for every other route. A private answer under a
-    /// stub and a public one for the same name are two entries, and neither route reads the other
+    /// for the route of a stub, the part of its suffix for a validating `[[forward]]`, each at the
+    /// trust epoch of the route, and the shared part for every other route. A private answer under
+    /// a stub and a public one for the same name are two entries, and neither route reads the
+    /// other. The answers of a validating forward rest on the DS set of the route above it, so a
+    /// new chain store moves its epoch, and the rest of the cache stays
     /// (`09-authoritative-zones/07-zone-types.md`).
     fn partition(&self, generation: Generation) -> tadoru_core::Partition {
-        match &self.walk {
-            Some(RouteWalk::Stub(walk)) => {
+        match (&self.walk, &self.suffix, &self.validator) {
+            (Some(RouteWalk::Stub(walk)), _, _) => {
                 tadoru_core::Partition::in_stub(generation, walk.start().apex().clone())
                     .at_epoch(self.epoch)
             }
-            Some(RouteWalk::Root(_)) | None => generation.into(),
+            (None, Some(suffix), Some(_)) => {
+                tadoru_core::Partition::in_forward(generation, suffix.clone()).at_epoch(self.epoch)
+            }
+            _ => generation.into(),
         }
     }
 
@@ -7714,7 +7857,7 @@ impl Forwarder {
     fn via(&self) -> Via {
         match (&self.walk, &self.suffix) {
             (Some(RouteWalk::Stub(walk)), _) => Via::Stub(walk.start().apex().clone(), self.epoch),
-            (_, Some(suffix)) => Via::Forward(suffix.clone(), 0),
+            (_, Some(suffix)) => Via::Forward(suffix.clone(), self.epoch),
             (_, None) => Via::Upstream,
         }
     }
@@ -7856,8 +7999,8 @@ impl Forwarder {
     }
 
     /// The same route with `chain` as the chain store of its validator, for a route whose links no
-    /// longer hold, at the next trust epoch.
-    fn with_chain(&self, chain: Arc<resolver::Chain>) -> Self {
+    /// longer hold, at `epoch`, a new trust epoch of the build ([`Epochs::next`]).
+    fn with_chain(&self, chain: Arc<resolver::Chain>, epoch: u64) -> Self {
         Self {
             suffix: self.suffix.clone(),
             exempt: self.exempt.clone(),
@@ -7871,7 +8014,7 @@ impl Forwarder {
             resolution: self.resolution.clone(),
             upstreams: self.upstreams.clone(),
             health: Arc::clone(&self.health),
-            epoch: self.epoch + 1,
+            epoch,
         }
     }
 
@@ -22250,7 +22393,15 @@ mod tests {
         assert!(service.decided(undecided, &policy), "inside the window");
         assert!(service.decided(Validation::Secure, &policy));
         assert!(
-            service.tailored(&request, &policy, asker(), None).is_some(),
+            service
+                .tailored(
+                    &forwarder_of(&policy.settings.forwarding, None),
+                    &request,
+                    &policy,
+                    asker(),
+                    None
+                )
+                .is_some(),
             "a tailored hit inside the window"
         );
         // A time client set the clock, so every entry the gate made is a miss.
@@ -22261,7 +22412,15 @@ mod tests {
             "and nothing else is"
         );
         assert!(
-            service.tailored(&request, &policy, asker(), None).is_none(),
+            service
+                .tailored(
+                    &forwarder_of(&policy.settings.forwarding, None),
+                    &request,
+                    &policy,
+                    asker(),
+                    None
+                )
+                .is_none(),
             "and a tailored miss after it"
         );
 
@@ -31436,10 +31595,13 @@ mod tests {
         }
 
         /// A snapshot restores into a new service with the same configuration, which then answers
-        /// from it, and a service with another configuration refuses it.
+        /// from it, and a service with another configuration refuses it. The upstream gives a
+        /// lifetime of 300 seconds, because the write and the restore round the time to whole
+        /// seconds, and a lifetime of two left the restored answer a second or less on a loaded
+        /// machine (FW1-006).
         #[tokio::test]
         async fn a_snapshot_restores_under_the_same_configuration_alone() {
-            let (upstream, asked) = prefetching::counting(usize::MAX).await;
+            let (upstream, asked) = counting_upstream([192, 0, 2, 7]).await;
             let first = DnsService::new().built_with(forwarding_to(upstream.clone()));
             let mut out = Vec::new();
             let query = query_for(b"\x03www\x07example\x03com\x00", RecordType::A);
@@ -35859,6 +36021,42 @@ mod tests {
             assert!(!Arc::ptr_eq(&store, &new), "the store stayed");
         }
 
+        /// Two services built from one over its cache, each with a refresh of its learned stub
+        /// that brings other servers, get two trust epochs of the stub at one generation, so
+        /// neither reads what the servers of the other answered. Review found both given the epoch
+        /// after the one they were built from (FW1-001).
+        #[tokio::test]
+        async fn two_builders_over_one_cache_share_no_epoch_of_a_stub() {
+            let (server, _) = dc1().await;
+            let learned = Arc::new(LearnedStubs::default());
+            let now = std::time::SystemTime::now();
+            learned.put(corp(), learned_at(DC1, now));
+            let service = DnsService::new()
+                .with_learned_stubs(Arc::clone(&learned))
+                .built_with(with_stubs(
+                    server,
+                    vec![learning_stub(server)],
+                    Arc::default(),
+                ));
+            let epoch = |service: &DnsService| service.policy.load().stubs[0].epoch;
+            let start = epoch(&service);
+            let sibling = service.clone().built_with(service.settings());
+            assert_eq!(epoch(&sibling), start, "a builder keeps the epoch");
+            learned.put(
+                corp(),
+                learned_at(std::net::Ipv4Addr::new(192, 0, 2, 54), now),
+            );
+            sibling.reload_learned_stubs();
+            learned.put(
+                corp(),
+                learned_at(std::net::Ipv4Addr::new(192, 0, 2, 55), now),
+            );
+            service.reload_learned_stubs();
+            assert_eq!(service.cache_generation(), sibling.cache_generation());
+            assert!(epoch(&sibling) > start && epoch(&service) > start);
+            assert_ne!(epoch(&sibling), epoch(&service));
+        }
+
         /// The epoch of a learned stub keeps rising across a time with no servers to start at, so
         /// an answer of the servers before is not read when the same servers come back. The table
         /// of questions in flight is new where an epoch moved, and kept where none did, so no
@@ -37092,6 +37290,49 @@ mod tests {
                 Some(Arc::clone(&forwarder.validator.as_ref()?.chain))
             }
 
+            /// The trust epoch of the forward at `suffix`.
+            fn forward_epoch_of(service: &DnsService, suffix: &str) -> u64 {
+                let policy = service.policy.load_full();
+                let (_, forwarder) = policy
+                    .by_suffix
+                    .iter()
+                    .find(|(forward, _)| *forward.suffix() == name(suffix))
+                    .expect("the forward");
+                forwarder.epoch
+            }
+
+            /// Put a marker set into the shared part of the cache of `service` under its
+            /// generation, and give a check that reads it there: the rest of the cache, which a
+            /// new trust epoch of a forward leaves as it is.
+            fn shared_marker(service: &DnsService) -> impl Fn(&DnsService) -> bool {
+                let owner = name("marker.example");
+                let set = RecordSet::new(vec![Record::new(
+                    owner.clone(),
+                    Class::IN,
+                    Ttl::new(3600).expect("a lifetime"),
+                    RData::A([192, 0, 2, 99].into()),
+                )])
+                .expect("a set");
+                let generation = service.cache_generation();
+                assert!(service.cache.insert(
+                    generation,
+                    set,
+                    tadoru_core::Kept::UNCHECKED,
+                    Instant::now()
+                ));
+                move |service: &DnsService| {
+                    let key = tadoru_core::CacheKey::new(
+                        owner.clone(),
+                        Class::IN,
+                        service.cache_generation(),
+                    );
+                    service
+                        .cache
+                        .get(&key, RecordType::A, Instant::now())
+                        .is_some()
+                }
+            }
+
             /// The chain store of the stub at `apex`.
             fn stub_links(service: &DnsService, apex: &str) -> Arc<resolver::Chain> {
                 let policy = service.policy.load_full();
@@ -37114,9 +37355,9 @@ mod tests {
 
             /// A reload that puts a zone of this server over the suffix of a validating forward,
             /// a cut at the forward, gives the forward a new chain store, as a stub gets one: its
-            /// links rest on the DS set of the route above, which changed. The cache generation
-            /// moves, because the kind of route above the forward is in it. Review found the links
-            /// kept, and then the answers.
+            /// links rest on the DS set of the route above, which changed. The forward moves its
+            /// trust epoch, and the cache generation stays, so the rest of the cache stays. Review
+            /// found the links kept, and then the answers.
             #[tokio::test]
             async fn a_new_route_above_a_forward_gives_it_a_new_chain_store() {
                 let (_, _, service) = corp_forward(tadoru_core::Dnssec::Validate).await;
@@ -37125,6 +37366,8 @@ mod tests {
                 let first = forward_links(&service, "corp.test").expect("a validating forward");
                 assert!(first.get(&name("corp.test"), Instant::now()).is_some());
                 let generation = service.cache_generation();
+                let epoch = forward_epoch_of(&service, "corp.test");
+                let marker = shared_marker(&service);
                 service.reload(
                     2,
                     Settings {
@@ -37132,7 +37375,13 @@ mod tests {
                         ..service.settings()
                     },
                 );
-                assert_ne!(service.cache_generation(), generation, "a new generation");
+                assert_eq!(
+                    service.cache_generation(),
+                    generation,
+                    "the same generation"
+                );
+                assert_eq!(forward_epoch_of(&service, "corp.test"), epoch + 1);
+                assert!(marker(&service), "the shared part stays");
                 let renewed = forward_links(&service, "corp.test").expect("a validating forward");
                 assert!(!Arc::ptr_eq(&renewed, &first), "the old store kept");
                 assert!(renewed.get(&name("corp.test"), Instant::now()).is_none());
@@ -37194,8 +37443,8 @@ mod tests {
             }
 
             /// A question of the old policy that the old store proves while the reload runs writes
-            /// under the old generation, which no later question reads, so the next question is
-            /// asked again.
+            /// under the old trust epoch of the forward, which no later question reads, so the
+            /// next question is asked again.
             #[tokio::test]
             async fn a_proof_that_lands_after_the_renewal_of_a_forward_is_not_kept() {
                 let (corp, dc, service) = corp_forward(tadoru_core::Dnssec::Validate).await;
@@ -37232,7 +37481,7 @@ mod tests {
             }
 
             /// A task that took the old policy before the reload and starts its resolution after
-            /// it, as a refresh or a prefetch can, writes under the old generation too. Review
+            /// it, as a refresh or a prefetch can, writes under the old trust epoch too. Review
             /// found a flush after the store missing it.
             #[tokio::test]
             async fn a_resolution_of_the_old_policy_after_the_reload_is_not_read() {
@@ -37265,17 +37514,104 @@ mod tests {
                 assert_eq!(dc.heard("www.corp.test", RecordType::A), 2, "asked again");
             }
 
-            /// A builder that puts a zone over the suffix moves the generation of the service it
-            /// makes, over the cache it shares, so the new service reads none of the answers of the
-            /// forward, and the service it was cloned from still reads them. Review found a
-            /// builder flushing the shared cache (FE1-005).
+            /// A forward that does not validate has no part of its own and no trust epoch: its
+            /// answers are in the shared part, and a zone put over its suffix leaves them, so the
+            /// next question is answered from the cache.
+            #[tokio::test]
+            async fn a_forward_that_does_not_validate_keeps_its_answers_in_the_shared_part() {
+                let (_, dc, service) =
+                    corp_forward(tadoru_core::Dnssec::Insecure { note: None }).await;
+                let www = query_for(b"\x03www\x04corp\x04test\x00", RecordType::A);
+                assert_eq!(answer_from(&service, &www).await.rcode(), Rcode::NOERROR);
+                assert_eq!(answer_from(&service, &www).await.rcode(), Rcode::NOERROR);
+                assert_eq!(dc.heard("www.corp.test", RecordType::A), 1, "cached");
+                assert_eq!(forward_epoch_of(&service, "corp.test"), 0);
+                let generation = service.cache_generation();
+                service.reload(
+                    2,
+                    Settings {
+                        zones: cut_over_corp(),
+                        ..service.settings()
+                    },
+                );
+                assert_eq!(forward_epoch_of(&service, "corp.test"), 0);
+                assert_eq!(service.cache_generation(), generation);
+                assert_eq!(answer_from(&service, &www).await.rcode(), Rcode::NOERROR);
+                assert_eq!(
+                    dc.heard("www.corp.test", RecordType::A),
+                    1,
+                    "from the cache"
+                );
+            }
+
+            /// A reload that gives a validating forward a new chain store with no change of the
+            /// route above, here another latency alpha, moves its trust epoch, as a stub that gets
+            /// a new store does, and not the generation. A reload that keeps the store keeps the
+            /// epoch.
+            #[tokio::test]
+            async fn a_new_chain_store_of_a_forward_moves_its_epoch_alone() {
+                let (_, _, service) = corp_forward(tadoru_core::Dnssec::Validate).await;
+                let generation = service.cache_generation();
+                service.reload(2, service.settings());
+                assert_eq!(forward_epoch_of(&service, "corp.test"), 0, "the store kept");
+                let mut settings = service.settings();
+                settings.forwarding.latency_alpha += 10;
+                service.reload(3, settings);
+                assert_eq!(forward_epoch_of(&service, "corp.test"), 1, "a new store");
+                assert_eq!(service.cache_generation(), generation);
+            }
+
+            /// The browse reads a name of a validating forward in the part of the forward at its
+            /// trust epoch, and names the forward, for the name and for each entry. After the epoch
+            /// moves, the entry of the old epoch is not shown.
+            #[tokio::test]
+            async fn a_browse_reads_the_part_of_a_validating_forward() {
+                let (_, _, service) = corp_forward(tadoru_core::Dnssec::Validate).await;
+                let www = query_with_dnssec_ok(b"\x03www\x04corp\x04test\x00", RecordType::A);
+                assert!(answer_from(&service, &www).await.flags.authentic_data());
+                let page = cached::Page::new(100, None).unwrap();
+                let survey = service.survey(&name("www.corp.test"), &page, Instant::now());
+                assert_eq!(survey.forward, Some(name("corp.test")));
+                assert_eq!(survey.stub, None);
+                let a = survey
+                    .entries
+                    .iter()
+                    .find(|entry| entry.rtype == RecordType::A)
+                    .expect("the answer of the forward");
+                assert_eq!(a.forward, Some(name("corp.test")));
+                service.reload(
+                    2,
+                    Settings {
+                        zones: cut_over_corp(),
+                        ..service.settings()
+                    },
+                );
+                let survey = service.survey(&name("www.corp.test"), &page, Instant::now());
+                assert!(
+                    survey
+                        .entries
+                        .iter()
+                        .all(|entry| entry.rtype != RecordType::A),
+                    "the old epoch shown: {:?}",
+                    survey.entries
+                );
+            }
+
+            /// A builder that puts a zone over the suffix moves the trust epoch of the forward of
+            /// the service it makes, over the cache it shares, so the new service reads none of the
+            /// answers of the forward, and the service it was cloned from still reads them. Review
+            /// found a builder flushing the shared cache (FE1-005).
             #[tokio::test]
             async fn a_builder_over_a_new_route_above_a_forward_reads_none_of_its_answers() {
                 let (_, dc, service) = corp_forward(tadoru_core::Dnssec::Validate).await;
                 let www = query_with_dnssec_ok(b"\x03www\x04corp\x04test\x00", RecordType::A);
                 assert!(answer_from(&service, &www).await.flags.authentic_data());
                 let built = service.clone().with_zones(cut_over_corp());
-                assert_ne!(built.cache_generation(), service.cache_generation());
+                assert_eq!(built.cache_generation(), service.cache_generation());
+                assert_ne!(
+                    forward_epoch_of(&built, "corp.test"),
+                    forward_epoch_of(&service, "corp.test")
+                );
                 assert!(!answer_from(&built, &www).await.flags.authentic_data());
                 assert_eq!(dc.heard("www.corp.test", RecordType::A), 2, "asked again");
                 assert!(answer_from(&service, &www).await.flags.authentic_data());
@@ -37286,29 +37622,35 @@ mod tests {
                 );
             }
 
-            /// Two services built from one over its cache, each with a change that moves the
-            /// generation, get two generations: one that puts a zone over the suffix, and one
-            /// with another rule of SHA-1. The Insecure answer that the first stores is no answer
-            /// of the second, which asks again and reads Secure. Review found both given the
-            /// generation after the one they were built from (FE2-001).
+            /// Two services built from one over its cache, each with a change that gives the
+            /// forward a new chain store and leaves the generation, get two trust epochs: one that
+            /// puts a zone over the suffix, and one with another latency alpha. The Insecure answer
+            /// that the first stores is no answer of the second, which asks again and reads Secure.
+            /// Review found both given the epoch after the one they were built from (FW1-001), as
+            /// it found both given the generation after it before (FE2-001).
             #[tokio::test]
-            async fn two_builders_over_one_cache_share_no_generation() {
+            async fn two_builders_over_one_cache_share_no_epoch_of_a_forward() {
                 let (_, dc, service) = corp_forward(tadoru_core::Dnssec::Validate).await;
                 let www = query_with_dnssec_ok(b"\x03www\x04corp\x04test\x00", RecordType::A);
                 let cut = service.clone().with_zones(cut_over_corp());
-                let running = service.settings();
-                let validator = running.dnssec.clone().expect("a validator");
-                let sha1 = service.clone().built_with(Settings {
-                    dnssec: Some(Arc::new(resolver::Validator {
-                        support: resolver::Support::new(resolver::Sha1::Validate),
-                        ..resolver::Validator::clone(&validator)
-                    })),
-                    ..running
-                });
-                assert_ne!(cut.cache_generation(), sha1.cache_generation());
+                let mut settings = service.settings();
+                settings.forwarding.latency_alpha += 10;
+                let alpha = service.clone().built_with(settings);
+                let part = |service: &DnsService| {
+                    let policy = service.policy.load_full();
+                    let (_, forwarder) = policy
+                        .by_suffix
+                        .iter()
+                        .find(|(forward, _)| *forward.suffix() == name("corp.test"))
+                        .expect("the forward");
+                    forwarder.partition(policy.cache_generation)
+                };
+                assert_eq!(cut.cache_generation(), alpha.cache_generation());
+                assert_ne!(part(&cut), part(&alpha));
+                assert_ne!(part(&cut), part(&service));
                 assert!(!answer_from(&cut, &www).await.flags.authentic_data());
                 assert!(
-                    answer_from(&sha1, &www).await.flags.authentic_data(),
+                    answer_from(&alpha, &www).await.flags.authentic_data(),
                     "the answer of the other builder read"
                 );
                 assert_eq!(dc.heard("www.corp.test", RecordType::A), 2, "asked again");
@@ -37331,8 +37673,10 @@ mod tests {
                 let www = query_with_dnssec_ok(b"\x03www\x04corp\x04test\x00", RecordType::A);
                 assert!(!answer_from(&service, &www).await.flags.authentic_data());
                 let generation = service.cache_generation();
+                let epoch = forward_epoch_of(&service, "corp.test");
                 service.reload(3, plain);
-                assert_ne!(service.cache_generation(), generation);
+                assert_eq!(service.cache_generation(), generation);
+                assert_eq!(forward_epoch_of(&service, "corp.test"), epoch + 1);
                 assert!(
                     answer_from(&service, &www).await.flags.authentic_data(),
                     "the Insecure answer read"
@@ -37610,10 +37954,10 @@ mod tests {
                 (lab, dc2, held, id, moved, service)
             }
 
-            /// A refresh of a learned stub that gives it other servers moves the generation where
-            /// a validating forward sits inside it: the forward has no trust epoch of its own, and
-            /// its answers rest on the DS set of the servers before. The new servers prove the
-            /// answer again.
+            /// A refresh of a learned stub that gives it other servers moves the trust epoch of a
+            /// validating forward inside it: its answers rest on the DS set of the servers before.
+            /// The cache generation stays, so the rest of the cache stays, which FE2-003 left as a
+            /// cost. The new servers prove the answer again.
             #[tokio::test]
             async fn a_refresh_of_a_learned_stub_above_a_forward_leaves_its_answers_unread() {
                 let (lab, dc2, held, id, moved, service) = inside_learned_stub(true, false).await;
@@ -37622,9 +37966,18 @@ mod tests {
                 assert!(answer_from(&service, &www).await.flags.authentic_data());
                 let first = forward_links(&service, "lab.corp.test").expect("a validating forward");
                 let generation = service.cache_generation();
+                let epoch = forward_epoch_of(&service, "lab.corp.test");
+                let marker = shared_marker(&service);
                 held.put(id, moved);
                 service.reload_learned_stubs();
-                assert_ne!(service.cache_generation(), generation, "a new generation");
+                assert_eq!(
+                    service.cache_generation(),
+                    generation,
+                    "the same generation"
+                );
+                // A new epoch from the cache, which gave the stub one first.
+                assert!(forward_epoch_of(&service, "lab.corp.test") > epoch);
+                assert!(marker(&service), "the shared part stays");
                 assert!(!Arc::ptr_eq(
                     &forward_links(&service, "lab.corp.test").unwrap(),
                     &first
@@ -37726,10 +38079,10 @@ mod tests {
 
             /// A dynamic update that removes the cut above a validating forward sends its DS
             /// question to the zone of this server rather than to the route of the child, so the
-            /// publish moves the generation and gives the forward a new chain store, as a reload
-            /// does.
+            /// publish gives the forward a new chain store at the next trust epoch, as a reload
+            /// does, and the generation stays.
             #[tokio::test]
-            async fn a_publish_that_moves_a_cut_above_a_forward_moves_the_generation() {
+            async fn a_publish_that_moves_a_cut_above_a_forward_moves_its_epoch() {
                 let root = Signed::around_now(".");
                 let (public, lab) = (Served::at(60), Served::at(63));
                 let corp = delegated(&root, &public, "corp.test", &[&public]);
@@ -37745,10 +38098,24 @@ mod tests {
                 });
                 let first = forward_links(&service, "lab.corp.test").expect("a validating forward");
                 let generation = service.cache_generation();
+                let epoch = forward_epoch_of(&service, "lab.corp.test");
                 service.reload_zones(over_corp(true), None);
-                assert_eq!(service.cache_generation(), generation, "the same cut");
+                assert_eq!(
+                    forward_epoch_of(&service, "lab.corp.test"),
+                    epoch,
+                    "the same cut"
+                );
                 service.reload_zones(over_corp(false), None);
-                assert_ne!(service.cache_generation(), generation, "the cut removed");
+                assert_eq!(
+                    service.cache_generation(),
+                    generation,
+                    "the generation stays"
+                );
+                assert_eq!(
+                    forward_epoch_of(&service, "lab.corp.test"),
+                    epoch + 1,
+                    "the cut removed"
+                );
                 assert!(!Arc::ptr_eq(
                     &forward_links(&service, "lab.corp.test").unwrap(),
                     &first
