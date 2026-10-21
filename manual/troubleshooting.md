@@ -198,6 +198,7 @@ the key, and `tadoru config validate` reports a mistake in `zone.toml` before yo
 | `a stub with no primaries keeps`                    | Write `records.zone`, or write `primaries` in `zone.toml`               |
 | `holds no address` or `addresses, and a stub holds` | Write one to eight primaries                                            |
 | `asks its primaries over plain DNS`                 | Write the plain address of the primary, without `tls://` and the like   |
+| `an interval of aging is a time from 1 hour`        | Write a time from `1h` to `365d`, such as `7d` or `36h`                 |
 
 ## A static stub that is refused
 
@@ -226,6 +227,7 @@ tadoru config: ./data/config/zones/corp/records.zone, line 5: the stub holds an 
 | `twice`                                           | Delete one of the two lines                                       |
 | `reads no $INCLUDE`                               | Write the records of that file in `records.zone`                  |
 | `turned off` or `an ANAME record`                 | Delete the line                                                   |
+| `the records of a stub never age`                 | Delete the `;refreshed=` mark. A stub is no primary               |
 | `is a master file, and a static stub holds`       | Write its records in `records.zone`, and delete that file         |
 
 A file that reads makes the stub, and this server sends the questions under its name to those

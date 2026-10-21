@@ -30,8 +30,8 @@ use std::path::{Component, Path};
 use dns_proto::Name;
 use dns_proto::{IpNet, RecordType};
 use zone::{
-    Files, NamePattern, Served, UpdatePolicy, UpdateRule, UpdateTypes, Zone, ZoneError, ZoneId,
-    Zones,
+    Aging, Files, NamePattern, Served, UpdatePolicy, UpdateRule, UpdateTypes, Zone, ZoneError,
+    ZoneId, Zones,
 };
 
 use crate::error::ConfigError;
@@ -1135,7 +1135,52 @@ pub fn policy_of(
             })?;
         checked.push(checked_rule);
     }
-    Ok(UpdatePolicy::new(checked))
+    let aging = update
+        .aging
+        .as_ref()
+        .map(|aging| aging_of(aging, meta))
+        .transpose()?;
+    Ok(UpdatePolicy::new(checked).map(|policy| policy.with_aging(aging)))
+}
+
+/// The aging of `[update.aging]`, checked (ADR-156). Each interval is a time with the units of a
+/// lifetime in a zone file, from 1 hour to 365 days, and [`Aging::DEFAULT_INTERVAL`] where the
+/// table names none.
+pub fn aging_of(raw: &raw::UpdateAging, meta: &Path) -> Result<Aging, ConfigError> {
+    let interval = |written: Option<&str>, setting: &str| {
+        let Some(written) = written else {
+            return Ok(Aging::DEFAULT_INTERVAL);
+        };
+        dns_proto::text::seconds_of(&dns_proto::text::Word::new(written, false))
+            .ok()
+            .map(|seconds| std::time::Duration::from_secs(u64::from(seconds)))
+            .filter(|interval| (Aging::MIN_INTERVAL..=Aging::MAX_INTERVAL).contains(interval))
+            .ok_or_else(|| {
+                ConfigError::invalid(
+                    meta,
+                    setting,
+                    format!(
+                        "is {written:?}, and an interval of aging is a time from 1 hour to 365 \
+                         days, such as \"7d\" or \"36h\""
+                    ),
+                )
+            })
+    };
+    let no_refresh = interval(
+        raw.no_refresh_interval.as_deref(),
+        "update.aging.no_refresh_interval",
+    )?;
+    let refresh = interval(
+        raw.refresh_interval.as_deref(),
+        "update.aging.refresh_interval",
+    )?;
+    Aging::new(no_refresh, refresh).ok_or_else(|| {
+        ConfigError::invalid(
+            meta,
+            "update.aging",
+            "holds an interval outside 1 hour to 365 days, which the checks above refuse",
+        )
+    })
 }
 
 /// The types of a rule: `*` alone for every type, or names of types that a record can have.
@@ -3202,6 +3247,88 @@ pub(crate) mod tests {
         );
         let missing = "[[update.allow]]\nnames = [\"x.home.arpa\"]\ntypes = [\"A\"]\n";
         assert_eq!(refused(missing).as_deref(), Some("from"));
+    }
+
+    /// `[update.aging]` reads into the aging of the policy (ADR-156). Each interval is 7 days unless
+    /// set, and takes the units of a lifetime of a zone file, from 1 hour to 365 days, both ends
+    /// taken. A time outside them, or a text that is no time, is refused by its key.
+    #[test]
+    fn the_aging_of_a_zone_reads_and_refuses_each_bound() {
+        let apex = Name::from_text("home.arpa").unwrap();
+        let rules = "[[update.allow]]\nfrom = [\"192.168.1.2\"]\nnames = [\"*.dhcp.home.arpa\"]\ntypes = [\"A\"]\n";
+        let read = |aging: &str| {
+            let raw: raw::Zone =
+                toml::from_str(&format!("name = \"home.arpa\"\n{rules}{aging}")).unwrap();
+            policy_of(&raw, Path::new(META), &apex)
+        };
+        let aging_of = |aging: &str| read(aging).unwrap().expect("a policy").aging().copied();
+        let hours = |count: u64| std::time::Duration::from_secs(count * 3_600);
+        assert_eq!(aging_of(""), None, "no table, no aging");
+        let week = Aging::DEFAULT_INTERVAL;
+        assert_eq!(aging_of("[update.aging]\n"), Aging::new(week, week));
+        for (written, interval) in [
+            ("1h", hours(1)),
+            ("3600", hours(1)),
+            ("36h", hours(36)),
+            ("1w", hours(168)),
+            ("2d12h", hours(60)),
+            ("365d", hours(365 * 24)),
+            ("8760H", hours(365 * 24)),
+        ] {
+            assert_eq!(
+                aging_of(&format!(
+                    "[update.aging]\nno_refresh_interval = \"{written}\"\n"
+                )),
+                Aging::new(interval, week),
+                "{written}"
+            );
+            assert_eq!(
+                aging_of(&format!(
+                    "[update.aging]\nrefresh_interval = \"{written}\"\n"
+                )),
+                Aging::new(week, interval),
+                "{written}"
+            );
+        }
+        for written in [
+            "59m", "3599", "0", "366d", "365d1s", "", "7x", "d7", "7 d", "-1h",
+        ] {
+            for key in ["no_refresh_interval", "refresh_interval"] {
+                let refused =
+                    read(&format!("[update.aging]\n{key} = \"{written}\"\n")).expect_err(written);
+                assert_eq!(
+                    refused.setting.as_deref(),
+                    Some(format!("update.aging.{key}").as_str()),
+                    "{written}"
+                );
+                assert!(
+                    refused.to_string().contains("1 hour to 365 days"),
+                    "{refused}"
+                );
+            }
+        }
+        let raw: Result<raw::Zone, _> = toml::from_str(&format!(
+            "name = \"home.arpa\"\n{rules}[update.aging]\nlifetime = \"7d\"\n"
+        ));
+        assert!(raw.is_err(), "a key that aging does not take");
+    }
+
+    /// A stub takes no `[update]`, so no `[update.aging]` either, and a `;refreshed=` mark in the
+    /// `records.zone` of a static stub is refused at its line: a stub is no primary, and its records
+    /// never age (ADR-156).
+    #[test]
+    fn a_stub_refuses_aging_and_a_mark() {
+        let stub = "name = \"corp.example\"\nkind = \"stub\"\n";
+        let raw: raw::Zone = toml::from_str(&format!("{stub}[update.aging]\n")).unwrap();
+        let refused = validate_meta(&raw, Path::new(META)).unwrap_err();
+        assert_eq!(refused.setting.as_deref(), Some("update"), "{refused}");
+        let refused = zone::StubServers::read(
+            &Name::from_text("corp.example").unwrap(),
+            "$TTL 300\n@ IN NS dc1\ndc1 IN A 10.0.0.53 ;refreshed=2026-10-21T12:00:00Z\n",
+        )
+        .unwrap_err();
+        assert_eq!(refused.line(), Some(3));
+        assert!(refused.to_string().contains("never age"), "{refused}");
     }
 
     /// A zone read through the configuration carries the policy of its `zone.toml`, and a check of
