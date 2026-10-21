@@ -23,6 +23,38 @@ is slower, and it builds faster while you change the code.
 
 To run the binary, read [Install and run](install.md).
 
+## Build with the web console
+
+A plain build holds no web console. The feature `console` puts the pages of one console release into the binary, so
+`console_listen` can serve them. The file `crates/console-files/console.toml` names that release and the SHA-256 of each
+of its files. The repository gets that file with the first release of the console that this server takes. Until then,
+a build with the feature fails, because it has no release to check. With the file in place, fetch the release, then
+build with the feature:
+
+```bash
+LANG=C.UTF-8 scripts/fetch-console.sh
+cargo build --release -p tadoru --features console
+```
+
+The script needs `curl`, `unzip`, and `sha256sum` or `shasum`. It also needs a UTF-8 locale, because the names of the
+console files are UTF-8. It downloads the release that `console.toml` names, checks it, and unpacks it into
+`crates/console-files/unpacked/`. The build then checks every unpacked file against `console.toml` again, and fails
+on a file that differs.
+
+To use a console that is unpacked somewhere else, name its directory in `TADORU_CONSOLE_DIR`. A relative directory
+counts from `crates/console-files/`, so name an absolute one:
+
+```bash
+TADORU_CONSOLE_DIR=/srv/tadoru-console cargo build --release -p tadoru --features console
+```
+
+A build with the feature and no unpacked console fails, and the message names the script. The build prints the size of
+the `Content-Security-Policy` header of the console. Past 4 KiB, it warns, because a reverse proxy with a small buffer
+refuses such a header. [Console and remote API](console.md) says what to set.
+
+`cargo test -p tadoru --features console` adds the test that holds the policy to the pages. Each script inside a page
+must have its hash in the policy.
+
 ## Test
 
 ```bash

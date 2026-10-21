@@ -727,27 +727,14 @@ fn inode(_path: &std::path::Path) -> Option<u64> {
     None
 }
 
-/// Refuse an address of `console_listen` while this server serves no console
-/// (`10-web-console/01-console-listener.md`). A build without the feature `console` holds no
-/// console file, and says so.
-#[cfg(not(feature = "console"))]
+/// Refuse an address of `console_listen` in a build without the feature `console`, which holds no
+/// console file (`10-web-console/01-console-listener.md`, "The console files in the binary"). The
+/// binary calls it only in such a build. It is here in every build, so a binary whose `api` gained
+/// the feature some other way still compiles, and refuses rather than serves.
 pub fn refuse_console_not_served(address: std::net::SocketAddr) -> String {
     format!(
         "console_listen names {address}, and this build holds no console. Build with the console \
          feature, or use api_listen"
-    )
-}
-
-/// Refuse an address of `console_listen` while this server serves no console
-/// (`10-web-console/01-console-listener.md`). A build with the feature holds the files, and the
-/// binary serves them on `console_listen` in a later task. Until then this says so and names the
-/// setting to change.
-#[cfg(feature = "console")]
-pub fn refuse_console_not_served(address: std::net::SocketAddr) -> String {
-    format!(
-        "console_listen names {address}, and this release does not serve the console yet. Set \
-         console_listen = [] in node.toml. The management API answers on the socket in the \
-         runtime directory, and on api_listen for a script on another host"
     )
 }
 
