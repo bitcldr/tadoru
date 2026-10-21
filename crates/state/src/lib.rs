@@ -40,7 +40,8 @@ pub use control::{
 pub use control::{
     AnswerBody, Excerpt, MAX_ANSWER, MAX_EXCERPT, MAX_RECORD_LINES, ProblemStatus,
     RECORD_CHANGE_WINDOW, RecordChange, RecordKey, RecordList, RecordOutcome, RecordOutcomes,
-    RecordPlace, RecordRefusal, RecordResult, RecordSettled, RecordsVersion, RefusedLine,
+    RecordPlace, RecordRefusal, RecordRequest, RecordResult, RecordSettled, RecordStart,
+    RecordStarted, RecordsVersion, RefusedLine,
 };
 pub use error::StoreError;
 pub use open::DATABASE_MODE;

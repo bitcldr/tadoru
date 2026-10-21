@@ -5,8 +5,11 @@
 //! outcomes, the rules and the body belongs to `config` and `api`. This store holds them, and
 //! holds each column to the result that needs it.
 
+mod insert;
 mod kinds;
 mod stored;
+
+pub use insert::{RecordRequest, RecordStart, RecordStarted};
 
 pub use kinds::{
     AnswerBody, Excerpt, MAX_ANSWER, MAX_EXCERPT, MAX_RECORD_LINES, ProblemStatus,

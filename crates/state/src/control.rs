@@ -25,7 +25,8 @@ mod record_changes;
 pub use record_changes::{
     AnswerBody, Excerpt, MAX_ANSWER, MAX_EXCERPT, MAX_RECORD_LINES, ProblemStatus,
     RECORD_CHANGE_WINDOW, RecordChange, RecordKey, RecordList, RecordOutcome, RecordOutcomes,
-    RecordPlace, RecordRefusal, RecordResult, RecordSettled, RecordsVersion, RefusedLine,
+    RecordPlace, RecordRefusal, RecordRequest, RecordResult, RecordSettled, RecordStart,
+    RecordStarted, RecordsVersion, RefusedLine,
 };
 
 /// The file name inside the state root.

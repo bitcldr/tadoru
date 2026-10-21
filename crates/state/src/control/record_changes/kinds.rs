@@ -128,6 +128,16 @@ impl RecordList {
     pub fn from_label(label: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|list| list.label() == label)
     }
+
+    fn index(self) -> u8 {
+        match self {
+            Self::Add => 0,
+            Self::Remove => 1,
+            Self::TurnOff => 2,
+            Self::TurnOn => 3,
+            Self::SetTtl => 4,
+        }
+    }
 }
 
 /// The outcome of one line: its list, and whether it acted or was in effect already.
@@ -142,6 +152,11 @@ pub struct RecordOutcome {
 }
 
 impl RecordOutcome {
+    /// The octet that a row keeps for the outcome.
+    pub(super) fn octet(self) -> u8 {
+        self.list.index() * 2 + u8::from(self.acted)
+    }
+
     /// The outcome that the octet `octet` of a row encodes, or `None` for an octet past 9.
     pub(super) fn from_octet(octet: u8) -> Option<Self> {
         let list = *RecordList::ALL.get(usize::from(octet / 2))?;
@@ -174,6 +189,11 @@ impl RecordOutcomes {
 
     pub fn serial(&self) -> u32 {
         self.serial
+    }
+
+    /// The octet of each line, as a row keeps them.
+    pub(super) fn octets(&self) -> Vec<u8> {
+        self.lines.iter().map(|line| line.octet()).collect()
     }
 }
 
@@ -447,6 +467,7 @@ mod tests {
         ];
         for (octet, list, acted) in known {
             let outcome = RecordOutcome { list, acted };
+            assert_eq!(outcome.octet(), octet, "{list:?} {acted}");
             assert_eq!(RecordOutcome::from_octet(octet), Some(outcome), "{octet}");
         }
         for octet in 10..=u8::MAX {
