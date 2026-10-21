@@ -62,8 +62,8 @@ Dependency rules that prevent cycles (from external review):
   put the query path under the API.
 - `console-files` is pure and depends on nothing in the workspace (ADR-090). It holds the pin of one
   console release, the checks that its build runs on each file, the table of types and the content
-  security policy. `api` depends on it only with its feature `console`
-  (`10-web-console/01-console-listener.md`).
+  security policy. `api` depends on it only with its feature `console`, and in its tests, which
+  build a table by hand without `embed` (`10-web-console/01-console-listener.md`).
 - `api` depends on `dns-proto`, the pure leaf, for the cache routes: a name read from a request and
   a record written as text (`06-advanced-cache/04-cache-api.md`). It still never depends on
   `pipeline`. A request for the query path travels over a channel the binary answers.
