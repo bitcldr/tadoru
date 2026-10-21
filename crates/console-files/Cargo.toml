@@ -3,7 +3,7 @@ name = "console-files"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Reads the pin of one web console release, and checks the names and the types of its files. Pure: it opens no file and reads no socket, and only its tests run the checks until its build script arrives."
+description = "Reads the pin of one web console release, checks each of its files against it, and writes the content security policy. Pure: it opens no file and reads no socket, and only its tests run the checks until its build script arrives."
 
 # Rule: pure, and depends on nothing in the workspace (`docs/00-project/01-architecture.md`).
 # `src/check.rs` holds the checks that `build.rs` runs, so the build and the tests run one file
@@ -13,6 +13,11 @@ description = "Reads the pin of one web console release, and checks the names an
 sha2.workspace = true
 # The pin, `console.toml`.
 toml.workspace = true
+# The hashes of the policy, `csp-hashes.json`.
+serde_json.workspace = true
+# The derived reader of `csp-hashes.json`, which refuses a duplicate key. Part two needs it, and
+# `serde_json`, as build-dependencies too.
+serde.workspace = true
 thiserror.workspace = true
 
 [lints]

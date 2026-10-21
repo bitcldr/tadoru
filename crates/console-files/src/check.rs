@@ -1,7 +1,7 @@
-//! The checks of the console files: the pin, the rules of a name and the table of types
-//! (`docs/10-web-console/01-console-listener.md`).
+//! The checks of the console files: the pin, the rules of a name, the list, the bounds, the table
+//! of types and the content security policy (`docs/10-web-console/01-console-listener.md`).
 //!
-//! Pure: the caller hands over the text of the pin. `build.rs` walks the directory and calls
+//! Pure: the caller hands over the text of the pin and each file with its bytes. `build.rs` walks the directory and calls
 //! these, so nothing here may panic, whatever a release download holds. A refusal prints each
 //! value from the download with `{:?}`, so a message is one line with its control characters
 //! escaped.
@@ -12,10 +12,18 @@
 
 use std::collections::BTreeMap;
 
-/// More files than this in the pin fails the build.
+use sha2::{Digest, Sha256};
+
+/// More files than this, in the pin or in the directory, fails the build.
 const MAX_FILES: usize = 4096;
+/// More bytes than this, all files together, fails the build.
+const MAX_BYTES: usize = 64 * 1024 * 1024;
 /// The longest name, in bytes.
 const MAX_NAME: usize = 512;
+/// A policy longer than this fills the 4 KiB buffer of a proxy, such as nginx, so the build warns.
+const POLICY_WARN: usize = 4 * 1024;
+/// A policy longer than this fails the build.
+const POLICY_MAX: usize = 16 * 1024;
 /// The file that holds the hashes of the policy.
 const HASHES: &str = "csp-hashes.json";
 /// The files that every console has.
@@ -44,13 +52,34 @@ pub enum Refusal {
     FileAndDirectory { path: String, under: String },
     #[error("console.toml does not list {path:?}, which every console has")]
     Required { path: String },
+    #[error("{path:?} is not in the list of console.toml")]
+    Unlisted { path: String },
+    #[error("{path:?} is in the list of console.toml and not in the directory")]
+    Missing { path: String },
+    #[error("{path:?} does not have the SHA-256 that console.toml lists")]
+    Changed { path: String },
     #[error("{count} files, and a console holds at most 4096")]
     TooMany { count: usize },
+    #[error("{bytes} bytes, and a console holds at most 64 MiB")]
+    TooLarge { bytes: usize },
     #[error(
         "{path:?} has no type: the table takes html, js, mjs, css, json, txt, svg, ico, png, \
          webp, woff2, woff and webmanifest"
     )]
     Type { path: String },
+    #[error("csp-hashes.json does not read: {0:?}")]
+    HashesSyntax(String),
+    #[error("csp-hashes.json: {0}")]
+    HashesShape(String),
+    #[error(
+        "the content security policy reaches {bytes} bytes at item {at} of {key:?}, and it may \
+         be 16 KiB at most"
+    )]
+    PolicyTooLong {
+        key: &'static str,
+        at: usize,
+        bytes: usize,
+    },
 }
 
 /// `console.toml`: one release of the console, and every file of it with its SHA-256.
@@ -335,21 +364,236 @@ pub fn content_type(path: &str) -> Option<&'static str> {
     })
 }
 
+/// One file that the checks passed.
+#[derive(Debug)]
+pub struct File<'a> {
+    pub path: &'a str,
+    pub body: &'a [u8],
+    pub content_type: &'static str,
+    pub sha256: [u8; 32],
+}
+
+/// The files that the checks passed, sorted by path, and the policy.
+#[derive(Debug)]
+pub struct Checked<'a> {
+    pub files: Vec<File<'a>>,
+    pub policy: Policy,
+}
+
+/// Matches the files of a directory with the list of the pin. The list decides: a file that the
+/// pin lacks, a listed file that is missing and a digest that differs each fail. It takes bodies
+/// already read, so the walk of `build.rs` must stop at 4097 entries, and at 64 MiB by the sizes
+/// of the metadata, before it reads a body.
+pub fn check<'a>(pin: &Pin, files: &[(&'a [u8], &'a [u8])]) -> Result<Checked<'a>, Refusal> {
+    if files.len() > MAX_FILES {
+        return Err(Refusal::TooMany { count: files.len() });
+    }
+    let bytes = files
+        .iter()
+        .fold(0usize, |sum, (_, body)| sum.saturating_add(body.len()));
+    if bytes > MAX_BYTES {
+        return Err(Refusal::TooLarge { bytes });
+    }
+    let mut seen = BTreeMap::new();
+    for &(path, body) in files {
+        let path = name(path)?;
+        let content_type = content_type(path).ok_or_else(|| Refusal::Type {
+            path: path.to_owned(),
+        })?;
+        let sha256: [u8; 32] = Sha256::digest(body).into();
+        match pin.files.get(path) {
+            None => {
+                return Err(Refusal::Unlisted {
+                    path: path.to_owned(),
+                });
+            }
+            Some(listed) if *listed != sha256 => {
+                return Err(Refusal::Changed {
+                    path: path.to_owned(),
+                });
+            }
+            Some(_) => {}
+        }
+        if seen
+            .insert(
+                path,
+                File {
+                    path,
+                    body,
+                    content_type,
+                    sha256,
+                },
+            )
+            .is_some()
+        {
+            return Err(Refusal::Twice {
+                path: path.to_owned(),
+            });
+        }
+    }
+    if let Some(path) = pin
+        .files
+        .keys()
+        .find(|path| !seen.contains_key(path.as_str()))
+    {
+        return Err(Refusal::Missing { path: path.clone() });
+    }
+    // `Pin::read` already requires the file and the loop above requires each listed file, so this
+    // arm is a defensive copy of that rule rather than a case of its own.
+    let Some(hashes) = seen.get(HASHES) else {
+        return Err(Refusal::Missing {
+            path: HASHES.to_owned(),
+        });
+    };
+    let policy = Policy::write(&Hashes::read(hashes.body)?)?;
+    Ok(Checked {
+        files: seen.into_values().collect(),
+        policy,
+    })
+}
+
+/// `csp-hashes.json`: the hashes of the inline scripts and styles of the console.
+#[derive(Debug)]
+pub struct Hashes {
+    script: Vec<String>,
+    style: Vec<String>,
+}
+
+/// The file as it is written. A derived reader, so a duplicate key, an unknown key, a missing
+/// key and a value of another type are each refused. A map of JSON keeps the last of two equal
+/// keys, which let a first `script-src` hide.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawHashes {
+    #[serde(rename = "script-src")]
+    script: Vec<String>,
+    #[serde(rename = "style-src")]
+    style: Vec<String>,
+}
+
+impl Hashes {
+    /// One JSON object with exactly the keys `script-src` and `style-src`, each a list of
+    /// `'sha256-<43 characters of base64>='`, the canonical base64 of 32 bytes. So no release can
+    /// put `'unsafe-inline'`, a host or another keyword into the policy.
+    pub fn read(bytes: &[u8]) -> Result<Hashes, Refusal> {
+        // A derived reader also takes a list of the two values in order, which is no object.
+        if bytes.trim_ascii_start().first() != Some(&b'{') {
+            return Err(Refusal::HashesShape("is not one JSON object".to_owned()));
+        }
+        let raw: RawHashes =
+            serde_json::from_slice(bytes).map_err(|e| Refusal::HashesSyntax(e.to_string()))?;
+        check_hashes(&raw.script, "script-src")?;
+        check_hashes(&raw.style, "style-src")?;
+        Ok(Hashes {
+            script: raw.script,
+            style: raw.style,
+        })
+    }
+}
+
+fn check_hashes(items: &[String], key: &str) -> Result<(), Refusal> {
+    // 32 bytes are 43 characters of base64 and one `=`. The 43rd character carries two bits that
+    // no byte uses, and canonical base64 writes them as zero.
+    let hash = |text: &str| {
+        text.strip_prefix("'sha256-")
+            .and_then(|rest| rest.strip_suffix("='"))
+            .is_some_and(|b64| {
+                b64.len() == 43
+                    && b64
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
+                    && b64.ends_with(|c| "AEIMQUYcgkosw048".contains(c))
+            })
+    };
+    match items.iter().position(|item| !hash(item)) {
+        Some(at) => Err(Refusal::HashesShape(format!(
+            "item {} of {key:?} is not 'sha256-<base64>'",
+            at + 1
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// What comes after the script hashes, and what comes after the style hashes.
+const STYLE_START: &str = "; style-src 'self'";
+const POLICY_END: &str =
+    "; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+
+/// Adds each hash of one list. After each one it measures the policy as it will end, with `rest`
+/// bytes still to come, so a long list stops at the first hash past the bound and builds no long
+/// string.
+fn push_hashes(
+    text: &mut String,
+    hashes: &[String],
+    key: &'static str,
+    rest: usize,
+) -> Result<(), Refusal> {
+    for (at, hash) in hashes.iter().enumerate() {
+        text.push(' ');
+        text.push_str(hash);
+        fits(text.len() + rest, key, at + 1)?;
+    }
+    Ok(())
+}
+
+/// Past 16 KiB, a policy fails the build.
+fn fits(bytes: usize, key: &'static str, at: usize) -> Result<(), Refusal> {
+    match bytes > POLICY_MAX {
+        true => Err(Refusal::PolicyTooLong { key, at, bytes }),
+        false => Ok(()),
+    }
+}
+
+/// The value of `Content-Security-Policy` for every console file, on one line.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Policy(String);
+
+impl Policy {
+    /// Writes the policy with the two lists of the hashes, in the order of the file. Past 16 KiB it
+    /// fails.
+    pub fn write(hashes: &Hashes) -> Result<Policy, Refusal> {
+        let mut text = String::from("default-src 'self'; script-src 'self'");
+        let rest = STYLE_START.len() + POLICY_END.len();
+        push_hashes(&mut text, &hashes.script, "script-src", rest)?;
+        text.push_str(STYLE_START);
+        push_hashes(&mut text, &hashes.style, "style-src", POLICY_END.len())?;
+        // With no hash, the policy is 135 bytes, so only a hash can pass the bound.
+        text.push_str(POLICY_END);
+        Ok(Policy(text))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Whether the policy is past 4 KiB, where `build.rs` prints a warning.
+    pub fn warns(&self) -> bool {
+        self.0.len() > POLICY_WARN
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::expect_used)]
 mod tests {
-    use sha2::{Digest, Sha256};
-
     use super::*;
 
+    const SCRIPT: &str = "'sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='";
+    const STYLE: &str = "'sha256-abc+/0123456789abcdefghijABCDEFGHIJ01234568='";
     const CHUNK: &str = "_next/static/chunks/app/(dashboard)/page-1a2b.js";
     const URL: &str = "https://github.com/Tadoru-DNS/tadoru-console/releases/download/v0.1.0/tadoru-console-0.1.0.zip";
+
+    fn hashes_json(script: &str, style: &str) -> String {
+        format!(r#"{{"script-src": [{script}], "style-src": [{style}]}}"#)
+    }
 
     fn console() -> Vec<(String, Vec<u8>)> {
         vec![
             ("index.html".to_owned(), b"<html>home</html>".to_vec()),
             ("404.html".to_owned(), b"<html>missing</html>".to_vec()),
-            (HASHES.to_owned(), b"{}".to_vec()),
+            (
+                HASHES.to_owned(),
+                hashes_json(&format!("\"{SCRIPT}\""), &format!("\"{STYLE}\"")).into_bytes(),
+            ),
             (CHUNK.to_owned(), b"console.log(1)".to_vec()),
             (
                 "ja/ページ/index.html".to_owned(),
@@ -379,6 +623,61 @@ mod tests {
         pin_text(&files)
     }
 
+    fn run(pin: &[(String, Vec<u8>)], files: &[(String, Vec<u8>)]) -> Result<Vec<String>, Refusal> {
+        let pin = Pin::read(&pin_text(pin))?;
+        let files: Vec<(&[u8], &[u8])> = files
+            .iter()
+            .map(|(path, body)| (path.as_bytes(), body.as_slice()))
+            .collect();
+        let checked = check(&pin, &files)?;
+        Ok(checked
+            .files
+            .iter()
+            .map(|file| format!("{} {}", file.path, file.content_type))
+            .collect())
+    }
+
+    #[test]
+    fn a_pinned_console_passes_sorted_and_typed() {
+        let files = console();
+        let pin = Pin::read(&pin_text(&files)).expect("the pin reads");
+        assert_eq!(pin.version(), "0.1.0");
+        assert!(pin.url().ends_with("/v0.1.0/tadoru-console-0.1.0.zip"));
+        let list: Vec<(&[u8], &[u8])> = files
+            .iter()
+            .map(|(path, body)| (path.as_bytes(), body.as_slice()))
+            .collect();
+        let checked = check(&pin, &list).expect("the console passes");
+        let rows: Vec<String> = checked
+            .files
+            .iter()
+            .map(|file| format!("{} {}", file.path, file.content_type))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                "404.html text/html; charset=utf-8",
+                "_next/static/chunks/app/(dashboard)/page-1a2b.js text/javascript; charset=utf-8",
+                "csp-hashes.json application/json",
+                "index.html text/html; charset=utf-8",
+                "ja/ページ/index.html text/html; charset=utf-8",
+            ]
+        );
+        assert_eq!(checked.files[3].body, b"<html>home</html>");
+        let tag: String = checked.files[3].sha256[..8]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(tag, "9688652bae9c8806");
+        assert_eq!(
+            checked.policy.as_str(),
+            "default-src 'self'; script-src 'self' 'sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='; \
+             style-src 'self' 'sha256-abc+/0123456789abcdefghijABCDEFGHIJ01234568='; object-src 'none'; \
+             base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+        );
+        assert!(!checked.policy.warns());
+    }
+
     #[test]
     fn a_pin_reads_with_its_release_and_its_files() {
         let pin = Pin::read(&pin_text(&console())).expect("the pin reads");
@@ -400,6 +699,56 @@ mod tests {
             0x63, 0x41, 0x1f, 0x77,
         ];
         assert_eq!(pin.files.get("index.html"), Some(&index));
+    }
+
+    #[test]
+    fn the_list_decides_which_files_pass() {
+        let pinned = console();
+        let mut extra = console();
+        extra.push(("stray.js".to_owned(), b"evil()".to_vec()));
+        assert_eq!(
+            run(&pinned, &extra),
+            Err(Refusal::Unlisted {
+                path: "stray.js".to_owned()
+            })
+        );
+
+        let mut short = console();
+        short.retain(|(path, _)| path != CHUNK);
+        assert_eq!(
+            run(&pinned, &short),
+            Err(Refusal::Missing {
+                path: CHUNK.to_owned()
+            })
+        );
+
+        let mut changed = console();
+        changed[3].1 = b"console.log(2)".to_vec();
+        assert_eq!(
+            run(&pinned, &changed),
+            Err(Refusal::Changed {
+                path: CHUNK.to_owned()
+            })
+        );
+
+        let mut twice = console();
+        twice.push(twice[0].clone());
+        assert_eq!(
+            run(&pinned, &twice),
+            Err(Refusal::Twice {
+                path: "index.html".to_owned()
+            })
+        );
+
+        let mut climbs = console();
+        climbs.push(("a/../index.html".to_owned(), b"x".to_vec()));
+        assert!(matches!(
+            run(&pinned, &climbs),
+            Err(Refusal::Name {
+                rule: "has a `.` or `..` segment",
+                ..
+            })
+        ));
     }
 
     #[test]
@@ -476,6 +825,24 @@ mod tests {
 
     #[test]
     fn a_refusal_is_one_line() {
+        let good = pin_text(&console());
+        for (json, toml) in [
+            ("a\nb", r"a\nb"),
+            ("a\rb", r"a\rb"),
+            ("a\u{1b}b", r"a\u001Bb"),
+        ] {
+            let hashes = serde_json::json!({ "script-src": [], "style-src": [], json: [] });
+            let refused = Hashes::read(hashes.to_string().as_bytes()).map(|_| ());
+            let pin = Pin::read(&format!("\"{toml}\" = 1\n{good}")).map(|_| ());
+            for refusal in [refused, pin] {
+                let text = refusal.map_err(|refusal| refusal.to_string());
+                assert!(
+                    text.as_ref().is_err_and(|text| text.contains(r"a\")),
+                    "{text:?}"
+                );
+                assert!(text.is_err_and(|text| !text.contains(['\n', '\r', '\u{1b}'])));
+            }
+        }
         let refusal = name(b"a\nb.js").map(|_| ());
         let text = refusal.map_err(|refusal| refusal.to_string());
         assert_eq!(
@@ -774,6 +1141,174 @@ mod tests {
     }
 
     #[test]
+    fn the_hashes_hold_hashes_alone() {
+        let body = |middle: &str| format!("'sha256-{}{middle}{}='", "A".repeat(20), "A".repeat(22));
+        let lists = |script: Vec<String>, style: Vec<String>| {
+            serde_json::json!({ "script-src": script, "style-src": style }).to_string()
+        };
+        let read = |text: &str| Hashes::read(text.as_bytes()).map(|h| (h.script, h.style));
+        let last_w = format!("'sha256-{}w='", "A".repeat(42));
+        assert_eq!(
+            read(&lists(
+                vec![SCRIPT.to_owned(), last_w.clone()],
+                vec![STYLE.to_owned()]
+            )),
+            Ok((vec![SCRIPT.to_owned(), last_w], vec![STYLE.to_owned()]))
+        );
+
+        // A second item breaks the rule of a hash, so the first item, a good one, is no reason.
+        let broken = [
+            "'unsafe-inline'".to_owned(),
+            "'unsafe-eval'".to_owned(),
+            "https://cdn.example".to_owned(),
+            format!("'sha256-{}='", "A".repeat(42)),
+            format!("'sha256-{}='", "A".repeat(44)),
+            body(""),
+            body("-"),
+            body("'"),
+            body(";"),
+            format!("'sha256-{}B='", "A".repeat(42)),
+            format!("'sha256-{}+='", "A".repeat(42)),
+            format!("'sha256-{}/='", "A".repeat(42)),
+            format!("'sha384-{}='", "A".repeat(43)),
+            format!("sha256-{}=", "A".repeat(43)),
+        ];
+        for hash in broken {
+            let text = lists(vec![SCRIPT.to_owned(), hash.clone()], vec![]);
+            let want = Refusal::HashesShape(
+                r#"item 2 of "script-src" is not 'sha256-<base64>'"#.to_owned(),
+            );
+            assert_eq!(read(&text), Err(want), "{hash}");
+            let text = lists(vec![], vec![hash.clone()]);
+            let want = Refusal::HashesShape(
+                r#"item 1 of "style-src" is not 'sha256-<base64>'"#.to_owned(),
+            );
+            assert_eq!(read(&text), Err(want), "{hash}");
+        }
+        assert_eq!(read(&lists(vec![], vec![])), Ok((vec![], vec![])));
+        let spaced = format!(" \n\t\r{}", lists(vec![SCRIPT.to_owned()], vec![]));
+        assert_eq!(read(&spaced), Ok((vec![SCRIPT.to_owned()], vec![])));
+
+        // The shape of the file, and the start of what the reader says.
+        let shapes = [
+            (
+                r#"{"script-src": ["'unsafe-inline'"], "script-src": [], "style-src": []}"#,
+                "duplicate field `script-src`",
+            ),
+            (
+                r#"{"script-src": [], "style-src": ["'unsafe-inline'"], "style-src": []}"#,
+                "duplicate field `style-src`",
+            ),
+            (
+                r#"{"script\u002dsrc": ["'unsafe-inline'"], "script-src": [], "style-src": []}"#,
+                "duplicate field `script-src`",
+            ),
+            (
+                r#"{"script-src": [], "style-src": [], "img-src": []}"#,
+                "unknown field `img-src`",
+            ),
+            (r#"{"script-src": []}"#, "missing field `style-src`"),
+            (
+                r#"{"script-src": "x", "style-src": []}"#,
+                "invalid type: string \"x\"",
+            ),
+            (
+                r#"{"script-src": [1], "style-src": []}"#,
+                "invalid type: integer `1`",
+            ),
+            (
+                r#"[["'sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='"], []]"#,
+                "is not one JSON object",
+            ),
+            (
+                "\u{feff}{\"script-src\": [], \"style-src\": []}",
+                "is not one JSON object",
+            ),
+            (
+                r#"{"script-src\u0000": [], "script-src": [], "style-src": []}"#,
+                "unknown field `script-src\u{0}`",
+            ),
+            (
+                r#"{"script-src": [], "style-src": []} {}"#,
+                "trailing characters",
+            ),
+        ];
+        for (text, want) in shapes {
+            let got = read(text);
+            assert!(
+                matches!(&got, Err(Refusal::HashesSyntax(message) | Refusal::HashesShape(message))
+                    if message.starts_with(want)),
+                "{text}: {got:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_policy_warns_past_4_kib_and_fails_past_16_kib() {
+        assert!(!Policy("x".repeat(4096)).warns());
+        assert!(Policy("x".repeat(4097)).warns());
+        assert_eq!(fits(16384, "script-src", 1), Ok(()));
+        let past = |key, at, bytes| Err(Refusal::PolicyTooLong { key, at, bytes });
+        assert_eq!(fits(16385, "script-src", 1), past("script-src", 1, 16385));
+
+        // The fixed text is 135 bytes, and each hash adds 54.
+        let policy = |script: usize, style: usize| {
+            Policy::write(&Hashes {
+                script: vec![SCRIPT.to_owned(); script],
+                style: vec![STYLE.to_owned(); style],
+            })
+        };
+        let at = |n| policy(n, 0).map(|p| (p.as_str().len(), p.warns()));
+        assert_eq!(at(73), Ok((4077, false)));
+        assert_eq!(at(74), Ok((4131, true)));
+        assert_eq!(at(300), Ok((16335, true)));
+        assert_eq!(at(301).map(|_| ()), past("script-src", 301, 16389));
+        // A long list stops at the first hash past the bound, not at the end of the list.
+        assert_eq!(at(10_000).map(|_| ()), past("script-src", 301, 16389));
+        assert_eq!(policy(0, 10_000).map(|_| ()), past("style-src", 301, 16389));
+        assert_eq!(
+            policy(200, 10_000).map(|_| ()),
+            past("style-src", 101, 16389)
+        );
+        assert_eq!(policy(200, 100).map(|p| p.as_str().len()), Ok(16335));
+    }
+
+    #[test]
+    fn the_bounds_hold_the_directory() {
+        let pin = Pin::read(&pin_text(&console())).expect("the pin reads");
+        let names: Vec<String> = (0..=MAX_FILES).map(|n| format!("f{n}.js")).collect();
+        let files: Vec<(&[u8], &[u8])> = names
+            .iter()
+            .map(|path| (path.as_bytes(), &b""[..]))
+            .collect();
+        assert_eq!(
+            check(&pin, &files).map(|_| ()),
+            Err(Refusal::TooMany { count: 4097 })
+        );
+        assert_eq!(
+            check(&pin, &files[1..]).map(|_| ()),
+            Err(Refusal::Unlisted {
+                path: "f1.js".to_owned()
+            })
+        );
+
+        let big = vec![0u8; MAX_BYTES];
+        let one: [(&[u8], &[u8]); 2] = [(b"big.js", &big), (b"x.js", b"!")];
+        assert_eq!(
+            check(&pin, &one).map(|_| ()),
+            Err(Refusal::TooLarge {
+                bytes: 64 * 1024 * 1024 + 1
+            })
+        );
+        assert_eq!(
+            check(&pin, &one[..1]).map(|_| ()),
+            Err(Refusal::Unlisted {
+                path: "big.js".to_owned()
+            })
+        );
+    }
+
+    #[test]
     fn a_pin_lists_4096_files_at_most() {
         let listed = |count: usize| {
             let mut files = console();
@@ -784,16 +1319,20 @@ mod tests {
         assert_eq!(listed(4097), Err(Refusal::TooMany { count: 4097 }));
     }
 
-    /// The pin comes from a release download, so no cut of it may panic. A cut that reads is one
-    /// that ends between two whole entries, after the three that every console has, so it holds
-    /// three or four of the five files.
+    /// The pin and the hashes come from a release download, so no cut of them may panic. A cut of
+    /// the pin that reads is one that ends between two whole entries, after the three that every
+    /// console has, so it holds three or four of the five files.
     #[test]
-    fn no_cut_of_the_pin_panics() {
+    fn no_cut_of_the_pin_or_the_hashes_panics() {
         let pin = pin_text(&console());
         for end in (0..pin.trim_end().len()).filter(|end| pin.is_char_boundary(*end)) {
             if let Ok(read) = Pin::read(&pin[..end]) {
                 assert!(matches!(read.files.len(), 3 | 4), "{end}");
             }
+        }
+        let hashes = hashes_json(&format!("\"{SCRIPT}\""), &format!("\"{STYLE}\""));
+        for end in 0..hashes.len() {
+            assert!(Hashes::read(&hashes.as_bytes()[..end]).is_err(), "{end}");
         }
     }
 }

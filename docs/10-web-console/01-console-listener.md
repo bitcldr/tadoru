@@ -821,8 +821,9 @@ reads the directory that `TADORU_CONSOLE_DIR` names, or `crates/console-files/un
   new kind of file is a decision here, not a guess.
 - **The hashes.** `csp-hashes.json` must be one JSON object with exactly the keys `script-src`
   and `style-src`. Each value is a list of strings. Each string must be `'sha256-`, then 43
-  characters of base64, then `='`. Anything else fails the build. So no release of the console can
-  put `'unsafe-inline'`, a host or another keyword into the policy of this server.
+  characters of base64, then `='`. The 43 characters are the canonical encoding of 32 bytes, so the
+  last one has its two padding bits zero. Anything else fails the build. So no release of the
+  console can put `'unsafe-inline'`, a host or another keyword into the policy of this server.
 - **The output.** `build.rs` writes `files.rs` into `OUT_DIR`. It holds a table sorted by path.
   Each row has `include_bytes!` of the absolute path of the checked file, its type and its tag. It
   also holds the policy as one constant. The tag is the first 16 hexadecimal digits of the SHA-256
@@ -835,11 +836,12 @@ text of the pin and a list of paths with their bytes. `build.rs` takes the same 
 `build.rs` itself only walks the directory and writes `files.rs`.
 
 As built in part one, `check.rs` is compiled only for the tests of the crate until `build.rs`
-includes it in part two. Its readers, `sha2`, `toml` and `thiserror`, are dependencies of the tests
-until then. Part one A holds the reader of the pin, the rules of a name and the table of types. Part
-one B adds the match of the files with the list, the bounds of the directory, the reader of
-`csp-hashes.json` and the policy, with `serde_json`. `thiserror` is the one crate more than the text
-above names, for the one error enum of the crate, `Refusal`. A refusal prints each value from the
+includes it in part two. Its crates, `sha2`, `toml`, `serde`, `serde_json` and `thiserror`, are
+dependencies of the tests until then. Part one A holds the reader of the pin, the rules of a name
+and the table of types. Part one B adds the match of the files with the list, the bounds of the
+directory, the reader of `csp-hashes.json` and the policy. `serde` derives the reader of
+`csp-hashes.json`, so a key that comes twice is refused, and `thiserror` derives the one error enum
+of the crate, `Refusal`. A refusal prints each value from the
 download with the debug format of Rust, so a message is one line with its control characters
 escaped. A pin key that this page does not name is refused. A digest is 64 lower case hexadecimal
 digits, as `sha256sum` writes them. The folded form of case has no NFC because the standard library
@@ -859,7 +861,7 @@ the table that `build.rs` writes embeds the files with `include_bytes!`, for thr
 - The type and the tag of each file come from the same checks. `rust-embed` brings its own guess
   of a type, through `mime_guess`, which disagrees with the closed table above.
 - It needs no new dependency. `include_bytes!` is the language, and `build.rs` needs only `sha2`,
-  `toml` and `serde_json`, which the workspace already holds.
+  `toml`, `serde`, `serde_json` and `thiserror`, which the workspace already holds.
 
 The crate answers two questions:
 
@@ -1300,7 +1302,7 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       unknown key, an entry that is not a table, a file with no type, a path that comes twice, two
       paths or two directories that differ by case once folded, a path that is both a file and a
       directory, and more than 4096 files. No cut of a pin panics. Exit criteria 1 and 2 need it.
-- [ ] `console-files`, part one B: `check.rs` matches the files with the list and holds the
+- [x] `console-files`, part one B: `check.rs` matches the files with the list and holds the
       bounds of the directory, 4096 files and 64 MiB. It reads `csp-hashes.json` and writes the
       policy, with its warning and its bound. The tests give the checks lists of paths and bytes.
       They refuse a file that the pin lacks, a listed file that is missing and a digest that
@@ -1312,9 +1314,12 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       of the image task runs the script on every build with the feature. Exit criteria 1 and 2
       need it.
 - [ ] `console-files`, part two: `build.rs` behind `embed`. It walks the directory, refuses a link,
-      runs the checks of part one and writes `files.rs` with `include_bytes!`. A build with the
-      feature and no directory fails, and its message names the script. A build over the unpacked
-      pinned release prints the size of the policy. Exit criteria 1 and 2 need it.
+      runs the checks of part one and writes `files.rs` with `include_bytes!`. The walk stops at
+      4097 entries, and at 64 MiB by the sizes of the metadata, before it reads a body, because
+      `check` takes bodies already read. `serde` and `serde_json` join `sha2`, `toml` and
+      `thiserror` as build-dependencies. A build with the feature and no directory fails, and its
+      message names the script. A build over the unpacked pinned release prints the size of the
+      policy. Exit criteria 1 and 2 need it.
 - [ ] `console-files`, part three: `Files`, `lookup` with the decoding of escapes, and a property
       test. For any string, `lookup` never panics. It returns a file of the table, a fallback file,
       `AddSlash` or `Refused`. It never returns `AddSlash` for a path that ends in `/`. A test holds
