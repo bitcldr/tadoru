@@ -378,7 +378,7 @@ The RFC index lists these rows as `partial`, and this section is their owner for
       `06-freeze-thaw.md`. A checkpoint and a freeze change no record, and keep the serial of the
       head.
 - [ ] A record change and the turning of a record off or on through the record route move the
-      serial by the scheme (needs the record change of `07-zone-types.md`).
+      serial by the scheme (needs task 6 of the record change of `07-zone-types.md`, ADR-095).
 - [ ] An aging sweep moves the serial by the scheme (needs aging of `10-dynamic-updates-later.md`).
 - [x] A rollback moves the serial forward from the serials that the zone serves now, by the scheme
       of the zone, for each zone that the running revision holds (case A). A serial never refuses

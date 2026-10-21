@@ -4016,3 +4016,716 @@ Decided 2026-10-20, with the task of `09-authoritative-zones/10-dynamic-updates-
   - `crates/api`, `crates/config`, `tadoru/src/cli.rs`, `03-config-store-and-api/09-http-api.md`,
     `05-dynamic-updates.md`, `manual/api.md` and `manual/cli.md` change with this decision.
     `ConfigManager::checkpoint` takes the origin of point 4, and `CommandError` gains `ZoneState`.
+
+## ADR-095: A change of records through the API is a desired-state edit that the journal path applies, with a stored result and a version of the inputs of a zone (extends ADR-087 point 1, and supersedes parts of ADR-087 points 2 and 3, of ADR-099, of `07-zone-types.md` and of `09-http-api.md` for this route)
+
+Decided 2026-10-20, with the record change of `09-authoritative-zones/07-zone-types.md`. Nine
+drafts went through review rounds of Codex and Nemesis. The maintainer decided the full scope, the
+version per zone, and the fixes of each round. The short check of the ninth draft found three
+majors and two minors. The maintainer decided to fix them as Codex proposed, with no further
+review. The numbers of Decision 10 are proposals that the maintainer sets, and the text names them
+so. The tasks are in `07-zone-types.md`.
+
+- **What it changes in other decisions, for `POST /api/zones/{id}/records` alone, unless it says
+  so:**
+  - ADR-087 point 1 gains this route. ADR-087 point 2 keeps its rules of the credential, the role
+    and the audit name, and two of its rules change here. Its point 3, and its consequence that
+    `tadoru zone change` is not among its commands, change too (Decision 9).
+  - ADR-099 landed before this decision. This decision follows its points 4 and 5 for `If-Match`
+    and a keyed repeat. It departs from its points 1, 2, 4 and 5 by name for the two records routes
+    (Decision 9). Its Context says that the version of the records of a zone names the nonce. That
+    no longer holds, because the version of Decision 7 names none.
+  - `09-authoritative-zones/07-zone-types.md` loses six texts:
+    - the sentence that makes a record change a `ZoneUpdate` command with origin `Api`
+    - the sentence that makes `If-Match` carry "the revision and the journal sequence of the head"
+    - the paragraph of the records version, from "The version is opaque to a client" to "no route
+      takes it as a condition"
+    - the whole paragraph "A record change through the API follows the rules of an update, with one
+      difference". A paragraph that names this decision takes its place.
+    - "An update or an API change that adds a record that is off changes nothing", for the API
+    - in the as-built text of `tadoru zone records`, "The version moves at every revision, so a
+      change of another zone moves it too"
+  - `03-config-store-and-api/09-http-api.md` loses three rules for this route, and its list of the
+    zone routes of the socket gains it (Decision 9).
+
+- **Context:**
+  - `POST /api/zones/{id}/records` changes the records of one zone: records to add, remove, turn off
+    and turn on, and the lifetime of a set. It goes through the journal path of feature 05: one
+    transaction of the journal (ADR-070), no revision (ADR-075), with its recovery, its caps and its
+    outcome rows. It is not an RFC 2136 update.
+  - The `;off` flag is built. `zone::Change` carries `off_removed` and `off_added`, and
+    `Transaction::change` journals a turn off, a turn on and a deletion of a record turned off. No
+    writer builds such a change yet, because an RFC 2136 update cannot say "turn off".
+  - ADR-071 names sender addresses. A caller of the API has a role, and no address that a policy
+    judges. ADR-082 gave the ACME record a payload and an entry point of its own for the same
+    reason.
+  - RFC 2136 lets an update ignore a change and still answer NOERROR, and an add there retimes the
+    whole set. An operator in a console expects each line to do what it says, and nothing that it
+    does not say. So this route states the records that the operator wants, and the journal path
+    writes them.
+  - The work that this decision stands on:
+    - The room of a checkpoint, ADR-094 and ADR-096, holds every writer of a journal.
+    - The task "A rollback moves the serial forward from the last serial that the zone served" of
+      `08-zone-defaults.md` landed on `main` in 1ca361e3 and cc56f25c.
+    - The replay of a journal with the fold (ADR-097) builds a zone once.
+    - `tadoru zone checkpoint` and its route (ADR-098, the socket for the checkpoint of a zone) are
+      a prerequisite of the route, because the way out of `zone-listed` names the command.
+    - The high-water serial waits for phase 11 (Decision 12).
+
+- **Decision 1, the command:**
+  1. A change of records is `Payload::RecordChange`, with the origin `ChangeOrigin::Api { user }`.
+     `user` is the audit name: the account name, or `uid:<n>` for a peer of the socket. Only
+     `config` builds the payload. It holds four things:
+     - the zone id
+     - the caller id, which never changes: the account id of ADR-021, or `uid:<n>`
+     - the five lists of Decision 3, in the order sent
+     - the fingerprint of Decision 4
+  2. `ConfigManager::submit_record_change` is its one entry point. It enters `submit_change` as a
+     third writer, `Writer::Api`, beside `Writer::Client` and `Writer::Acme`. A revision, a batch,
+     `submit_update` and `submit_acme_record` refuse the payload.
+  3. No update policy applies, as for the ACME writer. `refused_by_policy` answers `false` for the
+     payload by name, as it does for `Payload::AcmeRecord`, so `remake_missing` and `held_replays`
+     run for it. The route is the authorization: `operator` or `admin`, with the forgery token of a
+     session, as for every write route.
+  4. `zone` gains `Zone::edit(&Edit, scheme, now)`, built on the `Working` set of `Zone::update_as`
+     with the off list added. A removal, an add and a turn on go through `Working::apply`. So every
+     rule of a zone that the update path has, the edit has. `NoEffect` from `Working` is no refusal
+     of the edit. The planner of Decision 3 decides which lines are in effect. So a line that an
+     earlier line of the same request already brought about is a no-op. `LastApexNs` stays a guard
+     that the planner makes unreachable. The serial moves once, at the end, where the change is not
+     empty. An add and a turn on write no time of refresh, and retime no record that no line names.
+  5. The commit is the journal path, in the order of ADR-094 point 3. The room of ADR-094
+     (`room_after`) comes first. The checks across files with the held replays come next. Then come
+     the append through `Transaction::change`, the publish, the head, `note_size`, `note_due` and
+     the outcome with its witness. A zone without an update policy also gets `note_quiet`.
+  6. The journal digest is `command_digest(id)`, as for a client update.
+
+- **Decision 2, the route:** The body is JSON. Each list holds record lines in the form that `GET
+  /api/zones/{id}/records` gives in `record`, every name absolute. An absent list is empty, and any
+  other field is a `400`.
+
+  ```json
+  {
+    "add":      ["www.example.com. 300 IN A 192.0.2.10", "api.example.com. IN A 192.0.2.11"],
+    "remove":   ["old.example.com. 300 IN A 192.0.2.9"],
+    "turn_off": ["test.example.com. 300 IN A 192.0.2.7"],
+    "turn_on":  [],
+    "set_ttl":  [{ "owner": "www.example.com.", "type": "A", "ttl": 600 }]
+  }
+  ```
+
+  - A line is one record, read by the reader of a master file with no origin. A relative name, `@`,
+    a directive, a parenthesis, a second record, or a class other than `IN` is a `400`. An add can
+    leave out its lifetime (Decision 3). A removal and a turn take a line with or without a
+    lifetime, and read none.
+  - A removal and a turn name a record by its identity: the owner without regard to case, the type
+    and the canonical data. A line copied from `GET` always names its record.
+  - `set_ttl` sets the lifetime of a whole set, named by its owner and its type. It is the one way
+    to change the lifetime of a record that the zone serves. A `ttl` above 2,147,483,647 is a `400`,
+    as RFC 2181 section 8 and the reader of a master file have it.
+  - The answer of a change that lands is `200` with an `ETag` of the version after it. It gives one
+    outcome for each line, in the order sent:
+
+  ```json
+  { "command": "records:…", "result": "applied", "version": "…", "serial": 2026102001,
+    "outcomes": { "add": ["applied", "in_effect"], "remove": ["applied"],
+                  "turn_off": ["applied"], "turn_on": [], "set_ttl": ["applied"] } }
+  ```
+
+    `result` is `applied` where at least one line acted, or `unchanged` where every line was in
+    effect already. An outcome is `applied` or `in_effect`.
+  - A refusal is a problem of RFC 9457, with a stable rule token. A refusal that one line causes
+    names the list, the index of the line in the order sent, and an excerpt of the line. The excerpt
+    is the line cut at the last character boundary at or before octet 200, as `state::truncated`
+    cuts. A refusal of the whole request names no line: `kind`, `last-apex-ns`, `broken`,
+    `too-large`, `change-too-large` and `cross-file`.
+  - A console sends `If-Match`, because a removal with a typo in its data reads `in_effect`, and
+    only the version says that the console read the zone it edits. `manual/api.md` says so.
+
+- **Decision 3, what the request means:** The route states the records that the operator wants. Each
+  line acts where the zone is not yet as it says, and is in effect where the zone already is. It
+  changes nothing that no line names. The one exception is the lifetime of an add, which states the
+  lifetime that the set has or starts with, and never changes it (below).
+
+  The zone serves a record where it holds it and the record is not turned off. A glue record and a
+  record below a delegation or a DNAME count, though no lookup reaches them.
+
+  The request alone. These run before any lock, need no zone, give the same answer each time, and
+  record no row:
+  - `400`: a body or a line of another form, a missing key, a `ttl` past its bound, or every list
+    empty.
+  - `413`: a body over 1 MiB, or more than 1,000 lines and `set_ttl` items together
+    (`MAX_UPDATE_RECORDS`).
+  - `422`, with its rule and its line:
+    - `named-twice`: one identity in two lines, in one list or across lists, or one set named twice
+      in `set_ttl`.
+    - `two-lifetimes`: two lines that state two lifetimes for one set: two adds, or an add and a
+      `set_ttl` item.
+    - `soa`: a SOA in any list. The serial moves by the scheme of the zone, and a SOA changes
+      through a freeze, an edit and a thaw.
+    - `aname`: an ANAME in any list.
+    - `signer-type`: a type that a signer makes.
+    - `replaces-itself`: two adds that replace each other under RFC 2136.
+
+  The zone, under the applier lock, against the zone `before` that the engine then takes:
+  - `404` `not-held`: no zone of an operator and no stub zone has the id.
+  - `422` `kind`: any zone but a primary whose records are one file. That is a static stub, a
+    learned stub, a primary that `$INCLUDE` splits, and any kind that a later phase adds, such as
+    the secondary of phase 11.
+  - `422` `outside-zone`: an owner that is not at or below the apex.
+  - Each line is in effect, acts, or is refused:
+
+    | List       | In effect where                              | Acts where                       | Refused as `422` where                                      |
+    | ---------- | -------------------------------------------- | -------------------------------- | ----------------------------------------------------------- |
+    | `add`      | the zone serves it                           | it is not served                 | the zone holds it off (`turned-off`), or its lifetime is not that of its set (`lifetime-differs`) |
+    | `remove`   | the zone neither serves it nor holds it off  | it is served or held off         | never                                                       |
+    | `turn_off` | the zone holds it off                        | it is served                     | neither served nor off (`absent`)                           |
+    | `turn_on`  | the zone serves it                           | it is held off                   | neither served nor off (`absent`)                           |
+    | `set_ttl`  | the set has that lifetime                    | the set has another              | the set ends empty (`absent`)                               |
+
+  - Where every line is in effect, the result is `unchanged`, and nothing is journaled. Otherwise
+    the lines that act apply together, and each outcome says which acted.
+  - The lifetime of a set, as the request leaves it, is the first of these that gives one:
+    1. the lifetime of the `set_ttl` item that names the set
+    2. the lifetime that the zone served the set with, where it served the set before the request.
+       That holds whether or not any record of the set stays. So a request that replaces every
+       record of a set keeps the lifetime of the set, unless a `set_ttl` item names it.
+    3. for a set that the zone did not serve, the lifetime of its adds and its turns on, which must
+       agree, or the request is refused (`two-lifetimes`). A turn on gives the lifetime that its
+       `;off` line holds. An add with no lifetime gives none.
+    4. for a set that the zone did not serve, the lifetime for an add of the API in the zone's
+       `zone.toml`, else in `[zones]` (`08-zone-defaults.md`).
+  - So the lifetime of an add or a turn on never chooses the lifetime of a set that the zone serves.
+    A request that removes every record of a set at 300 and adds others at 600, with no `set_ttl`
+    item, is `lifetime-differs`.
+  - Then:
+    - An add with a lifetime must have the lifetime of its set as the request leaves it, or it is
+      refused (`lifetime-differs`). So the lifetime of an add is never dropped, and never changes
+      the set. An add of a record that the zone serves at another lifetime is `lifetime-differs`,
+      not "in effect". A console leaves out the lifetime of an add to a set that the zone serves. It
+      sends one only with a `set_ttl` item for the set.
+    - An add with no lifetime takes the lifetime of its set as the request leaves it.
+    - A turn on takes the lifetime of its set as the request leaves it, whatever lifetime its `;off`
+      line holds. A turn on counts as an add for `set_ttl`.
+    - A `set_ttl` item is `absent` only where the set ends empty. So one request replaces a set with
+      a new lifetime: `remove` the old records, `add` the new ones, and a `set_ttl` item for the
+      set.
+  - `replaces-record`: an add or a turn on of a CNAME, a DNAME or a WKS record that replaces a
+    record that the zone serves, where the request does not remove or turn off that record. A CNAME
+    beside data, or data at a CNAME, that a turn on brings is a stored `422` that names the line.
+  - `last-apex-ns`: the apex serves no NS record in the zone that the change leaves.
+
+  The engine applies the lines in six steps:
+  1. the adds and turns on of NS records at the apex
+  2. every removal
+  3. every turn off
+  4. every other turn on
+  5. every `set_ttl` item
+  6. every other add
+
+  Within each step, it takes the canonical order: the octets of Decision 4, sorted. So two orders of
+  one request make one change. A rule of strict mode that the planner did not make unreachable is a
+  stored `422` with its rule. A zone that does not compile is a stored `422` `broken`.
+  `Unreplayable`, a defect of this build, is a stored `500`.
+
+  The change that the engine makes is capped on its own, because one `set_ttl` item retimes a whole
+  set. The materialized `zone::Change` holds at most 10,000 records in all its lists. Its
+  transaction holds at most 1 MiB in the encoding of the journal, the cap of a body. A change past
+  either is a stored `422` `change-too-large`. The problem says how to go on. Changes of many sets
+  go in more requests. A set has one lifetime (RFC 2181 section 5.2), so a `set_ttl` of a set past
+  about 5,000 records cannot be split: freeze the zone, edit the file, and thaw it.
+
+  The serial moves by the scheme of the zone's `zone.toml`, else by `[zones]`, at the time read
+  under the lock. A change of the off lists or of lifetimes alone moves it too.
+
+- **Decision 4, identity, repeats and `If-Match`:**
+  - Every request needs an `Idempotency-Key`, text of 1 to 255 octets. A request without one is a
+    `400`. The command line makes a random key for each run.
+  - `If-Match` is optional and separate. It is read as ADR-099 point 4 reads it: a bare `*` means
+    whatever is current, as no header does. Otherwise it is a list of entity tags. The change goes
+    on where one tag of the list is the current version of Decision 7, compared strongly. A weak
+    tag, `"*"` in quotes, a version of another zone and a revision tag never match. A field that is
+    not a list of entity tags is a `400`. So is a tag with octets outside visible ASCII, because the
+    tags of this server are hex. So is an `If-Match` over 1,024 octets in all its field lines. These
+    run before the lock, so the row keeps every precondition that passes them.
+  - The bytes. `field(x)` is the length of `x` as a `u64` little-endian, then `x`. Every hash is
+    SHA-256.
+    - A record is its wire form with no compression: the owner, the type, the class, the lifetime
+      and the data. Each name, in the owner and in the data of a type that RFC 4034 section 6.2
+      lists, is in lowercase. Other data is its octets. A removal, a turn and an add with no
+      lifetime write the lifetime as `0xFFFFFFFF`, which no line can state. An add with a lifetime
+      writes it.
+    - A `set_ttl` item is the owner in lowercase wire form, the type as a `u16` little-endian, and
+      the lifetime as a `u32` little-endian.
+    - `fingerprint = SHA-256("tadoru/record-change/v3" ‖ field(zone id) ‖ L(add) ‖ L(remove) ‖
+      L(turn_off) ‖ L(turn_on) ‖ L(set_ttl))`, where `L` is the count as a `u64` little-endian, then
+      `field` of each item, in the order sent. So the indexes of a stored answer name the lines of
+      every request that matches it.
+    - The key id is the first 16 octets of `SHA-256("tadoru/record-change-key/v1" ‖ field(caller id)
+      ‖ field(key))`. So one caller and one key name one row of `record_changes`, whatever the body.
+    - The command id is `records:`, the hex of the key id, `:`, and the hex of 16 random octets, 73
+      characters in all. Where the insert finds that id in `commands`, it draws again, in the same
+      transaction, three times at most, and then answers `503`.
+  - A repeat is a row of `record_changes` in the window of Decision 10, found by the key id. It
+    compares the caller id and the fingerprint alone. The precondition of the first request stays in
+    the row, and the audit name too. Neither is compared. So a repeat after an account is renamed
+    matches. A repeat with another `If-Match` gets the first answer, as ADR-099 point 5 says of
+    every keyed repeat.
+  - A repeat that matches gets the first answer, its status, its body and its `ETag`, as the row
+    keeps them (Decision 6).
+  - A repeat whose fingerprint differs is `422` `key-reused`. The problem carries the command id,
+    and the status and the body of the first answer, or `pending`. So a client whose answer was lost
+    learns what its first request did. A row of another caller is never shown.
+  - `If-Match` is a gate under the lock, after the repeat and before any journal work. A version
+    that is not current is `409` `version-moved`, stored under the key (Decision 5). The answer does
+    not carry the current version: a client that sends it back without a read defeats the check
+    (ADR-099, Rejected).
+
+- **Decision 5, the order of the route and the gates:**
+  Which answers the key keeps:
+  - Every refusal of steps 6 to 11 below, and the stored `500` of the engine, is stored under the
+    key with its command row, in one SQL transaction. A repeat inside the window gets it again. So
+    where the zone moves back, a refusal under a key never turns into an apply. That covers
+    `version-moved`, `zone-off`, `zone-frozen`, `zone-listed`, `journal-lost`, `not-held`, `kind`,
+    and every `422` of the zone.
+  - A `503` and a `429` say "send it again". They record no row, and a repeat after them can apply.
+    They cover these states:
+    - nothing published, or a zone stopped or unsettled in this process
+    - a result owed (Decision 6)
+    - a set past the room, a drifted bound, a read of the ledger that fails, or a failure of
+      `made_journal`
+    - the admission of writers, the quotas, and the bound of the audit (Decision 10)
+  - `key-reused` is answered from the row that holds the key, and stores nothing. A refusal before
+    the lock records no row, because it reads the request alone and gives the same answer each time.
+
+  Before the lock, in this order:
+  - the role, the forgery token or the socket (Decision 8)
+  - the checks of the request alone, the fingerprint and the key id
+  - a repeat lookup, which answers a settled row alone. A pending row goes on to the lookup under
+    the lock, so a retry while the first request still runs waits for it.
+  - the admission of writers. Where the writers are full, a second repeat lookup of the same kind,
+    and then `503`.
+
+  Under the lock of the applier:
+  1. The try of every owed result of the zone (Decision 6), first, before any read of the snapshot.
+     Where a try fails: `503` `unsettled` with the command id. Every step below reads the snapshot
+     after this one.
+  2. The check that the request is still wanted.
+  3. The repeat lookup by the key id. A pending row of this key that the try did not settle answers
+     `503` `unsettled` with the command id.
+  4. Nothing published: `503`.
+  5. No zone with the id: the caller's quota of rows that wrote nothing, then a stored `404`
+     `not-held`. Any kind but a primary in one file: the same quota, then a stored `422` `kind`.
+  6. The gates, in this order:
+     - the zone turned off: a stored `409` `zone-off`
+     - the zone frozen: a stored `409` `zone-frozen`
+     - the zone stopped in this process: `503`
+     - the head unsettled: `503`
+     - `If-Match` of another version: a stored `409` `version-moved`
+     - the zone listed as unmarked with no anchor: a stored `409` `zone-listed`, which names
+       `tadoru zone checkpoint <zone-id>`, and `tadoru zone journal remake <zone-id>` where the
+       journal is not whole
+     - `remake_missing`, `held_replays` and `bound`. A lost journal is a stored `409` `journal-lost`
+       with the way out. Any other failure of these is `503`.
+  7. The check that the request is still wanted, again: the reads of step 6 can take long.
+  8. The planner and the engine. A refusal is stored. An empty change: the row with the result
+     `unchanged`, its outcomes, its version and its serial, in one transaction.
+  9. The cap of the change: a stored `422` `change-too-large`.
+  10. The room of ADR-094, then the checks across files:
+      - A zone past one master file is final (ADR-094 point 4): a stored `422` `too-large`.
+      - A set past the whole configuration waits for checkpoints (ADR-094 point 4): `503` with
+        `Retry-After`. The zones with updates are noted due, as for a client update.
+      - A bound that drifted (ADR-094 point 5), or a record that `room_after` cannot read: `503`.
+        The next try counts the bound again.
+      - A refusal of the checks across files is a stored `422` `cross-file`, which names the rule.
+  11. Each stored answer of steps 5 to 10 checks the caller's quota of rows that wrote nothing just
+      before its insert. Past the quota, it answers `429` and stores nothing.
+  12. The quotas of rows that write a journal, of the caller, the zone and the server, and the bound
+      of the audit (Decision 10), just before the insert of step 14. Past one: `429` or `503`.
+  13. `made_journal` where the zone has none. It gives the journal id. A failure is `503`.
+  14. The rows of the change, in one SQL transaction: the row of `commands` at `received`, its row
+      of `command_zones`, and the row of `record_changes` with its pending result. That row holds
+      the intended place: the journal id, and the sequence that the append writes. It holds the
+      outcomes, the serial and the answer that the change gives where it lands. The same transaction
+      deletes an expired row of the same key id, past the window and not yet pruned. Where that row
+      was `unchanged`, its row of `commands` goes too. Every other row of `commands` stays as audit.
+  15. The append:
+      - `Append::Io` can have written a whole frame, a short frame, or nothing. The head becomes
+        unsettled, the result is owed as an append that did not settle (Decision 6), and the answer
+        is `503` `unsettled`. `Append::Io` says whether the write or the sync failed.
+      - `Append::Refused`, and any other failure that wrote nothing, settles `failed` at once. Where
+        that settlement fails, the result is owed.
+  16. The publish, the head, `note_size`, `note_due` and `note_quiet`.
+  17. The settlement of Decision 6, with the place and the result `applied`. Where it fails after
+      the read again, the process writes the highest witness alone, as the update path does
+      (`record_highest`). The head stays `Head::At` where that witness is written, and becomes
+      `Unsettled { known: place }` where it is not. The result is owed, and the answer is `503`
+      `unsettled` with the command id. A repeat gets `applied` once the settlement is written.
+
+  The revision of the row is `live.snapshot().revision`, which the lock holds still.
+
+- **Decision 6, the stored result:**
+  `control.sqlite` gains a table `record_changes`, keyed by the key id of Decision 4, with:
+  - the command id, unique, which names the row of `commands`
+  - the caller id, the fingerprint (32 octets), the precondition (none, or the list of tags as sent,
+    visible ASCII, at most 1,024 octets), and the revision of the live snapshot
+  - the result: `pending`, `applied`, `unchanged`, `not_held`, `refused`, `failed` or `unknown`, and
+    the time of its settlement
+  - for `pending`, `applied`, `failed` after a pending row, and `unknown`: the intended place, the
+    journal id and the sequence. For `failed` and `unknown`, it is audit, and never a witness
+    (below).
+  - for `pending`, `applied` and `unchanged`: the outcomes, one octet a line in the order sent, and
+    the serial
+  - for `refused`: the rule, and where one line caused it, the list, the index and the excerpt
+  - for every result past `pending`: the answer, as the route sends it. That is the status, the
+    `ETag` where there is one, and the body as serialized, at most 16 KiB. The route builds every
+    first answer from the row it commits. One serializer makes the first answer and a repeat, so a
+    repeat gives the same octets. The problem in a body is cut at a character boundary before it is
+    serialized.
+
+  The bound of 16 KiB holds every answer, with room to spare:
+  - An answer of a change holds at most 1,000 outcomes, each `"in_effect",` of 12 octets at most, so
+    12,000 octets. The rest of the body adds less than 400: the command id of 73 characters, the
+    version of 32, a serial of 10 digits, and the names of the five lists. So it holds less than
+    12,400.
+  - A refusal holds a problem of 1,024 octets and an excerpt of 200. JSON escapes a control
+    character as six octets, so they hold at most 6,144 and 1,200. The type, the title, the status,
+    the rule, the list and the index add less than 400. So it holds less than 7,800.
+  - The test of the stored answer sends 1,000 lines that are all in effect, and a refusal whose
+    problem and excerpt hold control characters and characters of several octets. A repeat gets the
+    same octets.
+
+  `CHECK`s make each column `NOT NULL` where its result needs it, and `NULL` where it does not. A
+  row holds at most about 18 KiB.
+
+  The state of the command follows the result:
+  - `pending`: `received`. It counts as a command that waits, for `waiting_names` and for the lost
+    reading of ADR-079.
+  - `applied` and `unchanged`: `activated`.
+  - `not_held`, `refused` and `failed`: `failed`, with the problem.
+  - `unknown`: `failed`, because a command has no other end state. Its problem starts with "the
+    outcome is not known", so the audit does not say that the change failed.
+
+  What each result writes as a witness of the journal:
+
+  | Result    | `journal_places`          | `journal_highest`          | The head                           |
+  | --------- | ------------------------- | -------------------------- | ---------------------------------- |
+  | `pending` | nothing                   | nothing                    | as the append and the publish left it |
+  | `applied` | the place, proved         | the place                  | `Head::At` at the place, where the conditions below hold |
+  | `failed`  | nothing                   | nothing                    | never moves to the intended place  |
+  | `unknown` | nothing                   | nothing                    | never moves to the intended place  |
+  | others    | nothing                   | nothing                    | does not move                      |
+
+  So a frame that never landed never reads as history, and the lost reading of ADR-079 never stops a
+  zone for it.
+
+  The writes:
+  - A result that writes no journal is inserted settled, with its command row and its row of
+    `command_zones`, in one SQL transaction.
+  - A change that appends is inserted `pending` (Decision 5, step 14), and settled once.
+    `settle_record_change` is the one store method that settles it. In one SQL transaction it
+    writes, in this order: the witnesses of the table above, the result with its answer, and then
+    the state of the command, last.
+  - `settle_record_change` succeeds where the row already holds the same result, the same witnesses
+    and the same state. So a second call after a commit that answered with an error is no failure.
+    After an error, the caller reads the row again before it calls the settlement failed.
+  - No other method moves the state of a command that has a row in `record_changes`. Three triggers
+    hold the rule. One refuses a state that moves without its result. One refuses a result that
+    moves from a settled value. One refuses an insert whose result is `applied`, `failed` or
+    `unknown`. A test reads the triggers after the last migration, because a rebuild of a table
+    drops its triggers.
+
+  An owed result is a result that the ledger does not hold yet. There are three kinds:
+  - a decided result whose settlement failed after the read again, at step 15 or 17
+  - an append that did not settle (`Append::Io`)
+  - a pending row that a start left, because its recovery did not finish
+
+  The barrier of an owed result:
+  - Every writer of the zone's journal tries every owed result of the zone first, right after it
+    takes the lock of the applier, before the answer of a zone turned off, `remake_missing`,
+    `held_replays`, and any read of the snapshot. Those writers are these:
+    - a client update, an ACME record and a record change
+    - a checkpoint by the tick or by hand, a freeze and a thaw
+    - the prune of the journal, and the route of a journal cut or remake that
+      `10-dynamic-updates-later.md` plans
+  - A repeat of the key and the tick of the checkpoints try too.
+  - A try that fails answers `503` before any read, any append and any change of a head.
+  - A generation tries every owed result too, in the same place. Where a try fails, the generation
+    goes on, and does not wait. It holds the zone instead. The head of the zone stays `Unsettled`.
+    The zone counts one whole master file in the room of the set (ADR-096 point 1). The generation
+    serves it as `settle_generation` serves an unsettled head today. So a rollback and every other
+    generation still run while one zone owes a result.
+  - With the barrier on the writers of its journal, a zone has at most one owed result.
+
+  What a try decides, by kind:
+  - A decided result: the try writes the settlement. Where the result is `applied`, it puts the head
+    back to `Head::At` at the place, with the history that this process wrote, where two things
+    hold. The head is still the one that the failure left: `Unsettled { known: place }`, or `At` at
+    that place. The live revision is the revision of the row. Otherwise it writes the ledger alone,
+    and the head stays.
+  - An append that did not settle, that this process made: the try decides it in this process only
+    where the head is still `Unsettled { known: place before }` and the live revision is the
+    revision of the row. So no generation ran since. Otherwise the result stays owed until the next
+    start.
+    - Where the error of the append came from the sync of the journal, the try never decides
+      `applied`. A second sync after a failed one can succeed while the frame is not on the disk,
+      and the read then comes from the cache. The result is `unknown`, `500`, "read the records
+      before you send the change again". The zone stays held until the next start reads its journal.
+    - Otherwise the try syncs the journal, and reads it again. Every result below needs that sync to
+      succeed, and every write below needs its own sync. A sync, a cut, a replay or a publish that
+      fails leaves the result owed, and the answer `503`.
+    - No whole frame at the intended place: a torn frame at the end is cut, and the cut is synced.
+      Then the result is `failed`, and the head goes back to `Head::At` at the place before, where
+      its history reads the same.
+    - A whole frame with the digest of the command: the process replays the frame onto the zone that
+      it serves at the place before, publishes the zone, and sets the head. Then the result is
+      `applied`.
+    - A journal that does not read: the result stays owed.
+  - A pending row that a start left: the try answers `503` with no read. A start alone decides it.
+
+  The health report names each owed result: its command, its zone, and the way out. A ledger that
+  failed for a moment needs nothing, because the next try settles. A journal that does not read
+  needs a restart once the cause is gone, such as a full disk that has room again. Where the
+  journal stays damaged, the operator stops the server and runs `tadoru zone journal cut` or
+  `tadoru zone journal remake`, and the next start settles the row.
+
+  The recovery at a start settles each pending row in two steps. The generic recovery of `received`
+  commands with no revision passes over every command that has a row in `record_changes`. So neither
+  its finish nor its discard reaches one.
+  1. In `recover`, after the start finishes the journals that ADR-079 leaves, the recovery reads the
+     journal at the intended place, or where a cut moved it. It settles `failed` and `unknown`
+     there, and marks a frame of the command as a candidate:
+     - The running revision must still read the intended journal for the zone. The zone is not
+       listed as unmarked. The journal that its marks name, or that the ledger anchors for it, is
+       the intended journal or a journal that replaces it. Otherwise the result is `unknown`. The
+       archive of a backup carries no journal, so a restore lists such a zone. A change that the
+       restored zone does not serve then never reads `applied`.
+     - A journal cut at or past the intended sequence keeps the frame there, with its sequence, its
+       checksum and its digest (ADR-079, the counting pair). The recovery follows the link of the
+       cut to that journal, and reads the frame there.
+     - The frame at the intended place has the digest of the command: a candidate. Where the ledger
+       holds that place for another command, the durable state disagrees with itself. The result is
+       then `unknown`, and the log names both commands. A frame of this command never reads
+       `failed`.
+     - The intended journal is current, and its last whole frame is before the intended sequence:
+       `failed`, "the change is not in the zone".
+     - The intended journal is current, and holds a frame of another digest at the intended
+       sequence: `failed`. One sequence holds one frame, so this change never landed there.
+     - A cut below the intended sequence, a remake, or a base that moved past the intended place
+       with no frame that survives: the result is `unknown`, `500`, "read the records before you
+       send the change again".
+     - A scan that does not finish leaves the row `pending`.
+  2. After the replay of the start publishes the zones, `replay_and_publish` settles each candidate
+     `applied`, where the zone that it published holds the journal at or past the intended place. A
+     candidate whose zone the start stops, or serves at its files, stays `pending`. So `applied`
+     means that the zone serves the change.
+
+  A row that stays `pending` is an owed result of the third kind. The barrier holds for the writers
+  of its zone's journal, and the health report names it.
+
+  An `applied` result from the recovery takes its outcomes and its serial from the row. Its version
+  comes from the function of Decision 7. The inputs are the files of the revision of the row and the
+  head at the intended place. The head carries the history of the journal up to that place. That is
+  the function that the live answer used, so both give one version, and the answer that the row
+  keeps is the live answer. Where the record of the revision of the row does not read, the result is
+  `applied` with no version. The stored answer then has no `version` and no `ETag`.
+
+- **Decision 7, the version of the inputs of a zone:** The version names the inputs that the records
+  of one zone are made from. It is the first 16 octets, in lowercase hex, of
+  `SHA-256("tadoru/records-version/3" ‖ …)` over these inputs:
+  - the zone id
+  - each file of the zone's directory in the running revision: its path and its SHA-256 digest from
+    the manifest, in the order of the paths. `$INCLUDE` reads files of that directory alone
+    (`04-zone-files.md`), so every file that the records come from is there.
+  - the head, one of:
+    - the zone at its files, which a listed zone with no anchor always is
+    - the journal id, the base, the sequence of the head, and the digest of the journal up to the
+      head, which `Head::At` keeps (`history_of`). The base is the base of the marks of the revision
+      where they name that journal. Where they do not, it is the base in the header of the journal,
+      which the digest covers too. The first journal that `made_journal` makes under a revision is
+      such a case. So the next generation, which marks that journal at that base, does not move the
+      version.
+
+  A zone whose head did not settle has no version, as today. The records of a zone are its files
+  with the frames of its journal from the base to the head. So two equal versions of one zone name
+  the same records and `;off` flags, but for a collision of 128 bits. That holds across a restart, a
+  rollback and a restore. The other way round does not hold: an edit of the directory that changes
+  no record, such as a comment of `records.zone` or the policy in `zone.toml`, moves the version
+  too. A client then gets one `409` and reads again. That is the cost of a version that reads no
+  record.
+
+  The version moves with each change of that zone: an update, a record change, an ACME record, a
+  checkpoint of that zone, and a revision that changes a file of its directory. It does not move for
+  a revision that changes another file, nor for an update or a checkpoint of another zone. A console
+  that edits again after the quiet checkpoint of its own last edit still gets one `409` and reads
+  again. `manual/api.md` says so.
+
+  The `ETag` of `GET /api/zones/{id}/records`, and the `ETag` and `If-Match` of this route, are this
+  version as a strong tag. The cursor of the pages of `GET /api/zones/{id}/records` names this
+  version too. So a walk through the pages of one zone ends in a `409` only where that zone changed.
+
+- **Decision 8, the socket, for a single writer:** ADR-087 point 1 gains `POST
+  /api/zones/{id}/records`. The peer credential of the socket proves an operator for it, by the
+  rules of ADR-087 point 2. A credential that arrives wins, also one that does not prove anyone. The
+  caller id and the audit name are `uid:<n>`. A TCP door of phase 10 never carries the kernel's
+  word, so there an account alone is a caller.
+
+  This holds while each node is the only writer of its zones, which every node is until phase 13.
+  Phase 13 adds the role of a node. The exit criteria of phase 13 gain a line, with a test: a node
+  that is not the primary takes no change of records from any caller, an account or the socket. It
+  refuses the change, or forwards it to the primary as phase 13 decides for every write. A socket
+  caller on such a node is refused on every zone route of ADR-087, on the import of ADR-150 and on
+  the checkpoint of ADR-098 too. The kernel's word of a secondary proves nothing to the primary.
+
+- **Decision 9, what this supersedes, for this route:**
+  - ADR-087 point 2 says that a write that changes nothing records no row. Here an `unchanged`
+    answer records a row, so a repeat with the same key gets the same answer.
+  - ADR-087 point 2 says that a keyed refusal of a check before the change records one failed row
+    under its key, and ADR-099 point 5 records a keyed refusal under its key. Here the refusals of
+    Decision 5 are stored, but a `503` and a `429` record no row, because they say "send it
+    again".
+  - ADR-087 point 3 says that the command line of its routes sends no `Idempotency-Key`, and that
+    the server derives the identifier. Here a key is required, and `tadoru zone change` sends a
+    random one for each run (Decision 11). The consequence of ADR-087 that `tadoru zone change` is
+    not among its commands no longer holds.
+  - ADR-099 point 1 gives a read of the configuration a revision tag, and point 2 gives a read of
+    state that moves no tag. Here `GET /api/zones/{id}/records` and this route carry the version of
+    Decision 7 as their tag. An update moves no revision tag, so a revision tag cannot guard a
+    change of records.
+  - ADR-099 point 4 reads the field of `If-Match` as bytes, obs-text included. Here a tag with
+    octets outside visible ASCII is a `400`, because the versions of this server are hex, and the
+    row keeps the precondition as text.
+  - `09-http-api.md` hashes the key with the change, so one key with two bodies is two commands, and
+    its test "One key sent with two different bodies applies both" holds that. Here the caller and
+    the key are the command, and a second body is `key-reused`.
+  - `09-http-api.md` derives the identifier from the change and the revision where no key is sent.
+    Here a key is required.
+  - `09-http-api.md` answers the repeat of a refused command with `409`, and its test "A replay of a
+    refused change is 409" holds that. Here a repeat answers with the status and the body that the
+    row keeps, so a client tells a `404` from a `422`.
+  - The list of the zone routes of the socket in `09-http-api.md` gains this route.
+
+- **Decision 10, retention, quotas and the bound of the audit:** The key of a record change lasts 24
+  hours from the settlement of its row. The draft of the IETF for `Idempotency-Key` lets a server
+  publish such an expiry, and `manual/api.md` says so.
+  - The window is a rule of time. A repeat lookup and every quota count ignore a row whose
+    settlement is past 24 hours, whether or not the prune has run. The prune is housekeeping.
+  - The prune of record changes runs at each tick of the checkpoints and at a start. It deletes each
+    row of `record_changes` past the window. It never deletes a `pending` row.
+  - An `unchanged` result loses its row of `commands` in the same SQL transaction. ADR-087 point 2
+    keeps no row for a write that changes nothing.
+  - A refusal keeps its row of `commands` as audit, because a log that holds only what worked cannot
+    say why a change did not happen. So does a result that wrote a journal: `applied`, `failed`
+    after a pending row, and `unknown`.
+  - A key sent again after its row left the window is a new command, with a new command id. No
+    tombstone keeps the key, so a second body under an old key is no longer `key-reused`.
+
+  The audit of record changes is the set of rows of `commands` whose id starts with `records:`,
+  which no other command has. Its bound holds now, and does not wait for the prune of the ledger of
+  `10-dynamic-updates-later.md`. The numbers are proposals for the maintainer:
+  - A row of the audit is kept for 90 days, and the audit holds at most 200,000 rows. Past either,
+    the prune deletes the oldest rows, with their places and their zones.
+  - A row is pinned where a reading still needs its place: it wrote a journal, and the base of its
+    zone in the running revision is not past its place yet. The prune never deletes a pinned row.
+  - Pinned rows have a hard bound of their own: 5,000 for each zone, and 50,000 for the server. A
+    record change that passes either is refused before its rows, with `503` `audit-full` and
+    `Retry-After` of one tick, until a checkpoint folds the journal. The tick notes the zone due for
+    that checkpoint. A client update and an ACME record are not refused for it, because they are not
+    rows of this audit.
+  - The bound in octets: a row of `commands` with its place and its zone takes about 400 octets with
+    its indexes, so 200,000 rows hold about 80 MiB. The rows of `record_changes` in the window hold
+    at most about 18 KiB each. The journal frames of pinned rows hold at most 1 MiB each. The room
+    of the set (ADR-094) holds the zone after them to one master file.
+
+  The quotas count rows in the window. They are proposals, and the maintainer sets the numbers:
+
+  | Quota                                   | Counts                             | Proposed |
+  | --------------------------------------- | ---------------------------------- | -------- |
+  | A caller, rows that wrote a journal     | each caller alone                  | 2,000    |
+  | A caller, rows that wrote nothing       | each caller alone                  | 5,000    |
+  | A zone, rows that wrote a journal       | every caller of the zone together  | 5,000    |
+  | The server, rows that wrote a journal   | every caller together              | 20,000   |
+
+  - A request is counted against the quotas of its class, just before the insert of its row
+    (Decision 5, steps 11 and 12). So a zone at its quota of journal rows still answers an
+    `unchanged` request. A caller at its quota of rows that wrote nothing still makes a change.
+  - A row that wrote nothing counts against its caller alone, never against a zone or the server. So
+    a script that asks for the same records each minute, 1,440 rows a day, locks out no other
+    caller.
+  - A caller of the socket, and an account with the role `admin`, count against their own caller
+    quotas alone, never against a zone or the server.
+  - `uid:0` and the uid of the server are one caller each. Two scripts that run as root share its
+    quota, and a runaway script locks out a person at the shell as root too. The way around is an
+    account of the person's own, which is a caller of its own.
+  - A pending row counts against nothing. A zone has at most one.
+  - Past a quota, the route answers `429`, and records no row. Its `Retry-After` is the time until
+    the oldest counted row of that quota leaves the window. A repeat of a key is never refused by a
+    quota.
+
+  A backup carries `control.sqlite`, the rows of record changes with it. A restore closes the window
+  of every row of the archive: each key is new after a restore, and the rows of `commands` stay as
+  audit. So a key settled `applied` before the backup never answers `200` for a change that the
+  restored zone lacks. The start settles each pending row by Decision 6, which reads a zone that the
+  restore lists as `unknown`. `manual/backup.md` says both.
+
+- **Decision 11, the command line:** `tadoru zone change <id>` takes five options. They are `--add`,
+  `--remove`, `--off`, `--on`, and `--ttl <owner> <type> <ttl>`. It reads the version from `GET
+  /api/zones/{id}/records?limit=1`, and sends the change with that version as `If-Match` and a
+  random key of its own. A `409` says that the records of the zone moved since the read. A retry
+  inside one run sends the same key and the same `If-Match`. A new run makes a new key, so a stored
+  refusal of an earlier run never blocks it. `tadoru zone records <id>` prints the records page by
+  page.
+
+- **Decision 12, the limits, and the gates that hold them:**
+  - A zone that a rollback brings back after a delete, a zone whose journal a cut or a remake
+    replaced, and every zone after a restore can serve a serial behind one that the zone served. A
+    record change then counts from the serial served. No secondary follows a serial of this server
+    before phase 11.
+  - The exit criteria of phase 11 gain a line, with a test. The serial that a zone serves never goes
+    behind a serial that its apex served before. One serial never names two contents either. A
+    secondary compares serials by the apex, and not by the id of the zone. Phase 11 keeps a durable
+    witness for each apex: the last serial that the apex served, and a digest of the records that it
+    served with it. The witness survives a restore, a delete and a zone made again under another id.
+    A zone serves first at a start, a restore or a generation. Before it serves, its candidate
+    serial C is compared with the serial W of the witness, by RFC 1982:
+    - C equals W, and the records match the digest: the zone serves as it is. So a start or a
+      generation that leaves a zone as it was moves no serial.
+    - C is ahead of W, which RFC 1982 defines as a difference modulo 2^32 from 1 to 2^31 - 1: the
+      zone serves, and the witness takes C and its digest.
+    - C is behind W, C equals W with other records, or the difference is exactly 2^31, which RFC
+      1982 leaves undefined: the serial moves past W by the scheme of the zone, in the revision that
+      serves it, and the witness takes the new serial. Where the move cannot be made, the zone does
+      not serve at all, an ordinary query of its SOA included, until it can. The test asks the SOA
+      of a restored zone directly, as well as for a transfer. It also holds that a start with
+      nothing changed moves no serial.
+  - The route runs on a node that is the only writer of its zones (Decision 8).
+
+- **Consequences:**
+  - A zone takes changes of records through the API with no update policy. ADR-071 stands for every
+    update that a client sends.
+  - A change through the API does what its lines say and nothing else. Each line gets an outcome. No
+    record changes its lifetime unless a `set_ttl` item says so. The lifetime of an add is never
+    dropped, and a set that a request replaces keeps its lifetime.
+  - A keyed refusal stays the answer of its key for the window, and a `503` or a `429` does not.
+  - `control.sqlite` gains `record_changes`, its triggers, its migration and its prune, and the
+    audit of record changes has a hard bound. `05-storage-layout.md` lists the table, its window and
+    the bound, and `manual/backup.md` says what a restore does with it.
+  - The version is per zone. A change of one zone no longer moves the version of the others. The
+    quiet checkpoint of a zone moves its version once, and so does an edit of its directory that
+    changes no record. The comment on `ConfigGeneration::nonce` no longer says that the version
+    names the nonce.
+  - An owed result holds back the writers of its zone's journal until the ledger takes it. A
+    generation does not wait for it, and holds the zone instead. Where the head of the zone is
+    unsettled, the zone takes no update. It counts one whole master file in the room of the set
+    (ADR-096), and is a held zone for `held_replays`. Each update of another zone then replays it.
+    With the fold (ADR-097), that is about one build of the zone, some 0.6 s at 100,000 records.
+    Where the fold refuses the journal, it is up to about 28 s (ADR-081). The try at the next writer
+    or tick ends that once the ledger works again. A journal that does not read ends it at a start,
+    or after a cut or a remake with the server stopped.
+  - `submit_change` of the client writer and of the ACME writer, the checkpoint, the freeze, the
+    thaw, the prune of the journal and every generation gain the try of an owed result, right after
+    they take the lock of the applier.
+  - `Append::Io` says whether the write or the sync of the journal failed.
+  - `manual/api.md`, `manual/cli.md`, `manual/troubleshooting.md` and `manual/backup.md` gain the
+    route, the command, the refusals, the window, the quotas, the bound of the audit and the
+    restore.

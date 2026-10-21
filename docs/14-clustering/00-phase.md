@@ -14,6 +14,10 @@ caches, fast purge propagation.
       on A then works on B, and a browser session from A does not.
 - [ ] API write on B transparently proxies to primary A and both nodes reflect it.
 - [ ] Promote B to primary while A is down; A rejoins as secondary cleanly.
+- [ ] A node that is not the primary takes no change of records from any caller, an account or the
+      socket. It refuses or forwards it. A socket caller there is refused on every zone route of
+      ADR-087, on the import of a zone (ADR-150) and on the checkpoint of a zone (ADR-095 Decision
+      8, ADR-098).
 - [ ] A blocklist change purges relevant cache entries on all nodes within seconds
       (gossip), and would still converge correctly with gossip disabled (generations).
 - [ ] Each route of this phase is in the OpenAPI document, and the console uses it.

@@ -164,6 +164,8 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [RFC 9113](https://datatracker.ietf.org/doc/html/rfc9113)                     | HTTP/2                                              | 08     | partial |
 | [RFC 9110](https://datatracker.ietf.org/doc/html/rfc9110)                     | HTTP Semantics                                      | 03, 08, 10 | partial |
 | [RFC 9111](https://datatracker.ietf.org/doc/html/rfc9111)                     | HTTP Caching                                        | 08     | partial |
+| [RFC 9457](https://datatracker.ietf.org/doc/html/rfc9457)                     | Problem Details for HTTP APIs                       | 03, 09 | partial |
+| [draft-ietf-httpapi-idempotency-key-header](https://datatracker.ietf.org/doc/html/draft-ietf-httpapi-idempotency-key-header) | The Idempotency-Key HTTP Header Field | 03, 09 | partial |
 | [RFC 9000](https://datatracker.ietf.org/doc/html/rfc9000)                     | QUIC: A UDP-Based Multiplexed and Secure Transport  | 08     | partial |
 | [RFC 9001](https://datatracker.ietf.org/doc/html/rfc9001)                     | Using TLS to Secure QUIC                            | 08     | partial |
 | [RFC 9114](https://datatracker.ietf.org/doc/html/rfc9114)                     | HTTP/3                                              | 08     | partial |

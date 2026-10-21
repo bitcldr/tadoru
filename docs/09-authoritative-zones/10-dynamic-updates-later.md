@@ -87,7 +87,9 @@ the design of each stays in `05-dynamic-updates.md`.
       the digest of its id alone, so once the ledger drops old rows and an id can come back, this
       task decides how a stale frame in a journal that no prune reaches is told from the new
       command: the time of the transaction against the time of the row, or places kept for pruned
-      rows.
+      rows. The rows of record changes have the prefix `records:` in their id. They keep the bound
+      of ADR-095 Decision 10 until this prune lands, and this prune then takes them as it takes
+      `DynamicUpdate`.
 - [ ] The restore replaces and removes journals, with the note in
       `03-config-store-and-api/14-backup-restore.md`. The restore records the marks of its
       generation, which clears the zones it lists. Until then, a journal from after the backup

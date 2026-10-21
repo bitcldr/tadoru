@@ -540,14 +540,15 @@ checks its syntax, so a record turned on again reads.
 Turning a record off or on through the API is a transaction of the journal
 (`05-dynamic-updates.md`). Turning it off is a removed record with the flag "turned off". Replay
 moves the record from the served set to the list of records turned off. The checkpoint writes the
-`;off` line in place of the record. Turning it on is an added record with the flag "turned on". Replay
-moves the record back from that list, and the checkpoint writes the record in place of its `;off`
-line through `Document::apply`. An added record without the flag never touches an `;off` line. An update or an API change that adds
-a record that is off changes nothing: the operator turned it off on purpose, and only "turned on"
-brings it back. The reader refuses a file that holds one record both as served and as off. Two more flags cover the list
-itself: "added as off" puts a record straight into the list, and "deleted while off" removes it from
-the list. A deletion of a record that is off goes through the API with the second, and a rollback
-uses both.
+`;off` line in place of the record. Turning it on is an added record with the flag "turned on".
+Replay moves the record back from that list, and the checkpoint writes the record in place of its
+`;off` line through `Document::apply`. An added record without the flag never touches an `;off`
+line. An update that adds a record that is off changes nothing: the operator turned it off on
+purpose, and only "turned on" brings it back. The record change of the API refuses such an add as
+`turned-off`, and names the line (ADR-095). The reader refuses a file that holds one record both as
+served and as off. Two more flags cover the list itself: "added as off" puts a record straight into
+the list, and "deleted while off" removes it from the list. A deletion of a record that is off goes
+through the API with the second, and a rollback uses both.
 
 As built: the mark stands at the start of the line or after blanks, and the record after it names
 its owner. Its owner and its lifetime do not pass to the lines below, and the line after it names
@@ -637,30 +638,34 @@ names it by the digest of its stored bytes. The entity tag carries the same valu
 takes it as a condition.
 
 What a zone directory holds depends on the kind. A primary and a static stub hold `zone.toml` and
-`records.zone`. A learned stub holds `zone.toml` alone. `config` reads the pair by kind, and refuses a
-learned stub with a `records.zone` and a primary or a static stub without one.
+`records.zone`. A learned stub holds `zone.toml` alone. `config` reads the pair by kind, and refuses
+a learned stub with a `records.zone` and a primary or a static stub without one.
 
-A record change through the API follows the rules of an update, with one difference. RFC 2136 lets
-an update ignore a record and still answer NOERROR: a CNAME beside data, data at a CNAME owner, a
-DNAME at a CNAME owner, a SOA with a serial that is not larger. A DNS client expects that. An
-operator in the portal does not. So for the origin `Api` each ignored record is a `422` problem that
-names the record and the rule, and nothing changes.
+A record change through the API is the desired-state edit of ADR-095, and not an RFC 2136 update.
+RFC 2136 lets an update ignore a record and still answer NOERROR, and an add there retimes its set.
+An operator in the portal expects each line to do what it says. So each line acts where the zone is
+not yet as it says, and is in effect where it is. An update ignores some records, such as a CNAME
+beside data. Through this route each of them is a `422` that names the line and the rule, and
+nothing changes. ADR-095 holds
+the whole of the route: the lines, the lifetimes, the key, the stored answer, the recovery, the
+quotas and the bound of its audit.
 
 `POST /api/zones` follows the same rule. A primary without a `records.zone` in the request gets one
 with the SOA and the NS set of the defaults (`08-zone-defaults.md`). A static stub needs its NS set
-and its addresses in the request. A learned stub writes `zone.toml` alone, in a `Batch` of one. A record change is a `ZoneUpdate` command with origin `Api`, so it takes the
-lock of the zone and the journal like an update. A change of a static stub, or of a primary with
+and its addresses in the request. A learned stub writes `zone.toml` alone, in a `Batch` of one. A
+record change is a `Payload::RecordChange` with origin `Api`, and it goes through the journal path
+of an update, under the same lock (ADR-095). A change of a static stub, or of a primary with
 `$INCLUDE`, is refused, because those zones take hand edits alone. A change that adds, removes or
 turns off an ANAME is refused too. ANAME has no wire form for the journal, and the flattening task
 follows the revisions of the configuration (`03-aname.md`). An ANAME changes through a hand edit of
 the file.
 
 `If-Match` carries the entity tag of the read for the routes that change files, as for every
-other file. A record
-change carries the version of the records instead: the version of the records that `GET /api/zones/{id}/records`
-returns. The serial is not that version, because a hand edit
-of a static zone can change records and keep the serial. A change against a version that is no longer
-current is a `409`, because the records it started from moved.
+other file. A record change carries the version of the inputs of the zone instead, which `GET /api/zones/{id}/records`
+returns, and which only a change of that zone moves (ADR-095 Decision 7). The serial is not that
+version, because a hand edit of a static zone can change records and keep the serial. A change
+against a version that is no longer current is a stored `409 version-moved`, because the records it
+started from moved.
 
 The commands follow the routes: `tadoru zone list`, `create`, `delete`, `records`, `change`,
 `enable` and `disable`.
@@ -781,15 +786,60 @@ says that the id can name a stub.
       of the pages reads, and `GET /api/zones/{id}/export` as a master file.
 - [x] A strict mode of the apply of an update in `zone`, which names each record that an update
       ignores and its rule, with a property test against the mode of RFC 2136.
-- [ ] The record change of `POST /api/zones/{id}/records`, under its own ADR, which takes the number
-      ADR-095. Review of draft 5 (2026-10-20) found that it needs four things first: the room of a
-      checkpoint (ADR-094), a rollback that moves the serial forward, a version of the records that
-      never comes back, and the highest serial of a zone (ADR-096). Drafts 1 to 4 are in
-      `/tmp/tadoru-review/routes/adr-draft.md` and `adr-draft2.md` to `adr-draft4.md`, and their
-      reviews in `/tmp/tadoru-review/routes/adrr/`.
-      A record change moves the serial by the scheme of the zone (`08-zone-defaults.md`), and it
-      answers `409 Conflict` on a frozen zone (`06-freeze-thaw.md`). Turning a record off and on
-      through the route comes with it.
+- [x] The record change of ADR-095, task 0: Documents: ADR-095 in the ADR log, the texts of this
+      file that ADR-095 replaces, the notes of `09-http-api.md`, the prune of
+      `10-dynamic-updates-later.md`, and the exit criteria of phases 12 and 14.
+- [ ] The record change of ADR-095, task 1: `config` and `api`: the version of the inputs of a zone
+      (Decision 7). The digests of the files of its directory, the base, and the head with its
+      history. The base is the base of the marks where they name the journal, else the base of its
+      header. The `ETag` of `GET /api/zones/{id}/records` and the cursor of its pages carry it. The
+      paragraph of the version above, and the as-built text of `tadoru zone records`, say what it
+      names. Tests: a change of another zone and a first journal leave it, and a change of the zone
+      moves it. A property test holds that two states with one version replay to the same records.
+- [ ] The record change of ADR-095, task 2a: `state`: `record_changes`, its `CHECK`s, its three
+      triggers and its migration, with the witness of each result and the stored answer of at most
+      16 KiB. A test that the triggers stand after the last migration. Its row in
+      `05-storage-layout.md`. Nothing writes it yet.
+- [ ] The record change of ADR-095, task 2b: `state`: `settle_record_change`, which succeeds where
+      the row holds the same settlement. The inserts with the rows of `commands` and
+      `command_zones`, and the delete of an expired row of the same key. A new draw of a command id
+      that is taken, with an injected collision. The cut of texts at a character boundary.
+- [ ] The record change of ADR-095, task 2c: `state`: the counts of the quotas by time, the prune of
+      the window, the bound of the audit and the pinned rows, and the lines of `manual/backup.md`,
+      with the restore that closes the window.
+- [ ] The record change of ADR-095, task 3: `zone`: `Edit` and `Zone::edit`, with the off list,
+      `set_ttl` and the six steps of the engine. A property test that every order of one request
+      gives one change, and that it replays.
+- [ ] The record change of ADR-095, task 4: `zone`: the planner, with "serves" as ADR-095 defines
+      it, the lifetimes, the rules of replacement for an add and a turn on, the outcome of each line
+      and the cap of the change. Tests: a set replaced with no lifetime keeps its lifetime, an add
+      at another lifetime is `lifetime-differs`, and a new set takes the default.
+- [ ] The record change of ADR-095, task 5: `config`: `Payload::RecordChange`, the bytes, the key id
+      and the command id with known-answer tests, the gates of Decision 5 with the answers that the
+      key keeps, and the quotas at each insert. Tests: a rename, another `If-Match`, a stored
+      `version-moved` after the version comes back, a stored answer of 1,000 lines byte for byte.
+- [ ] The record change of ADR-095, task 6: `config`: the planner and the engine under the lock, the
+      room and the checks across files, `made_journal`, the rows of the change, the append and the
+      settlement. A record change moves the serial by the scheme of the zone
+      (`08-zone-defaults.md`).
+- [ ] The record change of ADR-095, task 7a: `config`: the try of an owed result in every writer of
+      a journal, right after the lock, and the generation that goes on with the zone held. Tests: a
+      second change waits, and a rollback runs while one zone owes a result.
+- [ ] The record change of ADR-095, task 7b: `config`: the decision in this process of an append
+      that did not settle, with `Append::Io` naming the write or the sync, and its rules of sync.
+      Tests: each outcome with no restart, and a sync that failed reads `unknown`.
+- [ ] The record change of ADR-095, task 8a: `config`: the scan of the recovery in `recover`, and
+      the generic recovery that passes over record changes. Tests at each crash point, a cut that
+      keeps the frame and one that drops it.
+- [ ] The record change of ADR-095, task 8b: `config`: `applied` after the replay of the start
+      publishes the zone, a restore that lists the zone, and a recovered answer that is the live
+      answer byte for byte.
+- [ ] The record change of ADR-095, task 9: `config` and `tadoru`: the prune at the tick and at the
+      start, with its tests.
+- [ ] The record change of ADR-095, task 10: `api`: the route, its problems, `If-Match`, the quotas
+      with `Retry-After`, and the socket rule. `manual/api.md` and `manual/troubleshooting.md`.
+      Needs the checkpoint route `/api/zones/{id}/checkpoint` on main, which the way out of
+      `zone-listed` names.
 - [x] The version of the records names the zone and the nonce of the record of the generation, so a
       version from before a restore never matches the records after it (review of the record
       change, RC1-002).
@@ -804,8 +854,8 @@ says that the id can name a stub.
 - [x] `tadoru zone list`, `create`, `delete`, `enable` and `disable` against the running server, with
       `manual/cli.md`.
 - [x] `tadoru zone records`, with `manual/cli.md`.
-- [ ] `tadoru zone change` with the record route (needs the record change of
-      `POST /api/zones/{id}/records`).
+- [ ] `tadoru zone change` with the record route, a random key for each run and the version as
+      `If-Match` (ADR-095 Decision 11), with `manual/cli.md` (needs task 10 of the record change).
 - [x] `docs/00-project/05-storage-layout.md`: the row of `stub.zone`.
 - [x] `manual/zones.md`: the kinds, turning a zone or a record off, and stub zones.
       `manual/configuration.md`: the encrypted destinations of `[[forward]]`. `manual/api.md` is

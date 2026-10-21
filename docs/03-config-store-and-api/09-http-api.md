@@ -141,6 +141,10 @@ A again is three: the third one is written against a different revision from the
 first. Deriving it from revision zero instead made the third change look like a
 repeat of the first, and it silently did not happen. Found by review.
 
+The record change of `POST /api/zones/{id}/records` departs from both rules (ADR-095). It needs a
+key on every request. The caller and the key name the command, so a second body under one key is
+`422 key-reused`, and a repeat gets the first answer.
+
 Two clients sending one change against one revision at the same time are therefore
 one command, and both are told it is applied. That is the answer both asked for.
 What the same change twice **cannot** do is answer the second caller with the
@@ -215,6 +219,10 @@ failed, and not which status somebody was given. Answering 422 here instead is r
 common case, a setting the server cannot use. It is wrong for a stale revision and
 for a storage failure. Review argued both ways, and this
 answers "resolved, and refused" for all three.
+
+The record change of `POST /api/zones/{id}/records` departs from this rule (ADR-095). Its row keeps
+the first answer as it was sent, so a repeat gets its status and its body, a `404` or a `422` too.
+A `503` and a `429` record no row there, and a repeat after them can apply.
 
 ### Errors are a problem document
 

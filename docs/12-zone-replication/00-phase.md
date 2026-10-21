@@ -22,6 +22,12 @@ external servers (ADR-007).
 - [ ] The API serves the TSIG keys, the secondary and catalog zones, and the transfer and NOTIFY
       configuration of each zone. Each of these routes is in the OpenAPI document.
 - [ ] The console uses each route of this phase.
+- [ ] The serial of an apex never goes behind one that it served, and one serial never names two
+      contents. A durable witness of each apex holds its last serial and the digest of its records.
+      It survives a restore, a delete and a zone made again under another id. A zone moves its
+      serial past the witness before it serves where its serial is behind, equal with other records,
+      or 2^31 away. Else it does not serve, an SOA query included (ADR-095 Decision 12). A test asks
+      the SOA of a restored zone, and a start with nothing changed moves no serial.
 
 ## Features
 
