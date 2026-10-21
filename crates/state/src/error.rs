@@ -77,6 +77,13 @@ pub enum StoreError {
     /// and the command line are two callers and a third arrives with the cluster.
     #[error("{problem}")]
     Refused { problem: String },
+
+    /// Each command id that a start of a record change drew names a command already (ADR-095
+    /// Decision 4). The route answers 503 for it by name, because a try again draws new ids.
+    #[error(
+        "each of the {draws} command ids drawn for a change of records names a command already"
+    )]
+    IdsTaken { draws: usize },
 }
 
 impl StoreError {

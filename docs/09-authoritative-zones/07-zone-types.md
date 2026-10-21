@@ -947,7 +947,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       holds each column to its bound and its result. Tests that each result reads back as the
       ledger holds it, inside its window and not past it, that a pending row has no end, and that a
       row that breaks a rule is unreadable inside its window and none past it.
-- [ ] The record change of ADR-095, task 2b2: `state`: the inserts of a settled row and of a
+- [x] The record change of ADR-095, task 2b2: `state`: the inserts of a settled row and of a
       pending row with the rows of `commands` and `command_zones`, and the delete of an expired
       row of the same key, with its row of `commands` where it was `unchanged`. A new draw of a
       command id that is taken, with an injected collision. The cut of texts at a character
@@ -998,7 +998,9 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       start, with its tests.
 - [ ] The record change of ADR-095, task 10: `api`: the route, its problems, `If-Match`, the quotas
       with `Retry-After`, and the socket rule. `manual/api.md` and `manual/troubleshooting.md`.
-      Needs the checkpoint route `/api/zones/{id}/checkpoint` on main, which the way out of
+      The route answers `StoreError::IdsTaken` of `start_record_change` with `503` by name, and a
+      `Refused` of the start with `500`, because the route checks the request first. A test holds
+      both. Needs the checkpoint route `/api/zones/{id}/checkpoint` on main, which the way out of
       `zone-listed` names.
 - [ ] `ZoneView::records_version` gives no version to a zone that the snapshot stops. A zone that
       `zone.toml` turns off and the start stops for its journal is named `Off` in its state, which
