@@ -65,19 +65,19 @@ impl PruneLock {
     /// does at its start, as its own user. A file that this user owns gets mode 0644 again. A link
     /// in its place, and a file that is not a regular one, are refused.
     pub fn make(state_root: &Path) -> Result<(), StoreError> {
-        use rustix::fs::{Mode, OFlags};
+        use rustix::fs::OFlags;
         let path = state_root.join(FILE);
         let directory = directory(state_root)?;
         let file = rustix::fs::openat(
             &directory,
             FILE,
             OFlags::RDONLY | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::from_raw_mode(MODE),
+            crate::open::rustix_mode(MODE),
         )
         .map_err(|error| refused_open(&path, error))?;
         let stat = regular(&file, &path)?;
         if stat.st_uid == rustix::process::geteuid().as_raw() {
-            rustix::fs::fchmod(&file, Mode::from_raw_mode(MODE))
+            rustix::fs::fchmod(&file, crate::open::rustix_mode(MODE))
                 .map_err(|error| StoreError::unopenable(&path, &error))?;
         }
         Ok(())
@@ -315,7 +315,6 @@ mod tests {
     /// does not wait on.
     #[test]
     fn the_lock_file_is_a_regular_file_of_its_own() {
-        use rustix::fs::{FileType, Mode};
         let dir = tempfile::tempdir().unwrap();
         let elsewhere = dir.path().join("elsewhere");
         std::fs::write(&elsewhere, "").unwrap();
@@ -333,14 +332,12 @@ mod tests {
         assert!(refused.to_string().contains("regular file"), "{refused}");
         std::fs::remove_dir(root.join(FILE)).unwrap();
 
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            root.join(FILE),
-            FileType::Fifo,
-            Mode::from_raw_mode(0o600),
-            0,
-        )
-        .unwrap();
+        // rustix has no `mknodat` on macOS, so the tool makes the pipe.
+        let made = std::process::Command::new("mkfifo")
+            .arg(root.join(FILE))
+            .status()
+            .expect("mkfifo runs");
+        assert!(made.success(), "mkfifo: {made}");
         let refused = PruneLock::share(&root).expect_err("a pipe");
         assert!(refused.to_string().contains("regular file"), "{refused}");
     }

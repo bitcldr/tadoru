@@ -54,6 +54,19 @@ impl Durability {
 /// storage layout.
 pub const DATABASE_MODE: u32 = 0o600;
 
+/// `mode` as the type that rustix takes. `mode_t` is a `u32` on Linux and a `u16` on macOS, and
+/// the modes here are permission bits, which fit in 12 bits, so the mask makes the cast exact.
+#[allow(clippy::unnecessary_cast)]
+pub(crate) fn rustix_mode(mode: u32) -> rustix::fs::Mode {
+    rustix::fs::Mode::from_raw_mode((mode & 0o7777) as rustix::fs::RawMode)
+}
+
+/// The mode of a stat from rustix, as the `u32` of the standard library.
+#[allow(clippy::unnecessary_cast)]
+pub(crate) fn std_mode(mode: rustix::fs::RawMode) -> u32 {
+    mode as u32
+}
+
 /// One migration: the version it produces and the statements that get there.
 pub(crate) struct Migration {
     pub version: u32,
