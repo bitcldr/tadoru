@@ -27,11 +27,22 @@ impl ControlStore {
         key: &RecordKey,
         now: i64,
     ) -> Result<Option<RecordChange>, StoreError> {
+        self.stored_record_change_between(key, now, &mut || {})
+    }
+
+    /// [`ControlStore::stored_record_change`], with `between` run after the probe of the window,
+    /// so a test writes through another connection there.
+    fn stored_record_change_between(
+        &self,
+        key: &RecordKey,
+        now: i64,
+        between: &mut dyn FnMut(),
+    ) -> Result<Option<RecordChange>, StoreError> {
         let mut connection = self.lock();
         let transaction = connection
             .transaction()
             .map_err(|error| StoreError::failed("reading a record change", &error))?;
-        stored(&transaction, key, now)
+        stored_between(&transaction, key, now, between)
     }
 }
 
@@ -91,18 +102,9 @@ fn shape_of(result: &str) -> Option<&'static str> {
 }
 
 /// The row of `key` where it answers at `now`, read through `connection` in the transaction that
-/// the caller holds, so the probes and the read share one snapshot.
-pub(super) fn stored(
-    connection: &Connection,
-    key: &RecordKey,
-    now: i64,
-) -> Result<Option<RecordChange>, StoreError> {
-    stored_between(connection, key, now, &mut || {})
-}
-
-/// [`stored`], with `between` run after the probe of the window, so a test writes through another
-/// connection there.
-fn stored_between(
+/// the caller holds, so the probes and the read share one snapshot. `between` runs after the probe
+/// of the window, so a test writes through another connection there.
+pub(super) fn stored_between(
     connection: &Connection,
     key: &RecordKey,
     now: i64,
@@ -413,6 +415,7 @@ mod tests {
         RecordsVersion, RefusedLine,
     };
     use super::super::tests::{command_of, insert_command, key, row_sql, whole};
+    use crate::error::StoreError;
 
     /// Write the row of `octet` at `result` through SQL, after its command, as the triggers let
     /// it in: a result past pending goes in pending, then settles with its witnesses in one
@@ -658,5 +661,351 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(row.precondition(), Some("\"5f0c\", \"77aa\""));
+    }
+
+    /// A row that the `CHECK`s and the triggers would refuse, written past them, is unreadable
+    /// inside its window, and none past it, before any other column is read. Each case breaks one
+    /// rule of the read: a column that its result does not hold or lacks, a status, a request, a
+    /// bound or an encoding.
+    #[test]
+    fn a_row_that_breaks_a_rule_is_unreadable_and_none_past_its_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::open(dir.path()).unwrap();
+        store
+            .lock_for_tests()
+            .execute_batch(
+                "PRAGMA ignore_check_constraints = ON;
+                 PRAGMA foreign_keys = OFF;
+                 DROP TRIGGER record_change_starts_unsettled;",
+            )
+            .unwrap();
+        // The result, the column, its value as SQL, and the start of the problem that the read
+        // names. `B<n>` is a blob of `n` zero octets, and `K` the command id of another key.
+        let cases = "
+            refused | list | 'add' | a part of the line
+            refused | status | 429 | a status that a refusal
+            refused | rule | 'Lifetime' | a rule that is no token
+            refused | excerpt | 'AAAAA' | a column past its bound
+            not_held | journal | B16 | a column that its result
+            not_held | status | 200 | a status that its result
+            unchanged | status | 201 | a status that its result
+            unknown | status | 503 | a status that its result
+            failed | status | 503 | a status that a refusal
+            unchanged | version | B15 | a version that is not 16
+            unchanged | outcomes | x'0a' | an outcome that no line has
+            unchanged | outcomes | B1001 | a column past its bound
+            unchanged | serial | 4294967296 | a serial past its range
+            unchanged | body | B16385 | a column past its bound
+            unchanged | revision | 0 | a revision below 1
+            unchanged | command | K | a command id
+            unchanged | caller | '' | a caller
+            unchanged | caller | 'a' || char(0) | a caller
+            unchanged | precondition | '\"a\"' || char(10) | a precondition
+            unchanged | fingerprint | B31 | a fingerprint
+            unchanged | result | 'other' | a result that this build
+            failed | journal | B15 | a broken place
+            failed | sequence | -1 | a broken place
+        ";
+        let value = |text: &str| match text {
+            "K" => format!("'{}'", command_of(key(99))),
+            "'AAAAA'" => format!("'{}'", "a".repeat(201)),
+            blob if blob.starts_with('B') => {
+                format!("x'{}'", "00".repeat(blob[1..].parse::<usize>().unwrap()))
+            }
+            other => other.to_string(),
+        };
+        let cases: Vec<(&str, &str, String, &str)> = cases
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(|line| {
+                let parts: Vec<&str> = line.split(" | ").collect();
+                (parts[0], parts[1], value(parts[2]), parts[3])
+            })
+            .collect();
+        insert_command(&store, &command_of(key(99)), "activated", None);
+        for (index, (result, column, value, problem)) in cases.into_iter().enumerate() {
+            let octet = u8::try_from(index + 1).unwrap();
+            insert_command(&store, &command_of(key(octet)), "activated", None);
+            let mut columns = whole(result);
+            columns.push((column, value.clone()));
+            let sql = row_sql(octet, result, &columns);
+            store.lock_for_tests().execute(&sql, []).unwrap();
+            let read = store.stored_record_change(&record_key(octet), 100);
+            let unreadable = matches!(
+                &read,
+                Err(StoreError::Unreadable { table: "record_changes", problem: found, .. })
+                    if found.starts_with(problem)
+            );
+            assert!(unreadable, "{result} {column} {value}: {read:?}");
+            let past = store.stored_record_change(&record_key(octet), 100 + RECORD_CHANGE_WINDOW);
+            assert_eq!(past.unwrap(), None, "{result} {column}");
+        }
+        // A pending row has no window, so a broken one is unreadable at every time.
+        insert_command(&store, &command_of(key(200)), "received", None);
+        let mut columns = whole("pending");
+        columns.push(("status", "200".into()));
+        store
+            .lock_for_tests()
+            .execute(&row_sql(200, "pending", &columns), [])
+            .unwrap();
+        let read = store.stored_record_change(&record_key(200), i64::MAX);
+        assert!(
+            matches!(read, Err(StoreError::Unreadable { .. })),
+            "{read:?}"
+        );
+    }
+
+    /// A row whose command, zone or witnesses break the rules of migration 10 that stay true is
+    /// unreadable inside its window, with the triggers dropped: `applied` with no place of its
+    /// command, at another place, or with no highest sequence at or past it, `failed` with a place
+    /// of its command, and a command of another origin, with a revision, with no zone or with two.
+    #[test]
+    fn a_row_that_breaks_a_rule_of_its_tables_is_unreadable() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::open(dir.path()).unwrap();
+        let journal = "07".repeat(16);
+        let cases: [(&str, &[&str]); 14] = [
+            ("applied", &[]),
+            (
+                "applied",
+                &[
+                    "PLACE",
+                    "HIGHEST",
+                    "INSERT INTO journal_places VALUES (?1, x'JJ', 5)",
+                ],
+            ),
+            (
+                "unknown",
+                &["INSERT INTO journal_places VALUES (?1, x'JJ', 3)"],
+            ),
+            (
+                "unchanged",
+                &["INSERT INTO journal_places VALUES (?1, x'JJ', 3)"],
+            ),
+            (
+                "pending",
+                &["INSERT INTO journal_places VALUES (?1, x'JJ', 9)"],
+            ),
+            (
+                "unchanged",
+                &["UPDATE commands SET generation = x'00' WHERE id = ?1"],
+            ),
+            (
+                "applied",
+                &[
+                    "INSERT INTO journal_places VALUES (?1, x'JJ', 4)",
+                    "HIGHEST",
+                ],
+            ),
+            (
+                "applied",
+                &["INSERT INTO journal_places VALUES (?1, x'JJ', 3)"],
+            ),
+            (
+                "applied",
+                &["PLACE", "INSERT INTO journal_highest VALUES (x'JJ', 2)"],
+            ),
+            (
+                "failed",
+                &["INSERT INTO journal_places VALUES (?1, x'JJ', 3)"],
+            ),
+            (
+                "unchanged",
+                &["UPDATE commands SET origin = 'filesystem' WHERE id = ?1"],
+            ),
+            (
+                "unchanged",
+                &["UPDATE commands SET revision = 7 WHERE id = ?1"],
+            ),
+            (
+                "unchanged",
+                &["DELETE FROM command_zones WHERE command = ?1"],
+            ),
+            (
+                "unchanged",
+                &["INSERT INTO command_zones VALUES (?1, 'other-test')"],
+            ),
+        ];
+        store
+            .lock_for_tests()
+            .execute_batch(
+                "DROP TRIGGER record_change_starts_unsettled;
+                 DROP TRIGGER record_change_state_follows_result;
+                 DROP TRIGGER record_change_zone_stays_on_insert;
+                 DROP TRIGGER record_change_zone_stays_on_delete;
+                 DROP TRIGGER record_change_place_on_insert;
+                 DROP TRIGGER record_change_place_on_delete;
+                 DELETE FROM journal_highest;",
+            )
+            .unwrap();
+        for (index, (result, changes)) in cases.into_iter().enumerate() {
+            let octet = u8::try_from(index + 1).unwrap();
+            let id = command_of(key(octet));
+            let state = if result == "failed" {
+                "failed"
+            } else {
+                "activated"
+            };
+            insert_command(&store, &id, state, (state == "failed").then_some("x"));
+            let mut columns = whole(result);
+            if result == "applied" {
+                columns.push(("journal", format!("x'{journal}'")));
+            }
+            let connection = store.lock_for_tests();
+            connection
+                .execute(&row_sql(octet, result, &columns), [])
+                .unwrap();
+            connection
+                .execute("DELETE FROM journal_highest", [])
+                .unwrap();
+            for change in changes {
+                let change = match *change {
+                    "PLACE" => "INSERT INTO journal_places VALUES (?1, x'JJ', 3)",
+                    "HIGHEST" => "INSERT INTO journal_highest VALUES (x'JJ', 9)",
+                    other => other,
+                }
+                .replace("JJ", &journal);
+                if change.contains("?1") {
+                    connection.execute(&change, [&id]).unwrap();
+                } else {
+                    connection.execute(&change, []).unwrap();
+                }
+            }
+            drop(connection);
+            let read = store.stored_record_change(&record_key(octet), 100);
+            let related = matches!(
+                &read,
+                Err(StoreError::Unreadable { problem, .. })
+                    if problem.starts_with("a command, a zone or a witness")
+            );
+            assert!(related, "{result} {changes:?}: {read:?}");
+            store
+                .lock_for_tests()
+                .execute("DELETE FROM journal_places", [])
+                .unwrap();
+        }
+    }
+
+    /// A settled row past its window is none though a column of it holds more than the longest
+    /// value that the connection takes, so the read never takes the value. Inside its window the
+    /// bound refuses it, measured, not read.
+    #[test]
+    fn a_row_past_its_window_is_none_before_its_values_are_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::open(dir.path()).unwrap();
+        let id = command_of(key(1));
+        insert_command(&store, &id, "activated", None);
+        let mut columns = whole("unchanged");
+        columns.push(("caller", format!("'{}'", "c".repeat(5000))));
+        {
+            let connection = store.lock_for_tests();
+            connection
+                .execute_batch(
+                    "PRAGMA ignore_check_constraints = ON;
+                     DROP TRIGGER record_change_starts_unsettled;",
+                )
+                .unwrap();
+            connection
+                .execute(&row_sql(1, "unchanged", &columns), [])
+                .unwrap();
+            connection
+                .set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, 1000)
+                .unwrap();
+        }
+        let past = store.stored_record_change(&record_key(1), 100 + RECORD_CHANGE_WINDOW);
+        assert_eq!(past.unwrap(), None);
+        let inside = store.stored_record_change(&record_key(1), 100);
+        let bounded = matches!(
+            &inside,
+            Err(StoreError::Unreadable { problem, .. }) if problem == "a column past its bound"
+        );
+        assert!(bounded, "{inside:?}");
+    }
+
+    /// The probes and the read share one snapshot: a pending row that another connection settles
+    /// between them, with a time past the window, reads as the pending row that the first probe
+    /// saw, and a read after it finds none.
+    #[test]
+    fn the_probes_and_the_read_share_one_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::open(dir.path()).unwrap();
+        let id = command_of(key(1));
+        insert_command(&store, &id, "received", None);
+        store
+            .lock_for_tests()
+            .execute(&row_sql(1, "pending", &whole("pending")), [])
+            .unwrap();
+        let other = rusqlite::Connection::open(dir.path().join(super::super::super::FILE)).unwrap();
+        // The other connection settles the row, at a time long past its window.
+        let mut settle = || {
+            other
+                .execute(
+                    "UPDATE record_changes SET result = 'unknown', outcomes = NULL, serial = NULL,
+                       status = 500, body = x'7b7d', settled_at = -100000 WHERE command = ?1",
+                    [&id],
+                )
+                .unwrap();
+        };
+        let read = store
+            .stored_record_change_between(&record_key(1), 100, &mut settle)
+            .unwrap();
+        assert!(
+            matches!(
+                read.as_ref().map(|row| row.result()),
+                Some(RecordResult::Pending { .. })
+            ),
+            "{read:?}"
+        );
+        assert_eq!(
+            store.stored_record_change(&record_key(1), 100).unwrap(),
+            None
+        );
+    }
+
+    /// A row whose command did not move with its settlement still reads, so the repair of the
+    /// start finds it, and a pending row with its own place reads too.
+    #[test]
+    fn a_settled_row_whose_command_stayed_received_still_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::open(dir.path()).unwrap();
+        let id = command_of(key(1));
+        insert_command(&store, &id, "received", None);
+        let journal = "07".repeat(16);
+        {
+            let connection = store.lock_for_tests();
+            connection
+                .execute(&row_sql(1, "pending", &whole("pending")), [])
+                .unwrap();
+            connection
+                .execute(
+                    &format!("INSERT INTO journal_places VALUES (?1, x'{journal}', 3)"),
+                    [&id],
+                )
+                .unwrap();
+        }
+        let read = store.stored_record_change(&record_key(1), 100).unwrap();
+        let pending = matches!(
+            read.as_ref().map(|row| row.result()),
+            Some(RecordResult::Pending { .. })
+        );
+        assert!(pending, "{read:?}");
+        store
+            .lock_for_tests()
+            .execute_batch(&format!(
+                "INSERT INTO journal_highest VALUES (x'{journal}', 3);
+                 UPDATE record_changes SET result = 'applied', status = 200, body = x'7b7d',
+                   settled_at = 100;"
+            ))
+            .unwrap();
+        let read = store.stored_record_change(&record_key(1), 100).unwrap();
+        let applied = matches!(
+            read.as_ref().map(|row| row.result()),
+            Some(RecordResult::Settled {
+                settled: RecordSettled::Applied { .. },
+                ..
+            })
+        );
+        assert!(applied, "{read:?}");
     }
 }
