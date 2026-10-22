@@ -695,6 +695,14 @@ quotas and the bound of its audit. ADR-158 extends `replaces-itself` to any two 
 and the turns on, so a turn on never reads `applied` for a record that a later line of the same
 request replaced.
 
+As built, `zone::Edit` is the request of the record route checked alone. It holds each record line
+beside its text as sent (`zone::Sent`), so a refusal under the lock quotes the line it names, and
+no list of texts can part from the list of records. The text of a `set_ttl` item is a rendering,
+`<owner> <TYPE> <ttl>` such as `www.example.com. A 600`, made from the parsed item rather than cut
+from the JSON. The main agent chose this on 2026-10-21, where ADR-095 is silent, because the item is
+the one source and the rendering is the same for every spelling of it. The octets of Decision 4
+hold RDLENGTH.
+
 As built, the stored result is the table `record_changes` of `control.sqlite`, and its `CHECK`s and
 triggers hold the rules of ADR-095 Decision 6 in the database:
 - The precondition is the field lines of `If-Match` joined with `, `. The route bounds that joined
@@ -1084,7 +1092,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       the files where it would overflow, the lines of `manual/backup.md`, and the writer rule of `control.sqlite` in
       `05-storage-layout.md`. Tests of a restored settled key and a restored pending key, of two
       restores, and of a crash before the era.
-- [ ] The record change of ADR-095, task 3a: `zone`: `Edit`, each line held with its text as
+- [x] The record change of ADR-095, task 3a: `zone`: `Edit`, each line held with its text as
       sent, and the octets of Decision 4 with known answers.
 - [ ] The record change of ADR-095, task 3b: `zone`: the checks of one line of the request alone
       (Decision 3), and the rank that names the line of a refusal.
