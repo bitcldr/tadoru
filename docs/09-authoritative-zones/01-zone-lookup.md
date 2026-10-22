@@ -332,7 +332,10 @@ that owner leads nowhere.
 Both walks of the aliases, in `Zone` and in `Zones::new`, take the names of a zone in the order of
 their keys. So a zone with two names at fault is refused for the same name on every run. The names
 sit in a map whose walk takes another order in each map. The fuzz target `zone_update` found an
-update whose zone after loops through `ns` and `nas`, and its two modes named the loop apart.
+update whose zone after loops through `ns` and `nas`, and its two modes named the loop apart. The
+count of the DNAME links into each alias finds the first name past the bound in the same order, by
+one pass over the names of each zone, with no second sort. `Zone` takes the first step of each chain
+once, as it picks the names that start one.
 
 A query below a DNAME owner starts a chain at a name that no file holds. `Zones::new` walks a chain
 from one made-up name below each owner, one label of one byte, which counts the DNAME links and any
@@ -549,6 +552,12 @@ included. It was 4 MiB before, which refused 100,000 such PTR records by the bou
       for the same name on every run. The fuzz target `zone_update` found the two modes of an
       update naming one loop by its two names. Tests: a loop of two aliases, a loop across two
       zones, and the input of the fuzz target in `fuzz/regressions/zone_update/`.
+- [x] The count of the DNAME links into each alias names the first alias past the bound in the order
+      of the keys, by one pass with no second sort, and `Zone::check_chains` takes the first step of
+      each chain once. Review of the order found the third pass untested and its sort done twice
+      (CL-001, CL-002). Tests: eight DNAME links into two aliases, `a` and `b`, which name `a` on
+      every build. `with_zone/1m-cname` and `with_zone/1m-cname-dname` in the benchmark of updates,
+      recorded in `docs/99-reference/benchmarks.md`.
 - [ ] The live check: a public domain delegated to this server, with a delegated subdomain, passes
       Zonemaster and DNSViz without an error
       (a manual test of the maintainer, on a machine with a public address; the steps are in

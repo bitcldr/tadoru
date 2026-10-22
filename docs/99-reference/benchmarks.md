@@ -1128,6 +1128,32 @@ hosts at about 6.5 ms each. So the extra pass costs less than the spread of thes
 reverse zone is now most of the cost of `with_zone` on such a set. A list of the owners with such
 a target, kept in each zone when it is built, would take the sort out, and stays a later choice.
 
+## The chain checks of `Zones::with_zone`, on a set of one million records with 100,000 aliases
+
+Measured 2026-10-22, in release mode, on the machine of the sections above, while other builds ran
+on it (a load average of 4 to 13). The benchmark is `crates/zone/benches/update.rs`:
+`cargo bench -p zone --bench update -- with_zone/1m-cname`. `with_zone/1m-cname` is the set of
+`with_zone/1m` with its last zone replaced by `cnames.test`, 100,000 records with a CNAME at
+`alias<n>` to each host of `zone1`. `with_zone/1m-cname-dname` adds one DNAME to that zone, so the
+set also counts the DNAME links into each alias. The code before is `257ceedf`, with the benchmark
+added. The code after is the commit that records this, which counts the links into each alias by one
+pass instead of a sort of the aliases again. The runs took turns, before and after. The table gives
+the median estimate of each run, in milliseconds.
+
+| Case                         | Run 1 | Run 2 | Run 3 | Median |
+| ---------------------------- | ----- | ----- | ----- | ------ |
+| `with_zone/1m-cname` before  | 228   | 223   | 228   | 228    |
+| `with_zone/1m-cname` after   | 225   | 220   | 216   | 220    |
+| `1m-cname-dname` before      | 526   | 493   | 503   | 503    |
+| `1m-cname-dname` after       | 438   | 417   | 426   | 426    |
+
+Without a DNAME, the third pass does not run, and the two codes take the same time within the spread
+of the runs. With one DNAME, the second sort of the 100,000 aliases took about 77 ms, which the pass
+saves. The rest of the 426 ms is the walk of the made-up names below the DNAME and the count of the
+links into each alias, which looks up the ancestors of each alias in `into`. `with_zone` takes a
+zone that is already built, so the first step that `Zone::check_chains` now takes once is not in
+these numbers.
+
 ## The replay of a journal: one by one against the fold
 
 Measured 2026-10-20 on commit `3a700e61` (the code of the commit that records it, before it landed), in release mode, on the machine of the sections above: an AMD

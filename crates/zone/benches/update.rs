@@ -23,7 +23,11 @@
 //! set holds `zone::MAX_SET_RECORDS` records, the most it can. `with_zone/1m-ptr` does the same in a
 //! set whose last zone is a reverse zone of 100,000 records instead: a PTR record at the address of
 //! each host of zone 1, to that host. There every owner past the apex names a target that the
-//! alias rule of the set checks, which is the case that rule costs the most.
+//! alias rule of the set checks, which is the case that rule costs the most. `with_zone/1m-cname`
+//! puts a zone of 100,000 aliases last, `cnames.test`: a CNAME at `alias<n>` to each host of the
+//! first zone. So each owner starts a chain that the chain checks walk. `with_zone/1m-cname-dname`
+//! adds one DNAME to that zone, `old.cnames.test` to `cnames.test`, so the set also counts the DNAME
+//! links into each alias, the third pass of `Zones::check_chains`.
 //!
 //! Each update is parsed once, before anything is timed, and `they_apply` asserts what each case
 //! does, so no case is fast because it does something else. Each iteration starts from the same
@@ -131,6 +135,44 @@ fn reverse_zone(records: usize) -> Zone {
         "the records of the reverse zone"
     );
     zone
+}
+
+/// The zone of aliases of `with_zone/1m-cname`, `cnames.test`, holding `records` records: the SOA,
+/// the NS of the apex and its address, and a CNAME at `alias<n>` to host `n` of zone 1. With
+/// `dname`, one alias less and the DNAME `old.cnames.test` to `cnames.test`.
+fn alias_zone(records: usize, dname: bool) -> Zone {
+    let origin = "cnames.test";
+    let mut text = format!(
+        "$TTL 300\n\
+         @ IN SOA ns.{origin}. admin.{origin}. ( 1 3600 600 604800 300 )\n\
+         @ IN NS  ns.{origin}.\n\
+         ns IN A 192.0.2.1\n"
+    );
+    let mut aliases = records - BESIDES_HOSTS;
+    if dname {
+        text.push_str(&format!("old IN DNAME {origin}.\n"));
+        aliases -= 1;
+    }
+    for each in 0..aliases {
+        text.push_str(&format!("alias{each} IN CNAME {}.\n", host(1, each)));
+    }
+    let zone = Zone::read(ZoneId::new("cnames").expect("an id"), name(origin), &text)
+        .expect("the zone of aliases");
+    assert_eq!(
+        zone.holds().count(),
+        records,
+        "the records of the zone of aliases"
+    );
+    zone
+}
+
+/// The last zone of a set of `with_zone`.
+#[derive(Clone, Copy)]
+enum Last {
+    Hosts,
+    Reverse,
+    Aliases,
+    AliasesAndDname,
 }
 
 /// One record of the update section, or of the prerequisite section, as the wire carries it.
@@ -292,13 +334,15 @@ fn operators(set: &Zones) -> impl Iterator<Item = &Zone> {
     set.iter().filter(|zone| zone.origin() == Origin::Operator)
 }
 
-/// The set of ten zones of 100,000 records, and the zone 0 after `replace`. With `reverse`, the last
-/// of the ten is the reverse zone of zone 1.
-fn set(reverse: bool) -> (Zones, Zone) {
+/// The set of ten zones of 100,000 records, and the zone 0 after `replace`. The last of the ten is
+/// a zone of hosts, the reverse zone of zone 1, or a zone of aliases, as `last` says.
+fn set(last: Last) -> (Zones, Zone) {
     let zones = (0..SET_ZONES)
-        .map(|at| match reverse && at == SET_ZONES - 1 {
-            true => reverse_zone(zone::MAX_RECORDS),
-            false => zone(at, zone::MAX_RECORDS),
+        .map(|at| match (at == SET_ZONES - 1, last) {
+            (true, Last::Reverse) => reverse_zone(zone::MAX_RECORDS),
+            (true, Last::Aliases) => alias_zone(zone::MAX_RECORDS, false),
+            (true, Last::AliasesAndDname) => alias_zone(zone::MAX_RECORDS, true),
+            _ => zone(at, zone::MAX_RECORDS),
         })
         .collect();
     let set = Zones::new(zones, Served::Upstream).expect("a set of one million records");
@@ -328,8 +372,13 @@ fn set(reverse: bool) -> (Zones, Zone) {
 fn with_zone(criterion: &mut Criterion) {
     let mut group = criterion.benchmark_group("with_zone");
     group.sample_size(10);
-    for (label, reverse) in [("1m", false), ("1m-ptr", true)] {
-        let (set, after) = set(reverse);
+    for (label, last) in [
+        ("1m", Last::Hosts),
+        ("1m-ptr", Last::Reverse),
+        ("1m-cname", Last::Aliases),
+        ("1m-cname-dname", Last::AliasesAndDname),
+    ] {
+        let (set, after) = set(last);
         let with = set
             .with_zone(after.clone())
             .expect("the set takes the zone");
@@ -345,7 +394,7 @@ fn with_zone(criterion: &mut Criterion) {
     group.finish();
 }
 
-/// `with_zone/1m` and `with_zone/1m-ptr`: the zone is cloned outside the time, because `with_zone`
+/// The cases of `with_zone`: the zone is cloned outside the time, because `with_zone`
 /// takes it by value, and the set it builds is dropped outside the time too.
 fn bench_with(group: &mut BenchmarkGroup<'_, WallTime>, label: &str, set: &Zones, after: &Zone) {
     group.bench_function(label, |bench| {
