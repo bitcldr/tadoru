@@ -1,10 +1,11 @@
-//! The way of a change of records through the API into the applier, up to step 10 of ADR-095
+//! The way of a change of records through the API into the applier, up to step 12 of ADR-095
 //! Decision 5: the repeat of a key, the gates of the zone, the plan of the change, its room and
-//! its checks across files, and the answers that the key keeps.
+//! its checks across files, the admission of its row against the quotas and the bounds of the
+//! audit (Decision 10), the refusals of the append that are known before the rows, and the
+//! answers that the key keeps.
 //!
-//! The rows of the change, its journal and its append come with task 6b of `07-zone-types.md`. The try of an owed result (step 1) comes with task 7a: no record
-//! change appends yet, so none is owed. The pinned bound of the audit (`audit-full`, Decision 10)
-//! comes with lane A's task 2c3.
+//! The rows of a change that acts, its journal and its append come with tasks 6b3 and 6b4 of
+//! `07-zone-types.md`. The try of an owed result (step 1) comes with task 7a.
 
 use std::num::NonZeroU64;
 
@@ -104,9 +105,91 @@ fn span(
         }
     })
 }
+/// The detail of the `500` at the end of this build, where a change passed every check that
+/// comes before its rows.
+const NOT_YET: &str =
+    "this build checks a change of records and does not append one yet (task 6b4)";
+
 /// How long a change waits where the set past the room waits for checkpoints, in seconds: one tick
 /// of the checkpoints.
 pub const ROOM_RETRY: u64 = 60;
+
+/// The request of a start of `submission` under the revision `revision`, with the summary
+/// `summary` of its command row, as every start and the admission read it.
+fn request_of<'a>(
+    submission: &'a RecordSubmission,
+    revision: u64,
+    summary: &'a str,
+) -> state::RecordRequest<'a> {
+    let change = submission.change();
+    state::RecordRequest {
+        key: submission.key(),
+        caller: change.caller().as_str(),
+        fingerprint: change.fingerprint(),
+        precondition: submission.precondition().map(|text| text.as_str()),
+        revision,
+        zone: change.zone().as_str(),
+        user: submission.user(),
+        counts_shared_quotas: matches!(submission.scope(), QuotaScope::Shared),
+        summary,
+    }
+}
+
+/// The answer of a start past a quota: `429`, with the time until its oldest row leaves the
+/// window, which stores nothing.
+fn over_quota(over: state::RecordOverQuota) -> RecordChangeAnswer {
+    RecordChangeAnswer::Again {
+        status: 429,
+        rule: None,
+        detail: format!(
+            "the quota of {} is full in the window of 24 hours",
+            quota_words(over.quota)
+        ),
+        retry_after: over.retry_after,
+        command: None,
+    }
+}
+
+/// The answer of a bound that the admission of zone `zone` meets, as the start answers it.
+fn bound_answer(bound: state::RecordBound, zone: &zone::ZoneId) -> RecordChangeAnswer {
+    match bound {
+        state::RecordBound::OverQuota(over) => over_quota(over),
+        state::RecordBound::PinnedZone => audit_full(AuditBound::Zone, zone),
+        state::RecordBound::PinnedServer => audit_full(AuditBound::Server, zone),
+        state::RecordBound::AuditFull { retry_after } => {
+            audit_full(AuditBound::Full(retry_after), zone)
+        }
+    }
+}
+
+/// Whether the append of `change` at the next sequence `next` of its journal, with the serials
+/// `serials`, at `now`, can be written, before any row (the maintainer's decision on ADR-095
+/// Decision 5, step 15): the journal takes no sequence past the largest that the ledger keeps,
+/// and the frame must write. Either is a defect of this build, because the engine caps the change
+/// first, so it is a `500` that stores nothing. The frame takes a stand-in of the digest of its
+/// command, of the same length.
+fn frame_fits(
+    next: Option<u64>,
+    serials: (u32, u32),
+    now: i64,
+    change: &zone::Change,
+) -> Result<(), RecordChangeAnswer> {
+    let internal = |detail: String| RecordChangeAnswer::Internal {
+        rule: "internal",
+        detail,
+    };
+    let Some(sequence) = next.filter(|sequence| i64::try_from(*sequence).is_ok()) else {
+        return Err(internal(String::from(
+            "the journal is at the highest sequence that the ledger keeps",
+        )));
+    };
+    let time = u64::try_from(now).unwrap_or(0);
+    let frame = zone::journal::Transaction::change(sequence, serials, time, [0; 16], change);
+    frame
+        .write(&mut Vec::new())
+        .map(|_| ())
+        .map_err(|error| internal(format!("the frame of the change does not write: {error}")))
+}
 
 /// What a change of records came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -251,7 +334,10 @@ impl ConfigManager {
     /// `503`, as the maintainer chose, because bases that read too little would let a pinned
     /// command go. One zone whose journal does not read holds every change of records back, so
     /// the answer names that zone and its way out.
-    fn journal_bases(&self, revision: u64) -> Result<state::JournalBases, RecordChangeAnswer> {
+    pub(super) fn journal_bases(
+        &self,
+        revision: u64,
+    ) -> Result<state::JournalBases, RecordChangeAnswer> {
         let again = |what: String| RecordChangeAnswer::again(what);
         let blocked = |id: &zone::ZoneId, what: String| {
             RecordChangeAnswer::again(format!(
@@ -366,7 +452,7 @@ impl ConfigManager {
         Ok(bases)
     }
 
-    /// The one entry point of [`super::Payload::RecordChange`] (ADR-095 Decision 1), up to step 10
+    /// The one entry point of [`super::Payload::RecordChange`] (ADR-095 Decision 1), up to step 12
     /// of Decision 5 in this build. A repeat of a settled row answers before the lock. Under the
     /// lock: the check that the request is still wanted, the repeat by the key id, the published
     /// snapshot, the zone and its kind, the gates of the zone in their order, and `Zone::edit` with
@@ -374,32 +460,39 @@ impl ConfigManager {
     /// Each refusal is stored under the key with its command row, and a change in which every line
     /// is in effect is the row `unchanged`, each counted against the caller's quota of rows that
     /// wrote nothing. A change that acts then passes the room of ADR-094 and the checks across
-    /// files, where a zone past one master file and a refusal across files are stored, and answers
-    /// `500` until the append of task 6b lands.
+    /// files, where a zone past one master file and a refusal across files are stored. It then
+    /// asks the admission of its row (step 12) with the bases of the journals, read once for the
+    /// request, and checks the refusals of the append that are known before the rows, each of
+    /// which stores nothing. It answers `500` until the append of task 6b4 lands.
+    ///
+    /// `clock` gives the time in seconds. The lookup before the lock takes a sample of its own,
+    /// and every step under the lock takes the one sample read right after the barrier of step 1:
+    /// the second lookup, the admission, the bounds of the audit, the start and the settlement. So a request
+    /// that waited for the lock across the end of a window reads the window as it is when it acts.
     pub fn submit_record_change(
         &self,
         submission: &RecordSubmission,
-        now: i64,
+        clock: &dyn Fn() -> i64,
         wanted: &dyn Fn() -> bool,
         serial_now: &dyn Fn() -> i64,
     ) -> RecordChangeOutcome {
-        self.submit_record_change_within(submission, (now, serial_now), wanted, &RECORD_LIMITS)
+        self.submit_record_change_within(submission, (clock, serial_now), wanted, &RECORD_LIMITS)
     }
 
     /// [`ConfigManager::submit_record_change`] under the quotas `limits`, so a test reaches one.
     fn submit_record_change_within(
         &self,
         submission: &RecordSubmission,
-        (now, serial_now): (i64, &dyn Fn() -> i64),
+        (clock, serial_now): (&dyn Fn() -> i64, &dyn Fn() -> i64),
         wanted: &dyn Fn() -> bool,
         limits: &state::RecordLimits,
     ) -> RecordChangeOutcome {
         let answered = RecordChangeOutcome::Answered;
         let change = submission.change();
         let (caller, fingerprint) = (change.caller().as_str(), change.fingerprint());
-        let lookup = || self.control.stored_record_change(&submission.key(), now);
+        let lookup = |now: i64| self.control.stored_record_change(&submission.key(), now);
         // Before the lock: a settled row answers, and a pending one waits for the lock.
-        match lookup() {
+        match lookup(clock()) {
             Err(error) => return answered(ledger(&error)),
             Ok(row) => {
                 if let Some(answer) = answer_of(repeat_of(row.as_ref(), caller, fingerprint), true)
@@ -411,8 +504,9 @@ impl ConfigManager {
         let Ok(applying) = self.hold_applying() else {
             return answered(RecordChangeAnswer::again("the applier is closed"));
         };
-        // Step 1: a zone that owes the result of a change of records takes no change. Task 7a tries
-        // the owed result here, and a pending row that a start left waits for a start.
+        // Step 1, first under the lock: a zone that owes the result of a change of records takes
+        // no change. Task 7a tries the owed result here, and a pending row that a start left waits
+        // for a start.
         if let Some((command, reason)) = self.owed_barrier(change.zone()) {
             return answered(RecordChangeAnswer::Again {
                 status: 503,
@@ -422,12 +516,14 @@ impl ConfigManager {
                 command: Some(command),
             });
         }
+        // The one time of every step under the lock after the barrier.
+        let now = clock();
         // Step 2.
         if !wanted() {
             return RecordChangeOutcome::Abandoned;
         }
         // Step 3.
-        match lookup() {
+        match lookup(now) {
             Err(error) => return answered(ledger(&error)),
             Ok(row) => {
                 if let Some(answer) = answer_of(repeat_of(row.as_ref(), caller, fingerprint), false)
@@ -573,8 +669,9 @@ impl ConfigManager {
             Err(failure) => return answered(RecordChangeAnswer::again(failure.to_string())),
         };
         let lost = std::cell::Cell::new(false);
-        if let Err(failure) = self.bound_reading(id, published.revision, &lost) {
-            if lost.get() {
+        let bound = match self.bound_reading(id, published.revision, &lost) {
+            Ok(bound) => bound,
+            Err(failure) if lost.get() => {
                 return store(Refusal {
                     rule: "journal-lost",
                     status: 409,
@@ -585,8 +682,8 @@ impl ConfigManager {
                     line: None,
                 });
             }
-            return answered(RecordChangeAnswer::again(failure.to_string()));
-        }
+            Err(failure) => return answered(RecordChangeAnswer::again(failure.to_string())),
+        };
         // The zone serves its journal now, so a reason of the start or of a remake to keep it at
         // its files is over, whatever the change does after, as for an update. Taken to change
         // only where it names the zone, so a change that writes nothing builds no view.
@@ -674,8 +771,8 @@ impl ConfigManager {
             }
             Ok((_, None)) => {}
         }
-        match self.set_with(&published, held, applied.zone.clone()) {
-            Ok(_) => {}
+        let zones = match self.set_with(&published, held, applied.zone.clone()) {
+            Ok(zones) => zones,
             Err(super::updates::UpdateFailed::Refused { reason, .. }) => {
                 return store(Refusal {
                     rule: "cross-file",
@@ -685,15 +782,92 @@ impl ConfigManager {
                 });
             }
             Err(failure) => return answered(RecordChangeAnswer::again(failure.to_string())),
+        };
+        // Step 12: every bound of a row that writes a journal, before the journal is made, so a
+        // change past one makes no journal (step 13). The start stays the authority. The bases
+        // are read once for the request, under the lock, for the admission and for the start of
+        // its row.
+        let bases = match self.journal_bases(published.revision) {
+            Ok(bases) => bases,
+            Err(answer) => return answered(answer),
+        };
+        #[cfg(test)]
+        if let Some(before) = BEFORE_ADMISSION.with(|hook| hook.borrow_mut().take()) {
+            before(self);
         }
-        // The rows of the change, the journal and the append come with task 6b.
-        let _ = outcomes;
+        let place = match &bound {
+            super::updates::Bound::Journal(open) => Some(open.place()),
+            super::updates::Bound::None => None,
+        };
+        if let Some(answer) = self.admit_journal_row(
+            submission,
+            (published.revision, limits),
+            (&bases, place),
+            now,
+        ) {
+            return answered(answer);
+        }
+        // The refusals of the append that can be known before the rows: a change that acts on no
+        // line, the next sequence of the journal, and the frame of the change, written with a
+        // stand-in of the digest, which has the length of the digest of the command that the
+        // start draws.
+        let outcomes = match acting_outcomes(outcomes.lines(), applied.zone.soa().serial) {
+            Ok(outcomes) => outcomes,
+            Err(answer) => return answered(answer),
+        };
+        let next = place.map_or(Some(1), |place| place.sequence.checked_add(1));
+        let serials = (zone.soa().serial, applied.zone.soa().serial);
+        if let Err(answer) = frame_fits(next, serials, now, &applied.change) {
+            return answered(answer);
+        }
+        // The rows of the change, the journal and the append come with task 6b4.
+        let _ = (outcomes, zones, bases);
         answered(RecordChangeAnswer::Internal {
             rule: "internal",
-            detail: String::from(
-                "this build checks a change of records and does not append one yet (task 6b)",
-            ),
+            detail: String::from(NOT_YET),
         })
+    }
+
+    /// Whether a start of `submission` as a row that writes a journal would meet a bound now, in
+    /// a read that writes nothing (ADR-095 Decision 5, step 12), with the bases `bases`: the
+    /// answer of the bound, a repeat of a row of the key, or a failure of the ledger. A zone at
+    /// its pinned bound is noted due for the checkpoint that folds its journal, at `place`, where
+    /// its journal stands.
+    fn admit_journal_row(
+        &self,
+        submission: &RecordSubmission,
+        (revision, limits): (u64, &state::RecordLimits),
+        (bases, place): (&state::JournalBases, Option<state::JournalPlace>),
+        now: i64,
+    ) -> Option<RecordChangeAnswer> {
+        let change = submission.change();
+        let summary = change.summary();
+        let request = request_of(submission, revision, &summary);
+        let admission = self.control.admit_record_change(
+            &request,
+            state::RecordClass::Journal,
+            limits,
+            bases,
+            now,
+        );
+        match admission {
+            Ok(state::RecordAdmission::Admitted) => None,
+            Ok(state::RecordAdmission::Held(row)) => {
+                let repeat = repeat_of(Some(&row), change.caller().as_str(), change.fingerprint());
+                Some(answer_of(repeat, false).unwrap_or_else(|| {
+                    RecordChangeAnswer::again("the row of the key went while it was read")
+                }))
+            }
+            Ok(state::RecordAdmission::Bound(bound)) => {
+                if bound == state::RecordBound::PinnedZone
+                    && let Some(place) = place
+                {
+                    self.note_due(change.zone(), place, std::time::Instant::now());
+                }
+                Some(bound_answer(bound, change.zone()))
+            }
+            Err(error) => Some(ledger(&error)),
+        }
     }
 
     /// Store `refusal` under the key of `submission`, with its command row, as the start of a row
@@ -801,17 +975,7 @@ impl ConfigManager {
     ) -> RecordChangeAnswer {
         let change = submission.change();
         let summary = change.summary();
-        let request = state::RecordRequest {
-            key: submission.key(),
-            caller: change.caller().as_str(),
-            fingerprint: change.fingerprint(),
-            precondition: submission.precondition().map(|text| text.as_str()),
-            revision,
-            zone: change.zone().as_str(),
-            user: submission.user(),
-            counts_shared_quotas: matches!(submission.scope(), QuotaScope::Shared),
-            summary: &summary,
-        };
+        let request = request_of(submission, revision, &summary);
         let body = |command: &CommandId| body_for(command).and_then(state::AnswerBody::new);
         let Some(stand_in) = submission
             .key()
@@ -854,16 +1018,7 @@ impl ConfigManager {
                     RecordChangeAnswer::again("the row of the key went while it was read")
                 })
             }
-            Ok(state::RecordStarted::OverQuota(over)) => RecordChangeAnswer::Again {
-                status: 429,
-                rule: None,
-                detail: format!(
-                    "the caller passed its quota of {} in the window of 24 hours",
-                    quota_words(over.quota)
-                ),
-                retry_after: over.retry_after,
-                command: None,
-            },
+            Ok(state::RecordStarted::OverQuota(over)) => over_quota(over),
             Ok(state::RecordStarted::PinnedZone) => audit_full(AuditBound::Zone, change.zone()),
             Ok(state::RecordStarted::PinnedServer) => audit_full(AuditBound::Server, change.zone()),
             Ok(state::RecordStarted::AuditFull { retry_after }) => {
@@ -920,7 +1075,15 @@ thread_local! {
     /// The zone that the last change of this thread planned, so a test reads what the engine
     /// made of the settings before the append.
     static PLANNED: std::cell::RefCell<Option<zone::Zone>> = const { std::cell::RefCell::new(None) };
+    /// What a test runs once under the lock, after the bases of the journals and before the
+    /// admission of the row, as another writer of the ledger would.
+    static BEFORE_ADMISSION: std::cell::RefCell<Option<BeforeAdmission>> =
+        const { std::cell::RefCell::new(None) };
 }
+
+/// The work of [`BEFORE_ADMISSION`].
+#[cfg(test)]
+type BeforeAdmission = Box<dyn FnOnce(&ConfigManager)>;
 
 /// What a failure of `Zone::edit` of `edit` on zone `id` stores: a refusal of the zone, a `422`
 /// with its rule and its line where one line caused it, and a change that does not replay, the
@@ -1013,6 +1176,24 @@ fn record_outcomes(
     })
 }
 
+/// The outcomes of a change that acts, as its pending row keeps them. A change in which no line
+/// acts is answered `unchanged` before this, so one here is a defect of the engine: a `500` that
+/// stores nothing, known before the pending row, so no journal is made for a start that refuses
+/// it.
+fn acting_outcomes(
+    lines: &[(zone::EditList, zone::Outcome)],
+    serial: u32,
+) -> Result<state::RecordOutcomes, RecordChangeAnswer> {
+    let outcomes = record_outcomes(lines, serial)?;
+    match outcomes.lines().iter().any(|line| line.acted) {
+        true => Ok(outcomes),
+        false => Err(RecordChangeAnswer::Internal {
+            rule: "internal",
+            detail: String::from("the engine applied a change in which no line acts"),
+        }),
+    }
+}
+
 /// [`record_answer::repeat_of`], for the rows of the store.
 fn repeat_of(row: Option<&state::RecordChange>, caller: &str, fingerprint: [u8; 32]) -> Repeat {
     record_answer::repeat_of(row, caller, fingerprint)
@@ -1081,7 +1262,7 @@ mod tests {
         submission: &RecordSubmission,
         now: i64,
     ) -> RecordChangeAnswer {
-        match manager.submit_record_change(submission, now, &|| true, &|| now) {
+        match manager.submit_record_change(submission, &|| now, &|| true, &|| now) {
             RecordChangeOutcome::Answered(answer) => answer,
             RecordChangeOutcome::Abandoned => panic!("abandoned"),
         }
@@ -1116,6 +1297,17 @@ mod tests {
         (now, limits): (i64, &state::RecordLimits),
         make: impl FnOnce(&CommandId) -> state::RecordStart,
     ) -> state::RecordStarted {
+        start_on(&manager.control, manager, sent, (now, limits), make)
+    }
+
+    /// [`start_within`] through the store `store`, as another writer of the ledger starts it.
+    fn start_on(
+        store: &state::ControlStore,
+        manager: &ConfigManager,
+        sent: &RecordSubmission,
+        (now, limits): (i64, &state::RecordLimits),
+        make: impl FnOnce(&CommandId) -> state::RecordStart,
+    ) -> state::RecordStarted {
         let summary = sent.change().summary();
         let revision = manager.live.as_ref().unwrap().snapshot().revision;
         let request = state::RecordRequest {
@@ -1130,8 +1322,7 @@ mod tests {
             summary: &summary,
         };
         let bases = manager.journal_bases(revision).unwrap();
-        manager
-            .control
+        store
             .start_record_change(&request, limits, &bases, now, make)
             .unwrap()
     }
@@ -1233,7 +1424,7 @@ mod tests {
 
         let abandoned = manager.submit_record_change(
             &submission("example-test", "k2", None, "op"),
-            120,
+            &|| 120,
             &|| false,
             &|| 120,
         );
@@ -1249,7 +1440,7 @@ mod tests {
         // Before step 5, so a zone not held stores nothing either.
         let abandoned = manager.submit_record_change(
             &submission("no-zone", "k5", None, "op"),
-            120,
+            &|| 120,
             &|| false,
             &|| 120,
         );
@@ -1346,16 +1537,7 @@ mod tests {
             &submission("example-test", "k2", Some(&tag), "alice"),
             250,
         );
-        assert!(
-            matches!(
-                passes,
-                RecordChangeAnswer::Internal {
-                    rule: "internal",
-                    ..
-                }
-            ),
-            "{passes:?}"
-        );
+        assert!(at_the_end(&passes), "{passes:?}");
     }
 
     /// A row of 1,000 lines answers a repeat with its body byte for byte and its entity tag. A
@@ -1500,7 +1682,7 @@ mod tests {
         };
         let within = |key: &str, now: i64| match manager.submit_record_change_within(
             &submission("no-zone", key, None, "op"),
-            (now, &|| now),
+            (&|| now, &|| now),
             &|| true,
             &limits,
         ) {
@@ -1584,7 +1766,7 @@ mod tests {
         };
         let quiet = |key: &str| match manager.submit_record_change_within(
             &submission("no-zone", key, None, "op"),
-            (200, &|| 200),
+            (&|| 200, &|| 200),
             &|| true,
             &one,
         ) {
@@ -1637,7 +1819,7 @@ mod tests {
         kept_command(&manager, &archived, "example-test", [9; 16]);
         let quiet = |key: &str| match manager.submit_record_change_within(
             &submission("no-zone", key, None, "op"),
-            (200, &|| 200),
+            (&|| 200, &|| 200),
             &|| true,
             &one,
         ) {
@@ -1676,7 +1858,7 @@ mod tests {
     ) -> RecordChangeAnswer {
         match manager.submit_record_change_within(
             &submission("no-zone", key, None, "op"),
-            (200, &|| 200),
+            (&|| 200, &|| 200),
             &|| true,
             limits,
         ) {
@@ -2045,7 +2227,7 @@ mod tests {
         };
         let within = |key: &str, now: i64| match manager.submit_record_change_within(
             &submission("no-zone", key, None, "op"),
-            (now, &|| now),
+            (&|| now, &|| now),
             &|| true,
             &limits,
         ) {
@@ -2391,7 +2573,7 @@ mod tests {
             asked.get() == 1
         };
         let sent = submission("example-test", "k5", None, "op");
-        let outcome = manager.submit_record_change(&sent, 100, &once, &|| 100);
+        let outcome = manager.submit_record_change(&sent, &|| 100, &once, &|| 100);
         assert_eq!(outcome, RecordChangeOutcome::Abandoned);
         assert_eq!(asked.get(), 2, "asked at step 2 and at step 7");
         assert!(
@@ -2415,16 +2597,7 @@ mod tests {
             &submission("example-test", "k1", Some("*"), "op"),
             100,
         );
-        assert!(
-            matches!(
-                any,
-                RecordChangeAnswer::Internal {
-                    rule: "internal",
-                    ..
-                }
-            ),
-            "{any:?}"
-        );
+        assert!(at_the_end(&any), "{any:?}");
         // The release of the lock puts a view in place again.
         assert!(manager.zone_view().is_some());
         manager.view.store(None);
@@ -2483,23 +2656,16 @@ mod tests {
             )
             .unwrap();
         let answered = answer(&manager, &sent, 110);
-        assert!(
-            matches!(
-                answered,
-                RecordChangeAnswer::Internal {
-                    rule: "internal",
-                    ..
-                }
-            ),
-            "{answered:?}"
-        );
+        assert!(at_the_end(&answered), "{answered:?}");
         assert!(journal(&dir).exists(), "the journal is made again");
     }
 
     /// The listed gate reads the chain of its own zone alone, so a listed zone whose chain the
-    /// ledger cannot give holds back no change of another zone.
+    /// ledger cannot give passes the gate of another zone. The bases of the journals then read
+    /// every zone, so it holds back every change of records with a `503` that stores nothing and
+    /// names it.
     #[test]
-    fn a_listed_zone_that_does_not_read_holds_back_no_other() {
+    fn an_unreadable_zone_holds_back_every_record_change() {
         let (dir, manager, _live) = serving();
         let file = |name: &str, content: &str| Payload::CreateFile {
             path: std::path::PathBuf::from(format!("zones/other-test/{name}")),
@@ -2530,16 +2696,24 @@ mod tests {
         let revision = manager.generations.current().unwrap().unwrap();
         let record = manager.recorded_generation(revision).unwrap().unwrap();
         assert_eq!(record.unmarked, ["other-test"]);
-        let answered = answer(&manager, &submission("example-test", "k1", None, "op"), 200);
+        // The listed gate passes. The bounds of a journal row then read what every zone pins, and a
+        // zone whose chain the ledger cannot give holds the start back with a `503` that stores
+        // nothing, because bases that read too little would let a pinned command go.
+        let sent = submission("example-test", "k1", None, "op");
+        let answered = answer(&manager, &sent, 200);
         assert!(
-            matches!(
-                answered,
-                RecordChangeAnswer::Internal {
-                    rule: "internal",
-                    ..
-                }
-            ),
+            matches!(&answered, RecordChangeAnswer::Again { status: 503, rule: None, detail, .. }
+                if detail.contains("the ledger cannot give the journals of zone other-test")
+                    && detail.contains("until zone other-test is repaired")),
             "{answered:?}"
+        );
+        assert!(
+            manager
+                .control
+                .stored_record_change(&sent.key(), 200)
+                .unwrap()
+                .is_none(),
+            "no zone-listed is stored"
         );
     }
 
@@ -2829,7 +3003,7 @@ mod tests {
         let clock = || 1_800_000_000;
         let planned = |key: &str| {
             let sent = submission("example-test", key, None, "op");
-            manager.submit_record_change(&sent, 200, &|| true, &clock);
+            manager.submit_record_change(&sent, &|| 200, &|| true, &clock);
             let planned = PLANNED
                 .with(|planned| planned.take())
                 .expect("a planned zone");
@@ -2896,7 +3070,7 @@ mod tests {
                 100
             };
             let sent = submission_of("example-test", key, None, "op", lists);
-            manager.submit_record_change(&sent, 100, &|| true, &clock);
+            manager.submit_record_change(&sent, &|| 100, &|| true, &clock);
             assert_eq!(read.get(), 1, "{key}");
         }
     }
@@ -2913,7 +3087,7 @@ mod tests {
             "op",
             one(zone::EditList::Add, "new.example.test.", 9),
         );
-        let late = match manager.submit_record_change(&landing, 100, &|| true, &|| -1) {
+        let late = match manager.submit_record_change(&landing, &|| 100, &|| true, &|| -1) {
             RecordChangeOutcome::Answered(answer) => answer,
             RecordChangeOutcome::Abandoned => panic!("abandoned"),
         };
@@ -3791,5 +3965,586 @@ mod tests {
                 .submit_update(update("u2", add("b", 2)), 300)
                 .is_err()
         );
+    }
+
+    /// A change that acts on a zone with no journal, past a quota, a pinned bound or the bound of
+    /// the audit, is refused before its journal is made: no journal, no row of the key and no new
+    /// version. A pending row of the zone pins, and holds the audit; settled `failed`, it is a
+    /// journal row of the caller.
+    #[test]
+    fn a_change_past_a_bound_makes_no_journal() {
+        let (dir, manager, _live) = serving();
+        let id = zone::ZoneId::new("example-test").unwrap();
+        let state::RecordStarted::New(command) = start(
+            &manager,
+            &submission("example-test", "p", None, "op"),
+            100,
+            |_| pending(),
+        ) else {
+            panic!("a new row");
+        };
+        let version = || manager.zone_view().unwrap().records_version(&id);
+        let before = version();
+        assert!(before.is_some());
+        let refused = |key: &str, limits: state::RecordLimits| {
+            let sent = submission("example-test", key, None, "op");
+            let answered = match manager.submit_record_change_within(
+                &sent,
+                (&|| 200, &|| 200),
+                &|| true,
+                &limits,
+            ) {
+                RecordChangeOutcome::Answered(answer) => answer,
+                RecordChangeOutcome::Abandoned => panic!("abandoned"),
+            };
+            assert!(
+                !crate::command::updates::tests::journal(&dir).exists(),
+                "{key}: no journal"
+            );
+            assert!(
+                manager
+                    .control
+                    .stored_record_change(&sent.key(), 200)
+                    .unwrap()
+                    .is_none(),
+                "{key}: no row"
+            );
+            assert_eq!(version(), before, "{key}: no new version");
+            answered
+        };
+        let rule_status = |answer: &RecordChangeAnswer| match answer {
+            RecordChangeAnswer::Again { status, rule, .. } => (*status, *rule),
+            other => panic!("{other:?}"),
+        };
+        // Each bound of the audit by its time and by the words that name it.
+        let audit_full = |answer: &RecordChangeAnswer, retry: Option<u64>, words: &str| {
+            assert!(
+                matches!(answer, RecordChangeAnswer::Again {
+                    status: 503,
+                    rule: Some("audit-full"),
+                    retry_after,
+                    detail,
+                    ..
+                } if *retry_after == retry && detail.contains(words)),
+                "{answer:?}"
+            );
+        };
+        let pinned_zone = state::RecordLimits {
+            zone_pinned: quota(1),
+            ..RECORD_LIMITS
+        };
+        audit_full(
+            &refused("k1", pinned_zone),
+            Some(AUDIT_RETRY),
+            "of zone example-test that a reading still needs",
+        );
+        let pinned_server = state::RecordLimits {
+            server_pinned: quota(1),
+            ..RECORD_LIMITS
+        };
+        audit_full(
+            &refused("k2", pinned_server),
+            Some(AUDIT_RETRY),
+            "of this server that a reading still needs",
+        );
+        let full = state::RecordLimits {
+            audit_rows: quota(1),
+            ..RECORD_LIMITS
+        };
+        // The start knows no time for a pending row, which leaves the audit only once it settles,
+        // and the route fills in one tick (the task 10 line).
+        audit_full(
+            &refused("k3", full),
+            None,
+            "the audit of the changes of records is full",
+        );
+        // Settled `failed`, the row is a journal row of its caller.
+        manager
+            .control
+            .lock_for_tests()
+            .execute(
+                "UPDATE record_changes SET result = 'failed', outcomes = NULL, serial = NULL, \
+                 status = 500, body = CAST('{}' AS BLOB), settled_at = 100 WHERE command = ?1",
+                [command.as_str()],
+            )
+            .unwrap();
+        manager
+            .control
+            .lock_for_tests()
+            .execute(
+                "UPDATE commands SET state = 'failed', problem = 'failed' WHERE id = ?1",
+                [command.as_str()],
+            )
+            .unwrap();
+        let caller = state::RecordLimits {
+            caller_journal: quota(1),
+            ..RECORD_LIMITS
+        };
+        assert_eq!(rule_status(&refused("k4", caller)), (429, None));
+        // Within every bound, the change goes on to the end of this build.
+        let goes = answer(&manager, &submission("example-test", "k5", None, "op"), 210);
+        assert!(at_the_end(&goes), "{goes:?}");
+    }
+
+    /// The append is known to fit before any row: a sequence past the largest that the ledger
+    /// keeps is a `500`, and a frame of a change writes.
+    #[test]
+    fn the_frame_of_a_change_is_known_to_fit_before_its_rows() {
+        let change = zone::Change::default();
+        assert_eq!(frame_fits(Some(1), (1, 2), 100, &change), Ok(()));
+        for next in [None, Some(1 << 63)] {
+            assert!(matches!(
+                frame_fits(next, (1, 2), 100, &change),
+                Err(RecordChangeAnswer::Internal {
+                    rule: "internal",
+                    ..
+                })
+            ));
+        }
+    }
+
+    /// A request that reaches the end of this build: the `500` of task 6b4.
+    fn at_the_end(answer: &RecordChangeAnswer) -> bool {
+        matches!(answer, RecordChangeAnswer::Internal { rule: "internal", detail } if detail == NOT_YET)
+    }
+
+    /// A clock that gives `first` and then `second`, and panics at a third sample: the first
+    /// before the lock of the applier, and the second under it. It keeps what it gave in `given`.
+    fn two_samples<'a>(
+        manager: &'a ConfigManager,
+        (first, second): (i64, i64),
+        given: &'a std::sync::Mutex<Vec<i64>>,
+    ) -> impl Fn() -> i64 + 'a {
+        move || {
+            let mut given = given.lock().unwrap();
+            let held = matches!(
+                manager.applying.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            );
+            let time = match given.len() {
+                0 => {
+                    assert!(!held, "the first sample comes before the lock");
+                    first
+                }
+                1 => {
+                    assert!(held, "the second sample comes under the lock");
+                    second
+                }
+                n => panic!("sample {n}: one more than the two"),
+            };
+            given.push(time);
+            time
+        }
+    }
+
+    /// `sent` under `limits`, with a clock that gives `first` before the lock and `second` under
+    /// it, and the samples that it gave.
+    fn sampled(
+        manager: &ConfigManager,
+        sent: &RecordSubmission,
+        times: (i64, i64),
+        limits: &state::RecordLimits,
+    ) -> (RecordChangeAnswer, Vec<i64>) {
+        let given = std::sync::Mutex::new(Vec::new());
+        let clock = two_samples(manager, times, &given);
+        let answered = match manager.submit_record_change_within(
+            sent,
+            (&clock, &|| times.1),
+            &|| true,
+            limits,
+        ) {
+            RecordChangeOutcome::Answered(answer) => answer,
+            RecordChangeOutcome::Abandoned => panic!("abandoned"),
+        };
+        drop(clock);
+        (answered, given.into_inner().unwrap())
+    }
+
+    /// A request takes two samples of the clock: one for the lookup before the lock, and one
+    /// right after the lock for every step under it. Its row settles at the second.
+    #[test]
+    fn the_steps_under_the_lock_take_the_time_after_it() {
+        let (_dir, manager, _live) = serving();
+        let (early, late) = (1_000, 1_000 + state::RECORD_CHANGE_WINDOW + 100);
+        let sent = submission("no-zone", "k1", None, "op");
+        let (answered, given) = sampled(&manager, &sent, (early, late), &RECORD_LIMITS);
+        assert_eq!(stored(answered).status, 404);
+        assert_eq!(given, [early, late]);
+        let settled: i64 = manager
+            .control
+            .lock_for_tests()
+            .query_row("SELECT settled_at FROM record_changes", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(settled, late);
+    }
+
+    /// The barrier of an owed zone comes first under the lock, before the clock is read again.
+    #[test]
+    fn an_owed_zone_meets_the_barrier_before_the_clock() {
+        let (_dir, manager, _live) = serving();
+        let id = zone::ZoneId::new("example-test").unwrap();
+        let owed = CommandId::new("rc-1").unwrap();
+        manager.owed.lock().unwrap().insert(
+            Some(id),
+            crate::command::Owed::Started {
+                command: owed.clone(),
+            },
+        );
+        let samples = std::sync::atomic::AtomicUsize::new(0);
+        let clock = || {
+            assert_eq!(
+                samples.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+                0,
+                "one sample, before the lock"
+            );
+            100
+        };
+        let sent = submission("example-test", "k1", None, "op");
+        let answered = match manager.submit_record_change(&sent, &clock, &|| true, &|| 100) {
+            RecordChangeOutcome::Answered(answer) => answer,
+            RecordChangeOutcome::Abandoned => panic!("abandoned"),
+        };
+        assert!(
+            matches!(&answered, RecordChangeAnswer::Again {
+                status: 503,
+                rule: Some("unsettled"),
+                command: Some(command),
+                ..
+            } if *command == owed),
+            "{answered:?}"
+        );
+        assert_eq!(samples.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// A change in effect already takes the two samples too, and its row settles at the second.
+    #[test]
+    fn an_unchanged_change_takes_the_time_after_the_lock() {
+        let (_dir, manager, _live) = serving();
+        let (early, late) = (1_000, 1_000 + state::RECORD_CHANGE_WINDOW + 100);
+        let held = submission_of(
+            "example-test",
+            "k1",
+            None,
+            "op",
+            one(zone::EditList::Add, "ns.example.test.", 1),
+        );
+        let (answered, given) = sampled(&manager, &held, (early, late), &RECORD_LIMITS);
+        assert_eq!(stored(answered).status, 200);
+        assert_eq!(given, [early, late]);
+        let settled: i64 = manager
+            .control
+            .lock_for_tests()
+            .query_row("SELECT settled_at FROM record_changes", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(settled, late);
+    }
+
+    /// The lookup under the lock takes the time after the lock, even where the clock stepped back
+    /// across the end of the window of a row: the row that the lookup before the lock passed
+    /// over answers, and no other row is stored.
+    #[test]
+    fn a_clock_that_steps_back_finds_the_row_under_the_lock() {
+        let (_dir, manager, _live) = serving();
+        let sent = submission("no-zone", "k1", None, "op");
+        let first = stored(answer(&manager, &sent, 1_000));
+        let past = 1_000 + state::RECORD_CHANGE_WINDOW + 100;
+        let (answered, given) = sampled(&manager, &sent, (past, 1_010), &RECORD_LIMITS);
+        assert_eq!(given, [past, 1_010]);
+        assert_eq!(stored(answered), first);
+        let rows: i64 = manager
+            .control
+            .lock_for_tests()
+            .query_row("SELECT count(*) FROM record_changes", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 1);
+    }
+
+    /// The admission takes the time after the lock: a quota whose window ends while the request
+    /// waits admits it, though the time before the lock was in the window.
+    #[test]
+    fn a_quota_whose_window_ends_during_the_wait_admits_the_change() {
+        let (_dir, manager, _live) = serving();
+        let state::RecordStarted::New(command) = start(
+            &manager,
+            &submission("example-test", "p", None, "op"),
+            100,
+            |_| pending(),
+        ) else {
+            panic!("a new row");
+        };
+        // Settled `failed`, the row is a journal row of its caller.
+        manager
+            .control
+            .lock_for_tests()
+            .execute_batch(&format!(
+                "UPDATE record_changes SET result = 'failed', outcomes = NULL, serial = NULL, \
+                 status = 500, body = CAST('{{}}' AS BLOB), settled_at = 100 \
+                 WHERE command = '{command}';
+                 UPDATE commands SET state = 'failed', problem = 'failed' WHERE id = '{command}';"
+            ))
+            .unwrap();
+        let caller = state::RecordLimits {
+            caller_journal: quota(1),
+            ..RECORD_LIMITS
+        };
+        let sent = submission("example-test", "k1", None, "op");
+        let inside = 200;
+        let after = 100 + state::RECORD_CHANGE_WINDOW + 10;
+        let (answered, given) = sampled(&manager, &sent, (inside, inside), &caller);
+        assert_eq!(given, [inside, inside]);
+        assert!(
+            matches!(answered, RecordChangeAnswer::Again { status: 429, .. }),
+            "{answered:?}"
+        );
+        let (answered, given) = sampled(&manager, &sent, (inside, after), &caller);
+        assert_eq!(given, [inside, after]);
+        assert!(at_the_end(&answered), "{answered:?}");
+    }
+
+    /// A row that another writer of the ledger starts under the key between the lookup under the
+    /// lock and the admission is held: a pending row answers `unsettled` with its command, a
+    /// settled one answers as it is kept, and one of another request is `key-reused`. No journal
+    /// and no other row is made.
+    #[test]
+    fn a_row_started_before_the_admission_is_held() {
+        let other_body = state::AnswerBody::new(b"{}".to_vec()).unwrap();
+        for case in ["pending", "settled", "reused"] {
+            let (dir, manager, _live) = serving();
+            let sent = submission("example-test", "k1", None, "op");
+            let second = state::ControlStore::open(&dir.path().join("state")).unwrap();
+            let started = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let kept = std::rc::Rc::clone(&started);
+            let body = other_body.clone();
+            BEFORE_ADMISSION.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move |manager: &ConfigManager| {
+                    let first = match case {
+                        "reused" => submission_of("example-test", "k1", None, "op", adds(2)),
+                        _ => submission("example-test", "k1", None, "op"),
+                    };
+                    let row =
+                        start_on(
+                            &second,
+                            manager,
+                            &first,
+                            (150, &RECORD_LIMITS),
+                            |_| match case {
+                                "settled" => state::RecordStart::NotHeld {
+                                    problem: String::from("not held"),
+                                    body,
+                                },
+                                _ => pending(),
+                            },
+                        );
+                    kept.replace(Some(row));
+                }));
+            });
+            let answered = answer(&manager, &sent, 200);
+            let Some(state::RecordStarted::New(command)) = started.borrow_mut().take() else {
+                panic!("{case}: the other writer started no row");
+            };
+            match case {
+                "pending" => assert!(
+                    matches!(&answered, RecordChangeAnswer::Again {
+                        status: 503,
+                        rule: Some("unsettled"),
+                        command: Some(held),
+                        ..
+                    } if *held == command),
+                    "{answered:?}"
+                ),
+                "settled" => assert_eq!(stored(answered).body, b"{}"),
+                _ => assert!(
+                    matches!(&answered, RecordChangeAnswer::KeyReused { command: held, .. }
+                        if *held == command),
+                    "{answered:?}"
+                ),
+            }
+            assert!(!journal(&dir).exists(), "{case}: no journal");
+            let rows: i64 = manager
+                .control
+                .lock_for_tests()
+                .query_row("SELECT count(*) FROM record_changes", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(rows, 1, "{case}: no other row");
+        }
+    }
+
+    /// A zone at its pinned bound is noted due for a checkpoint at the place where its journal
+    /// stands, and the change makes no row and leaves the journal as it was. Within its bounds, a
+    /// change of a zone with a journal reaches the end of this build.
+    #[test]
+    fn a_zone_at_its_pinned_bound_is_noted_due_at_its_journal() {
+        let (dir, manager, _live) = serving();
+        let (first, _) = first_journal(&manager);
+        kept_n(&manager, 1, (first, 0));
+        let id = zone::ZoneId::new("example-test").unwrap();
+        manager.checkpoints.lock().unwrap().due.clear();
+        let frames = std::fs::read(journal(&dir)).unwrap();
+        // The head of this process goes after the bound reads the journal: the zone is noted due
+        // at the place of the bound all the same.
+        let gone = id.clone();
+        let head = manager.head(&id).unwrap();
+        BEFORE_ADMISSION.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |manager: &ConfigManager| {
+                manager.heads.lock().unwrap().remove(&gone);
+            }));
+        });
+        let pinned = state::RecordLimits {
+            zone_pinned: quota(1),
+            ..RECORD_LIMITS
+        };
+        let sent = submission("example-test", "k1", None, "op");
+        let answered =
+            match manager.submit_record_change_within(&sent, (&|| 200, &|| 200), &|| true, &pinned)
+            {
+                RecordChangeOutcome::Answered(answer) => answer,
+                RecordChangeOutcome::Abandoned => panic!("abandoned"),
+            };
+        assert!(
+            matches!(
+                &answered,
+                RecordChangeAnswer::Again {
+                    rule: Some("audit-full"),
+                    ..
+                }
+            ),
+            "{answered:?}"
+        );
+        let due = manager
+            .checkpoints
+            .lock()
+            .unwrap()
+            .due
+            .get(&id)
+            .map(|due| due.place);
+        assert_eq!(
+            due,
+            Some(state::JournalPlace {
+                journal: first,
+                sequence: 1
+            })
+        );
+        assert!(
+            manager
+                .control
+                .stored_record_change(&sent.key(), 200)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(std::fs::read(journal(&dir)).unwrap(), frames);
+        assert_eq!(
+            manager.head(&id),
+            None,
+            "the head went before the admission"
+        );
+        manager.set_head(&id, head);
+        let goes = answer(&manager, &submission("example-test", "k2", None, "op"), 210);
+        assert!(at_the_end(&goes), "{goes:?}");
+        assert_eq!(std::fs::read(journal(&dir)).unwrap(), frames);
+    }
+
+    /// A journal at the highest sequence that the ledger keeps takes no change: the next sequence
+    /// is a `500` with no row, and the journal is as it was.
+    #[test]
+    fn a_journal_at_the_highest_sequence_takes_no_change() {
+        let (dir, manager, _live) = serving();
+        let (first, revision) = first_journal(&manager);
+        let top = [0x29; 16];
+        let base = u64::try_from(i64::MAX).unwrap();
+        let cut = zone::journal::Replacement::Cut {
+            at: base,
+            from: zone::journal::JournalId::new(first),
+        };
+        manager
+            .control
+            .record_replacement(
+                top,
+                "example-test",
+                base,
+                [0; 32],
+                revision,
+                state::Replacement::Cut {
+                    from: first,
+                    at: base,
+                },
+            )
+            .unwrap();
+        let zones = dir.path().join("state").join(crate::zones::DIR);
+        std::fs::remove_file(journal(&dir)).unwrap();
+        let header = zone::journal::Header {
+            zone: zone::ZoneId::new("example-test").unwrap(),
+            id: zone::journal::JournalId::new(top),
+            base,
+            base_checksum: [0; 32],
+            replacement: Some(cut),
+        };
+        drop(crate::journal::Journal::create(&zones, &header).unwrap());
+        drop(manager);
+        let (manager, _live, _replayed) = restarted(&dir);
+        let frames = std::fs::read(journal(&dir)).unwrap();
+        let sent = submission("example-test", "k1", None, "op");
+        let answered = answer(&manager, &sent, 200);
+        assert!(
+            matches!(&answered, RecordChangeAnswer::Internal { rule: "internal", detail }
+                if detail.contains("the highest sequence that the ledger keeps")),
+            "{answered:?}"
+        );
+        assert!(
+            manager
+                .control
+                .stored_record_change(&sent.key(), 200)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(std::fs::read(journal(&dir)).unwrap(), frames);
+    }
+
+    /// A change that the engine applied with no line that acts is a defect: a `500` that stores
+    /// nothing, known before the pending row.
+    #[test]
+    fn a_change_that_acts_on_no_line_is_refused_before_its_rows() {
+        let in_effect = [(zone::EditList::Add, zone::Outcome::InEffect)];
+        assert!(matches!(
+            acting_outcomes(&in_effect, 2),
+            Err(RecordChangeAnswer::Internal { rule: "internal", detail })
+                if detail.contains("no line acts")
+        ));
+        let acted = [
+            (zone::EditList::Add, zone::Outcome::InEffect),
+            (zone::EditList::Add, zone::Outcome::Acted),
+        ];
+        let outcomes = acting_outcomes(&acted, 2).unwrap();
+        assert_eq!(outcomes.serial(), 2);
+        assert!(outcomes.lines()[1].acted);
+    }
+
+    /// A `429` names the quota that is full, whose subject is the caller, the zone or the server.
+    #[test]
+    fn a_quota_answer_names_its_subject() {
+        for (quota, words) in [
+            (state::RecordQuota::CallerJournal, "of this caller"),
+            (state::RecordQuota::CallerQuiet, "of this caller"),
+            (state::RecordQuota::ZoneJournal, "of this zone"),
+            (state::RecordQuota::ServerJournal, "of this server"),
+        ] {
+            let answered = over_quota(state::RecordOverQuota {
+                quota,
+                retry_after: Some(5),
+            });
+            assert!(
+                matches!(&answered, RecordChangeAnswer::Again {
+                    status: 429,
+                    retry_after: Some(5),
+                    detail,
+                    ..
+                } if detail.starts_with("the quota of") && detail.contains(words)
+                    && detail.ends_with("is full in the window of 24 hours")),
+                "{answered:?}"
+            );
+        }
     }
 }

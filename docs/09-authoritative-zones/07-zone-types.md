@@ -1005,10 +1005,13 @@ keeps its fields in one order:
   not read, a file that cannot be looked at, and a header that names another zone are each a
   `503`, as the maintainer chose: one zone whose journal does not read holds every change of
   records back, so the answer names that zone and the cut or the remake that repairs it. A span
-  that `state` refuses is a `500` with no row, never a span left out. A start that meets a bound
-  of the audit answers `503` `audit-full` and stores nothing: the pinned commands of the zone or
-  of the server with `Retry-After` of one tick (Decision 10), and a full audit with the time that
-  the start gives where it knows one (the task 10 line). The limits are those of Decision 10: an audit of 200,000
+  that `state` refuses is a `500` with no row, never a span left out. A change that acts asks
+  `admit_record_change` before `made_journal` (Decision 5, step 12 before step 13), with the same
+  request and the same `now` as its start, and the bases read once for the request, which its start
+  takes too, so a change past a bound makes no journal, and the start stays the authority. A start that meets a bound of the audit answers `503`
+  `audit-full` and stores nothing: the pinned commands of the zone or of the server with
+  `Retry-After` of one tick (Decision 10), and a full audit with the time that the start gives
+  where it knows one (the task 10 line). The limits are those of Decision 10: an audit of 200,000
   commands kept 90 days, and 5,000 pinned commands for a zone and 50,000 for the server.
 - The gates of step 6 run in the order of Decision 5, so the refusal that a key keeps is the first
   that the zone breaks: turned off, frozen, stopped or unsettled, `If-Match`, listed, and the
@@ -1478,15 +1481,24 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       read, an ACME record before its row lookups, a checkpoint with the server stopped, the
       reason of the health report beside off, stopped and at its files, the head through a
       reconcile and a later generation, and the stage of each failure.
-- [ ] The record change of ADR-095, task 6b2: `config`: the admission of a journal row before
-      `made_journal` (`admit_record_change`), with the bases that every start takes under the lock
-      (5b2a) and the admission of lane A's task 2c3d: the quotas, the pinned bounds of the zone and
-      of the server and the bound of the audit, each a `429` or a `503` `audit-full` that stores
-      nothing. The check before `made_journal` writes nothing, and the start stays the authority
-      on each bound. The refusals of the append that can be known before the pending row are a
-      `500` that stores nothing. Tests: a change past a quota, a pinned bound or the bound of the
-      audit on a zone with no journal that leaves no journal and no new version, and the
-      sequence and the frame of the append checked before the rows.
+- [x] The record change of ADR-095, task 6b2: `config`: the admission of a journal row before
+      `made_journal` (`admit_record_change`), with the bases that 5b2a takes, read once for the
+      request under the lock: the quotas, the pinned bounds of the zone and of the server and the
+      bound of the audit, each a `429` or a `503` `audit-full` that stores nothing, and a zone at
+      its pinned bound noted due for a checkpoint at the place where its journal stands. The check
+      before `made_journal` writes nothing, and the start stays the authority on each bound. The
+      refusals of the append that can be known before the pending row, a change that acts on no
+      line, a sequence past the largest that the ledger keeps and a frame that does not write, are
+      a `500` that stores nothing. A `429` names the quota that is full: of the caller, the zone
+      or the server. `submit_record_change` takes a clock: the lookup before the lock takes a
+      sample of its own, and every step under the lock after the barrier takes the one sample read
+      right after it. Tests: a change past a quota, each pinned bound by its time and its words, or
+      the bound of the audit on a zone with no journal that leaves no journal, no row and no new
+      version; a zone with a journal at its pinned bound, noted due with no head of this process;
+      a row that another writer starts before the admission, pending, settled or of another
+      request; a journal at the highest sequence; exactly two samples of the clock, the second
+      under the lock, for a refusal and a change in effect, with a clock that steps back and a
+      quota window that ends during the wait; and an owed zone, before the second sample.
 - [ ] The record change of ADR-095, task 6b3: `config`: the owed results of this process, each with
       the head to restore: an append that did not settle, with its stage, a settlement that did not
       land, and a version that is not known. One settlement helper, the stop of a zone whose row and
