@@ -1010,6 +1010,15 @@ keeps its fields in one order:
   of the server with `Retry-After` of one tick (Decision 10), and a full audit with the time that
   the start gives where it knows one (the task 10 line). The limits are those of Decision 10: an audit of 200,000
   commands kept 90 days, and 5,000 pinned commands for a zone and 50,000 for the server.
+- The gates of step 6 run in the order of Decision 5, so the refusal that a key keeps is the first
+  that the zone breaks: turned off, frozen, stopped or unsettled, `If-Match`, listed, and the
+  journal. A bare `*` holds for whatever is current and reads no version, so it goes on where the
+  version is not known, as a request with no `If-Match` does. A tag then answers `503`.
+- The listed gate reads the chain of its own zone alone, so a listed zone whose chain the ledger
+  cannot give holds back no change of another zone.
+- The steps of the journal, the remake of a missing journal and the read of the held zones, take
+  the change as `Writing::RecordChange`. It has no command row until its start draws its id, so no
+  row of the ledger answers it, and no stand-in id is made for it.
 
 `POST /api/zones` follows the same rule. A primary without a `records.zone` in the request gets one
 with the SOA and the NS set of the defaults (`08-zone-defaults.md`). A static stub needs its NS set
@@ -1413,10 +1422,14 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       bytes, a stored body that is not one object, a pending row of an earlier era, the quota of
       the caller, and a full audit and each bound of it, which store nothing. A change that passes
       step 5 answers `500` until 5b2b lands. The try of an owed result of step 1 is task 7a's.
-- [ ] The record change of ADR-095, task 5b2b: `config`: the gates of step 6 of Decision 5 and the
-      second check of step 7, with `journal-lost` told apart by `bound`. Tests: a zone turned off
-      and frozen, a rename, another `If-Match`, a stored `version-moved` after the version comes
-      back, an unsettled head, a listed zone and a lost journal.
+- [x] The record change of ADR-095, task 5b2b: `config`: the gates of step 6 of Decision 5 and the
+      second check of step 7, with `journal-lost` told apart by `bound`. A bare `*` reads no
+      version, the listed gate reads its own zone alone, and the steps of the journal read no
+      command row of the change. Tests: a zone turned off and frozen, a rename, another
+      `If-Match`, a stored `version-moved` after the version comes back, an unsettled head, a
+      listed zone and a lost journal, the order of the gates, the second check, `*` with no view,
+      a listed zone that does not read beside the zone of the change, and a kept command under
+      the id of the key. A change that passes step 7 answers `500` until 6a lands.
 - [ ] The record change of ADR-095, task 6a: `config`: `Zone::edit` under the lock with the scheme,
       the default lifetime and the serial clock, the mapping of every error, the unchanged row, the
       room and the checks across files, and `at_files` after `bound`. A record change moves the
@@ -1448,7 +1461,9 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       prune of ADR-157.
 - [ ] The record change of ADR-095, task 10 (needs 8a and 8b): `api`: the route, its problems, `If-Match`, the quotas
       with `Retry-After`, and the socket rule. `manual/api.md` and `manual/troubleshooting.md`.
-      The route answers `StoreError::IdsTaken` of `start_record_change` with `503` by name, and a
+      Per RFC 9110 `#entity-tag`, an `If-Match` field that is present but an empty list matches
+      no version, so it is a stored `409` `version-moved`, not a `400`. The state bounds must keep
+      that joined value. The route answers `StoreError::IdsTaken` of `start_record_change` with `503` by name, and a
       `Refused` of the start with `500`, because the route checks the request first. A test holds
       both. It maps `OverQuota` to `429` with `Retry-After`, one day where none is known.
       It maps `AuditFull` to `503` `audit-full`, and `PinnedZone` and `PinnedServer` to `503`,

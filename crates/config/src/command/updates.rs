@@ -500,6 +500,40 @@ fn refused_by_policy(
     }
 }
 
+/// What the checks before the row of a writer read: the command of an update or of a challenge,
+/// whose policy holds it and whose row in the ledger answers it, or a change of records through
+/// the API, which no policy reads and which has no command row until its start draws its id.
+#[derive(Clone, Copy)]
+pub(super) enum Writing<'a> {
+    Command(&'a Command),
+    RecordChange,
+}
+
+impl Writing<'_> {
+    /// Whether the policy of `zone` or `query_from` refuses the command, as
+    /// [`refused_by_policy`] reads it. A change of records is never refused here.
+    fn refused(
+        self,
+        applying: &Applying<'_>,
+        zone: &zone::Zone,
+        table: &[dns_proto::IpNet],
+    ) -> bool {
+        match self {
+            Writing::Command(command) => refused_by_policy(applying, zone, command, table),
+            Writing::RecordChange => false,
+        }
+    }
+
+    /// Whether the ledger holds a row of the command, whose outcome answers it. A change of
+    /// records has none yet. An error where the ledger cannot say.
+    fn recorded(self, control: &state::ControlStore) -> Result<bool, state::StoreError> {
+        match self {
+            Writing::Command(command) => control.get(&command.id).map(|row| row.is_some()),
+            Writing::RecordChange => Ok(false),
+        }
+    }
+}
+
 /// Who writes a change of records: a client with its update, which the policy of the zone holds,
 /// or the server for an ACME challenge, which its placement or its add holds (ADR-082). The update
 /// of a challenge is built under the lock, at the apex of the zone served then.
@@ -1281,10 +1315,10 @@ impl ConfigManager {
         }
         // A missing journal that is not lost is made again before the row (ADR-079), so a remake
         // that fails writes no row.
-        self.remake_missing(&applying, &command, id)?;
+        self.remake_missing(&applying, Writing::Command(&command), id)?;
         // A held zone whose journal cannot be read fails the update before its row too, so the
         // same identifier can be sent again.
-        let held = self.held_replays(&applying, &command, id)?;
+        let held = self.held_replays(&applying, Writing::Command(&command), id)?;
         // Asked again before the row, which costs nothing yet: the two steps above can take long
         // where they read journals. Past this point a late SERVFAIL can still come for an update
         // that applies.
@@ -1701,12 +1735,13 @@ impl ConfigManager {
     /// start reads it, and nothing is written. A zone with nothing to replay is at its files. A
     /// zone that the reading stops for its journal counts by its name, as the check of a
     /// generation reads it. Nothing is read where no zone is held, where the ledger holds a row of
-    /// `command`, whose outcome answers it, or where `apply_update` refuses the update before its
-    /// check. A read that says nothing of a journal fails the update with SERVFAIL, before its row.
-    fn held_replays(
+    /// the command of `writing`, whose outcome answers it, or where `apply_update` refuses the
+    /// update before its check. A read that says nothing of a journal fails the update with
+    /// SERVFAIL, before its row.
+    pub(super) fn held_replays(
         &self,
         applying: &Applying<'_>,
-        command: &Command,
+        writing: Writing<'_>,
         updated: &zone::ZoneId,
     ) -> Result<Held, UpdateFailed> {
         let Some(live) = &self.live else {
@@ -1724,10 +1759,9 @@ impl ConfigManager {
         else {
             return Ok(Held::default());
         };
-        if refused_by_policy(
+        if writing.refused(
             applying,
             served,
-            command,
             published.server.zone_defaults().query_from(),
         ) || served.stopped().is_some()
             || served.frozen().is_some()
@@ -1758,9 +1792,9 @@ impl ConfigManager {
         let failed = |error: &dyn std::fmt::Display| UpdateFailed::failed(error.to_string());
         // A ledger that cannot be read does not skip the read: the insert of the row can still
         // work after it, and the update would then land without the held zones.
-        match self.control.get(&command.id) {
-            Ok(Some(_)) => return Ok(Held::default()),
-            Ok(None) => {}
+        match writing.recorded(&self.control) {
+            Ok(true) => return Ok(Held::default()),
+            Ok(false) => {}
             Err(error) => return Err(failed(&error)),
         }
         let record = self.recorded_generation(revision).map_err(|e| failed(&e))?;
@@ -2362,6 +2396,25 @@ impl ConfigManager {
             }
         }
         Ok(Some(listed))
+    }
+
+    /// Whether the record of `revision` lists zone `id` at its files with no anchor, as
+    /// [`ConfigManager::listed_at_files`] reads it for every zone, or `None` where the record does
+    /// not read. The chain of `id` alone is read, so a listed zone whose chain the ledger cannot
+    /// give holds back no other zone. An error where the ledger cannot say for `id`.
+    pub(super) fn listed_unanchored(
+        &self,
+        id: &zone::ZoneId,
+        revision: u64,
+    ) -> Result<Option<bool>, CommandError> {
+        let Some(record) = self.recorded_generation(revision)? else {
+            return Ok(None);
+        };
+        if !record.unmarked.iter().any(|zone| zone == id.as_str()) {
+            return Ok(Some(false));
+        }
+        let chain = self.chain_of_zone(id, revision, None, true, None)?;
+        Ok(Some(chain.is_none()))
     }
 
     /// The states of [`ConfigManager::zone_states`], with `listed` as the zones that the record of
@@ -3291,8 +3344,21 @@ impl ConfigManager {
     /// cases hold after a change of the configuration ([`ConfigManager::replay_for_generation`]).
     /// Review found a guess from the serial defeated by a hand edit that moved the serial by one.
     pub(super) fn bound(&self, id: &zone::ZoneId, revision: u64) -> Result<Bound, UpdateFailed> {
+        self.bound_reading(id, revision, &std::cell::Cell::new(false))
+    }
+
+    /// [`ConfigManager::bound`], which sets `lost` where it refuses a journal that is lost or
+    /// differs from what is known of it, so a change of records stores `journal-lost` for it and
+    /// answers any other failure as one to send again (ADR-095 Decision 5, step 6).
+    pub(super) fn bound_reading(
+        &self,
+        id: &zone::ZoneId,
+        revision: u64,
+        lost_seen: &std::cell::Cell<bool>,
+    ) -> Result<Bound, UpdateFailed> {
         let failed = |error: &dyn std::fmt::Display| UpdateFailed::failed(error.to_string());
         let lost = || {
+            lost_seen.set(true);
             UpdateFailed::failed(format!(
                 "the journal of zone {id} is lost or differs from what is known of it, and the \
                  zone takes no update until the journal is back as it was, or made again"
@@ -3661,25 +3727,24 @@ impl ConfigManager {
         Ok(None)
     }
 
-    /// Make the missing current journal of zone `id` again as a remake, before the row of
-    /// `command` (ADR-079). The finish of a `.new` that an earlier writer left comes first, for
-    /// every update of a held zone, and a finish that fails answers SERVFAIL with no row. Then a
-    /// check that writes nothing: the zone is held, published,
-    /// not stopped and settled; no `pending.jnl` is there; the ledger holds no row of `command`;
+    /// Make the missing current journal of zone `id` again as a remake, before the row of the
+    /// command of `writing` (ADR-079). The finish of a `.new` that an earlier writer left comes
+    /// first, for every update of a held zone, and a finish that fails answers SERVFAIL with no
+    /// row. Then a check that writes nothing: the zone is held, published, not stopped and settled; no `pending.jnl` is there; the ledger holds no row of the command;
     /// the zone has an anchor under the live revision, and its current journal is missing, in place
     /// or marked or listed, and not lost by the lost rule with the commands that wait at
     /// `received`. Where a check fails, this does nothing, and the update takes the path of today
     /// with its refusals. Where each holds, the remake goes through the steps of ADR-079, and a
-    /// step that fails answers SERVFAIL, with no row of `command`.
+    /// step that fails answers SERVFAIL, with no row of the command.
     ///
     /// Where the check reads the journal as lost, or the remake fails, the zone is named at its
     /// files with the reason, which [`ConfigManager::zone_states`] gives the health report. The
     /// entry ends at the next update that passes the check, where `bound` accepts the zone, or at
     /// the next start.
-    fn remake_missing(
+    pub(super) fn remake_missing(
         &self,
         applying: &Applying<'_>,
-        command: &Command,
+        writing: Writing<'_>,
         id: &zone::ZoneId,
     ) -> Result<(), UpdateFailed> {
         let Some(live) = &self.live else {
@@ -3709,10 +3774,9 @@ impl ConfigManager {
         })?;
         // A frozen zone takes no update, so it makes no journal again either: a journal made
         // again would hold no freeze, and would thaw the zone without a thaw.
-        if refused_by_policy(
+        if writing.refused(
             applying,
             held,
-            command,
             published.server.zone_defaults().query_from(),
         ) || held.stopped().is_some()
             || held.frozen().is_some()
@@ -3736,7 +3800,7 @@ impl ConfigManager {
         {
             return Ok(());
         }
-        if !matches!(self.control.get(&command.id), Ok(None)) {
+        if !matches!(writing.recorded(&self.control), Ok(false)) {
             return Ok(());
         }
         let Ok(Some(record)) = self.recorded_generation(revision) else {
@@ -4175,7 +4239,7 @@ pub(super) enum ReadFor {
 /// The held zones that the check of an update reads ([`ConfigManager::held_replays`]): each one
 /// that replays, and each one that the reading stops for its journal, with the reason.
 #[derive(Debug, Default)]
-struct Held {
+pub(super) struct Held {
     replays: Vec<zone::Zone>,
     stops: Vec<(zone::ZoneId, Arc<str>)>,
 }
