@@ -502,7 +502,7 @@ impl ConfigManager {
                 .remove(id);
             return Err(UpdateFailed::failed(format!(
                 "the bound of the text of zone {id} ({bound_before} octets) is less than the \
-                 records that the update removes, so it is counted again at the next update"
+                 records that the change removes, so it is counted again at the next change"
             )));
         };
         let caps = self.room_caps();
@@ -512,7 +512,7 @@ impl ConfigManager {
         let no_room = if bound_after > caps.file {
             Some(NoRoom::File(format!(
                 "zone {id} needs up to {bound_after} octets of text at its checkpoint after this \
-                 update, and one zone file holds {}. Remove records, or move a subtree of names \
+                 change, and one zone file holds {}. Remove records, or move a subtree of names \
                  into a zone of its own",
                 caps.file
             )))
@@ -525,7 +525,7 @@ impl ConfigManager {
                 ..count
             };
             let then = format!(
-                "This update of zone {id} needs that room. Remove records, or make the \
+                "This change of zone {id} needs that room. Remove records, or make the \
                  configuration smaller."
             );
             Some(NoRoom::Set {
