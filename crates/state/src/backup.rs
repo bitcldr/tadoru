@@ -919,8 +919,10 @@ pub fn put_in_place(staged: &Staged, root: &PinnedRoot) -> Result<Vec<PathBuf>, 
             continue;
         }
         hooks::writing(&entry.path);
+        stops::reached(&entry.path, stops::Side::Before)?;
         put_file(staged, root, entry)?;
         written.push(entry.path.clone());
+        stops::reached(&entry.path, stops::Side::After)?;
     }
     // What comes after the files goes by the path: the databases open there, and the revision
     // that records the restore is written there. So the restore stops where the path no longer
@@ -1642,6 +1644,70 @@ mod hooks {
     pub(super) fn flushed(_: &Path) {}
 
     pub(super) fn writing(_: &Path) {}
+}
+
+/// The points where a test of another crate stops the files of a restore, as a crash would there:
+/// right before or right after the file of one path is put in place. Only the feature
+/// `test-support` builds them, and only the tests of `tadoru` turn that on, so an ordinary build
+/// of the binary has none. A build with `--all-targets` builds those tests, and so the stops too,
+/// which nothing outside a test sets (F4-006). Review asked for a stop inside the real loop of the
+/// files (E4C-004).
+#[cfg(feature = "test-support")]
+pub mod stops {
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+
+    use crate::error::StoreError;
+
+    /// The side of the write of its file that a stop is on.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Side {
+        Before,
+        After,
+    }
+
+    thread_local! {
+        static AT: RefCell<Option<(PathBuf, Side)>> = const { RefCell::new(None) };
+    }
+
+    /// Stop each restore on this thread at the file of `at`, on its side, or nowhere with `None`.
+    pub fn stop_at(at: Option<(PathBuf, Side)>) {
+        AT.with(|cell| *cell.borrow_mut() = at);
+    }
+
+    pub(super) fn reached(path: &Path, side: Side) -> Result<(), StoreError> {
+        AT.with(|cell| match cell.borrow().as_ref() {
+            Some((at, on)) if at == path && *on == side => Err(StoreError::failed(
+                "restoring a file",
+                &super::Message(format!(
+                    "a test stopped the restore {} {}",
+                    match side {
+                        Side::Before => "before",
+                        Side::After => "after",
+                    },
+                    path.display()
+                )),
+            )),
+            _ => Ok(()),
+        })
+    }
+}
+
+/// Outside the feature `test-support`, the stops of the files do nothing.
+#[cfg(not(feature = "test-support"))]
+mod stops {
+    use std::path::Path;
+
+    use crate::error::StoreError;
+
+    pub(super) enum Side {
+        Before,
+        After,
+    }
+
+    pub(super) fn reached(_: &Path, _: Side) -> Result<(), StoreError> {
+        Ok(())
+    }
 }
 
 /// The points where a test of the sweep steps in: after a directory is listed, after each

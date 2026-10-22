@@ -415,3 +415,323 @@ fn an_archive_whose_ledger_keeps_the_era_from_moving_is_refused() {
         each_key_answers(root);
     }
 }
+
+/// The three rows of [`three_rows`], of the keys `base + 1` to `base + 3`.
+fn three_rows_from(root: &Path, base: u8) {
+    let control = state::ControlStore::open(root).unwrap();
+    let (settled, waiting, owed) = (base + 1, base + 2, base + 3);
+    assert!(matches!(
+        start(&control, settled, 1, unchanged()),
+        Ok(state::RecordStarted::New(_))
+    ));
+    assert!(matches!(
+        start(&control, waiting, 1, pending(waiting)),
+        Ok(state::RecordStarted::New(_))
+    ));
+    let Ok(state::RecordStarted::New(command)) = start(&control, owed, 1, pending(owed)) else {
+        panic!("no start of key {owed}")
+    };
+    control
+        .settle_record_change(&key(owed), &command, NOW, |_| {
+            state::RecordSettlement::Applied {
+                version: None,
+                body: state::AnswerBody::new(b"{}".to_vec()).unwrap(),
+            }
+        })
+        .unwrap();
+    let connection = control.lock_for_tests();
+    connection
+        .execute_batch(
+            "DROP TRIGGER IF EXISTS record_change_state_follows_result;
+             DROP TRIGGER IF EXISTS record_command_keeps_its_id;",
+        )
+        .unwrap();
+    connection
+        .execute(
+            "UPDATE commands SET state = 'received', problem = NULL, finished_at = NULL
+             WHERE id = ?1",
+            [command.as_str()],
+        )
+        .unwrap();
+}
+
+/// What a key of the ledger of `root` answers at `NOW`, with no write: `held` where its row
+/// answers, `owed` where a start of it would wait for the recovery, `new` where a start of it
+/// would go, and `none` where the ledger has no row of it.
+fn answer(root: &Path, octet: u8) -> &'static str {
+    let control = state::ControlStore::open(root).unwrap();
+    if control
+        .stored_record_change(&key(octet), NOW)
+        .unwrap()
+        .is_some()
+    {
+        return "held";
+    }
+    let connection = control.lock_for_tests();
+    let row: Option<(Option<i64>, i64)> = connection
+        .query_row(
+            "SELECT settled_at, era FROM record_changes WHERE key_id = ?1",
+            [[octet; 16].as_slice()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .ok();
+    match row {
+        None => "none",
+        Some((None, _)) => "owed",
+        Some((Some(_), _)) => {
+            let waiting: bool = connection
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM record_changes r JOIN commands c
+                                     ON c.id = r.command
+                                     WHERE r.key_id = ?1 AND c.state = 'received')",
+                    [[octet; 16].as_slice()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            match waiting {
+                true => "owed",
+                false => "new",
+            }
+        }
+    }
+}
+
+/// The answers of the keys `1..=count` of the ledger of `root`.
+fn answers(root: &Path, count: u8) -> Vec<&'static str> {
+    (1..=count).map(|octet| answer(root, octet)).collect()
+}
+
+/// Several restores, each key of each archive checked after each: archive A holds keys 1 to 3,
+/// and archive B, taken after a restore of A, holds those closed and keys 4 to 6 open. Each
+/// restore closes every key of its archive, and a key that its archive lacks is gone.
+#[test]
+fn several_restores_close_every_key_of_each_archive() {
+    let (dir, roots) = adopted();
+    let root = &roots.state.path;
+    three_rows_from(root, 0);
+    let first = dir.path().join("a.tar.gz");
+    backup(&roots, Some(first.clone()), false, None, "0.1.0").unwrap();
+    restore(&roots, &first, None, true, "0.1.0").unwrap();
+    assert_eq!(era_of(root), 2);
+    assert_eq!(
+        answers(root, 6),
+        ["new", "owed", "owed", "none", "none", "none"]
+    );
+
+    three_rows_from(root, 3);
+    assert_eq!(
+        answers(root, 6),
+        ["new", "owed", "owed", "held", "held", "held"]
+    );
+    let second = dir.path().join("b.tar.gz");
+    backup(&roots, Some(second.clone()), false, None, "0.1.0").unwrap();
+    restore(&roots, &second, None, true, "0.1.0").unwrap();
+    assert_eq!(era_of(root), 3);
+    assert_eq!(
+        answers(root, 6),
+        ["new", "owed", "owed", "new", "owed", "owed"]
+    );
+
+    // The older archive again: its era decides, not the one that ran.
+    restore(&roots, &first, None, true, "0.1.0").unwrap();
+    assert_eq!(era_of(root), 2);
+    assert_eq!(
+        answers(root, 6),
+        ["new", "owed", "owed", "none", "none", "none"]
+    );
+    restore(&roots, &second, None, true, "0.1.0").unwrap();
+    assert_eq!(era_of(root), 3);
+    assert_eq!(
+        answers(root, 6),
+        ["new", "owed", "owed", "new", "owed", "owed"]
+    );
+}
+
+/// The mark of a restore that stopped stands, and a backup refuses it. A start of the binary
+/// refuses it too, which `tests/restore_mark.rs` holds.
+fn the_mark_refuses(roots: &Roots, dir: &Path) {
+    assert!(state::backup::unfinished(&roots.state.path), "no mark");
+    let refused = backup(
+        &roots.clone(),
+        Some(dir.join("refused.tar.gz")),
+        false,
+        None,
+        "0.1.0",
+    );
+    assert!(refused.is_err(), "{refused:?}");
+}
+
+/// A restore that stops inside its files, right before and right after `control.sqlite` is in
+/// place, through the stop of `state::backup::put_in_place`: the mark stands, and refuses a
+/// backup. Before, the ledger here is as it was. After, the archive's ledger is in place before
+/// the era moves, and its rows answer again through the store, which reads no mark. A rerun of
+/// the same archive closes them, once. Review found the mark and the files written by the test
+/// rather than by the restore (E4C-004).
+#[test]
+fn a_restore_that_stops_among_its_files_is_finished_by_a_rerun() {
+    use state::backup::stops::{Side, stop_at};
+    for side in [Side::Before, Side::After] {
+        let (dir, roots) = adopted();
+        let root = &roots.state.path;
+        three_rows_from(root, 0);
+        let archive = dir.path().join("a.tar.gz");
+        backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+        // Close the live rows, so the answers below are the archive's alone.
+        restore(&roots, &archive, None, true, "0.1.0").unwrap();
+        assert_eq!(answers(root, 3), ["new", "owed", "owed"]);
+        stop_at(Some((PathBuf::from(state::control::FILE), side)));
+        let stopped = restore(&roots, &archive, None, true, "0.1.0");
+        stop_at(None);
+        let stopped = stopped.unwrap_err();
+        assert!(stopped.contains("a test stopped the restore"), "{stopped}");
+        the_mark_refuses(&roots, dir.path());
+        match side {
+            Side::Before => {
+                assert_eq!(era_of(root), 2);
+                assert_eq!(answers(root, 3), ["new", "owed", "owed"]);
+            }
+            Side::After => {
+                assert_eq!(era_of(root), 1);
+                assert_eq!(
+                    answers(root, 3),
+                    ["held", "held", "held"],
+                    "the archive answers"
+                );
+            }
+        }
+        restore(&roots, &archive, None, true, "0.1.0").unwrap();
+        assert!(!state::backup::unfinished(root));
+        assert_eq!(era_of(root), 2, "{side:?}");
+        assert_eq!(answers(root, 3), ["new", "owed", "owed"]);
+    }
+}
+
+/// A restore that stops after the era moved, after the sessions of an archive that carries
+/// `auth.sqlite` end, after the manager opens, after the adoption, or after the reconcile, before
+/// its mark clears: the era is the archive's plus one, the mark refuses a backup, and a rerun of
+/// the same archive finishes with the same era, not one more.
+#[test]
+fn a_restore_that_stops_after_the_era_is_finished_by_a_rerun() {
+    for step in [
+        "after the era",
+        "after the sessions",
+        "after the manager",
+        "after the adoption",
+        "after the reconcile",
+    ] {
+        let (dir, roots) = adopted();
+        let root = &roots.state.path;
+        three_rows_from(root, 0);
+        // The archive carries `auth.sqlite` with a session, so the restore ends it.
+        {
+            let auth = state::AuthStore::open(root).unwrap();
+            let by = state::Actor::nobody("test");
+            let account = auth
+                .create_account(
+                    "tester",
+                    tadoru_core::Role::Viewer,
+                    None,
+                    Some("a-verifier"),
+                    &by,
+                    NOW,
+                )
+                .unwrap();
+            let session = state::Session {
+                id: String::from("a-session"),
+                verifier: String::from("a-hash"),
+                account: account.id,
+                csrf: String::from("a-csrf"),
+                created_at: NOW,
+                expires_at: NOW + 3_600,
+            };
+            assert!(auth.start_session(&session, "a-verifier").unwrap());
+        }
+        let archive = dir.path().join("a.tar.gz");
+        backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+        let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
+        assert!(
+            staged
+                .manifest
+                .entries
+                .iter()
+                .any(|entry| entry.path == Path::new(state::auth::FILE))
+        );
+        drop(staged);
+        super::super::RESTORE_STOPS_AT.with(|at| at.set(Some(step)));
+        let stopped = restore(&roots, &archive, None, true, "0.1.0");
+        super::super::RESTORE_STOPS_AT.with(|at| at.set(None));
+        let stopped = stopped.unwrap_err();
+        assert!(stopped.contains(step), "{stopped}");
+        // The session of the archive is gone at each stop past the step of the sessions, and
+        // still there at the stop before it. Review found the step unproven (F4-005).
+        let session = state::AuthStore::open(root)
+            .unwrap()
+            .session("a-session")
+            .unwrap();
+        assert_eq!(session.is_some(), step == "after the era", "{step}");
+        assert_eq!(era_of(root), 2, "{step}");
+        assert_eq!(answers(root, 3), ["new", "owed", "owed"], "{step}");
+        the_mark_refuses(&roots, dir.path());
+        restore(&roots, &archive, None, true, "0.1.0").unwrap();
+        assert!(!state::backup::unfinished(root));
+        assert_eq!(era_of(root), 2, "{step}");
+        assert_eq!(answers(root, 3), ["new", "owed", "owed"]);
+    }
+}
+
+/// An archive whose ledger an older build wrote, at migration 10 or 11, with a settled row: the
+/// restore migrates the staged copy, puts it in place, and closes the row at era 2. Review asked
+/// for the restore of such an archive, not only of such a store (E4N-005).
+#[test]
+fn an_archive_whose_ledger_is_from_before_migrations_11_and_12_is_closed() {
+    for migrations in [10, 11] {
+        let (dir, roots) = adopted();
+        let root = &roots.state.path;
+        let carried = root.join("carried");
+        std::fs::create_dir_all(&carried).unwrap();
+        let copied = std::process::Command::new("cp")
+            .arg("-a")
+            .arg(root.join("generations"))
+            .arg(carried.join("generations"))
+            .status()
+            .unwrap();
+        assert!(copied.success());
+        // The commands of the ledger here, so the archive's records its revision, and one settled
+        // row of key 1.
+        let old = state::control::testing::open_through(&carried, migrations).unwrap();
+        old.execute_batch(&format!(
+            "ATTACH DATABASE '{here}' AS here;
+             INSERT INTO main.commands SELECT * FROM here.commands;
+             DETACH DATABASE here;
+             INSERT INTO commands (id, origin, actor, summary, state, received_at, finished_at)
+             VALUES ('records:{key}:{tail}', 'api', 'operator', 'old', 'activated', 1, 1);
+             INSERT INTO command_zones VALUES ('records:{key}:{tail}', 'a-test');
+             INSERT INTO record_changes (key_id, command, caller, fingerprint, revision, result,
+                                         settled_at, outcomes, serial, version, status, body)
+             VALUES (x'{key}', 'records:{key}:{tail}', 'alice', x'{fingerprint}', 4, 'unchanged',
+                     {NOW}, x'00', 1, x'{version}', 200, x'7b7d');",
+            here = root.join(state::control::FILE).display(),
+            key = "01".repeat(16),
+            tail = "ab".repeat(16),
+            fingerprint = "11".repeat(32),
+            version = "05".repeat(16),
+        ))
+        .unwrap();
+        drop(old);
+        let archive = dir.path().join("old.tar.gz");
+        let what = state::backup::What {
+            carry: state::backup::Carry::Everything,
+            state_root: carried.clone(),
+            telemetry: false,
+            passphrase: None,
+            revision: 1,
+            version: String::from("0.1.0"),
+        };
+        state::backup::write(&what, &archive).unwrap();
+        std::fs::remove_dir_all(&carried).unwrap();
+        restore(&roots, &archive, None, true, "0.1.0").unwrap();
+        assert!(!state::backup::unfinished(root));
+        assert_eq!(era_of(root), 2, "{migrations}");
+        assert_eq!(answers(root, 1), ["new"], "{migrations}");
+    }
+}

@@ -2584,6 +2584,7 @@ fn restore_reporting(
             ),
         })?;
     }
+    restore_step("after the era")?;
 
     // The sessions the archive carried belong to the machine that made them. A session
     // is node-local (ADR-023): a cookie one server issued, which a restore onto another
@@ -2603,8 +2604,10 @@ fn restore_reporting(
             println!("{ended} sessions from the archive ended, because a session is one node's");
         }
     }
+    restore_step("after the sessions")?;
 
     let manager = open(roots)?;
+    restore_step("after the manager")?;
 
     // The restore itself becomes a revision, so it is in the history rather than an
     // event outside it. The command log came from the archive, so this is the first
@@ -2651,6 +2654,8 @@ fn restore_reporting(
         }
     };
 
+    restore_step("after the adoption")?;
+
     // The lines of the DNS-01 challenges and the held adds of the ledger, held to each other
     // (ADR-082). Before the mark goes, so a restore that stops here runs this again.
     let snapshot = manager.snapshot_of(revision).map_err(|error| {
@@ -2663,6 +2668,7 @@ fn restore_reporting(
         .map_err(|error| format!("the files are restored, and {error}"))?;
     crate::challenges::report(&reconciled, report)
         .map_err(|error| format!("the files are restored, and the report failed: {error}"))?;
+    restore_step("after the reconcile")?;
 
     // Last, so everything before it is done. A failure here leaves a server that
     // refuses to start and an archive that finishes the job when it is run again,
@@ -2670,6 +2676,24 @@ fn restore_reporting(
     state::backup::mark_finished(&pinned).map_err(|error| {
         format!("the restore finished and the mark it left could not be cleared: {error}")
     })?;
+    Ok(())
+}
+
+thread_local! {
+    /// The step of a restore at which a test stops it, as a crash would there.
+    #[cfg(test)]
+    static RESTORE_STOPS_AT: std::cell::Cell<Option<&'static str>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// A step of a restore past the replace of its files, where a test can stop it to hold what a
+/// rerun of the same archive does there. Outside tests it does nothing.
+fn restore_step(step: &'static str) -> Result<(), String> {
+    #[cfg(test)]
+    if RESTORE_STOPS_AT.with(std::cell::Cell::get) == Some(step) {
+        return Err(format!("a test stopped the restore {step}"));
+    }
+    let _ = step;
     Ok(())
 }
 
