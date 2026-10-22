@@ -1882,12 +1882,15 @@ fn newer(archive: &str, running: &str) -> bool {
 /// wrong.
 pub fn online_backup(from: &Path, to: &Path) -> Result<(), StoreError> {
     let source = Connection::open_with_flags(
-        from,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+        crate::open::resolved(from)?,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+            | rusqlite::OpenFlags::SQLITE_OPEN_URI
+            | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
     .map_err(|error| StoreError::unopenable(from, &error))?;
     let mut destination =
-        Connection::open(to).map_err(|error| StoreError::unopenable(to, &error))?;
+        Connection::open_with_flags(crate::open::resolved(to)?, crate::open::flags())
+            .map_err(|error| StoreError::unopenable(to, &error))?;
 
     let backup = rusqlite::backup::Backup::new(&source, &mut destination)
         .map_err(|error| StoreError::failed("starting a database backup", &error))?;

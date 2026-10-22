@@ -47,8 +47,11 @@ impl Owner {
     /// tell an operator, and waiting would turn that into a command that hangs.
     pub fn take(state_root: &Path) -> Result<Self, StoreError> {
         let path = state_root.join(FILE);
-        let connection = rusqlite::Connection::open(&path)
-            .map_err(|error| StoreError::unopenable(&path, &error))?;
+        let connection = rusqlite::Connection::open_with_flags(
+            crate::open::resolved(&path)?,
+            crate::open::flags(),
+        )
+        .map_err(|error| StoreError::unopenable(&path, &error))?;
         Self::claim(path, connection)
     }
 
@@ -62,8 +65,10 @@ impl Owner {
         // No `SQLITE_OPEN_CREATE`, so a missing file fails the open, and nothing looks for it
         // first and finds it gone at the open.
         let connection = rusqlite::Connection::open_with_flags(
-            &path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            crate::open::resolved(&path)?,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+                | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )
         .map_err(|error| match std::fs::symlink_metadata(&path) {
             Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => {

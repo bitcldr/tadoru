@@ -1208,8 +1208,10 @@ impl TelemetryStore {
     /// not stall ingestion.
     pub fn reader(&self) -> Result<Reader, StoreError> {
         let connection = Connection::open_with_flags(
-            &self.path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+            crate::open::resolved(&self.path)?,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+                | rusqlite::OpenFlags::SQLITE_OPEN_URI
+                | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )
         .map_err(|error| StoreError::unopenable(&self.path, &error))?;
         // The same wait every other connection takes (`open.rs`). A reader of a WAL
