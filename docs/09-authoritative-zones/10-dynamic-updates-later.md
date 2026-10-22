@@ -151,12 +151,15 @@ the design of each stays in `05-dynamic-updates.md`.
       time that a mark holds and one second past it, the SOA, a record held off, the other kinds of
       add at an equal serial, and a fold that runs on frames of times. Seeds of `replay_fold` and
       `journal_read`.
-- [ ] Aging, A1a4: the time carried through a replacement with the same identity: a new lifetime, or
+- [x] Aging, A1a4: the time carried through a replacement with the same identity: a new lifetime, or
       another case of the owner or of a name in the data. `Change.times` carries it into the zone
-      after and into the frame, the only place where A1a writes a time. Tests: a crash after the
-      append and after the publication, a frame of a build before A1a that replays as static, and a
-      checkpoint after a carry, which keeps the same mark or none. Fuzz: `zone_update`, `zone_edit`
-      and `replay_fold`.
+      after and into the frame, the only place where A1a writes a time. A replacement with another
+      identity carries none. Tests: a crash after the append and after the publication, a frame of
+      a build before A1a that replays as static, a CNAME with another target, a checkpoint after a
+      carry, whose kept layout keeps the mark and whose whole export writes none, and a kept
+      checkpoint that keeps a mark whose time the zone dropped, until A2b. `manual/configuration.md`
+      says to checkpoint each zone with a mark before an older build. Fuzz: `zone_update`,
+      `zone_edit` and `replay_fold`.
 - [ ] Aging, A1a5: tests in `config` of the times over a cut, a cut of the cut chain, restarts, the
       crash boundaries of a cut, a rollback and a restore.
 - [ ] Aging, A1b: `Change.times` in canonical DNS order (the order of `Zone::times`), its frames, 32
@@ -173,7 +176,11 @@ the design of each stays in `05-dynamic-updates.md`.
       ANAME. Rule 9 of `apply` drops the mark of a record turned off. `manual/zones.md` and
       `manual/troubleshooting.md`. Fuzz: `zone_read` and `zone_rewrite`.
 - [ ] Aging, A2b: rule 5 of `apply`, before an existing comment, at the end of the line, or taken
-      away for a clear, and the marks in `Zone::export`. Fuzz: `zone_rewrite`.
+      away for a clear, and the marks in `Zone::export`. `change_between` in `config` fills
+      `Change.times` with the sets and the clears from the zone of the files to the zone at the
+      head, and `same_records` compares the times, so a kept checkpoint writes the time of each
+      record. The test `a_kept_checkpoint_keeps_a_mark_whose_time_the_zone_dropped_until_a2b`
+      flips. Fuzz: `zone_rewrite`.
 - [ ] Aging, A3 (needs A2b): its refreshes write frames of times alone. Such a frame sets or clears
       a mark that a checkpoint keeps only once A2b writes the marks and compares them, so A3 lands
       after A2b, as the maintainer ordered on 2026-10-22. `Zone::update` with aging: the trace of the

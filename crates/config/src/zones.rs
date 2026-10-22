@@ -1612,6 +1612,9 @@ fn change_between(before: &Zone, after: &Zone) -> zone::Change {
         added: gone(&served_after, &had),
         off_removed: gone(before.turned_off(), &has_off),
         off_added: gone(after.turned_off(), &had_off),
+        // The text writes no time until A2b (ADR-156): a line that the layout rewrites keeps the
+        // mark of its file or loses it, and never takes another time.
+        times: Vec::new(),
     }
 }
 

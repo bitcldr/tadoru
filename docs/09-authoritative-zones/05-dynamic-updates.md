@@ -2003,7 +2003,7 @@ undo. `03-config-store-and-api/14-backup-restore.md` gets a note in the same com
 
 ADR-156 decides the design, and the aging tasks of `10-dynamic-updates-later.md` build it.
 
-As built so far (A1a2, A1a3):
+As built so far (A1a2 to A1a4):
 
 - `Zone` keeps `times`, a map from the identity of each served record (`RecordKey`) to its time. The
   marks of the files give the times, each turned into the identity of its record before the compile
@@ -2022,9 +2022,25 @@ As built so far (A1a2, A1a3):
   no removal, no turn on or add off, and every add a time change, else `SerialNotAhead`. Where the
   serial moves, an add of a record that the zone holds at another lifetime or in another case of the
   owner is `Held`.
-- No writer writes a time yet, and the export writes no mark until A2b. So a checkpoint that writes
-  the whole export drops the marks of a zone, and its records become static. That fails safe,
-  because nothing ages before the clock of A6a.
+- A replacement with the same identity carries the time of the record (A1a4): a new lifetime, or
+  another case of the owner or of a name in the data, by an update or by the API. `Change.times`
+  holds the time of each added record that carries one (`Change::carry_times`), the zone after
+  takes it, and `journal::Transaction::change` writes it on that `Addition::New`. That is the only
+  time that a writer writes before A3, and A3 waits for A2b, as the maintainer ordered on
+  2026-10-22. A replacement with another identity, such as a CNAME with another target, carries no
+  time.
+- The export writes no mark until A2b. So a checkpoint that writes the whole export drops the marks
+  of a zone, and its records become static. A checkpoint that keeps the layout keeps the mark of a
+  line that it keeps, and a line whose lifetime changes in place (rule 6) keeps its mark too. So it
+  never writes a time that the file did not hold. But a kept line can keep a mark whose time the
+  zone dropped: a delete and an add of the same record, a turn off and a turn on, or a new lifetime
+  in a frame of a build before A1a4. The checkpoint compares no time, so after it the record has the
+  time of the mark again. That fails safe, because nothing ages before the clock of A6a, and A2b
+  compares the times and writes the marks.
+- A build before A1a stops a zone at a frame that carries a time (ADR-156 point 4). From A1a4 a
+  zone whose files hold a `;refreshed=` mark writes such a frame on a new lifetime or another case,
+  whether or not it has `[update.aging]`. So before an older build is installed, each such zone
+  needs `tadoru zone checkpoint`, which `manual/configuration.md` says.
 
 - A zone keeps a time per served record, by its identity, in canonical DNS order. The journal
   carries it in `Added.refreshed`, with no new format, and only `Addition::New` carries a time:

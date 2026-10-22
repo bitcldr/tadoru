@@ -1891,6 +1891,9 @@ refresh_interval = "7d"
   refresh interval. A stub takes no `[update]`, so it takes no aging either.
 - Before you install an older build, remove `[update.aging]` from each zone. An older build refuses
   the key, so it refuses the zone.
+- Before you install an older build, also run `tadoru zone checkpoint <zone-id>` for each zone whose
+  files hold a `;refreshed=` mark, with or without `[update.aging]`. The journal of such a zone can
+  hold a time, and an older build stops a zone at an update with a time.
 
 If you remove the rules of a zone while it holds updates that its `records.zone` does not, the
 server writes them into that file as a revision of its own. It looks once a minute, and writes them
