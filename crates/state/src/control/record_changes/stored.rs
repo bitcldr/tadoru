@@ -488,7 +488,9 @@ mod tests {
         RecordOutcome, RecordOutcomes, RecordPlace, RecordRefusal, RecordResult, RecordSettled,
         RecordsVersion, RefusedLine,
     };
-    use super::super::tests::{command_of, insert_command, key, row_sql, whole};
+    use super::super::tests::{
+        command_of, insert_command, key, row_sql, whole, without_the_prefix_rule,
+    };
     use crate::error::StoreError;
 
     /// Write the row of `octet` at `result` through SQL, after its command, as the triggers let
@@ -844,6 +846,8 @@ mod tests {
     fn a_row_that_breaks_a_rule_of_its_tables_is_unreadable() {
         let dir = tempfile::tempdir().unwrap();
         let store = ControlStore::open(dir.path()).unwrap();
+        // The rules of migration 10 alone: the prefix rule of migration 12 comes first otherwise.
+        without_the_prefix_rule(&store);
         let journal = "07".repeat(16);
         let cases: [(&str, &[&str]); 14] = [
             ("applied", &[]),

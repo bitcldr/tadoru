@@ -113,8 +113,8 @@ impl RecordStart {
 /// How many command ids a start draws, the first and three more, before it gives up.
 const DRAWS: usize = 4;
 
-/// The quotas of record changes in the window, which config sets (ADR-095 Decision 10). Each is
-/// at least 1, so a start past a quota always has a counted row.
+/// The quotas of record changes in the window, and the bounds of their audit, which config sets
+/// (ADR-095 Decision 10). Each is at least 1, so a start past a quota always has a counted row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecordLimits {
     /// The journal rows of one caller.
@@ -125,6 +125,14 @@ pub struct RecordLimits {
     pub zone_journal: NonZeroU64,
     /// The journal rows of the server that count against the shared quotas.
     pub server_journal: NonZeroU64,
+    /// The commands of record changes that the audit holds at most.
+    pub audit_rows: NonZeroU64,
+    /// The seconds that the audit keeps a command of a record change.
+    pub audit_seconds: NonZeroU64,
+    /// The pinned commands of record changes of one zone.
+    pub zone_pinned: NonZeroU64,
+    /// The pinned commands of record changes of the server.
+    pub server_pinned: NonZeroU64,
 }
 
 /// A quota of [`RecordLimits`].
@@ -662,6 +670,10 @@ mod tests {
         caller_quiet: std::num::NonZeroU64::MAX,
         zone_journal: std::num::NonZeroU64::MAX,
         server_journal: std::num::NonZeroU64::MAX,
+        audit_rows: std::num::NonZeroU64::MAX,
+        audit_seconds: std::num::NonZeroU64::MAX,
+        zone_pinned: std::num::NonZeroU64::MAX,
+        server_pinned: std::num::NonZeroU64::MAX,
     };
 
     /// A request of the key of `octet`, with an `If-Match`.

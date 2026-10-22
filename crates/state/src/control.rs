@@ -23,11 +23,11 @@ use crate::open::{Durability, Migration, open};
 mod record_changes;
 
 pub use record_changes::{
-    AnswerBody, Excerpt, MAX_ANSWER, MAX_EXCERPT, MAX_PRUNE_ROWS, MAX_RECORD_LINES, ProblemStatus,
-    RECORD_CHANGE_WINDOW, RecordChange, RecordClass, RecordKey, RecordLimits, RecordList,
-    RecordOutcome, RecordOutcomes, RecordOverQuota, RecordPlace, RecordQuota, RecordRefusal,
-    RecordRequest, RecordResult, RecordSettled, RecordSettlement, RecordStart, RecordStarted,
-    RecordsVersion, RefusedLine, SettledRecordChange,
+    AnswerBody, Excerpt, JournalBases, MAX_ANSWER, MAX_EXCERPT, MAX_PRUNE_ROWS, MAX_RECORD_LINES,
+    ProblemStatus, RECORD_CHANGE_WINDOW, RecordChange, RecordClass, RecordKey, RecordLimits,
+    RecordList, RecordOutcome, RecordOutcomes, RecordOverQuota, RecordPlace, RecordQuota,
+    RecordRefusal, RecordRequest, RecordResult, RecordSettled, RecordSettlement, RecordStart,
+    RecordStarted, RecordsVersion, RefusedLine, SettledRecordChange,
 };
 
 /// The file name inside the state root.
@@ -55,6 +55,18 @@ pub const MAX_GENERATION_BYTES: usize = 1 << 20;
 pub const MAX_AUDIT_ROWS: usize = 10_000;
 
 /// Cut text to a length, on a character boundary.
+/// Refuse the id of a command of a record change to every writer but the start of a record change,
+/// which writes its own: the prefix `records:` is the audit of record changes (ADR-095 Decision 10),
+/// and migration 12 holds it too.
+fn not_a_record_change(id: &CommandId) -> Result<(), StoreError> {
+    match id.as_str().starts_with("records:") {
+        true => Err(StoreError::refused(
+            &"the prefix records: is for the commands of record changes",
+        )),
+        false => Ok(()),
+    }
+}
+
 fn truncated(text: &str, limit: usize) -> String {
     if text.len() <= limit {
         return text.to_string();
@@ -301,6 +313,11 @@ const MIGRATIONS: &[Migration] = &[
         version: 11,
         statements: record_changes::MIGRATION_11,
     },
+    // The audit of record changes, kept whole by the ledger (ADR-095 Decision 10).
+    Migration {
+        version: 12,
+        statements: record_changes::MIGRATION_12,
+    },
 ];
 
 /// The query of [`ControlStore::last_failure`]. It names the condition of the index
@@ -475,6 +492,7 @@ impl ControlStore {
         summary: &str,
         now: i64,
     ) -> Result<Outcome, StoreError> {
+        not_a_record_change(id)?;
         let mut connection = self.lock();
         // `BEGIN IMMEDIATE`, because this reads the highest revision and then writes a
         // row against it. A deferred transaction takes the write lock at the insert, and
@@ -630,6 +648,7 @@ impl ControlStore {
                 &"a command without a revision names the zones it writes to",
             ));
         }
+        not_a_record_change(id)?;
         let mut connection = self.lock();
         // `BEGIN IMMEDIATE` for the reason `record` gives: a read, then a write against it.
         let transaction = connection
@@ -1250,6 +1269,9 @@ impl ControlStore {
         first_revision: u64,
         replacement: Replacement,
     ) -> Result<(), StoreError> {
+        if let Some(command) = command {
+            not_a_record_change(command.id)?;
+        }
         let revision = first_revision_row(first_revision)?;
         let (remake, link) = match replacement {
             Replacement::Cut { from, at } => {

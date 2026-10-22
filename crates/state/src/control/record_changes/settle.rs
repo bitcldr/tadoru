@@ -427,6 +427,10 @@ mod tests {
         caller_quiet: std::num::NonZeroU64::MAX,
         zone_journal: std::num::NonZeroU64::MAX,
         server_journal: std::num::NonZeroU64::MAX,
+        audit_rows: std::num::NonZeroU64::MAX,
+        audit_seconds: std::num::NonZeroU64::MAX,
+        zone_pinned: std::num::NonZeroU64::MAX,
+        server_pinned: std::num::NonZeroU64::MAX,
     };
 
     fn request(octet: u8) -> RecordRequest<'static> {
