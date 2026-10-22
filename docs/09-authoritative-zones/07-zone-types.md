@@ -704,7 +704,8 @@ the one source and the rendering is the same for every spelling of it. The octet
 hold RDLENGTH. Beside the checks of ADR-095, the request alone refuses a line of a type that no zone holds, a
 record with no wire form and a text with a NUL, each a `400` with no rule token. The checks run
 in a fixed order, and among the lines that break one, the line of the lowest rank answers: its
-list, then its octets, and of two lines with equal octets the later one sent.
+list, then its octets, and of two lines with equal octets the later one sent. Of two lines that break a rule together, the line met second in rank order answers. So two
+orders of one request name the same line, by its list and its octets.
 
 As built, the stored result is the table `record_changes` of `control.sqlite`, and its `CHECK`s and
 triggers hold the rules of ADR-095 Decision 6 in the database:
@@ -1099,7 +1100,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       sent, and the octets of Decision 4 with known answers.
 - [x] The record change of ADR-095, task 3b: `zone`: the checks of one line of the request alone
       (Decision 3), and the rank that names the line of a refusal.
-- [ ] The record change of ADR-095, task 3c: `zone`: the checks of two lines of the request alone
+- [x] The record change of ADR-095, task 3c: `zone`: the checks of two lines of the request alone
       (Decision 3 and ADR-158), each refusal with the line that answers for it.
 - [ ] The record change of ADR-095, task 3d: `zone`: the working sets of an update and the list of
       the replay open to a record change: the record a set holds, a replacement, the lifetime of
