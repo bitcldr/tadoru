@@ -38,11 +38,12 @@ pub use control::{
     ZoneJournal,
 };
 pub use control::{
-    AnswerBody, Excerpt, JournalBases, MAX_ANSWER, MAX_EXCERPT, MAX_PRUNE_ROWS, MAX_RECORD_LINES,
-    ProblemStatus, RECORD_CHANGE_WINDOW, RecordChange, RecordClass, RecordKey, RecordLimits,
-    RecordList, RecordOutcome, RecordOutcomes, RecordOverQuota, RecordPlace, RecordQuota,
-    RecordRefusal, RecordRequest, RecordResult, RecordSettled, RecordSettlement, RecordStart,
-    RecordStarted, RecordsVersion, RefusedLine, SettledRecordChange,
+    AnswerBody, Excerpt, JournalBases, JournalSpan, MAX_ANSWER, MAX_EXCERPT, MAX_PRUNE_ROWS,
+    MAX_RECORD_LINES, ProblemStatus, RECORD_CHANGE_WINDOW, RecordAdmission, RecordBound,
+    RecordChange, RecordClass, RecordKey, RecordLimits, RecordList, RecordOutcome, RecordOutcomes,
+    RecordOverQuota, RecordPlace, RecordQuota, RecordRefusal, RecordRequest, RecordResult,
+    RecordSettled, RecordSettlement, RecordStart, RecordStarted, RecordsVersion, RefusedLine,
+    SettledRecordChange,
 };
 pub use error::StoreError;
 pub use open::DATABASE_MODE;

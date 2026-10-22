@@ -10,8 +10,9 @@ use std::time::Duration;
 use super::super::{ControlStore, Durability, FILE, JournalPlace, MIGRATIONS, open};
 use super::era::loosen;
 use super::insert::{
-    CALLER_JOURNAL, CALLER_QUIET, RecordClass, RecordLimits, RecordOverQuota, RecordQuota,
-    RecordRequest, RecordStart, RecordStarted, SERVER_JOURNAL, ZONE_JOURNAL,
+    CALLER_JOURNAL, CALLER_QUIET, RecordAdmission, RecordBound, RecordClass, RecordLimits,
+    RecordOverQuota, RecordQuota, RecordRequest, RecordStart, RecordStarted, SERVER_JOURNAL,
+    ZONE_JOURNAL,
 };
 use super::kinds::{
     AnswerBody, RECORD_CHANGE_WINDOW, RecordKey, RecordList, RecordOutcome, RecordOutcomes,
@@ -533,9 +534,15 @@ fn each_quota_counts_its_era_and_its_window_alone() {
         case.count(&store, 2, now - RECORD_CHANGE_WINDOW);
         let before = rows(&store);
         let checked = store
-            .over_record_quota(&case.request(3), case.class, &limits, now)
+            .admit_record_change(
+                &case.request(3),
+                case.class,
+                &limits,
+                &crate::JournalBases::new(4),
+                now,
+            )
             .unwrap();
-        assert_eq!(checked, None, "{:?}", case.quota);
+        assert_eq!(checked, RecordAdmission::Admitted, "{:?}", case.quota);
         assert_eq!(rows(&store), before, "the check writes nothing");
         let went = case.start(&store, 3, &limits, now);
         assert!(
@@ -546,14 +553,24 @@ fn each_quota_counts_its_era_and_its_window_alone() {
         case.count(&store, 4, now - 100);
         let before = rows(&store);
         let checked = store
-            .over_record_quota(&case.request(5), case.class, &limits, now)
+            .admit_record_change(
+                &case.request(5),
+                case.class,
+                &limits,
+                &crate::JournalBases::new(4),
+                now,
+            )
             .unwrap();
         let past = case.start(&store, 5, &limits, now);
         let Ok(RecordStarted::OverQuota(over)) = past else {
             panic!("{:?}: {past:?}", case.quota)
         };
         assert_eq!(over.quota, case.quota);
-        assert_eq!(checked, Some(over), "the check gives what the start gives");
+        assert_eq!(
+            checked,
+            RecordAdmission::Bound(RecordBound::OverQuota(over)),
+            "the check gives what the start gives"
+        );
         assert_eq!(rows(&store), before);
     }
 }
