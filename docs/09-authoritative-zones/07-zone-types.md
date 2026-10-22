@@ -713,6 +713,20 @@ set, and a serial that moves for a change of the records turned off alone, where
 An update passes no such change, so it moves its serial as before. The list of the replay gives the
 record that a take finds, as its `;off` line wrote it.
 
+The engine (`Zone::apply_steps`) places the lines that act in the six steps of ADR-095, each step
+in the order of the octets of Decision 4, and runs them on the working sets of an update. A turn off
+moves the record as the zone wrote it, in its case and with its lifetime, to the list of records
+turned off, and the journal writes the records turned off in the order of the steps, so the list
+that a start reads is the list that the engine made. A turn on takes the record of the list as its
+`;off` line wrote it, and serves it at the lifetime that the planner gives. A change of the list
+alone moves the serial too. The zone after is built from the change by the replay of the journal,
+after the checks of one transaction that a start runs, so it is the zone that a start serves. The
+guards of the working sets, a replacement, the last NS record of the apex and a turn on of a record
+that is not off, are each the stored `500` `unreplayable`, because the planner keeps them out, and
+so is a change that holds something and leaves the serial. A zone that `$INCLUDE` splits is
+`kind`, before a stop, and a zone of this build and a stopped zone are guards that config answers
+first.
+
 As built, the stored result is the table `record_changes` of `control.sqlite`, and its `CHECK`s and
 triggers hold the rules of ADR-095 Decision 6 in the database:
 - The precondition is the field lines of `If-Match` joined with `, `. The route bounds that joined
@@ -1111,7 +1125,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
 - [x] The record change of ADR-095, task 3d: `zone`: the working sets of an update and the list of
       the replay open to a record change: the record a set holds, a replacement, the lifetime of
       a set, the record a take gives, and a serial that a change of the list alone moves.
-- [ ] The record change of ADR-095, task 3e: `zone`: the engine of the six steps, with the off
+- [x] The record change of ADR-095, task 3e: `zone`: the engine of the six steps, with the off
       list, `set_ttl`, a serial that moves once, and the zone after built by the replay of its
       change.
 - [ ] The record change of ADR-095, task 3f: `zone`: a property test that every order of one
