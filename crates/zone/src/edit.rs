@@ -314,6 +314,10 @@ pub enum EditRefusal {
     /// An add whose lifetime is not that of its set as the request leaves it.
     #[error("the lifetime of the add is not the lifetime of its set")]
     LifetimeDiffers { line: EditLine },
+    /// An add or a turn on of a CNAME, a DNAME or a WKS record that replaces a record that the
+    /// zone serves, where the request does not remove or turn off that record.
+    #[error("the line replaces a record that the zone serves, and the request keeps it")]
+    ReplacesRecord { line: EditLine },
     /// The apex serves no NS record in the zone that the change leaves.
     #[error("the apex keeps one NS record at least")]
     LastApexNs,
@@ -326,6 +330,97 @@ pub enum EditRefusal {
     /// The zone after the change breaks a rule of a zone.
     #[error("the change leaves a zone that breaks a rule: {0}")]
     Broken(crate::ZoneError),
+    /// A change past [`MAX_CHANGE_RECORDS`] records, or past [`MAX_CHANGE_OCTETS`] octets in
+    /// the journal, where `octets` holds the octets of its frame. The text names the cap passed
+    /// and the two ways on (ADR-095 Decision 3).
+    #[error("{}", too_large(*records, *octets))]
+    ChangeTooLarge {
+        records: usize,
+        octets: Option<usize>,
+    },
+}
+
+/// The text of a change past its cap: the cap that it passed, and the two ways on. A set has one
+/// lifetime (RFC 2181 section 5.2), so a `set_ttl` of a set of more than about 5,000 records cannot
+/// be split into requests.
+fn too_large(records: usize, octets: Option<usize>) -> String {
+    let passed = match octets {
+        Some(octets) => format!(
+            "the change takes {octets} octets in the journal, and one change takes \
+             {MAX_CHANGE_OCTETS} at most"
+        ),
+        None => format!(
+            "the change holds {records} records, and one change holds {MAX_CHANGE_RECORDS} at most"
+        ),
+    };
+    format!(
+        "{passed}. Send the changes of many sets in more requests. A set_ttl of a set of more \
+         than about 5,000 records cannot be split: freeze the zone, edit its file, and thaw it"
+    )
+}
+
+/// The most records that the change of one record change holds, in its four lists together, the
+/// SOA records of its serial included (ADR-095 Decision 3).
+pub const MAX_CHANGE_RECORDS: usize = 10_000;
+
+/// The most octets of the frame of one record change in the journal, the cap of a body
+/// (ADR-095 Decision 3).
+pub const MAX_CHANGE_OCTETS: usize = 1 << 20;
+
+impl EditRefusal {
+    /// The rule token of the problem, which a stored answer keeps (ADR-095 Decision 2 and 3).
+    pub fn rule(&self) -> &'static str {
+        match self {
+            Self::Kind => "kind",
+            Self::OutsideZone { .. } => "outside-zone",
+            Self::TurnedOff { .. } => "turned-off",
+            Self::Absent { .. } => "absent",
+            Self::TwoLifetimes { .. } => "two-lifetimes",
+            Self::LifetimeDiffers { .. } => "lifetime-differs",
+            Self::ReplacesRecord { .. } => "replaces-record",
+            Self::LastApexNs => "last-apex-ns",
+            Self::CnameBesideData { .. } => "cname-beside-data",
+            Self::DataAtCname { .. } => "data-at-cname",
+            Self::Broken(_) => "broken",
+            Self::ChangeTooLarge { .. } => "change-too-large",
+        }
+    }
+
+    /// The line that caused the refusal, where one did. A refusal of the whole request names none.
+    pub fn line(&self) -> Option<EditLine> {
+        match self {
+            Self::OutsideZone { line }
+            | Self::TurnedOff { line }
+            | Self::Absent { line }
+            | Self::TwoLifetimes { line }
+            | Self::LifetimeDiffers { line }
+            | Self::ReplacesRecord { line }
+            | Self::CnameBesideData { line }
+            | Self::DataAtCname { line } => Some(*line),
+            Self::Kind | Self::LastApexNs | Self::Broken(_) | Self::ChangeTooLarge { .. } => None,
+        }
+    }
+}
+
+impl EditError {
+    /// The rule token that a stored answer keeps: that of a refusal, and `unreplayable` for the
+    /// stored `500` of a change that does not replay. `None` for a zone that takes no edit, which
+    /// config answers first and nothing stores.
+    pub fn rule(&self) -> Option<&'static str> {
+        match self {
+            Self::Refused(refusal) => Some(refusal.rule()),
+            Self::Unreplayable { .. } => Some("unreplayable"),
+            Self::NotEditable(_) => None,
+        }
+    }
+
+    /// The line that caused the refusal, where one did.
+    pub fn line(&self) -> Option<EditLine> {
+        match self {
+            Self::Refused(refusal) => refusal.line(),
+            Self::Unreplayable { .. } | Self::NotEditable(_) => None,
+        }
+    }
 }
 
 /// A zone that no record change edits, which config refuses before it reads one.

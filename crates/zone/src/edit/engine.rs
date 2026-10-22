@@ -4,8 +4,7 @@
 //! The planner decides which lines act and with which lifetime. The engine applies them, and
 //! keeps the guards of the working sets as invariants: a line that would replace a record, or
 //! take the last NS record of the apex, never reaches it from the planner, so it is a defect of
-//! this build where one does. Until task 4b the planner does not refuse a replacement, so that
-//! guard alone is reachable, and answers `unreplayable`.
+//! this build where one does.
 
 use std::time::SystemTime;
 

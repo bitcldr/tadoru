@@ -7,7 +7,7 @@
 
 use std::num::NonZeroU64;
 
-use dns_proto::Record;
+use dns_proto::{Name, Record, RecordType};
 
 use crate::ZoneId;
 
@@ -157,8 +157,14 @@ pub struct Transaction {
 /// Why a transaction could not be written.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum JournalError {
-    #[error("the record {name} does not write: {reason}")]
-    Record { name: String, reason: String },
+    /// A record with no wire form, named by its owner and its type, so the caller reports the
+    /// record that failed where an owner holds records of more than one type (RZ7-002).
+    #[error("the record {name} {rtype} does not write: {reason}")]
+    Record {
+        name: Name<'static>,
+        rtype: RecordType,
+        reason: String,
+    },
     #[error("a transaction of {records} records holds more than a count can say")]
     TooManyRecords { records: usize },
     #[error("a transaction of {octets} octets is longer than a frame can say")]
@@ -750,7 +756,8 @@ fn count(records: usize) -> Result<u32, JournalError> {
 /// Append one record in wire form, with every name written out.
 fn write_record(record: &Record<'_>, out: &mut Vec<u8>) -> Result<(), JournalError> {
     record.write(out).map_err(|error| JournalError::Record {
-        name: record.name.to_string(),
+        name: record.name.clone().into_owned(),
+        rtype: record.record_type(),
         reason: error.to_string(),
     })
 }
@@ -869,6 +876,40 @@ mod tests {
         let end = start + layout::LENGTH + usize::try_from(length).unwrap();
         let checksum = *blake3::hash(&bytes[start..end - layout::CHECKSUM]).as_bytes();
         bytes[end - layout::CHECKSUM..end].copy_from_slice(&checksum);
+    }
+
+    /// A record with no wire form is named by its owner and its type. An owner with an address
+    /// that writes and a record of another type that does not names the second one, so the caller
+    /// reports the record that failed (RZ7-002).
+    #[test]
+    fn a_record_that_does_not_write_is_named_by_its_type() {
+        let data = vec![7u8; 70_000];
+        let rtype = RecordType::new(65_280);
+        let rdata = dns_proto::UnknownRdata::new(rtype, &data)
+            .unwrap()
+            .into_owned();
+        let owner = Name::from_text("laptop.home.arpa").unwrap();
+        let big = Record::new(
+            owner.clone(),
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::Unknown(rdata),
+        );
+        let mut written = transaction(42);
+        written.added.push(Added {
+            record: big,
+            refreshed: None,
+            how: Addition::New,
+        });
+        assert_eq!(written.added[0].record.name, owner, "an address first");
+        match written.write(&mut Vec::new()) {
+            Err(JournalError::Record {
+                name,
+                rtype: failed,
+                ..
+            }) => assert_eq!((name, failed), (owner, rtype)),
+            other => panic!("{other:?}"),
+        }
     }
 
     /// What is written reads back the same, every kind, flag and refresh time with it, and the

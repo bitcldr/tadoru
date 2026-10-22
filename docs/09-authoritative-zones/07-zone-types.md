@@ -738,6 +738,21 @@ set that the zone did not serve acts, because the set had no lifetime, so the sa
 reads it in effect; and `Zone::edit` takes the lifetime of rule 4 as a parameter, from `zone.toml`
 or `[zones]`, because `zone` reads no configuration.
 
+The planner refuses `replaces-record` too: an add or a turn on of a CNAME, a DNAME or a WKS record
+whose set still holds a served record of other data, of the same address and protocol for WKS, that
+the request does not remove or turn off. The cap of the change runs after the zone after is built,
+in the order of Decision 5: at most 10,000 records in its four lists, a record turned off or on
+counted in two of them and the SOA pair included, and at most 1 MiB in its frame of the journal,
+else `change-too-large`. Its text, which `zone` writes, names the cap that the change passed and the
+two ways on: more requests, or, for a `set_ttl` of a set of more than about 5,000 records, a freeze,
+an edit of the file and a thaw. Each refusal of the zone gives its rule token and its line where one line
+caused it (`EditRefusal::rule`, `EditRefusal::line`). The tokens that ADR-095 does not name are
+`cname-beside-data`, `data-at-cname` and, for the stored `500`, `unreplayable`, which the
+maintainer accepted on 2026-10-21. A zone that the change leaves breaking one of its rules, data
+below a DNAME, a DNAME at a cut or at a wildcard, a loop of DNAMEs, or an MX that names an alias,
+is `broken`, with no line. An alias into another zone of the set is the `cross-file` check of
+`config`.
+
 As built, the stored result is the table `record_changes` of `control.sqlite`, and its `CHECK`s and
 triggers hold the rules of ADR-095 Decision 6 in the database:
 - The precondition is the field lines of `If-Match` joined with `, `. The route bounds that joined
@@ -1146,7 +1161,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       set, and the outcome of each line. Tests: a set replaced with no lifetime keeps its
       lifetime, an add at another lifetime is `lifetime-differs`, and a new set takes the
       default.
-- [ ] The record change of ADR-095, task 4b: `zone`: the rules of replacement for an add and a
+- [x] The record change of ADR-095, task 4b: `zone`: the rules of replacement for an add and a
       turn on, the matrix of CNAME and DNAME, the cap of the change, and the table of errors
       that `config` maps. No code of `config` calls `Zone::edit` before this task.
 - [ ] The record change of ADR-095, task 4c: `zone`: a property test that a request again on the

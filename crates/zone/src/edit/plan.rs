@@ -7,8 +7,11 @@ use std::time::SystemTime;
 use dns_proto::{Name, Record, RecordType, Ttl};
 
 use super::engine::{Act, Step, Steps};
-use super::{Edit, EditError, EditLine, EditList, EditRefusal, Item};
-use crate::update::Applied;
+use super::{
+    Edit, EditError, EditLine, EditList, EditRefusal, Item, MAX_CHANGE_OCTETS, MAX_CHANGE_RECORDS,
+};
+use crate::journal::{JournalError, Transaction};
+use crate::update::{Applied, WKS, wks_head};
 use crate::{RecordKey, SerialScheme, Zone, key_of, record_key};
 
 /// Whether a line acted, or was in effect already (ADR-095 Decision 2, "applied" and "in_effect").
@@ -64,6 +67,9 @@ struct Before<'z> {
     served: HashSet<RecordKey>,
     /// The records of each set served, and its lifetime (one per set, as a zone holds it).
     sets: HashMap<SetKey, (usize, Ttl)>,
+    /// The records served of each set of a CNAME, a DNAME or a WKS record, which an add can
+    /// replace.
+    replaceable: HashMap<SetKey, Vec<&'z Record<'static>>>,
     off: HashMap<RecordKey, &'z Record<'static>>,
 }
 
@@ -79,12 +85,15 @@ impl<'z> Before<'z> {
         }
         let mut served = HashSet::new();
         let mut sets: HashMap<SetKey, (usize, Ttl)> = HashMap::new();
+        let mut replaceable: HashMap<SetKey, Vec<&'z Record<'static>>> = HashMap::new();
         for owner in owners.values() {
             for record in zone.held_at(owner) {
                 served.insert(record_key(record));
-                sets.entry((key_of(&record.name), record.record_type()))
-                    .or_insert((0, record.ttl))
-                    .0 += 1;
+                let set = (key_of(&record.name), record.record_type());
+                if replaces_at_its_name(record.record_type()) {
+                    replaceable.entry(set.clone()).or_default().push(record);
+                }
+                sets.entry(set).or_insert((0, record.ttl)).0 += 1;
             }
         }
         let off = zone
@@ -93,8 +102,33 @@ impl<'z> Before<'z> {
             .filter(|record| owners.contains_key(&key_of(&record.name)))
             .map(|record| (record_key(record), record))
             .collect();
-        Self { served, sets, off }
+        Self {
+            served,
+            sets,
+            replaceable,
+            off,
+        }
     }
+}
+
+/// Whether a record of `rtype` replaces another one of its set at its name: a CNAME and a WKS
+/// record of the same address and protocol under RFC 2136 (sections 1.1.5 and 3.4.2.2), and a
+/// DNAME under RFC 6672 (section 5.2).
+fn replaces_at_its_name(rtype: RecordType) -> bool {
+    matches!(rtype, RecordType::CNAME | RecordType::DNAME) || rtype == WKS
+}
+
+/// Whether `record`, added to its set, replaces `held`, a record of the same set, by the same rule
+/// as the working sets of the engine (`wks_head`).
+fn replaces(record: &Record<'_>, held: &Record<'_>) -> bool {
+    let data = crate::canonical_data(&record.rdata);
+    if crate::canonical_data(&held.rdata) == data {
+        return false;
+    }
+    if record.record_type() != WKS {
+        return true;
+    }
+    wks_head(record).is_some() && wks_head(record) == wks_head(held)
 }
 
 /// The owner that `line` names.
@@ -242,6 +276,34 @@ pub(crate) fn plan(zone: &Zone, edit: &Edit, default_ttl: Ttl) -> Result<Plan, E
         }
     }
 
+    // An add or a turn on of a CNAME, a DNAME or a WKS record that replaces a record that the zone
+    // serves and that the request does not remove or turn off (ADR-095 Decision 3). Two lines of
+    // the request that replace each other are refused alone (ADR-158).
+    let gone: HashSet<RecordKey> = acts
+        .iter()
+        .filter(|(line, acting)| {
+            **acting && matches!(line.list(), EditList::Remove | EditList::TurnOff)
+        })
+        .filter_map(|(line, _)| key(*line))
+        .collect();
+    for line in ranked.iter().filter(|line| {
+        matches!(line.list(), EditList::Add | EditList::TurnOn) && acts.get(*line) == Some(&true)
+    }) {
+        let Some(item) = edit.item(*line) else {
+            continue;
+        };
+        let record = item.record(Ttl::ZERO);
+        let Some(held) = before.replaceable.get(&set_of(edit, *line)) else {
+            continue;
+        };
+        if held
+            .iter()
+            .any(|held| !gone.contains(&record_key(held)) && replaces(&record, held))
+        {
+            return Err(EditRefusal::ReplacesRecord { line: *line });
+        }
+    }
+
     // The NS set of the apex, as the request leaves it.
     let apex_ns = (key_of(zone.apex()), RecordType::NS);
     if ends.get(&apex_ns).copied().unwrap_or(0) == 0 {
@@ -294,10 +356,6 @@ impl Zone {
     /// serial moves once by `scheme` at `now`. An add with no lifetime and a turn on take the
     /// lifetime of their set as the request leaves it, and a new set that no line gives one takes
     /// `default_ttl`, the lifetime of an add of the API in `zone.toml` or `[zones]`.
-    ///
-    /// The refusal `replaces-record` lands with task 4b. Until then an add or a turn on that
-    /// replaces a served CNAME, DNAME or WKS record meets the guard of the engine, a change that
-    /// does not replay, and no caller in `config` reaches this before 4b.
     pub fn edit(
         &self,
         edit: &Edit,
@@ -315,10 +373,64 @@ impl Zone {
         }
         let steps = Steps::new(plan.steps, &self.apex);
         let applied = self.apply_steps(&steps, scheme, now)?;
+        self.capped(&applied)?;
         Ok(Edited::Applied {
             applied: Box::new(applied),
             outcomes: plan.outcomes,
         })
+    }
+}
+
+impl Zone {
+    /// The cap of the change of a record change, after the zone after is built, in the order of
+    /// ADR-095 Decision 5 (steps 8 and 9): [`MAX_CHANGE_RECORDS`] records in its four lists, and
+    /// [`MAX_CHANGE_OCTETS`] octets in its frame of the journal. One `set_ttl` item retimes a whole
+    /// set, so the change is capped on its own.
+    fn capped(&self, applied: &Applied) -> Result<(), EditError> {
+        let change = &applied.change;
+        let records = change.removed.len()
+            + change.added.len()
+            + change.off_removed.len()
+            + change.off_added.len();
+        if records > MAX_CHANGE_RECORDS {
+            return Err(EditError::Refused(EditRefusal::ChangeTooLarge {
+                records,
+                octets: None,
+            }));
+        }
+        let serials = (self.soa().serial, applied.zone.soa().serial);
+        let mut frame = Vec::new();
+        match Transaction::change(0, serials, 0, [0; 16], change).write(&mut frame) {
+            Ok(_) if frame.len() <= MAX_CHANGE_OCTETS => Ok(()),
+            Ok(_) => Err(EditError::Refused(EditRefusal::ChangeTooLarge {
+                records,
+                octets: Some(frame.len()),
+            })),
+            Err(JournalError::TooLong { octets }) => {
+                Err(EditError::Refused(EditRefusal::ChangeTooLarge {
+                    records,
+                    octets: Some(octets),
+                }))
+            }
+            Err(JournalError::TooManyRecords { .. }) => {
+                Err(EditError::Refused(EditRefusal::ChangeTooLarge {
+                    records,
+                    octets: None,
+                }))
+            }
+            // A record with no wire form, which the checks of the request keep out: a defect of
+            // this build, at the record that does not write.
+            Err(JournalError::Record { name, rtype, .. }) => {
+                Err(EditError::Unreplayable { name, rtype })
+            }
+            // A mark, which a change is not: a defect of this build.
+            Err(JournalError::MarkHoldsRecords { .. } | JournalError::FreezeMovesSerial { .. }) => {
+                Err(EditError::Unreplayable {
+                    name: self.apex.clone(),
+                    rtype: RecordType::SOA,
+                })
+            }
+        }
     }
 }
 

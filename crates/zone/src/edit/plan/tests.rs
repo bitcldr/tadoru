@@ -4,6 +4,7 @@ use dns_proto::{Class, RData};
 
 use crate::ZoneId;
 use crate::edit::{Add, Lists, Sent, SetTtl};
+use crate::journal::Transaction;
 use crate::update::{Identity, identity};
 
 const ZONE: &str = "$TTL 300
@@ -628,5 +629,544 @@ fn a_set_ttl_beside_the_removal_of_a_record_held_off_acts() {
             .turned_off()
             .iter()
             .all(|record| !(record.name == name("nas.home.arpa") && record.rdata == gone))
+    );
+}
+
+/// The zone of the matrix of CNAME, DNAME and WKS.
+const MATRIX: &str = "$TTL 300
+@ IN SOA ns admin 1 3600 600 604800 300
+@ IN NS ns
+ns IN A 192.0.2.1
+host IN A 192.0.2.10
+alias IN CNAME host
+map IN DNAME example.net.
+a.web IN A 192.0.2.20
+sub IN NS ns.sub
+ns.sub IN A 192.0.2.50
+svc IN TYPE11 \\# 6 C000020106 40
+;off host IN CNAME other
+;off x.map IN A 192.0.2.9
+;off alias IN CNAME ns.sub
+;off map IN DNAME example.com.
+;off svc IN TYPE11 \\# 6 C0000201060C
+;off svc IN TYPE11 \\# 6 C000020206 40
+;off lone IN CNAME host
+";
+
+fn matrix() -> Zone {
+    Zone::read(ZoneId::new("home-arpa").unwrap(), name("home.arpa"), MATRIX).unwrap()
+}
+
+/// A record of `rdata` at `owner` in home.arpa, as an item.
+fn at_item(owner: &str, rdata: RData<'static>) -> Item {
+    Item::new(name(&format!("{owner}.home.arpa")), rdata)
+}
+
+fn wks(protocol: u8, bitmap: u8) -> RData<'static> {
+    let data = [192, 0, 2, 1, protocol, bitmap];
+    RData::Unknown(
+        dns_proto::UnknownRdata::new(RecordType::new(11), &data)
+            .unwrap()
+            .into_owned(),
+    )
+}
+
+fn adding(items: Vec<Item>) -> Lists {
+    Lists {
+        add: items
+            .into_iter()
+            .map(|item| Sent {
+                item: Add {
+                    item,
+                    lifetime: None,
+                },
+                text: String::from("a line"),
+            })
+            .collect(),
+        ..Lists::default()
+    }
+}
+
+fn edit_matrix(lists: Lists) -> Result<Edited, EditError> {
+    matrix().edit(
+        &Edit::new(lists).unwrap(),
+        SerialScheme::Increment,
+        ttl(300),
+        SystemTime::UNIX_EPOCH,
+    )
+}
+
+fn matrix_refusal(lists: Lists) -> EditRefusal {
+    match edit_matrix(lists) {
+        Err(EditError::Refused(refusal)) => refusal,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The aliases and the data at one name, each refusal with its line (ADR-095 Decision 3).
+#[test]
+fn an_alias_and_data_never_share_a_name() {
+    let add0 = line(EditList::Add, 0);
+    let cases = [
+        (
+            at_item("host", RData::Cname(name("ns.home.arpa"))),
+            EditRefusal::CnameBesideData { line: add0 },
+        ),
+        (
+            at_item("alias", RData::A([192, 0, 2, 11].into())),
+            EditRefusal::DataAtCname { line: add0 },
+        ),
+        (
+            at_item("alias", RData::Dname(name("example.org"))),
+            EditRefusal::DataAtCname { line: add0 },
+        ),
+        (
+            at_item("map", RData::Cname(name("host.home.arpa"))),
+            EditRefusal::CnameBesideData { line: add0 },
+        ),
+    ];
+    for (item, refusal) in cases {
+        assert_eq!(matrix_refusal(adding(vec![item])), refusal);
+    }
+    // A turn on that brings a CNAME beside data names its line.
+    let on = Lists {
+        turn_on: vec![sent(at_item("host", RData::Cname(name("other.home.arpa"))))],
+        ..Lists::default()
+    };
+    assert_eq!(
+        matrix_refusal(on),
+        EditRefusal::CnameBesideData {
+            line: line(EditList::TurnOn, 0)
+        }
+    );
+}
+
+/// An add of a CNAME, a DNAME or a WKS record that replaces a served record of its set, which the
+/// request keeps, is `replaces-record`, and the planner says so alone. With the old record
+/// removed or turned off in the same request, it acts.
+#[test]
+fn a_line_that_replaces_a_served_record_is_refused() {
+    let zone = matrix();
+    let planned = |lists: Lists| plan(&zone, &Edit::new(lists).unwrap(), ttl(300));
+    let add0 = line(EditList::Add, 0);
+    let new_alias = || at_item("alias", RData::Cname(name("ns.home.arpa")));
+    let new_map = || at_item("map", RData::Dname(name("example.org")));
+    for item in [new_alias(), new_map(), at_item("svc", wks(6, 0x80))] {
+        assert_eq!(
+            planned(adding(vec![item])).unwrap_err(),
+            EditRefusal::ReplacesRecord { line: add0 }
+        );
+    }
+    // The old one removed, or turned off, in the same request: the alias acts.
+    let removed = Lists {
+        remove: vec![sent(at_item("alias", RData::Cname(name("host.home.arpa"))))],
+        ..adding(vec![new_alias()])
+    };
+    let turned_off = Lists {
+        turn_off: vec![sent(at_item("alias", RData::Cname(name("host.home.arpa"))))],
+        ..adding(vec![new_alias()])
+    };
+    for lists in [removed, turned_off] {
+        match edit_matrix(lists).unwrap() {
+            Edited::Applied { applied, .. } => {
+                let alias: Vec<Identity> = applied
+                    .zone
+                    .holds()
+                    .filter(|record| record.name == name("alias.home.arpa"))
+                    .map(identity)
+                    .collect();
+                let mut want = new_alias().record(ttl(300));
+                want.ttl = ttl(300);
+                assert_eq!(alias, [identity(&want)]);
+            }
+            Edited::Unchanged { .. } => panic!("unchanged"),
+        }
+    }
+    // A WKS record of another protocol replaces nothing.
+    let other = planned(adding(vec![at_item("svc", wks(17, 0x80))])).unwrap();
+    assert_eq!(outcomes(&other.outcomes), [(EditList::Add, Outcome::Acted)]);
+}
+
+/// The rules of a zone after the change, each a `broken` with no line.
+#[test]
+fn a_change_that_breaks_a_rule_of_a_zone_is_broken() {
+    let broken = |lists: Lists| match matrix_refusal(lists) {
+        EditRefusal::Broken(error) => error,
+        other => panic!("{other:?}"),
+    };
+    // A refusal of the rules of a zone names no line, through both types (RZ6-004).
+    let refusal = EditRefusal::Broken(crate::ZoneError::NoSoa {
+        id: ZoneId::new("home-arpa").unwrap(),
+        apex: name("home.arpa"),
+    });
+    assert_eq!((refusal.rule(), refusal.line()), ("broken", None));
+    let error = EditError::Refused(refusal);
+    assert_eq!((error.rule(), error.line()), (Some("broken"), None));
+    let one = |owner: &str, rdata: RData<'static>| broken(adding(vec![at_item(owner, rdata)]));
+    assert!(matches!(
+        one("y.map", RData::A([192, 0, 2, 3].into())),
+        crate::ZoneError::BelowDname { .. }
+    ));
+    assert!(matches!(
+        one("web", RData::Dname(name("example.org"))),
+        crate::ZoneError::BelowDname { .. }
+    ));
+    assert!(matches!(
+        one("sub", RData::Dname(name("example.org"))),
+        crate::ZoneError::DnameAtCut { .. } | crate::ZoneError::DataAtCut { .. }
+    ));
+    assert!(matches!(
+        one("*.wild", RData::Dname(name("example.org"))),
+        crate::ZoneError::WildcardDname { .. }
+    ));
+    let mx = RData::Mx {
+        preference: 10,
+        exchange: name("alias.home.arpa"),
+    };
+    assert!(matches!(
+        one("mail", mx),
+        crate::ZoneError::TargetIsAlias { .. }
+    ));
+    let loops = broken(adding(vec![
+        at_item("one", RData::Dname(name("two.home.arpa"))),
+        at_item("two", RData::Dname(name("one.home.arpa"))),
+    ]));
+    assert!(
+        matches!(loops, crate::ZoneError::DnameLoops { .. }),
+        "{loops:?}"
+    );
+    // A record turned off below a DNAME, turned on.
+    let below = broken(Lists {
+        turn_on: vec![sent(at_item("x.map", RData::A([192, 0, 2, 9].into())))],
+        ..Lists::default()
+    });
+    assert!(
+        matches!(below, crate::ZoneError::BelowDname { .. }),
+        "{below:?}"
+    );
+}
+
+/// A zone with `count` addresses at `big`, at 300 seconds.
+fn big(count: usize) -> Zone {
+    let mut text = String::from(
+        "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\nns IN A 192.0.2.1\n",
+    );
+    for at in 0..count {
+        text += &format!(
+            "big IN A 10.{}.{}.{}\n",
+            at / 65_536,
+            (at / 256) % 256,
+            at % 256
+        );
+    }
+    for at in 0..600 {
+        text += &format!("off{at} IN A 192.0.2.{}\n", at % 250);
+        text += &format!(";off on{at} IN A 192.0.2.{}\n", at % 250);
+    }
+    Zone::read(ZoneId::new("home-arpa").unwrap(), name("home.arpa"), &text).unwrap()
+}
+
+fn edit_on(zone: &Zone, lists: Lists) -> Result<Edited, EditError> {
+    zone.edit(
+        &Edit::new(lists).unwrap(),
+        SerialScheme::Increment,
+        ttl(300),
+        SystemTime::UNIX_EPOCH,
+    )
+}
+
+/// A change holds 10,000 records at most, its SOA pair and the records turned off or on counted
+/// as two each: a set_ttl item of a set of 4,999 records fits, and one of 5,000 does not. A
+/// set_ttl of 4,500 records beside 500 turns off, or 500 turns on, is refused only where a turn off
+/// or a turn on counts twice.
+#[test]
+fn the_change_holds_ten_thousand_records_at_most() {
+    let retime = || Lists {
+        set_ttl: vec![set_ttl("big", 60)],
+        ..Lists::default()
+    };
+    assert!(matches!(
+        edit_on(&big(4_999), retime()),
+        Ok(Edited::Applied { .. })
+    ));
+    assert_eq!(
+        edit_on(&big(5_000), retime()).unwrap_err(),
+        EditError::Refused(EditRefusal::ChangeTooLarge {
+            records: 10_002,
+            octets: None
+        })
+    );
+    let turned_off = Lists {
+        set_ttl: vec![set_ttl("big", 60)],
+        turn_off: (0..500)
+            .map(|at| {
+                sent(at_item(
+                    &format!("off{at}"),
+                    RData::A([192, 0, 2, u8::try_from(at % 250).unwrap()].into()),
+                ))
+            })
+            .collect(),
+        ..Lists::default()
+    };
+    assert_eq!(
+        edit_on(&big(4_500), turned_off).unwrap_err(),
+        EditError::Refused(EditRefusal::ChangeTooLarge {
+            records: 10_002,
+            octets: None
+        })
+    );
+    let turned_on = Lists {
+        set_ttl: vec![set_ttl("big", 60)],
+        turn_on: (0..500)
+            .map(|at| {
+                sent(at_item(
+                    &format!("on{at}"),
+                    RData::A([192, 0, 2, u8::try_from(at % 250).unwrap()].into()),
+                ))
+            })
+            .collect(),
+        ..Lists::default()
+    };
+    assert_eq!(
+        edit_on(&big(4_500), turned_on).unwrap_err(),
+        EditError::Refused(EditRefusal::ChangeTooLarge {
+            records: 10_002,
+            octets: None
+        })
+    );
+    // The text names the cap passed and the two ways on.
+    assert_eq!(
+        EditRefusal::ChangeTooLarge {
+            records: 10_002,
+            octets: None
+        }
+        .to_string(),
+        "the change holds 10002 records, and one change holds 10000 at most. Send the changes of \
+         many sets in more requests. A set_ttl of a set of more than about 5,000 records cannot be \
+         split: freeze the zone, edit its file, and thaw it"
+    );
+}
+
+/// The frame of a change holds 1 MiB at most: 900 records of 1,200 octets are past it, though
+/// they are far below the cap of records, and 800 fit.
+#[test]
+fn the_change_holds_one_mebibyte_at_most() {
+    let adds = |count: usize| {
+        adding(
+            (0..count)
+                .map(|at| {
+                    let data = vec![u8::try_from(at % 256).unwrap(); 1_200];
+                    let rdata = dns_proto::UnknownRdata::new(RecordType::new(65_280), &data)
+                        .unwrap()
+                        .into_owned();
+                    at_item(&format!("blob{at}"), RData::Unknown(rdata))
+                })
+                .collect(),
+        )
+    };
+    assert!(matches!(
+        edit_on(&zone(), adds(800)),
+        Ok(Edited::Applied { .. })
+    ));
+    match edit_on(&zone(), adds(900)).unwrap_err() {
+        EditError::Refused(EditRefusal::ChangeTooLarge { records, octets }) => {
+            assert_eq!(records, 902);
+            assert!(
+                octets.is_some_and(|octets| octets > MAX_CHANGE_OCTETS),
+                "{octets:?}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Each refusal of the zone gives its rule token and its line, which config stores.
+#[test]
+fn each_refusal_gives_its_rule_and_its_line() {
+    let at = line(EditList::Add, 3);
+    let cases = [
+        (EditRefusal::Kind, "kind", None),
+        (
+            EditRefusal::OutsideZone { line: at },
+            "outside-zone",
+            Some(at),
+        ),
+        (EditRefusal::TurnedOff { line: at }, "turned-off", Some(at)),
+        (EditRefusal::Absent { line: at }, "absent", Some(at)),
+        (
+            EditRefusal::TwoLifetimes { line: at },
+            "two-lifetimes",
+            Some(at),
+        ),
+        (
+            EditRefusal::LifetimeDiffers { line: at },
+            "lifetime-differs",
+            Some(at),
+        ),
+        (
+            EditRefusal::ReplacesRecord { line: at },
+            "replaces-record",
+            Some(at),
+        ),
+        (EditRefusal::LastApexNs, "last-apex-ns", None),
+        (
+            EditRefusal::CnameBesideData { line: at },
+            "cname-beside-data",
+            Some(at),
+        ),
+        (
+            EditRefusal::DataAtCname { line: at },
+            "data-at-cname",
+            Some(at),
+        ),
+        (
+            EditRefusal::ChangeTooLarge {
+                records: 1,
+                octets: Some(2),
+            },
+            "change-too-large",
+            None,
+        ),
+    ];
+    for (refusal, rule, named) in cases {
+        assert_eq!((refusal.rule(), refusal.line()), (rule, named));
+        let error = EditError::Refused(refusal);
+        assert_eq!((error.rule(), error.line()), (Some(rule), named));
+    }
+    let defect = EditError::Unreplayable {
+        name: name("home.arpa"),
+        rtype: RecordType::SOA,
+    };
+    assert_eq!((defect.rule(), defect.line()), (Some("unreplayable"), None));
+    let guard = EditError::NotEditable(crate::edit::NotEditable::Stopped);
+    assert_eq!((guard.rule(), guard.line()), (None, None));
+}
+
+/// Records of `sizes` octets of data each, as adds of a type of private use, at names of their own.
+fn blobs(sizes: &[usize]) -> Lists {
+    adding(
+        sizes
+            .iter()
+            .enumerate()
+            .map(|(at, size)| {
+                let data = vec![7u8; *size];
+                let rdata = dns_proto::UnknownRdata::new(RecordType::new(65_280), &data)
+                    .unwrap()
+                    .into_owned();
+                at_item(&format!("blob{at}"), RData::Unknown(rdata))
+            })
+            .collect(),
+    )
+}
+
+/// A frame of exactly [`MAX_CHANGE_OCTETS`] octets fits, and one octet more is refused with the
+/// octets that it takes (RZ6-003). The test measures the frame of a first change below the cap,
+/// and grows the data of its last record by the octets left.
+#[test]
+fn a_frame_of_exactly_the_cap_fits() {
+    let mut sizes = vec![60_000; 17];
+    sizes.push(1_000);
+    let Edited::Applied { applied, .. } = edit_on(&zone(), blobs(&sizes)).unwrap() else {
+        panic!("unchanged");
+    };
+    let mut frame = Vec::new();
+    Transaction::change(0, (1, 2), 0, [0; 16], &applied.change)
+        .write(&mut frame)
+        .unwrap();
+    let left = MAX_CHANGE_OCTETS - frame.len();
+    let last = sizes.len() - 1;
+    sizes[last] += left;
+    assert!(matches!(
+        edit_on(&zone(), blobs(&sizes)),
+        Ok(Edited::Applied { .. })
+    ));
+    sizes[last] += 1;
+    let refused = edit_on(&zone(), blobs(&sizes)).unwrap_err();
+    assert_eq!(
+        refused,
+        EditError::Refused(EditRefusal::ChangeTooLarge {
+            records: 20,
+            octets: Some(MAX_CHANGE_OCTETS + 1)
+        })
+    );
+    // The text names the cap of octets that it passed, and not the cap of records (RZ7-001).
+    let EditError::Refused(refusal) = refused else {
+        panic!("a refusal");
+    };
+    assert_eq!(
+        refusal.to_string(),
+        "the change takes 1048577 octets in the journal, and one change takes 1048576 at most. \
+         Send the changes of many sets in more requests. A set_ttl of a set of more than about \
+         5,000 records cannot be split: freeze the zone, edit its file, and thaw it"
+    );
+}
+
+/// A turn on of a CNAME, a DNAME or a WKS record that replaces a served record of its set is
+/// `replaces-record`, at the planner alone, with the owner in any case. A turn on acts where the
+/// served record goes in the same request, an add beside a record held off acts, because a record
+/// held off is not served, and a WKS record of another address replaces nothing (RZ6-001).
+#[test]
+fn a_turn_on_that_replaces_a_served_record_is_refused() {
+    let zone = matrix();
+    let planned = |lists: Lists| plan(&zone, &Edit::new(lists).unwrap(), ttl(300));
+    let on = |item: Item| Lists {
+        turn_on: vec![sent(item)],
+        ..Lists::default()
+    };
+    let turn_on0 = line(EditList::TurnOn, 0);
+    for item in [
+        at_item("alias", RData::Cname(name("ns.sub.home.arpa"))),
+        Item::new(
+            name("ALIAS.home.arpa"),
+            RData::Cname(name("ns.sub.home.arpa")),
+        ),
+        at_item("map", RData::Dname(name("example.com"))),
+        at_item("svc", wks(6, 0x0c)),
+    ] {
+        assert_eq!(
+            planned(on(item)).unwrap_err(),
+            EditRefusal::ReplacesRecord { line: turn_on0 }
+        );
+    }
+    let served_alias = || at_item("alias", RData::Cname(name("host.home.arpa")));
+    for lists in [
+        Lists {
+            remove: vec![sent(served_alias())],
+            ..on(at_item("alias", RData::Cname(name("ns.sub.home.arpa"))))
+        },
+        Lists {
+            turn_off: vec![sent(served_alias())],
+            ..on(at_item("alias", RData::Cname(name("ns.sub.home.arpa"))))
+        },
+    ] {
+        let plan = planned(lists).unwrap();
+        assert!(
+            plan.outcomes
+                .lines()
+                .iter()
+                .all(|(_, outcome)| *outcome == Outcome::Acted)
+        );
+    }
+    let other_address = {
+        let data = [192, 0, 2, 2, 6, 0x40];
+        RData::Unknown(
+            dns_proto::UnknownRdata::new(RecordType::new(11), &data)
+                .unwrap()
+                .into_owned(),
+        )
+    };
+    let plan = planned(on(at_item("svc", other_address))).unwrap();
+    assert_eq!(
+        outcomes(&plan.outcomes),
+        [(EditList::TurnOn, Outcome::Acted)]
+    );
+    let beside_off = planned(adding(vec![at_item(
+        "lone",
+        RData::Cname(name("ns.home.arpa")),
+    )]))
+    .unwrap();
+    assert_eq!(
+        outcomes(&beside_off.outcomes),
+        [(EditList::Add, Outcome::Acted)]
     );
 }
