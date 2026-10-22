@@ -147,7 +147,7 @@ the design of each stays in `05-dynamic-updates.md`.
       record added twice or turned on and given a time in one frame, an add off at an equal serial, a
       lifetime change over a restart, and frames of a build of today. Fuzz: `journal_read` and
       `replay_fold`.
-- [ ] Aging, A1a3b: the oracle of the replay of times, each row with its times written out: the last
+- [x] Aging, A1a3b: the oracle of the replay of times, each row with its times written out: the last
       time that a mark holds and one second past it, the SOA, a record held off, the other kinds of
       add at an equal serial, and a fold that runs on frames of times. Seeds of `replay_fold` and
       `journal_read`.

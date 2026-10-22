@@ -1567,6 +1567,15 @@ mod tests {
         let hows: Vec<Addition> = turning.added.iter().map(|added| added.how).collect();
         assert_eq!(hows, [Addition::TurnedOn, Addition::AddedOff]);
         let flagged = marked(&[turning]);
+        // A change of times alone (ADR-156): at an equal serial, with no removal, every record added
+        // as new, one with a time and one with none.
+        let mut alone = transaction(42);
+        alone.serial_after = alone.serial_before;
+        alone.removed.clear();
+        for added in &mut alone.added {
+            added.how = Addition::New;
+        }
+        let times_alone = marked(&[alone]);
         let seeds = [
             ("whole", raw(&whole)),
             ("torn", raw(&whole[..starts[2] - 5])),
@@ -1587,6 +1596,7 @@ mod tests {
             ("sealed-freeze-with-records", freeze_with_records),
             ("sealed-freeze-moving", freeze_moving),
             ("flagged", raw(&flagged)),
+            ("times-alone", raw(&times_alone)),
         ];
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/journal_read");
         for (label, bytes) in seeds {

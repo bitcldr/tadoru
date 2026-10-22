@@ -223,6 +223,11 @@ fn by_hand() -> Vec<(&'static str, Transaction, Want)> {
         })
     };
     let at = time().unwrap().get();
+    let soa = zone
+        .holds()
+        .find(|record| record.record_type() == RecordType::SOA)
+        .unwrap()
+        .clone();
     let mut cases = Vec::new();
     cases.push((
         "times set alone",
@@ -360,6 +365,80 @@ fn by_hand() -> Vec<(&'static str, Transaction, Want)> {
             time: u64::MAX,
         }),
     ));
+    let mut last = moving(
+        &zone,
+        Change {
+            added: vec![record("new IN A 192.0.2.30")],
+            ..Change::default()
+        },
+    );
+    last.added[1].refreshed = NonZeroU64::new(253_402_300_799);
+    cases.push((
+        "the last time that a mark holds",
+        last.clone(),
+        Want::Times(vec![
+            alias_at(MARKED_AT),
+            "new.home.arpa. A 192.0.2.30 253402300799".to_owned(),
+            www_at(MARKED_AT),
+        ]),
+    ));
+    last.added[1].refreshed = NonZeroU64::new(253_402_300_800);
+    cases.push((
+        "one second past it",
+        last,
+        Want::Error(ReplayError::TimeRange {
+            sequence: 1,
+            name: name("new.home.arpa"),
+            rtype: RecordType::A,
+            time: 253_402_300_800,
+        }),
+    ));
+    cases.push((
+        "the SOA with no time at an equal serial",
+        times_alone(
+            &zone,
+            vec![Added {
+                record: soa,
+                refreshed: None,
+                how: Addition::New,
+            }],
+        ),
+        not_ahead(),
+    ));
+    cases.push((
+        "a new record at an equal serial",
+        times_alone(&zone, vec![add("new IN A 192.0.2.30", None, Addition::New)]),
+        not_ahead(),
+    ));
+    cases.push((
+        "a record held off at an equal serial",
+        times_alone(
+            &zone,
+            vec![add("old 60 IN A 192.0.2.9", None, Addition::New)],
+        ),
+        not_ahead(),
+    ));
+    cases.push((
+        "a change of nothing at an equal serial",
+        times_alone(&zone, Vec::new()),
+        not_ahead(),
+    ));
+    cases.push((
+        "a turn on at an equal serial",
+        times_alone(
+            &zone,
+            vec![add("old 60 IN A 192.0.2.9", None, Addition::TurnedOn)],
+        ),
+        not_ahead(),
+    ));
+    cases.push((
+        "a clear of a static record",
+        times_alone(
+            &zone,
+            vec![add("mail IN A 192.0.2.25", None, Addition::New)],
+        ),
+        Want::Times(vec![alias_at(MARKED_AT), www_at(MARKED_AT)]),
+    ));
     // A key that the same frame turns on, then adds with a time, and a record that the frame adds
     // twice (A1N-001).
     let mut on_then_time = moving(
@@ -409,6 +488,38 @@ fn by_hand() -> Vec<(&'static str, Transaction, Want)> {
         ),
         not_ahead(),
     ));
+    // A time change matches the record as written. At an equal serial, an add at another lifetime
+    // or in another case of the owner is no time change, so the serial had to move. Where it moves,
+    // the add is of a record that the zone already holds.
+    for (lifetime, case, line) in [
+        (
+            "a time change at another lifetime at an equal serial",
+            "a time change at another lifetime at a serial ahead",
+            "www 600 IN A 192.0.2.80",
+        ),
+        (
+            "a time change in another case at an equal serial",
+            "a time change in another case at a serial ahead",
+            "WWW 60 IN A 192.0.2.80",
+        ),
+    ] {
+        cases.push((
+            lifetime,
+            times_alone(&zone, vec![add(line, time(), Addition::New)]),
+            not_ahead(),
+        ));
+        let mut ahead = moving(&zone, Change::default());
+        ahead.added.push(add(line, time(), Addition::New));
+        cases.push((
+            case,
+            ahead,
+            Want::Error(ReplayError::Held {
+                sequence: 1,
+                name: record(line).name,
+                rtype: RecordType::A,
+            }),
+        ));
+    }
     cases
 }
 
@@ -427,6 +538,13 @@ fn the_frames_of_aging_replay_by_their_rules() {
                 let one = one.unwrap_or_else(|error| panic!("{label}: {error}"));
                 assert_eq!(times(&one), want, "{label}");
                 assert_eq!(fold.as_ref(), Ok(&one), "{label}: the fold");
+                // The fold itself took the frame, rather than the replay one by one after it gave
+                // way (A1N-003).
+                assert_eq!(
+                    zone.folded(std::iter::once(&frame)).as_ref(),
+                    Some(&one),
+                    "{label}: the fold gave way"
+                );
             }
             Want::Error(error) => {
                 assert_eq!(one, Err(error.clone()), "{label}");
@@ -462,6 +580,48 @@ fn a_lifetime_change_keeps_its_time_over_a_restart() {
     assert_eq!(one.time_of(&at_600), NonZeroU64::new(MARKED_AT));
 }
 
+/// A run of three frames, a time set alone, a change of records with a time, and a time cleared
+/// alone at the new serial, gives one zone in the fold and in the replay one by one, with the
+/// times of the run.
+#[test]
+fn a_fold_of_times_gives_what_the_replay_one_by_one_gives() {
+    let zone = marked();
+    let first = times_alone(
+        &zone,
+        vec![add("www 60 IN A 192.0.2.80", time(), Addition::New)],
+    );
+    let after_first = zone.replay(&first).unwrap();
+    let mut second = moving(
+        &after_first,
+        Change {
+            added: vec![record("new IN A 192.0.2.30")],
+            ..Change::default()
+        },
+    );
+    second.sequence = 2;
+    second.added[1].refreshed = NonZeroU64::new(MARKED_AT);
+    let after_second = after_first.replay(&second).unwrap();
+    let mut third = times_alone(
+        &after_second,
+        vec![add("alias 60 IN CNAME mail", None, Addition::New)],
+    );
+    third.sequence = 3;
+    let journal = [first, second, third];
+    let one_by_one = one_by_one(&zone, &journal).unwrap();
+    assert_eq!(zone.replay_all(&journal).unwrap(), one_by_one);
+    // The fold itself took the run, rather than the replay one by one after it gave way.
+    assert_eq!(zone.folded(journal.iter()).as_ref(), Some(&one_by_one));
+    let at = time().unwrap().get();
+    assert_eq!(
+        times(&one_by_one),
+        [
+            format!("new.home.arpa. A 192.0.2.30 {MARKED_AT}"),
+            www_at(at)
+        ]
+    );
+    assert_eq!(one_by_one.soa().serial, 2);
+}
+
 /// The seeds of the fuzz target `replay_fold` for the frames of aging: each frame of [`written`]
 /// and of [`by_hand`] on [`MARKED`]. Written by `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone
 /// seeds`, and held to that writer here.
@@ -489,4 +649,16 @@ fn seeds_of_aging_for_the_replay_fold_target() {
             "{label} is stale: TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds"
         );
     }
+}
+
+/// The last time that the replay takes is the last moment that the reader of a mark reads,
+/// 9999-12-31T23:59:59Z, so a zone never holds a time that its file cannot keep (A1N-005). Break:
+/// move `LAST_TIME` by one second.
+#[test]
+fn the_last_time_is_the_last_moment_of_a_mark() {
+    assert_eq!(
+        crate::civil::moment_of("9999-12-31T23:59:59Z"),
+        Some(LAST_TIME)
+    );
+    assert_eq!(LAST_TIME, 253_402_300_799);
 }
