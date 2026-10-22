@@ -734,6 +734,16 @@ pub enum JournalFileError {
         #[source]
         source: std::io::Error,
     },
+    /// The write or the sync of an append failed, at `stage` (ADR-095 Decision 5). The frame can
+    /// be whole on the disk, short, or not there, and after a sync that failed a read can find it
+    /// in the cache and not on the disk.
+    #[error("{path}: could not {}: {source}", .stage.doing())]
+    Append {
+        path: PathBuf,
+        stage: AppendStage,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("{path}: {source}")]
     Header {
         path: PathBuf,
@@ -1062,28 +1072,37 @@ impl Journal {
         // read finds in the cache and not on the disk.
         let written = if fail_for_a_test() {
             Err((
-                WRITE,
+                AppendStage::Write,
                 std::io::Error::other("a write that fails for a test"),
             ))
         } else {
             self.file
                 .seek(SeekFrom::Start(self.end))
                 .and_then(|_| self.file.write_all(&bytes))
-                .map_err(|source| (WRITE, source))
+                .map_err(|source| (AppendStage::Write, source))
                 .and_then(|()| {
                     if sync_fails_for_a_test() {
-                        return Err((SYNC, std::io::Error::other("a sync that fails for a test")));
+                        return Err((
+                            AppendStage::Sync,
+                            std::io::Error::other("a sync that fails for a test"),
+                        ));
                     }
-                    self.file.sync_data().map_err(|source| (SYNC, source))
+                    self.file
+                        .sync_data()
+                        .map_err(|source| (AppendStage::Sync, source))
                 })
         };
-        if let Err((doing, source)) = written {
+        if let Err((stage, source)) = written {
             self.tail = Tail::Unknown;
             let _ = self
                 .file
                 .set_len(self.end)
                 .and_then(|()| self.file.sync_all());
-            return Err(io(&self.path, doing, source));
+            return Err(JournalFileError::Append {
+                path: self.path.clone(),
+                stage,
+                source,
+            });
         }
         self.end += offset(bytes.len());
         self.sequence = transaction.sequence;
@@ -1091,10 +1110,24 @@ impl Journal {
     }
 }
 
-/// What an append did where its write failed, as [`JournalFileError::Io`] names it.
-pub(crate) const WRITE: &str = "write a transaction";
-/// What an append did where its sync failed, after its write.
-pub(crate) const SYNC: &str = "sync a transaction";
+/// The step of an append that failed ([`JournalFileError::Append`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppendStage {
+    /// The write of the frame.
+    Write,
+    /// The sync after the write.
+    Sync,
+}
+
+impl AppendStage {
+    /// What the append did at this stage, as its error says.
+    pub fn doing(self) -> &'static str {
+        match self {
+            AppendStage::Write => "write a transaction",
+            AppendStage::Sync => "sync a transaction",
+        }
+    }
+}
 
 #[cfg(test)]
 thread_local! {
@@ -1318,7 +1351,16 @@ mod tests {
                     matches!(error, JournalFileError::Copied { sequence: 1, .. }),
                     "{error}"
                 ),
-                _ => assert!(matches!(error, JournalFileError::Io { .. }), "{error}"),
+                _ => assert!(
+                    matches!(
+                        error,
+                        JournalFileError::Append {
+                            stage: AppendStage::Write,
+                            ..
+                        }
+                    ),
+                    "{error}"
+                ),
             }
             assert!(!new.exists(), "{case}");
             Journal::write_new(&zones, &header(), &[(frame.clone(), checksum)]).unwrap();
@@ -1550,7 +1592,10 @@ mod tests {
         };
         assert!(matches!(
             refusing.append(&transaction(1)).unwrap_err(),
-            JournalFileError::Io { .. }
+            JournalFileError::Append {
+                stage: AppendStage::Write,
+                ..
+            }
         ));
         assert_eq!((refusing.tail(), refusing.sequence()), (Tail::Unknown, 0));
         let refused = refusing.append(&transaction(1)).unwrap_err();

@@ -15,6 +15,7 @@ use zone::Origin;
 use zone::journal::{Header, Transaction};
 
 use super::{Command, CommandError, ConfigManager, Payload};
+pub(in crate::command) use crate::journal::AppendStage;
 use crate::journal::chain::{Chain, Standing, chain, named_by, recorded};
 use crate::journal::lost::{FileReading, Known, Lost, lost, lost_without_ledger};
 use crate::journal::{FILE, Journal, Tail, new_id};
@@ -1661,7 +1662,7 @@ impl ConfigManager {
                 Ok(appended) => appended,
                 // A write to the disk that failed can leave the transaction whole or not at
                 // all. Every other refusal of `append` comes before anything is written.
-                Err(Append::Io(reason)) => {
+                Err(Append::Io { reason, .. }) => {
                     self.set_head(id, Head::Unsettled { known: held });
                     return Err(UpdateFailed::Unsettled { reason });
                 }
@@ -4499,11 +4500,34 @@ pub(super) struct OpenJournal {
 }
 
 /// Why an append did not happen.
+#[derive(Debug)]
 pub(super) enum Append {
-    /// A write to the disk failed: the transaction can be whole on the disk or not at all.
-    Io(String),
+    /// A write to the disk failed: the transaction can be whole on the disk, short, or not
+    /// there. `stage` says whether the write or the sync failed (ADR-095 Decision 5): after a sync
+    /// that failed, a read can find the frame in the cache and not on the disk.
+    Io {
+        #[cfg_attr(not(test), expect(dead_code, reason = "task 6b4 reads it"))]
+        stage: AppendStage,
+        reason: String,
+    },
     /// Refused before anything was written.
     Refused(String),
+}
+
+/// The append of a journal as it failed: a write or a sync that failed names its stage, and
+/// any other error of the disk counts as a write.
+fn append_error(error: crate::journal::JournalFileError) -> Append {
+    match &error {
+        crate::journal::JournalFileError::Append { stage, .. } => Append::Io {
+            stage: *stage,
+            reason: error.to_string(),
+        },
+        crate::journal::JournalFileError::Io { .. } => Append::Io {
+            stage: AppendStage::Write,
+            reason: error.to_string(),
+        },
+        _ => Append::Refused(error.to_string()),
+    }
 }
 
 impl OpenJournal {
@@ -4538,13 +4562,7 @@ impl OpenJournal {
             u64::try_from(now).unwrap_or(0),
             command_digest(command),
         );
-        let checksum = self
-            .journal
-            .append(&transaction)
-            .map_err(|error| match error {
-                crate::journal::JournalFileError::Io { .. } => Append::Io(error.to_string()),
-                error => Append::Refused(error.to_string()),
-            })?;
+        let checksum = self.journal.append(&transaction).map_err(append_error)?;
         self.history = history_step(self.history, sequence, &checksum);
         Ok((
             JournalPlace {
@@ -4568,22 +4586,44 @@ impl OpenJournal {
         let sequence = self.journal.sequence().checked_add(1).ok_or_else(|| {
             Append::Refused("the journal is at the highest sequence there is".to_string())
         })?;
-        // A time that the frame would drop is refused before anything is written (B3C-003).
+        let intended = JournalPlace {
+            journal: self.id,
+            sequence,
+        };
+        let digest = journal_digest(command);
+        self.append_change_at(intended, digest, (serial_before, serial_after), now, change)
+    }
+
+    /// Append the change at the place `intended`, as the transaction of the command whose digest
+    /// is `digest`, synced, and give that place and the digest of the journal after it. A place
+    /// that is not the next of this journal is refused before anything is written, so the append
+    /// never lands where its row does not say (ADR-095 Decision 5, step 15).
+    pub(super) fn append_change_at(
+        &mut self,
+        intended: JournalPlace,
+        digest: [u8; 16],
+        serials: (u32, u32),
+        now: i64,
+        change: &zone::Change,
+    ) -> Result<(JournalPlace, [u8; 32]), Append> {
+        let sequence = intended.sequence;
+        if intended.journal != self.id || self.journal.sequence().checked_add(1) != Some(sequence) {
+            return Err(Append::Refused(format!(
+                "the journal is at sequence {} of another place than the one that the change \
+                 names",
+                self.journal.sequence()
+            )));
+        }
         let transaction = Transaction::change(
             sequence,
-            (serial_before, serial_after),
+            serials,
             u64::try_from(now).unwrap_or(0),
-            journal_digest(command),
+            digest,
             change,
         )
+        // A time that the frame would drop is refused before anything is written (B3C-003).
         .map_err(|error| Append::Refused(error.to_string()))?;
-        let checksum = self
-            .journal
-            .append(&transaction)
-            .map_err(|error| match error {
-                crate::journal::JournalFileError::Io { .. } => Append::Io(error.to_string()),
-                error => Append::Refused(error.to_string()),
-            })?;
+        let checksum = self.journal.append(&transaction).map_err(append_error)?;
         self.history = history_step(self.history, sequence, &checksum);
         self.after.append(&transaction);
         Ok((
@@ -24602,6 +24642,61 @@ pub(super) mod tests {
                 "{words}: {error}"
             );
             assert_eq!(error.rcode(), Rcode::SERVFAIL);
+        }
+    }
+
+    /// An append at a place that is not the next of its journal is refused, and writes nothing.
+    /// A write and a sync that fail name their stage by its type.
+    #[test]
+    fn an_append_names_its_place_and_its_stage() {
+        let (dir, manager, live) = serving();
+        manager
+            .submit_update(command("u1", add("a", 1)), 100)
+            .unwrap();
+        let revision = live.snapshot().revision;
+        let open =
+            || match manager.bound_reading(&example_test(), revision, &std::cell::Cell::new(false))
+            {
+                Ok(Bound::Journal(open)) => open,
+                Ok(Bound::None) => panic!("no journal"),
+                Err(error) => panic!("{error}"),
+            };
+        let bytes = std::fs::read(journal(&dir)).unwrap();
+        let change = zone::Change::default();
+        let mut journal_of = open();
+        let at = journal_of.place();
+        let next = JournalPlace {
+            sequence: at.sequence + 1,
+            ..at
+        };
+        for wrong in [
+            JournalPlace {
+                sequence: at.sequence + 2,
+                ..at
+            },
+            at,
+            JournalPlace {
+                journal: [0x44; 16],
+                ..next
+            },
+        ] {
+            assert!(matches!(
+                journal_of.append_change_at(wrong, [0; 16], (1, 2), 100, &change),
+                Err(Append::Refused(_))
+            ));
+            assert_eq!(std::fs::read(journal(&dir)).unwrap(), bytes);
+        }
+        for (hook, stage) in [
+            (&crate::journal::FAIL_NEXT_APPEND, AppendStage::Write),
+            (&crate::journal::FAIL_NEXT_SYNC, AppendStage::Sync),
+        ] {
+            let mut journal_of = open();
+            hook.with(|fail| fail.set(true));
+            assert!(matches!(
+                journal_of.append_change_at(next, [0; 16], (1, 2), 100, &change),
+                Err(Append::Io { stage: failed, .. }) if failed == stage
+            ));
+            assert_eq!(std::fs::read(journal(&dir)).unwrap(), bytes);
         }
     }
 
