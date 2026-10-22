@@ -2291,10 +2291,19 @@ impl Zone {
     /// it makes (RFC 6672 section 3.1). The bound of [`MAX_CHAIN`] links counts both.
     fn check_chains(&self) -> Result<(), ZoneError> {
         self.check_dname_loops()?;
-        for start in self.names_in_key_order(|_, held| self.chain_step(&held.name).is_some()) {
+        // Each name that starts a chain, with its first step, in the order of the keys, so a zone
+        // with two names at fault is refused for the same one on every run. The first step is
+        // taken once, here, and the walk goes on from it.
+        let mut starts: Vec<(&Vec<u8>, &Held, Name<'static>)> = self
+            .names
+            .iter()
+            .filter_map(|(key, held)| Some((key, held, self.chain_step(&held.name)?)))
+            .collect();
+        starts.sort_unstable_by(|left, right| left.0.cmp(right.0));
+        for (_, start, first) in starts {
             let mut seen: Vec<Name<'static>> = vec![start.name.clone()];
-            let mut at = start.name.clone();
-            while let Some(target) = self.chain_step(&at) {
+            let mut target = first;
+            loop {
                 if seen.len() > MAX_CHAIN {
                     return Err(ZoneError::ChainTooLong {
                         id: self.id.clone(),
@@ -2308,8 +2317,12 @@ impl Zone {
                         name: start.name.clone(),
                     });
                 }
-                seen.push(target.clone());
-                at = target;
+                let next = self.chain_step(&target);
+                seen.push(target);
+                match next {
+                    Some(step) => target = step,
+                    None => break,
+                }
             }
         }
         Ok(())
@@ -3700,25 +3713,39 @@ impl Zones {
                 }
             }
         }
+        // The refusal names the name past the bound whose key comes first in the first zone that
+        // holds one, as a walk in the order of the keys would. One pass over the names of each zone
+        // finds it, with no second sort of the aliases: review found the sort of the first pass
+        // done again here (CL-002).
         for zone in self.answering() {
-            for start in zone.names_in_key_order(|key, _| rest.contains_key(key)) {
-                let Some(links) = rest.get(&key_of(&start.name)) else {
+            let mut first: Option<&Held> = None;
+            let mut first_key: &[u8] = &[];
+            for (key, start) in &zone.names {
+                let Some(links) = rest.get(key) else {
                     continue;
                 };
-                let mut buffer = [0u8; KEY];
-                let mut at = strip_label(key_in(&start.name, &mut buffer));
+                if first.is_some() && first_key <= key.as_slice() {
+                    continue;
+                }
+                let mut at = strip_label(key);
                 while let Some(above) = at {
-                    if let Some(before) = into.get(above)
-                        && before + links > MAX_CHAIN
+                    if into
+                        .get(above)
+                        .is_some_and(|before| before + links > MAX_CHAIN)
                     {
-                        return Err(ZoneError::ChainTooLong {
-                            id: zone.id.clone(),
-                            name: start.name.clone(),
-                            limit: MAX_CHAIN,
-                        });
+                        first = Some(start);
+                        first_key = key;
+                        break;
                     }
                     at = strip_label(above);
                 }
+            }
+            if let Some(start) = first {
+                return Err(ZoneError::ChainTooLong {
+                    id: zone.id.clone(),
+                    name: start.name.clone(),
+                    limit: MAX_CHAIN,
+                });
             }
         }
         Ok(())
@@ -6914,6 +6941,36 @@ ns.iot     IN A  192.168.6.2
             matches!(refused, ZoneError::ChainTooLong { .. }),
             "{refused}"
         );
+    }
+
+    /// Eight DNAME links into a subtree that holds two aliases, `a` and `b`, of one link each. Only
+    /// the count of the links into a name, the third pass of `Zones::check_chains`, sees the nine
+    /// links, and it names `a`, whose key comes first, on every build. Breaks: take the first name
+    /// past the bound in the order of the map, and either name comes back.
+    #[test]
+    fn a_dname_chain_into_two_aliases_is_refused_for_the_same_name_on_every_build() {
+        let mut records: Vec<Record<'static>> = (0..MAX_CHAIN)
+            .map(|n| {
+                let target = match n + 1 == MAX_CHAIN {
+                    true => "s.home.arpa.".to_string(),
+                    false => format!("d{}.home.arpa.", n + 1),
+                };
+                dname(&format!("d{n}.home.arpa"), &target)
+            })
+            .collect();
+        for owner in ["b.s.home.arpa", "a.s.home.arpa"] {
+            records.push(record(owner, RecordType::CNAME, "elsewhere.example."));
+        }
+        let one = zone_at("home.arpa", records[..MAX_CHAIN].to_vec());
+        Zones::new(vec![one], Served::Upstream).expect("eight links and no alias");
+        for _ in 0..32 {
+            let zone = zone_at("home.arpa", records.clone());
+            let refused = Zones::new(vec![zone], Served::Upstream).expect_err("nine links");
+            let ZoneError::ChainTooLong { name: at, .. } = &refused else {
+                panic!("{refused}");
+            };
+            assert_eq!(at, &name("a.s.home.arpa"));
+        }
     }
 
     /// A query below a DNAME owner can map onto a name that starts a chain of aliases, and the
