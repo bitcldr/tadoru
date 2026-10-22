@@ -420,8 +420,13 @@ impl ControlStore {
             });
         }
         let connection = Connection::open_with_flags(
-            format!("file:{}?mode=ro&immutable=1", uri_path(&path)),
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+            format!(
+                "file:{}?mode=ro&immutable=1",
+                uri_path(&crate::open::resolved(&path)?)
+            ),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+                | rusqlite::OpenFlags::SQLITE_OPEN_URI
+                | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )
         .map_err(|error| StoreError::unopenable(&path, &error))?;
         let found: Option<u32> = connection

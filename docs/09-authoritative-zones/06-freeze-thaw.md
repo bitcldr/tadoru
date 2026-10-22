@@ -679,6 +679,13 @@ update between the two.
       leaves alone. A restore that deletes a frozen zone, with its journal kept, also lets a later
       command make the zone again, which then publishes frozen with no files in the configuration
       root, so its thaw finds none. The refusal of the hand edit left both out.
+- [x] Every store of `state` opens its database with no link followed at its name
+      (`SQLITE_OPEN_NOFOLLOW`), and narrows its mode through a descriptor opened with no link
+      followed. So a link put at the name of a database after a check of that name is refused at
+      the open. The directory of the database is resolved first, so a state root under a
+      directory that is a link still opens (ADR-030). Tests of a link to a database elsewhere and
+      of a dangling link, for each way that a store opens: the target is not made, written or
+      narrowed; and of each way through a linked directory.
 - [x] The warning for a static zone whose records changed without its serial.
 - [x] The two routes, the state in `tadoru zone list` and `GET /api/zones`, and the health list.
       The route of the freeze first waits until the queue of updates is empty, at most for the

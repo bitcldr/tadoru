@@ -6,9 +6,9 @@
 //!
 //! See `docs/03-config-store-and-api/08-state-stores.md`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, OptionalExtension as _};
+use rusqlite::{Connection, OpenFlags, OptionalExtension as _};
 
 use crate::error::StoreError;
 
@@ -73,16 +73,47 @@ pub(crate) struct Migration {
     pub statements: &'static str,
 }
 
+/// The flags of every open of a store: those of `Connection::open`, and no link followed at the
+/// name of the database. A link there is refused at the open itself, whatever a caller checked of
+/// the name before, so no store writes, migrates or narrows a file outside its directory through
+/// a link put at its name. Review found the restore following one (RLC-001).
+pub(crate) fn flags() -> OpenFlags {
+    OpenFlags::default() | OpenFlags::SQLITE_OPEN_NOFOLLOW
+}
+
+/// The path that an open with [`flags`] takes for `path`: its directory resolved to the path
+/// with no link in it, and the name of the file. SQLite refuses a link in any part of the path
+/// under `SQLITE_OPEN_NOFOLLOW`, and a state root may sit under a directory that is a link
+/// (ADR-030), so the directory is resolved first, and only the name of the file is held to no
+/// link. Messages keep the path that the operator gave. Review found the start refused under a
+/// linked directory (FL-001).
+pub(crate) fn resolved(path: &Path) -> Result<PathBuf, StoreError> {
+    let (Some(directory), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(StoreError::Unopenable {
+            path: path.to_path_buf(),
+            problem: String::from("names no file"),
+        });
+    };
+    let directory = match directory.as_os_str().is_empty() {
+        true => Path::new("."),
+        false => directory,
+    };
+    let directory =
+        std::fs::canonicalize(directory).map_err(|error| StoreError::unopenable(path, &error))?;
+    Ok(directory.join(name))
+}
+
 /// Open a database, set it up, and bring it to the newest schema.
 pub(crate) fn open(
     path: &Path,
     durability: Durability,
     migrations: &[Migration],
 ) -> Result<Connection, StoreError> {
-    let connection =
-        Connection::open(path).map_err(|error| StoreError::unopenable(path, &error))?;
+    let opened = resolved(path)?;
+    let connection = Connection::open_with_flags(&opened, flags())
+        .map_err(|error| StoreError::unopenable(path, &error))?;
 
-    narrow_mode(path)?;
+    narrow_mode(path, &opened)?;
 
     // Space a deletion frees goes back to the filesystem rather than staying in
     // the file as free pages. It only takes effect on a database with no tables
@@ -261,22 +292,36 @@ fn migrate(
 ///
 /// Narrowing only, the same rule the config root follows: a file somebody made
 /// stricter stays stricter, and one left readable by an unset umask does not.
+///
+/// Through a descriptor opened with no link followed, so the mode read and the mode set are of
+/// the one file, and a link put at the name after the open of the database is refused rather
+/// than followed (RLC-001).
 #[cfg(unix)]
-fn narrow_mode(path: &Path) -> Result<(), StoreError> {
-    use std::os::unix::fs::PermissionsExt;
+fn narrow_mode(path: &Path, opened: &Path) -> Result<(), StoreError> {
+    use rustix::fs::{Mode, OFlags};
 
-    let metadata = std::fs::metadata(path).map_err(|error| StoreError::unopenable(path, &error))?;
-    let current = metadata.permissions().mode() & 0o777;
+    let unopenable = |error: rustix::io::Errno| {
+        StoreError::unopenable(
+            path,
+            &std::io::Error::from_raw_os_error(error.raw_os_error()),
+        )
+    };
+    let file = rustix::fs::open(
+        opened,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(unopenable)?;
+    let current = std_mode(rustix::fs::fstat(&file).map_err(unopenable)?.st_mode) & 0o777;
     let narrowed = current & DATABASE_MODE;
     if narrowed == current {
         return Ok(());
     }
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(narrowed))
-        .map_err(|error| StoreError::unopenable(path, &error))
+    rustix::fs::fchmod(&file, rustix_mode(narrowed)).map_err(unopenable)
 }
 
 #[cfg(not(unix))]
-fn narrow_mode(_path: &Path) -> Result<(), StoreError> {
+fn narrow_mode(_path: &Path, _opened: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 
@@ -493,6 +538,74 @@ mod tests {
                 .unwrap();
             assert_eq!(synchronous, expected, "{name}");
         }
+    }
+
+    /// A link at the name of a database is refused at the open, to a database elsewhere and to
+    /// nothing: the target is not made, written, migrated or narrowed. Review found a link
+    /// followed by an open after a check of the name (RLC-001).
+    #[cfg(unix)]
+    #[test]
+    fn a_link_at_the_name_of_a_database_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let target = elsewhere.join("t.sqlite");
+        drop(open(&target, Durability::Flush, ONE).unwrap());
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let before = std::fs::read(&target).unwrap();
+        let listed = |at: &Path| {
+            let mut names: Vec<_> = std::fs::read_dir(at)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            names.sort();
+            names
+        };
+        let files = listed(&elsewhere);
+        let linked = dir.path().join("linked.sqlite");
+        std::os::unix::fs::symlink(&target, &linked).unwrap();
+        let refused = open(&linked, Durability::Flush, TWO);
+        assert!(
+            matches!(refused, Err(StoreError::Unopenable { .. })),
+            "{refused:?}"
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), before);
+        assert_eq!(listed(&elsewhere), files, "a side file was made");
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o644, "the target was narrowed");
+
+        let dangling = dir.path().join("dangling.sqlite");
+        let nowhere = elsewhere.join("nowhere.sqlite");
+        std::os::unix::fs::symlink(&nowhere, &dangling).unwrap();
+        let refused = open(&dangling, Durability::Flush, ONE);
+        assert!(
+            matches!(refused, Err(StoreError::Unopenable { .. })),
+            "{refused:?}"
+        );
+        assert!(!nowhere.exists(), "the open made the target of the link");
+        assert_eq!(listed(&elsewhere), files);
+    }
+
+    /// The narrowing of the mode follows no link at the name either.
+    #[cfg(unix)]
+    #[test]
+    fn the_narrowing_follows_no_link() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        std::fs::write(&target, b"x").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let linked = dir.path().join("linked");
+        std::os::unix::fs::symlink(&target, &linked).unwrap();
+        assert!(narrow_mode(&linked, &linked).is_err());
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o644);
+        narrow_mode(&target, &target).unwrap();
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 
     #[cfg(unix)]
