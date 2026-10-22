@@ -853,7 +853,12 @@ triggers hold the rules of ADR-095 Decision 6 in the database:
   Each run over such an archive moves the era of that ledger once, so a run again after a stop
   moves it once more, which closes nothing less. That ledger must be a regular file: a link, or
   anything else at its name, is refused before the mark, because the restore would follow it out
-  of the state root (F4-003). The restore prints no line about the era.
+  of the state root (F4-003). The restore prints no line about the era. A restore that stops
+  after its mark, among its files or after them, leaves the mark, which refuses the server start
+  and a backup. The store reads no mark, so the archive's rows answer through it until the same
+  archive runs again. A rerun replaces the file again, and moves the era once from the archive's,
+  so the era comes out the same at every step it stopped at. Recovery runs only at the server
+  start after the mark clears.
 - A move up closes every row only where each holds an era that the ledger has had. So one rule,
   `check_record_change_era`, holds the ledger to that: exactly one row of the era, with an integer
   era from 1 and below the largest integer, and every row of `record_changes` of an integer era
@@ -1302,10 +1307,16 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       ignores the move, and of an archive with no ledger over a ledger here with rows of era 2, and
       over a link to a ledger or to nothing. The ledgers from before migrations 11 and 12 are
       tested in `state`, and through a restore in 2c4c.
-- [ ] The record change of ADR-095, task 2c4c: `tadoru`: tests of several restores, each key of
-      each archive checked, and of a crash at each point of a restore: partway through the files,
-      before and after `control.sqlite`, and after the era, the manager, the adoption and the
-      reconcile, with the server start apart from a start of a record change.
+- [x] The record change of ADR-095, task 2c4c: `tadoru`: tests of several restores, each key of
+      each archive checked, and of a stop at these points of a restore: among the files, before
+      and after `control.sqlite`, through a stop inside `state::backup::put_in_place` that only
+      the feature `test-support` of `state` builds, and after the era, the sessions of an
+      archive that carries `auth.sqlite` and a session, which is gone at the stop, the manager,
+      the adoption and the reconcile. A start of the binary against a state root with a mark
+      exits before it opens a database. Restores of archives whose ledger is at migrations 10 and
+      11. A failure of `mark_finished` is not tested apart: it leaves the mark as the stop after
+      the reconcile does. The feature is off in an ordinary build of the binary; a build with
+      `--all-targets` turns it on, because it builds the tests too.
 - [x] The record change of ADR-095, task 3a: `zone`: `Edit`, each line held with its text as
       sent, and the octets of Decision 4 with known answers.
 - [x] The record change of ADR-095, task 3b: `zone`: the checks of one line of the request alone

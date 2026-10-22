@@ -2248,6 +2248,31 @@ fn uri_path(path: &Path) -> String {
     out
 }
 
+/// What the tests of another crate need of the ledger. Only the feature `test-support` builds it,
+/// and only the tests of `tadoru` turn that on.
+#[cfg(feature = "test-support")]
+pub mod testing {
+    use std::path::Path;
+
+    use crate::error::StoreError;
+
+    /// Make the ledger of `state_root` with its first `migrations` migrations alone, as an older
+    /// build left it, and give its connection back. A count past the last takes them all.
+    pub fn open_through(
+        state_root: &Path,
+        migrations: usize,
+    ) -> Result<rusqlite::Connection, StoreError> {
+        let migrations = super::MIGRATIONS
+            .get(..migrations)
+            .unwrap_or(super::MIGRATIONS);
+        super::open(
+            &state_root.join(super::FILE),
+            super::Durability::Flush,
+            migrations,
+        )
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
