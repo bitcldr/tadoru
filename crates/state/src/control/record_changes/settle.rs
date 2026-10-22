@@ -1,4 +1,7 @@
-//! The settlement of a pending record change (ADR-095, Decision 6).
+//! The settlement of a pending record change (ADR-095, Decision 6), and the reads of the rows
+//! that the recovery of a start makes: the rows owed a result, and the commands that rows name.
+
+use std::collections::HashSet;
 
 use rusqlite::{OptionalExtension as _, params};
 use tadoru_core::{CommandId, CommandState};
@@ -324,6 +327,37 @@ impl ControlStore {
             ))
         }));
         Ok(owed)
+    }
+
+    /// The commands of `commands` that a row of `record_changes` names, in one read. It reads the
+    /// column of the command alone, by its unique index, so a row whose other columns do not
+    /// read is found too. The start decides by it which command at `received` of a record change
+    /// a row holds, which only the recovery of a record change may settle, and which has no row,
+    /// which the generic recovery takes. An error of SQL is the error of the whole set.
+    pub fn record_change_commands(
+        &self,
+        commands: &[CommandId],
+    ) -> Result<HashSet<CommandId>, StoreError> {
+        let failed = |error: rusqlite::Error| {
+            StoreError::failed("reading the commands of record changes", &error)
+        };
+        let mut connection = self.lock();
+        let transaction = connection.transaction().map_err(failed)?;
+        let mut found = HashSet::new();
+        {
+            let mut statement = transaction
+                .prepare("SELECT EXISTS (SELECT 1 FROM record_changes WHERE command = ?1)")
+                .map_err(failed)?;
+            for command in commands {
+                let named: bool = statement
+                    .query_row([command.as_str()], |row| row.get(0))
+                    .map_err(failed)?;
+                if named {
+                    found.insert(command.clone());
+                }
+            }
+        }
+        Ok(found)
     }
 
     /// Move the command `command` of the record change of `key` to the state that follows its

@@ -1,7 +1,8 @@
 //! Tests of the bounds of the audit in the start: the pinned commands of a zone and of the
 //! server, and the room of the audit, after the quotas (ADR-095 Decisions 5 and 10, task 2c3b of
 //! `07-zone-types.md`). Then the tests of the admission before a start, which gives what the start
-//! would meet with nothing written (task 2c3d).
+//! would meet with nothing written (task 2c3d), and of the commands that rows name (task
+//! 2c3e).
 
 #![allow(clippy::unwrap_used)]
 
@@ -1231,4 +1232,85 @@ fn a_failure_in_the_step_of_the_key_names_its_operation() {
         "{started:?}"
     );
     assert_eq!(rows(&store), before);
+}
+
+/// The commands that a row names are found, and no other: a pending row, a settled row, and a
+/// row whose flag of the shared quotas does not read, which the read refuses while it answers.
+/// A command of a record change at `received` with no row, and an id that no command has, are
+/// not found, and an empty list finds nothing.
+#[test]
+fn the_commands_of_record_changes_are_found_by_their_rows() {
+    let (_dir, store) = fresh();
+    let mut named = Vec::new();
+    for (octet, build) in [(1, pending(1, 1)), (2, unchanged()), (3, pending(1, 2))] {
+        let started =
+            store.start_record_change(&request(octet, "a-test"), &WIDE, &bases(&[]), NOW, |_| {
+                build
+            });
+        let Ok(RecordStarted::New(command)) = started else {
+            panic!("{started:?}")
+        };
+        named.push(command);
+    }
+    super::era::loosen(&store);
+    let connection = store.lock_for_tests();
+    connection
+        .execute_batch(
+            "DROP TRIGGER record_change_keeps_its_era; PRAGMA ignore_check_constraints = ON;",
+        )
+        .unwrap();
+    connection
+        .execute(
+            "UPDATE record_changes SET counts_shared_quotas = 'yes' WHERE key_id = ?1",
+            [[3u8; 16].as_slice()],
+        )
+        .unwrap();
+    drop(connection);
+    assert!(
+        matches!(
+            store.stored_record_change(&RecordKey::new([3; 16]), NOW),
+            Err(StoreError::Unreadable { .. })
+        ),
+        "the row of key 3 does not read"
+    );
+    let orphan = id_of(4);
+    store
+        .lock_for_tests()
+        .execute(
+            "INSERT INTO commands (id, origin, summary, state, received_at)
+             VALUES (?1, 'api', 'zone records', 'received', 1)",
+            [&orphan],
+        )
+        .unwrap();
+    let mut asked = named.clone();
+    asked.push(tadoru_core::CommandId::new(orphan).unwrap());
+    asked.push(tadoru_core::CommandId::new(id_of(5)).unwrap());
+    let found = store.record_change_commands(&asked).unwrap();
+    let expected: std::collections::HashSet<_> = named.into_iter().collect();
+    assert_eq!(found, expected);
+    assert!(store.record_change_commands(&[]).unwrap().is_empty());
+    // One search of the unique index of the command for each id, with no scan of the table.
+    let connection = store.lock_for_tests();
+    let mut statement = connection
+        .prepare(
+            "EXPLAIN QUERY PLAN SELECT EXISTS (SELECT 1 FROM record_changes WHERE command = ?1)",
+        )
+        .unwrap();
+    let details: Vec<String> = statement
+        .query_map(["x"], |row| row.get::<_, String>(3))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert!(
+        details
+            .iter()
+            .any(|detail| detail.starts_with("SEARCH record_changes USING COVERING INDEX")),
+        "{details:?}"
+    );
+    assert!(
+        !details
+            .iter()
+            .any(|detail| detail.starts_with("SCAN record_changes")),
+        "{details:?}"
+    );
 }
