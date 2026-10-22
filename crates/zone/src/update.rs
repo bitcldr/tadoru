@@ -349,7 +349,7 @@ impl Zone {
                 return Err(UpdateError::Ignored { name, rtype, rule });
             }
         }
-        working.move_serial(&self.apex, scheme, now);
+        working.move_serial(&self.apex, scheme, now, false);
 
         let change = working.change();
         // The zone after is the zone before with the `Change` replayed, so a replay of the journal
@@ -535,7 +535,7 @@ impl Zone {
 type Wanted<'u, 'a> = (Name<'static>, Vec<&'u Record<'a>>);
 
 /// The records of a zone while an update changes them: by the key of the owner, then by type.
-struct Working {
+pub(crate) struct Working {
     owners: BTreeMap<Vec<u8>, BTreeMap<u16, Set>>,
     /// The keys of the names that hold an ANAME, which an update cannot change. An ANAME is data
     /// of its owner, so a CNAME added there is a CNAME beside other data.
@@ -680,7 +680,7 @@ impl Set {
 
 impl Working {
     /// The working sets of `records` ([`sets_of`]).
-    fn of<'z>(
+    pub(crate) fn of<'z>(
         records: impl Iterator<Item = &'z Record<'static>>,
         anames: HashSet<Vec<u8>>,
         serial: u32,
@@ -725,7 +725,7 @@ impl Working {
 
     /// What the changes did, owner by owner: each record counted by its owner, type, data and
     /// lifetime, as written.
-    fn change(&self) -> Change {
+    pub(crate) fn change(&self) -> Change {
         let mut change = Change::default();
         for (key, before) in &self.before {
             let after: Vec<Record<'static>> = self
@@ -789,7 +789,11 @@ impl Working {
     /// One change of the update section (RFC 2136 section 3.4.2), which can be one the RFC ignores,
     /// or a deletion of what the zone keeps. It says which rule ignored it, where one did, and the
     /// rest of the change applies as the RFC reads it.
-    fn apply(&mut self, change: &UpdateRecord<'_>, apex: &Name<'static>) -> Option<Ignored> {
+    pub(crate) fn apply(
+        &mut self,
+        change: &UpdateRecord<'_>,
+        apex: &Name<'static>,
+    ) -> Option<Ignored> {
         match change {
             UpdateRecord::Add(record) => self.add(record.clone().into_owned(), apex),
             UpdateRecord::DeleteName(name) => {
@@ -841,11 +845,19 @@ impl Working {
         }
     }
 
-    /// Move the serial of the SOA at `apex` by `scheme` at `now`, where the changes changed the zone
-    /// and left the serial where it was (RFC 2136 section 3.6). A change that set a serial of its
-    /// own keeps it.
-    fn move_serial(&mut self, apex: &Name<'static>, scheme: SerialScheme, now: SystemTime) {
-        if !self.changed() {
+    /// Move the serial of the SOA at `apex` by `scheme` at `now`, where the changes changed the zone,
+    /// or `moved` says that something else did, and left the serial where it was (RFC 2136 section
+    /// 3.6). A change that set a serial of its own keeps it. A record change moves the serial for a
+    /// change of the records turned off alone, which the working sets do not hold (ADR-095
+    /// Decision 3).
+    pub(crate) fn move_serial(
+        &mut self,
+        apex: &Name<'static>,
+        scheme: SerialScheme,
+        now: SystemTime,
+        moved: bool,
+    ) {
+        if !moved && !self.changed() {
             return;
         }
         let serial = self.serial;
@@ -932,13 +944,54 @@ impl Working {
         (same_ttl && !replaced).then_some(Ignored::NoEffect)
     }
 
+    /// The record of the set of `name` and `rtype` whose canonical data is `data`, as the set stores
+    /// it: in the case and with the lifetime that the zone wrote, whatever lifetime an add gave
+    /// the set since.
+    // The engine of a record change calls it (task 3e); until then the tests alone do.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn held(
+        &self,
+        name: &Name<'_>,
+        rtype: RecordType,
+        data: &[u8],
+    ) -> Option<Record<'static>> {
+        let set = self.get(name, rtype)?;
+        set.index.get(data).and_then(|at| set.records[*at].clone())
+    }
+
+    /// Whether an add of `record` would take a record of its set away: a CNAME or a DNAME of
+    /// other data at its name, or a WKS record of its address and protocol and other data (RFC
+    /// 2136 section 3.4.2.2). A record change never lets one go so (ADR-095 Decision 3).
+    // The engine of a record change calls it (task 3e); until then the tests alone do.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn replaces(&self, record: &Record<'_>) -> bool {
+        let rtype = record.record_type();
+        let data = data_of(record);
+        let Some(set) = self.get(&record.name, rtype) else {
+            return false;
+        };
+        if rtype == RecordType::CNAME || rtype == RecordType::DNAME {
+            return !set.is_empty() && !set.index.contains_key(&data);
+        }
+        wks_head(record)
+            .and_then(|head| set.heads.get(&head))
+            .is_some_and(|same| same.iter().any(|held| *held != data))
+    }
+
+    /// Give the set of `name` and `rtype` the lifetime `ttl`, as an add gives it its own.
+    // The engine of a record change calls it (task 3e); until then the tests alone do.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn set_lifetime(&mut self, name: &Name<'_>, rtype: RecordType, ttl: Ttl) {
+        self.set_mut(name, rtype).ttl = Some(ttl);
+    }
+
     /// The records of each owner that a change of the update section reached, put back as they were
     /// before the update, as sets for a replay of the `Change`. Every change of the update section
     /// that changes the records of an owner goes through [`Working::owner_mut`], which keeps them
     /// before the first change, in the order of the zone, so an owner that is not put back is the
     /// same here as in the zone. Those records are the zone's own: a set takes a lifetime of its
     /// own only from an add, after its owner is kept. The `Working` is given up to make it.
-    fn into_replaying(self) -> Replaying {
+    pub(crate) fn into_replaying(self) -> Replaying {
         let mut owners = self.owners;
         for (key, records) in self.before {
             let mut sets: BTreeMap<u16, Set> = BTreeMap::new();
@@ -2777,6 +2830,114 @@ a.b.deep A     192.0.2.60
     /// The seeds of the fuzz target `zone_update`: the zone of these tests with two WKS records, then
     /// a NUL, the two counts, and the records of an update of each kind. The tests above hold what
     /// each kind does. Written by `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds`.
+    /// The working sets of `zone`, as an update makes them.
+    fn working(zone: &Zone) -> Working {
+        Working::of(
+            zone.holds(),
+            zone.anames.keys().cloned().collect(),
+            zone.soa().serial,
+        )
+    }
+
+    /// A set gives the record of a data as the zone wrote it, in its case and with its lifetime,
+    /// also after an add gave the set another lifetime.
+    #[test]
+    fn a_set_gives_its_record_as_the_zone_wrote_it() {
+        let zone = Zone::read(
+            ZoneId::new("home-arpa").unwrap(),
+            name("home.arpa"),
+            &format!("{ZONE}NAS2 600 IN A 192.0.2.11\nnas2 600 IN A 192.0.2.12\n"),
+        )
+        .unwrap();
+        let mut sets = working(&zone);
+        let add = Record::new(at("nas2"), Class::IN, Ttl::new(60).unwrap(), a(13));
+        sets.apply(&UpdateRecord::Add(add), &at("@"));
+        let held = sets
+            .held(&at("nas2"), RecordType::A, &crate::canonical_data(&a(11)))
+            .unwrap();
+        assert_eq!(held.name.wire(), b"\x04NAS2\x04home\x04arpa\x00");
+        assert_eq!(held.ttl.seconds(), 600);
+        assert!(
+            sets.held(&at("nas2"), RecordType::A, &crate::canonical_data(&a(99)))
+                .is_none()
+        );
+    }
+
+    /// An add replaces a CNAME of other data and a WKS record of its address and protocol, and
+    /// nothing else (RFC 2136 section 3.4.2.2).
+    #[test]
+    fn a_working_set_says_what_an_add_would_replace() {
+        let wks = |owner: &str, protocol: u8, bitmap: u8| {
+            let data = [192, 0, 2, 1, protocol, bitmap];
+            let rdata = dns_proto::UnknownRdata::new(WKS, &data)
+                .unwrap()
+                .into_owned();
+            Record::new(
+                at(owner),
+                Class::IN,
+                Ttl::new(300).unwrap(),
+                RData::Unknown(rdata),
+            )
+        };
+        let zone = Zone::read(
+            ZoneId::new("home-arpa").unwrap(),
+            name("home.arpa"),
+            &format!("{ZONE}svc IN TYPE11 \\# 6 C000020106 40\n"),
+        )
+        .unwrap();
+        let sets = working(&zone);
+        let cname = |target: &str| {
+            Record::new(
+                at("files"),
+                Class::IN,
+                Ttl::new(300).unwrap(),
+                RData::Cname(at(target)),
+            )
+        };
+        assert!(sets.replaces(&cname("ns")));
+        assert!(!sets.replaces(&cname("nas")), "the same alias");
+        assert!(sets.replaces(&wks("svc", 6, 0x80)));
+        assert!(!sets.replaces(&wks("svc", 6, 0x40)), "the same record");
+        assert!(!sets.replaces(&wks("svc", 17, 0x80)), "another protocol");
+        let data = Record::new(at("nas"), Class::IN, Ttl::new(300).unwrap(), a(77));
+        assert!(!sets.replaces(&data));
+    }
+
+    /// The lifetime of a set retimes each of its records in the change, and the serial moves for
+    /// what the working sets do not hold where the caller says so.
+    #[test]
+    fn a_set_takes_a_lifetime_and_the_serial_moves_on_request() {
+        let zone = zone();
+        let mut sets = working(&zone);
+        sets.set_lifetime(&at("nas"), RecordType::A, Ttl::new(60).unwrap());
+        let change = sets.change();
+        assert_eq!(
+            change.removed,
+            [Record::new(
+                at("nas"),
+                Class::IN,
+                Ttl::new(300).unwrap(),
+                a(10)
+            )]
+        );
+        assert_eq!(
+            change.added,
+            [Record::new(
+                at("nas"),
+                Class::IN,
+                Ttl::new(60).unwrap(),
+                a(10)
+            )]
+        );
+        let mut still = working(&zone);
+        still.move_serial(&at("@"), SerialScheme::Increment, now(), false);
+        assert!(still.change().is_empty(), "no change, no move");
+        still.move_serial(&at("@"), SerialScheme::Increment, now(), true);
+        let moved = still.change();
+        assert_eq!(moved.removed[0].rdata, soa_of(1));
+        assert_eq!(moved.added[0].rdata, soa_of(2));
+    }
+
     #[test]
     fn seeds_for_the_zone_update_target() {
         // `old.dhcp` is a name of the DHCP server with an address and a DHCID, so a deletion of

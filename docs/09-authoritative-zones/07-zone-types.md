@@ -707,6 +707,12 @@ in a fixed order, and among the lines that break one, the line of the lowest ran
 list, then its octets, and of two lines with equal octets the later one sent. Of two lines that break a rule together, the line met second in rank order answers. So two
 orders of one request name the same line, by its list and its octets.
 
+The working sets of an update give a record change four things more: the record that a set holds
+as the zone wrote it, whether an add would replace a record of its set, the lifetime of a whole
+set, and a serial that moves for a change of the records turned off alone, where the caller says so.
+An update passes no such change, so it moves its serial as before. The list of the replay gives the
+record that a take finds, as its `;off` line wrote it.
+
 As built, the stored result is the table `record_changes` of `control.sqlite`, and its `CHECK`s and
 triggers hold the rules of ADR-095 Decision 6 in the database:
 - The precondition is the field lines of `If-Match` joined with `, `. The route bounds that joined
@@ -1102,7 +1108,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       (Decision 3), and the rank that names the line of a refusal.
 - [x] The record change of ADR-095, task 3c: `zone`: the checks of two lines of the request alone
       (Decision 3 and ADR-158), each refusal with the line that answers for it.
-- [ ] The record change of ADR-095, task 3d: `zone`: the working sets of an update and the list of
+- [x] The record change of ADR-095, task 3d: `zone`: the working sets of an update and the list of
       the replay open to a record change: the record a set holds, a replacement, the lifetime of
       a set, the record a take gives, and a serial that a change of the list alone moves.
 - [ ] The record change of ADR-095, task 3e: `zone`: the engine of the six steps, with the off

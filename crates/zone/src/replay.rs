@@ -408,7 +408,7 @@ impl Zone {
 
     /// The removals of `transaction`, in order, then its adds, onto the sets of `replaying` and
     /// the records turned off of `off`, as [`Zone::replay`] makes them.
-    fn onto(
+    pub(crate) fn onto(
         transaction: &Transaction,
         replaying: &mut Replaying,
         off: &mut Off,
@@ -476,7 +476,7 @@ impl Zone {
 /// identity of a record of the list: its owner in any case, its type and its canonical data, and
 /// not its lifetime (`07-zone-types.md`). Through an index, so a transaction costs its records and
 /// not their pairs with the list. A fold keeps one list, and its index, for a whole journal.
-struct Off {
+pub(crate) struct Off {
     records: Vec<Option<Record<'static>>>,
     /// The places of each key, lowest last, built at the first look, as most transactions take
     /// none.
@@ -486,7 +486,7 @@ struct Off {
 }
 
 impl Off {
-    fn of(records: &[Record<'static>]) -> Self {
+    pub(crate) fn of(records: &[Record<'static>]) -> Self {
         Self {
             records: records.iter().cloned().map(Some).collect(),
             index: None,
@@ -516,11 +516,16 @@ impl Off {
 
     /// Whether the list held a record of the key of `record`, which it no longer does.
     fn take(&mut self, record: &Record<'static>) -> bool {
-        let Some(at) = self.index().get_mut(&record_key(record)).and_then(Vec::pop) else {
-            return false;
-        };
-        let taken = self.records.get_mut(at).and_then(Option::take).is_some();
-        if taken {
+        self.take_held(&record_key(record)).is_some()
+    }
+
+    /// The record of the list of `key`, as the list held it, which it no longer holds.
+    // The engine of a record change calls it (task 3e); until then the tests alone do.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn take_held(&mut self, key: &RecordKey) -> Option<Record<'static>> {
+        let at = self.index().get_mut(key).and_then(Vec::pop)?;
+        let taken = self.records.get_mut(at).and_then(Option::take);
+        if taken.is_some() {
             self.live -= 1;
             self.compact();
         }
@@ -546,7 +551,7 @@ impl Off {
         }
     }
 
-    fn into_records(self) -> Vec<Record<'static>> {
+    pub(crate) fn into_records(self) -> Vec<Record<'static>> {
         self.records.into_iter().flatten().collect()
     }
 }
@@ -874,6 +879,27 @@ mod tests {
         let after = zone.replay(&both).unwrap();
         assert!(served(&after, "www 60 IN A 192.0.2.80"));
         assert!(!off(&after, "www 60 IN A 192.0.2.80"));
+    }
+
+    /// A take gives the record of the list as its `;off` line wrote it, found by the identity of
+    /// a set, and the list no longer holds it.
+    #[test]
+    fn a_take_gives_the_record_as_the_list_holds_it() {
+        let text = "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\n\
+                    ;off NAS 900 IN A 192.0.2.5\n;off gone IN A 192.0.2.9\n";
+        let zone = Zone::read(
+            ZoneId::new("home-arpa").unwrap(),
+            Name::from_text("home.arpa").unwrap(),
+            text,
+        )
+        .unwrap();
+        let listed = zone.turned_off().to_vec();
+        let mut off = Off::of(&listed);
+        let key = record_key(&record("nas IN A 192.0.2.5"));
+        let taken = off.take_held(&key).unwrap();
+        assert_eq!(identity(&taken), identity(&listed[0]));
+        assert!(off.take_held(&key).is_none(), "taken twice");
+        assert_eq!(off.into_records(), [listed[1].clone()]);
     }
 
     /// A generator of numbers for the property test of the fold, seeded so that a failure runs
