@@ -947,8 +947,6 @@ impl Working {
     /// The record of the set of `name` and `rtype` whose canonical data is `data`, as the set stores
     /// it: in the case and with the lifetime that the zone wrote, whatever lifetime an add gave
     /// the set since.
-    // The engine of a record change calls it (task 3e); until then the tests alone do.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn held(
         &self,
         name: &Name<'_>,
@@ -962,8 +960,6 @@ impl Working {
     /// Whether an add of `record` would take a record of its set away: a CNAME or a DNAME of
     /// other data at its name, or a WKS record of its address and protocol and other data (RFC
     /// 2136 section 3.4.2.2). A record change never lets one go so (ADR-095 Decision 3).
-    // The engine of a record change calls it (task 3e); until then the tests alone do.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn replaces(&self, record: &Record<'_>) -> bool {
         let rtype = record.record_type();
         let data = data_of(record);
@@ -979,8 +975,6 @@ impl Working {
     }
 
     /// Give the set of `name` and `rtype` the lifetime `ttl`, as an add gives it its own.
-    // The engine of a record change calls it (task 3e); until then the tests alone do.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn set_lifetime(&mut self, name: &Name<'_>, rtype: RecordType, ttl: Ttl) {
         self.set_mut(name, rtype).ttl = Some(ttl);
     }

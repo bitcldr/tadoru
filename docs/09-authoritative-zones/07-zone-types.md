@@ -727,6 +727,17 @@ so is a change that holds something and leaves the serial. A zone that `$INCLUDE
 `kind`, before a stop, and a zone of this build and a stopped zone are guards that config answers
 first.
 
+`Zone::edit` plans the request against the zone before it and then runs the engine. A zone serves
+a record where it holds it, glue and the records of a cut included, and the record is not turned
+off. The planner judges each line by the table of ADR-095, refuses `outside-zone`, `turned-off`,
+`absent`, `two-lifetimes`, `lifetime-differs` and `last-apex-ns`, the last on the NS set of the apex
+that the request leaves, and gives the outcome of each line in the order of the fingerprint. A
+request whose every line is in effect is `unchanged`, with no engine and the serial before. Two
+readings where ADR-095 is silent, which the main agent chose on 2026-10-21: a `set_ttl` item of a
+set that the zone did not serve acts, because the set had no lifetime, so the same request again
+reads it in effect; and `Zone::edit` takes the lifetime of rule 4 as a parameter, from `zone.toml`
+or `[zones]`, because `zone` reads no configuration.
+
 As built, the stored result is the table `record_changes` of `control.sqlite`, and its `CHECK`s and
 triggers hold the rules of ADR-095 Decision 6 in the database:
 - The precondition is the field lines of `If-Match` joined with `, `. The route bounds that joined
@@ -1130,14 +1141,14 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       change.
 - [x] The record change of ADR-095, task 3f: `zone`: a property test that every order of one
       request gives one change, and that the change replays to the zone after.
-- [ ] The record change of ADR-095, task 4a: `zone`: the planner and `Zone::edit`: "serves" as
+- [x] The record change of ADR-095, task 4a: `zone`: the planner and `Zone::edit`: "serves" as
       ADR-095 defines it, the table of each list, the lifetimes, `last-apex-ns` on the final NS
       set, and the outcome of each line. Tests: a set replaced with no lifetime keeps its
       lifetime, an add at another lifetime is `lifetime-differs`, and a new set takes the
       default.
 - [ ] The record change of ADR-095, task 4b: `zone`: the rules of replacement for an add and a
       turn on, the matrix of CNAME and DNAME, the cap of the change, and the table of errors
-      that `config` maps.
+      that `config` maps. No code of `config` calls `Zone::edit` before this task.
 - [ ] The record change of ADR-095, task 4c: `zone`: a property test that a request again on the
       zone after it is unchanged, and the fuzz target `zone_edit`, with 60-second runs of it, of
       `zone_update` and of `replay_fold`.

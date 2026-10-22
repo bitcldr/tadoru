@@ -520,8 +520,6 @@ impl Off {
     }
 
     /// The record of the list of `key`, as the list held it, which it no longer holds.
-    // The engine of a record change calls it (task 3e); until then the tests alone do.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn take_held(&mut self, key: &RecordKey) -> Option<Record<'static>> {
         let at = self.index().get_mut(key).and_then(Vec::pop)?;
         let taken = self.records.get_mut(at).and_then(Option::take);
