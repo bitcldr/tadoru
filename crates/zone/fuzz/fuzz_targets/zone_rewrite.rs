@@ -29,15 +29,44 @@
 //! - The text reads back into a zone, with no refusal of any kind, and the zone holds the records
 //!   and the records turned off of the replayed zone, each by its owner as written, its type, its
 //!   data and its lifetime. Its ANAMEs stay as they were, because a change carries no ANAME.
+//!
+//! The times of aging (A2b-2 of `10-dynamic-updates-later.md`, ADR-156): where the change part of
+//! the input starts with the byte 0xA2, its steps are four bytes, and a step whose first byte has
+//! its high bit set is a step of time. Without that byte, the steps are the three bytes above, with
+//! the same meaning. An old input whose change part starts with 0xA2 reads in the new format, but
+//! no seed of this target before A2b-2 started so, and the target had no regressions then, so the
+//! inputs kept in the repository keep their meaning. A step of time takes the
+//! served record that its second byte chooses, but the SOA, and sets its time (bit 6 clear) from
+//! the third and fourth bytes, inside the range of a mark, or clears it (bit 6 set). It is the add
+//! alone of a held record, the form of the frames. The target keeps a model of the times of its
+//! own: a set or a clear changes it, a removal or a turn off drops the time of its record, a new
+//! lifetime keeps it, and a turn on and a new record have none; a step of time on a record that
+//! the change turns on changes nothing, because a frame turns on no record with a time. It then
+//! holds:
+//!
+//! - the replayed zone has the times of the model, by record;
+//! - the text that `apply` wrote reads back with the same times, but for a record of a new
+//!   lifetime whose change gives no time over a line with a mark: rule 6 keeps that mark until
+//!   A2b-4 gives the checkpoint every time, so the text holds the time of the file there;
+//! - a set of a time past 9999-12-31T23:59:59Z (third and fourth bytes 0xFF), and a set on the SOA,
+//!   give `Rewrite::Canonical`. The replay refuses the frame of a time past the range with
+//!   `ReplayError::TimeRange`. Every change of this target moves the serial, so it builds no frame
+//!   of times alone at an equal serial: those come with A3;
+//! - a valid change of times gives a text, but where it gives a time to the record of a line whose
+//!   comment has no mark and a later word starting `;refreshed=`, as the reader cuts the comment
+//!   and as a space, a tab or a CR delimit its words. A mark there would make that word a second
+//!   one, so `apply` gives `Canonical` there, and never a text.
 
 #![no_main]
 
 use std::collections::HashMap;
 
+use std::num::NonZeroU64;
+
 use dns_proto::{Name, RData, Record, RecordType, Ttl, TxtData};
 use libfuzzer_sys::fuzz_target;
 use zone::journal::Transaction;
-use zone::{Change, Files, Rewrite, Zone, ZoneId};
+use zone::{Change, Files, ReplayError, Rewrite, Zone, ZoneId, marks_for_fuzzing};
 
 /// The steps of one change at most, so an input of any length costs a bounded change.
 const MAX_STEPS: usize = 16;
@@ -45,6 +74,24 @@ const MAX_STEPS: usize = 16;
 /// The text of one input at most, well inside the limits of a zone, so a refusal of a limit never
 /// stands for a defect of `apply`.
 const MAX_TEXT: usize = 64 * 1024;
+
+/// The first byte of the change part of an input whose steps are four bytes, with steps of time.
+const WITH_TIMES: u8 = 0xA2;
+
+/// The last moment that a `;refreshed=` mark can hold, 9999-12-31T23:59:59Z (ADR-156 point 5).
+const LAST_TIME: u64 = 253_402_300_799;
+
+/// The time that the third and fourth bytes of a step of time choose: inside the range of a mark,
+/// both ends of it included, and one past it for two bytes of 0xFF.
+fn time_of_step(high: u8, low: u8) -> u64 {
+    let chosen = u64::from(high) << 8 | u64::from(low);
+    match chosen {
+        0xFFFF => LAST_TIME + 1,
+        0xFFFE => LAST_TIME,
+        0 => 1,
+        _ => 1 + chosen * 3_867_013 % LAST_TIME,
+    }
+}
 
 /// A record as `Change` counts it: its owner as written, its type, its data and its lifetime.
 type Identity = (Vec<u8>, u16, Vec<u8>, u32);
@@ -180,6 +227,86 @@ fn change_with_off(
     }
 }
 
+/// The time of each record by its key, as the model of the target holds them.
+type Times = HashMap<Key, u64>;
+
+/// The times of `zone`, by key.
+fn times_in(zone: &Zone) -> Vec<(Key, u64)> {
+    let mut all: Vec<(Key, u64)> = zone
+        .times()
+        .into_iter()
+        .map(|(record, time)| (key(record), time.get()))
+        .collect();
+    all.sort();
+    all
+}
+
+/// `times` for the records of `records` alone, sorted, so the model drops the time of a record
+/// that left the zone.
+fn kept_times(times: &Times, records: &[Record<'static>]) -> Vec<(Key, u64)> {
+    let mut all: Vec<(Key, u64)> = records
+        .iter()
+        .filter_map(|record| Some((key(record), *times.get(&key(record))?)))
+        .collect();
+    all.sort();
+    all.dedup();
+    all
+}
+
+/// `change`, from the records of `zone` to `after`, with the times of `times`: each added record
+/// with its time where the model gives one, and the add alone of each record that both serve as
+/// written whose time the model changed, a set with its time, a clear with none (ADR-156).
+fn with_times(mut change: Change, zone: &Zone, after: &[Record<'static>], times: &Times) -> Change {
+    let added: Vec<Identity> = change.added.iter().map(identity).collect();
+    let mut set = Vec::new();
+    let mut more = Vec::new();
+    for record in after {
+        let wanted = times.get(&key(record)).copied();
+        if added.contains(&identity(record)) {
+            if let Some(time) = wanted.and_then(NonZeroU64::new) {
+                set.push((record.clone(), time));
+            }
+            continue;
+        }
+        let had = zone.time_of(record).map(NonZeroU64::get);
+        if had != wanted {
+            more.push(record.clone());
+            if let Some(time) = wanted.and_then(NonZeroU64::new) {
+                set.push((record.clone(), time));
+            }
+        }
+    }
+    change.added.extend(more);
+    change.times = set;
+    change
+}
+
+/// The key and the time in the file of each record that `change` gives a new lifetime with no time
+/// over a record that had one in `zone`: rule 6 keeps the mark of such a line until A2b-4, so the
+/// text keeps that time, the time of the file, where the replayed zone holds none. A2b-4 changes
+/// this expectation to none.
+fn kept_by_rule_6(change: &Change, zone: &Zone) -> Vec<(Key, u64)> {
+    let timed: Vec<Identity> = change
+        .times
+        .iter()
+        .map(|(record, _)| identity(record))
+        .collect();
+    change
+        .added
+        .iter()
+        .filter(|added| !timed.contains(&identity(added)))
+        .filter_map(|added| {
+            let removed = change.removed.iter().find(|removed| {
+                removed.name.eq_exact(&added.name)
+                    && removed.record_type() == added.record_type()
+                    && removed.ttl != added.ttl
+                    && key(removed) == key(added)
+            })?;
+            zone.time_of(removed).map(|time| (key(added), time.get()))
+        })
+        .collect()
+}
+
 /// `records` with the serial of their SOA moved on from `serial` by `by`.
 fn with_serial(records: &[Record<'static>], serial: u32, by: u32) -> Vec<Record<'static>> {
     let mut out = records.to_vec();
@@ -297,6 +424,45 @@ fn hostile(zone: &Zone, mut transaction: Transaction, which: u8, value: u8) {
     );
 }
 
+/// A record by its owner as written, its type and its data: a record whatever its lifetime, as
+/// rule 5 and rule 6 of `apply` find its entry.
+type Written = (Vec<u8>, u16, Vec<u8>);
+
+fn written(record: &Record<'_>) -> Written {
+    let (name, rtype, data, _) = identity(record);
+    (name, rtype, data)
+}
+
+/// The records of `text` whose line has a comment with no mark and a later word of a mark, and the
+/// records of every other line. A later word of a mark is a word of the comment after its `;`, as
+/// a space, a tab or a CR delimit them, that starts `;refreshed=`. A mark in front of it would make
+/// it a second mark, so `apply` gives `Canonical` for a time on such a record. The comment is the
+/// one the reader found, so a `;` inside quotes opens none.
+fn later_marks(text: &str, apex: &Name<'_>) -> (Vec<Written>, Vec<Written>) {
+    const MARK: &str = ";refreshed=";
+    let Some(seen) = marks_for_fuzzing(&Files::one(text), apex) else {
+        return (Vec::new(), Vec::new());
+    };
+    let blank = |letter: char| matches!(letter, ' ' | '\t' | '\r');
+    let (mut later, mut other) = (Vec::new(), Vec::new());
+    for (at, comment, mark) in &seen.entries {
+        let Some(record) = seen.records.get(*at) else {
+            continue;
+        };
+        let has_later = mark.is_none()
+            && comment
+                .as_ref()
+                .and_then(|span| text.get(span.clone()))
+                .and_then(|comment| comment.strip_prefix(';'))
+                .is_some_and(|rest| rest.split(blank).any(|word| word.starts_with(MARK)));
+        match has_later {
+            true => later.push(written(record)),
+            false => other.push(written(record)),
+        }
+    }
+    (later, other)
+}
+
 /// The transaction of `change` from the serial `before` to `after`, as the journal holds it.
 fn transaction(change: &Change, before: u32, after: u32) -> Transaction {
     Transaction::change(1, (before, after), 0, [0; 16], change)
@@ -311,6 +477,10 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
     let steps = parts.next().unwrap_or_default();
+    let (timed, steps, width) = match steps.split_first() {
+        Some((&WITH_TIMES, rest)) => (true, rest, 4),
+        _ => (false, steps, 3),
+    };
     let (Some(apex), Ok(id)) = (Name::from_text("home.arpa"), ZoneId::new("fuzzed")) else {
         return;
     };
@@ -329,8 +499,68 @@ fuzz_target!(|data: &[u8]| {
     let mut off = base_off.clone();
     let mut by = 1u32;
     let mut replayed = None;
-    for (at, step) in steps.chunks_exact(3).take(MAX_STEPS).enumerate() {
-        let step = [step[0], step[1], step[2]];
+    let mut times: Times = times_in(&zone).into_iter().collect();
+    for (at, step) in steps.chunks_exact(width).take(MAX_STEPS).enumerate() {
+        if timed && step[0] & 0x80 != 0 {
+            let served: Vec<&Record<'static>> = records.iter().collect();
+            let Some(&chosen) = served.get(usize::from(step[1]) % served.len().max(1)) else {
+                continue;
+            };
+            // A record that the change turns on takes no time in the same frame (ADR-156 point 1),
+            // so a step of time on it changes nothing.
+            if base_off.iter().any(|record| key(record) == key(chosen)) {
+                continue;
+            }
+            let clear = step[0] & 0x40 != 0;
+            let time = time_of_step(step[2], step[3]);
+            if !clear && (time > LAST_TIME || chosen.record_type() == RecordType::SOA) {
+                // A time that no line can hold: `apply` gives `Canonical`, and the replay refuses
+                // a frame with a time past the range for that range alone. The change is the one of
+                // the steps so far, with the time of the model set, as any step of time builds it.
+                // The SOA of the change is the one with the serial moved on.
+                let after = with_serial(&records, serial, by);
+                let target = match chosen.record_type() {
+                    RecordType::SOA => after
+                        .iter()
+                        .find(|record| record.record_type() == RecordType::SOA)
+                        .unwrap_or(chosen),
+                    _ => chosen,
+                };
+                let mut wanted = times.clone();
+                wanted.insert(key(target), time);
+                let change = change_with_off((&base, &after), (&base_off, &off));
+                let change = with_times(change, &zone, &after, &wanted);
+                assert_eq!(
+                    document.apply(&change),
+                    Err(Rewrite::Canonical),
+                    "a time that no line can hold took a text: {change:?}"
+                );
+                if time > LAST_TIME {
+                    let tx = transaction(&change, serial, serial.wrapping_add(by));
+                    let refused = zone.replay(&tx);
+                    assert!(
+                        matches!(refused, Err(ReplayError::TimeRange { .. })),
+                        "the replay of a time past the range gave {refused:?}: {tx:?}"
+                    );
+                }
+                continue;
+            }
+            let mut candidate_times = times.clone();
+            match clear {
+                true => candidate_times.remove(&key(chosen)),
+                false => candidate_times.insert(key(chosen), time),
+            };
+            let after = with_serial(&records, serial, by);
+            let change = change_with_off((&base, &after), (&base_off, &off));
+            let change = with_times(change, &zone, &after, &candidate_times);
+            let tx = transaction(&change, serial, serial.wrapping_add(by));
+            if let Ok(next) = zone.replay(&tx) {
+                times = candidate_times;
+                replayed = Some((change, next));
+            }
+            continue;
+        }
+        let step = [step[0] & 0x7f, step[1], step[2]];
         if step[0] % 16 == 8 {
             let after = with_serial(&records, serial, by);
             let change = change_with_off((&base, &after), (&base_off, &off));
@@ -352,12 +582,20 @@ fuzz_target!(|data: &[u8]| {
         let candidate_by = by + more;
         let after = with_serial(&candidate, serial, candidate_by);
         let change = change_with_off((&base, &after), (&base_off, &candidate_off));
+        // The times go with the records that stay. A record whose set took a new lifetime keeps
+        // its time, by its key; a record turned on or new has none until a step of time.
+        let change = match timed {
+            true => with_times(change, &zone, &after, &times),
+            false => change,
+        };
         let tx = transaction(&change, serial, serial.wrapping_add(candidate_by));
         if let Ok(next) = zone.replay(&tx) {
             records = candidate;
             off = candidate_off;
             by = candidate_by;
             replayed = Some((change, next));
+            // A record that left the served records, removed or turned off, loses its time.
+            times.retain(|held, _| records.iter().any(|record| key(record) == *held));
         }
     }
 
@@ -384,9 +622,36 @@ fuzz_target!(|data: &[u8]| {
     let Some((change, after)) = replayed else {
         return;
     };
-    let result = document
-        .apply(&change)
-        .unwrap_or_else(|_| panic!("no text for {change:?}"));
+    if timed {
+        assert_eq!(
+            times_in(&after),
+            kept_times(&times, &records),
+            "the replay is not the model of the times: {change:?}"
+        );
+    }
+    // A comment with no mark whose later word starts `;refreshed=` takes no mark, because the mark
+    // would make that word a second one: the one `Canonical` of a valid change of times, and only
+    // where the change gives a time to the record of such a line.
+    let (later, other) = later_marks(text, &apex);
+    let timed: Vec<Written> = change
+        .times
+        .iter()
+        .map(|(record, _)| written(record))
+        .collect();
+    let result = match document.apply(&change) {
+        Ok(result) => {
+            // A record that only lines with a later word of a mark hold cannot take its time.
+            assert!(
+                timed
+                    .iter()
+                    .all(|record| !later.contains(record) || other.contains(record)),
+                "a mark went in front of a later word of a mark: {result:?}"
+            );
+            result
+        }
+        Err(Rewrite::Canonical) if timed.iter().any(|record| later.contains(record)) => return,
+        Err(_) => panic!("no text for {change:?}"),
+    };
     let read = Zone::read(id, apex, &result).unwrap_or_else(|refused| {
         panic!("the text that apply wrote is refused: {refused}\n{result:?}")
     });
@@ -406,5 +671,19 @@ fuzz_target!(|data: &[u8]| {
         identities(read.turned_off().iter()),
         identities(after.turned_off().iter()),
         "the text does not hold the records turned off of the changed zone: {result:?}"
+    );
+    // The text holds the times of the changed zone, but where rule 6 keeps the mark of the file
+    // until A2b-4: there it holds the time of the file.
+    let kept = kept_by_rule_6(&change, &zone);
+    let mut expected: Vec<(Key, u64)> = times_in(&after)
+        .into_iter()
+        .filter(|(held, _)| !kept.iter().any(|(key, _)| key == held))
+        .chain(kept.iter().cloned())
+        .collect();
+    expected.sort();
+    assert_eq!(
+        times_in(&read),
+        expected,
+        "the text does not hold the times of the changed zone: {result:?}"
     );
 });

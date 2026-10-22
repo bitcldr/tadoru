@@ -1,6 +1,5 @@
-//! Every input that ever failed the `zone_read`, the `zone_update` or the `replay_fold` fuzz target,
-//! replayed under
-//! `cargo test`.
+//! Every input that ever failed the `zone_read`, the `zone_update`, the `replay_fold` or the
+//! `zone_rewrite` fuzz target, replayed under `cargo test`.
 //!
 //! Two layers, for the reason given in `crates/dns-proto/tests/regressions.rs`: a named test per
 //! input stating what it must do, and a replay of every file so a new crash file joins by being
@@ -22,7 +21,7 @@ mod stub_rules;
 
 /// The targets that have a replay below. A regression directory of another target would sit there
 /// untested, so `every_regression_directory_is_replayed` fails on one.
-const REPLAYED: &[&str] = &["zone_read", "zone_update", "replay_fold"];
+const REPLAYED: &[&str] = &["zone_read", "zone_update", "replay_fold", "zone_rewrite"];
 
 fn regressions_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -635,4 +634,83 @@ fn a_break_at_the_end_is_refused() {
         "{each:?}"
     );
     assert_eq!(fold, each);
+}
+
+/// The text and the document of one input of `zone_rewrite`, as the target reads them: the text up
+/// to the first NUL byte, in the zone `home.arpa`. `None` where it does not read.
+fn as_the_rewrite_reads(input: &[u8]) -> Option<(String, Zone, zone::Document)> {
+    let end = input
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(input.len());
+    let text = core::str::from_utf8(input.get(..end)?).ok()?.to_owned();
+    let id = ZoneId::new("fuzzed").expect("an id this test writes");
+    let apex = Name::from_text("home.arpa").expect("an apex this test writes");
+    let (zone, document) = Zone::read_document(id, apex, &Files::one(&text)).ok()?;
+    Some((text, zone, document))
+}
+
+/// Mirrors the cheap check of `zone_rewrite`: a change of nothing gives the text back byte for
+/// byte, or `Canonical` for a text that ends in a backslash that escapes nothing.
+#[test]
+fn every_rewrite_input_gives_its_text_back() {
+    for (name, bytes) in inputs("zone_rewrite") {
+        let Some((text, _, document)) = as_the_rewrite_reads(&bytes) else {
+            continue;
+        };
+        let escapes = text.bytes().rev().take_while(|byte| *byte == b'\\').count() % 2 == 1;
+        let again = document.apply(&zone::Change::default());
+        match escapes {
+            true => assert_eq!(again, Err(zone::Rewrite::Canonical), "{name}"),
+            false => assert_eq!(again.as_deref(), Ok(text.as_str()), "{name}"),
+        }
+    }
+}
+
+/// The NS record at the apex has a comment with no mark whose later word starts `;refreshed=`. A
+/// mark in front of it made that word a second mark, which the reader refused. A time on the NS
+/// gives `Canonical` now. A time on `late`, whose line has a mark and no later word, changes that
+/// mark, and the text reads back with the time.
+#[test]
+fn a_mark_never_goes_before_a_later_word_of_a_mark() {
+    let bytes = inputs("zone_rewrite")
+        .into_iter()
+        .find(|(name, _)| name == "a-mark-before-a-later-word")
+        .map(|(_, bytes)| bytes)
+        .expect("the input a-mark-before-a-later-word");
+    let (_, zone, document) = as_the_rewrite_reads(&bytes).expect("an input that reads");
+    let time = std::num::NonZeroU64::new(1_792_627_200).expect("a time");
+    let timed = |owner: &str, rtype: RecordType| {
+        let name = Name::from_text(owner).expect("a name");
+        let record = zone
+            .holds()
+            .find(|record| record.name == name && record.record_type() == rtype)
+            .expect("a record of the input")
+            .clone();
+        zone::Change {
+            added: vec![record.clone()],
+            times: vec![(record, time)],
+            ..zone::Change::default()
+        }
+    };
+    assert_eq!(
+        document.apply(&timed("home.arpa", RecordType::NS)),
+        Err(zone::Rewrite::Canonical)
+    );
+    let text = document
+        .apply(&timed("late.home.arpa", RecordType::A))
+        .expect("the mark of late changes");
+    assert!(
+        text.contains("late IN A 192.0.2.30 ;refreshed=2026-10-22T00:00:00Z\n"),
+        "{text}"
+    );
+    let apex = Name::from_text("home.arpa").expect("an apex");
+    let again = Zone::read(ZoneId::new("fuzzed").expect("an id"), apex, &text)
+        .unwrap_or_else(|refused| panic!("the text is refused: {refused}"));
+    let late = Name::from_text("late.home.arpa").expect("a name");
+    let record = again
+        .holds()
+        .find(|record| record.name == late)
+        .expect("late");
+    assert_eq!(again.time_of(record), Some(time));
 }
