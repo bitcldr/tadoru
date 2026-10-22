@@ -8,10 +8,11 @@
 
 use std::borrow::Cow;
 
-use dns_proto::{Class, Name, RData, RecordType, Ttl};
+use dns_proto::{Class, Name, RData, Record, RecordType, Ttl};
 
-use crate::canonical_data;
+use crate::master::not_record_data;
 use crate::update::MAX_UPDATE_RECORDS;
+use crate::{canonical_data, made_by_a_signer};
 
 /// One of the five lists of a request, in the order of the fingerprint (ADR-095 Decision 4) and of
 /// the outcomes that a row keeps (Decision 6).
@@ -101,6 +102,11 @@ impl Item {
     pub fn record_type(&self) -> RecordType {
         self.rdata.record_type()
     }
+
+    /// The record of the item with `ttl` as its lifetime.
+    pub(crate) fn record(&self, ttl: Ttl) -> Record<'static> {
+        Record::new(self.owner.clone(), Class::IN, ttl, self.rdata.clone())
+    }
 }
 
 /// An add: the record, and its lifetime where the line states one.
@@ -147,6 +153,18 @@ impl Lists {
         }
     }
 
+    /// The item of a record line, or `None` for an item of `set_ttl` or past its list.
+    fn item(&self, line: EditLine) -> Option<&Item> {
+        let at = line.index;
+        match line.list {
+            EditList::Add => self.add.get(at).map(|sent| &sent.item.item),
+            EditList::Remove => self.remove.get(at).map(|sent| &sent.item),
+            EditList::TurnOff => self.turn_off.get(at).map(|sent| &sent.item),
+            EditList::TurnOn => self.turn_on.get(at).map(|sent| &sent.item),
+            EditList::SetTtl => None,
+        }
+    }
+
     fn sent_text(&self, line: EditLine) -> Option<&str> {
         let at = line.index;
         match line.list {
@@ -155,6 +173,19 @@ impl Lists {
             EditList::TurnOff => self.turn_off.get(at).map(|sent| sent.text.as_str()),
             EditList::TurnOn => self.turn_on.get(at).map(|sent| sent.text.as_str()),
             EditList::SetTtl => None,
+        }
+    }
+
+    /// The owner and the type of the line.
+    fn named(&self, line: EditLine) -> Option<(&Name<'static>, RecordType)> {
+        match line.list {
+            EditList::SetTtl => self
+                .set_ttl
+                .get(line.index)
+                .map(|item| (&item.owner, item.rtype)),
+            _ => self
+                .item(line)
+                .map(|item| (&item.owner, item.record_type())),
         }
     }
 }
@@ -169,6 +200,20 @@ pub enum RequestError {
         "the request holds {lines} lines and set_ttl items, and a request holds {limit} at most"
     )]
     TooManyLines { lines: usize, limit: usize },
+    /// A type that no zone holds: OPT, a meta type, or a reserved one. The reader of the API
+    /// refuses them first, so this is a guard.
+    #[error("the line names a type that no zone holds")]
+    NotZoneData { line: EditLine },
+    /// A record with no wire form, such as data past 65,535 octets. The journal could not hold it.
+    #[error("the record of the line has no wire form")]
+    NoWire { line: EditLine },
+    /// A line whose text holds a NUL, which no stored answer quotes.
+    #[error("the line holds a NUL")]
+    Nul { line: EditLine },
+    #[error("the serial moves by the scheme of the zone, and a SOA changes through a freeze")]
+    Soa { line: EditLine },
+    #[error("the line names a type that a signer makes")]
+    SignerType { line: EditLine },
 }
 
 impl RequestError {
@@ -176,7 +221,13 @@ impl RequestError {
     /// or a `413` with no rule.
     pub fn rule(&self) -> Option<&'static str> {
         match self {
-            Self::Empty | Self::TooManyLines { .. } => None,
+            Self::Empty
+            | Self::TooManyLines { .. }
+            | Self::NotZoneData { .. }
+            | Self::NoWire { .. }
+            | Self::Nul { .. } => None,
+            Self::Soa { .. } => Some("soa"),
+            Self::SignerType { .. } => Some("signer-type"),
         }
     }
 
@@ -184,13 +235,20 @@ impl RequestError {
     pub fn line(&self) -> Option<EditLine> {
         match self {
             Self::Empty | Self::TooManyLines { .. } => None,
+            Self::NotZoneData { line }
+            | Self::NoWire { line }
+            | Self::Nul { line }
+            | Self::Soa { line }
+            | Self::SignerType { line } => Some(*line),
         }
     }
 }
 
 /// A request of the record route that passed every check of the request alone.
 ///
-/// It holds 1 to [`MAX_UPDATE_RECORDS`] lines and set_ttl items.
+/// It holds 1 to [`MAX_UPDATE_RECORDS`] lines and set_ttl items. No line is a SOA, a type that a
+/// signer makes or a type that no zone holds, each record writes in wire form, and no text holds a
+/// NUL.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Edit {
     lists: Lists,
@@ -199,7 +257,9 @@ pub struct Edit {
 }
 
 impl Edit {
-    /// Check `lists` alone.
+    /// Check `lists` alone. Where several lines break a rule, the one of the lowest rank answers,
+    /// so two orders of one request name the same line. The rules run in the order of
+    /// [`RequestError`].
     pub fn new(lists: Lists) -> Result<Self, RequestError> {
         let lines: usize = EditList::ALL.iter().map(|list| lists.len(*list)).sum();
         if lines == 0 {
@@ -212,7 +272,10 @@ impl Edit {
             });
         }
         let octets = EditList::ALL.map(|list| octets_of(&lists, list));
-        Ok(Self { lists, octets })
+        let edit = Self { lists, octets };
+        let ranked = edit.ranked();
+        edit.check_each(&ranked)?;
+        Ok(edit)
     }
 
     pub fn lists(&self) -> &Lists {
@@ -259,6 +322,62 @@ impl Edit {
             }),
             _ => self.lists.sent_text(line).map(Cow::Borrowed),
         }
+    }
+
+    /// The rank of a line: its list, then its octets, then its place in the order sent. Of two
+    /// lines with equal octets, which the checks then refuse, the later one sent ranks second, so
+    /// the line that a refusal names follows a rule (RZ1-003). The lines of an `Edit` that passed
+    /// the checks hold no two equal octets in one list, so for them the order is strict.
+    pub(crate) fn rank(&self, line: EditLine) -> (EditList, &[u8], usize) {
+        let octets = self.octets[line.list.at()]
+            .get(line.index)
+            .map_or(&[][..], Vec::as_slice);
+        (line.list, octets, line.index)
+    }
+
+    /// Every line, in rank order.
+    pub(crate) fn ranked(&self) -> Vec<EditLine> {
+        let mut lines: Vec<EditLine> = self.each().collect();
+        lines.sort_by(|left, right| self.rank(*left).cmp(&self.rank(*right)));
+        lines
+    }
+
+    pub(crate) fn item(&self, line: EditLine) -> Option<&Item> {
+        self.lists.item(line)
+    }
+
+    /// The rules of one line, in rank order, rule by rule.
+    fn check_each(&self, ranked: &[EditLine]) -> Result<(), RequestError> {
+        let first =
+            |broken: &dyn Fn(EditLine) -> bool| ranked.iter().copied().find(|line| broken(*line));
+        let rtype = |line: EditLine| self.lists.named(line).map(|(_, rtype)| rtype);
+        if let Some(line) = first(&|line| rtype(line).is_some_and(not_record_data)) {
+            return Err(RequestError::NotZoneData { line });
+        }
+        let no_wire = |line: EditLine| {
+            self.item(line).is_some_and(|item| {
+                let mut scratch = Vec::new();
+                item.record(Ttl::ZERO).write(&mut scratch).is_err()
+            })
+        };
+        if let Some(line) = first(&no_wire) {
+            return Err(RequestError::NoWire { line });
+        }
+        let nul = |line: EditLine| {
+            self.lists
+                .sent_text(line)
+                .is_some_and(|text| text.contains('\0'))
+        };
+        if let Some(line) = first(&nul) {
+            return Err(RequestError::Nul { line });
+        }
+        if let Some(line) = first(&|line| rtype(line) == Some(RecordType::SOA)) {
+            return Err(RequestError::Soa { line });
+        }
+        if let Some(line) = first(&|line| rtype(line).is_some_and(made_by_a_signer)) {
+            return Err(RequestError::SignerType { line });
+        }
+        Ok(())
     }
 }
 
