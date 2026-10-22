@@ -898,6 +898,9 @@ A probe reads the policy once, at its start, and notes what it rests on, a `Prob
   reply with no alias. A reply that holds an alias makes the probe `Failed`, so the chain of a
   target is never read. That holds for a stub, a forward and the upstreams of the ordinary route.
   The walk from the root follows an alias inside its own walk, with its own store, as before.
+  The mark of a zone of this server (`Local`) cannot move in a setup that the configuration takes
+  today. The check refuses an NTA at or inside a zone of the operator, a cut included (ADR-051).
+  So the mark has no test of its own (NR2-003).
 
 At its end it reads the same from the policy in force, and where any part differs, the probe is
 `Failed`. Where the count of changes is not there at the start or at the end, the probe is `Failed`
@@ -913,9 +916,11 @@ follows an alias found the gap (`09-authoritative-zones/07-zone-types.md`).
 
 The check at the end of a probe and the lift at the end of its round are not one step. A change can
 come after the check and before the NTA task lifts the entry. A round also lifts its entries at its
-end, after its last probe. That is safe, because a lift turns validation back on. An entry lifted on
-trust that changed after its check answers as one lifted before that change: validated, and
-SERVFAIL where the chain fails. A lift never makes the server accept data that nobody proved.
+end, after its last probe. That is safe, because a lift only ends the exception. The answers under
+the suffix then follow the validation policy in force. That policy is never less strict than it was
+while the entry acted. An insecure route stays insecure, and a deleted trust point still gives
+Indeterminate. An entry lifted on trust that changed after its check answers as one lifted before
+that change.
 
 The probe ignores `dnssec = "insecure"` on a forward as well. Otherwise an NTA below such a forward
 probes as Insecure every time, because nothing validates

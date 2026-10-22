@@ -507,6 +507,11 @@ A reply of the probe under a stub that holds an alias makes the probe Failed, so
 anchor stays until it ends. The probe follows no alias: nothing is asked of the target, and no link
 of it is dropped.
 
+This stays. The task of a probe that follows an alias out of the stub was deleted: the maintainer
+decided on 2026-10-21 that an alias reply keeps the probe failed, so the anchor ends at its `until`
+or by hand. Following the chain was judged not worth its cost. A first try was found unsafe. The plan
+of a second try had to follow the whole chain across routes, with one bound and one test of a loop.
+
 ### Conditional forwarders (ADR-072)
 
 `[[forward]]` stays the one way to send a suffix to a resolver. Its destinations now take the forms
@@ -976,10 +981,6 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
 - [x] `dnssec` and `rebind_protection` of a stub. Under a stub with no primary zone above it, chain
       questions go to the walk of the stub, and the DS question at its apex goes to the route above
       it (`01-zone-lookup.md`).
-- [ ] The probe of a negative trust anchor under a stub follows an alias that leaves the stub. It
-      judges the alias before it clears a link, and it reads a loop, a chain over the limit or a
-      target with no route as failed. Until then, an alias reply makes the probe fail, and the anchor
-      stays until it ends. Review of the stub `dnssec` found the first try unsafe.
 - [x] A probe of a negative trust anchor whose trust moved while it ran decides nothing. A refresh
       of a learned stub, a change of the zones and a change of the trust anchors come with no
       revision of the file, so the NTA task does not drop its round. At its start the probe notes
@@ -991,6 +992,19 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       (`07-dnssec-validation/04-trust-anchors.md`). The plan of the alias probe found the gap.
       Review made the count of changes a read of a sequence lock, and made a reply of the
       upstreams that holds an alias fail the probe, as one of a stub does.
+- [ ] The walk of a stub keeps the NSEC and NSEC3 proof of each restart, so a wildcard alias under a
+      validating stub is not Bogus for want of its proof. Today the restart drops its evidence, the
+      exit at a name outside the stub writes none, and `Collected` holds records alone. The plan of
+      the alias probe found it (NP0-006). Parked on 2026-10-22 at the maintainer's call: today such
+      a name answers SERVFAIL, which fails safe. The plan pass found two blockers. Each proof must
+      stay bound to the reply that gave it and to the signer of the wildcard set it proves, so a
+      proof of a parent zone never proves a wildcard of its child. The open decisions:
+      - The walk from the root, whose fresh answer also lacks the proof of a restart.
+      - The policy on the wire for two proofs that collide at one owner and type.
+      - Any new limit on the proofs of one chain, and what an operator sees past it.
+      - What a stub that validates nothing sends a client that sets DO.
+      - Whether evidence can be pooled across replies at all. `01-chain-of-trust.md` rules it out
+        today.
 - [x] A validating `[[forward]]` gets a new chain store where the route above its suffix
       changes, as a stub does (`renew_chains`). The route above each validating forward is in
       `AnswerIdentity`, so a change of it moved the cache generation
@@ -1054,14 +1068,14 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       nothing. `tadoru zone delete` deletes a stub with it, as the maintainer decided on
       2026-10-21. A key of a deletion answers its first deletion where the id names a zone of
       another kind now.
-- [ ] The primaries of a learned stub take a loopback address, such as `127.0.0.1:53`, because
+- [x] The primaries of a learned stub take a loopback address, such as `127.0.0.1:53`, because
       `zone.toml` reads them as a `[[forward]]` destination (`check::destination`). A static stub
       refuses one in its `records.zone`, because the walk sends no query to this machine
-      (`dns_proto::ip_net::sendable`). Decide which is right and make them agree. The refresh of
-      a learned stub asks its primaries over its own exchange, and the walk asks only the servers
-      that it learned, which the rule of `sendable` already holds. So a loopback primary works
-      today, as a resolver on the same machine does for `[[forward]]`. Either refuse it as a
-      static stub does, or keep it and say in `manual/zones.md` why the two rules differ.
+      (`dns_proto::ip_net::sendable`). The refresh of a learned stub asks its primaries over its
+      own exchange, and the walk asks only the servers that it learned, which the rule of
+      `sendable` already holds. So a loopback primary works, as a resolver on the same machine
+      does for `[[forward]]`. The maintainer kept it on 2026-10-21, and `manual/zones.md` says why
+      the two rules differ.
 - [x] `Policy::offers_recursion` counts the stub zones, for the RA bit and the recursion gate.
 - [x] Serving a static stub, which takes out the stub refusal. It comes after the route, the cache
       key, the rebinding rule, `Via::Stub` and `AnswerIdentity`, so no answer of a stub reaches the

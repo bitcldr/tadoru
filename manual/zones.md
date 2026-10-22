@@ -858,6 +858,15 @@ primary fails a step, the next one is asked from the start. A refresh takes one 
 four refreshes run at once at most. The servers go to `STATE_ROOT/zones/<zone-id>/stub.zone`, with
 the primaries they came from, and then into service.
 
+A primary can be a loopback address, such as `127.0.0.1:53`, where a static stub refuses one in its
+`records.zone`. The two rules differ because two different things send the queries. This server
+reads each primary as it reads the destination of a `[[forward]]`, and the refresh asks it over an
+exchange of its own. So a primary on the same machine works, as a resolver on the same machine works
+for a `[[forward]]`. The walk of the stub asks the servers that the stub learned, never its
+primaries. That walk sends no query to a loopback, unspecified, link-local or multicast address, the
+same rule as for the servers in the file of a static stub. So a refresh that learns such an address
+for a server fails, and the stub keeps the servers it had.
+
 The SOA of the primary sets the timers, held between bounds. The refresh is between 5 minutes and
 one day, the retry between one minute and one hour, and the expire between the refresh and four
 weeks. A stub asks again at its refresh, and after a failure at its retry. It keeps the servers it
