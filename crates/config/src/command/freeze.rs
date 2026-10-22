@@ -344,7 +344,7 @@ impl ConfigManager {
             // A write to the disk that failed can leave the freeze whole or not at all, so the
             // zone is unsettled, as after such an append of an update. The row stays at
             // `received`, and the recovery of the next start decides it by its digest.
-            Err(Append::Io(reason)) => {
+            Err(Append::Io { reason, .. }) => {
                 self.set_head(zone, Head::Unsettled { known: held });
                 return Err(refused(
                     self,

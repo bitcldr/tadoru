@@ -39,6 +39,7 @@ pub fn title(rule: &str) -> Option<&'static str> {
         "named-twice" => "The request names one record or one set in two lines",
         "replaces-itself" => "Two lines of the request replace each other",
         "key-reused" => "The key names another request",
+        "append-refused" => "The journal took no change",
         _ => return None,
     })
 }
@@ -352,7 +353,8 @@ soa The serial moves by the scheme of the zone
 signer-type A signer makes records of this type
 named-twice The request names one record or one set in two lines
 replaces-itself Two lines of the request replace each other
-key-reused The key names another request";
+key-reused The key names another request
+append-refused The journal took no change";
 
     /// The title of `rule` in [`TITLES`].
     fn written(rule: &str) -> &'static str {
@@ -369,7 +371,7 @@ key-reused The key names another request";
             let (rule, title_of) = line.split_once(' ').unwrap();
             assert_eq!(title(rule), Some(title_of), "{rule}");
         }
-        assert_eq!(TITLES.lines().count(), 26);
+        assert_eq!(TITLES.lines().count(), 27);
         assert_eq!(title("no-such-rule"), None);
     }
 
@@ -467,6 +469,7 @@ key-reused The key names another request";
             ("last-apex-ns", 422),
             ("broken", 422),
             ("unreplayable", 500),
+            ("append-refused", 500),
         ] {
             let title_of = written(rule);
             let body = problem_body(rule, status, "why", &id, None).unwrap();
