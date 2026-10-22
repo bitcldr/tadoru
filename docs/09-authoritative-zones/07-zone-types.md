@@ -839,8 +839,20 @@ triggers hold the rules of ADR-095 Decision 6 in the database:
   an insert and a replace of it are refused. A row of an earlier era never answers. A start of its
   key replaces a settled row of an earlier era. A pending row of an earlier era stays, and a start
   of its key is `RecoveryOwed`, because the recovery of the next start settles it. So the era, and
-  not a time, decides what a restore closes. Task 2c4 moves the era up at a restore, and until then
-  nothing moves it.
+  not a time, decides what a restore closes. `advance_record_change_era` moves the era up by one,
+  in one transaction. Task 2c4b calls it at a restore, and until then nothing moves it.
+- A move up closes every row only where each holds an era that the ledger has had. So one rule,
+  `check_record_change_era`, holds the ledger to that: exactly one row of the era, with an integer
+  era from 1 and below the largest integer, and every row of `record_changes` of an integer era
+  from 1 through it. The check then runs the move itself, in a transaction that it rolls back, and
+  holds it to what it has to do: one row changed in the whole statement, its triggers included,
+  one row of the era left, at the new era, and every row of `record_changes` below it. So a
+  trigger of the ledger that aborts the move, ignores it, moves the rows with it, or writes beside
+  it in any table is refused too. Task 2c4b runs the check on the staged copy of the
+  archive, and the move holds itself to the same rule in its transaction before it commits. A
+  ledger that breaks it is refused, with nothing written: an era at its maximum cannot close its
+  stored answers, a row of an era past the current one would become current, and a move that
+  does not take would leave them open.
 - The read and the start hold the era of a row to an integer of the eras that the ledger has
   had, 1 to the current one, and the flag of the shared quotas to an integer 0 or 1. A row that
   breaks either is unreadable while it would answer, so a damaged row in its window is never
@@ -1259,11 +1271,25 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
 - [x] The record change of ADR-095, task 2c3e: `state`: `record_change_commands`, the commands
       that rows name, by the column of the command alone, for the skip of task 6b. Tests of a row
       that does not read, of a command with no row, of an empty list, and of the plan.
-- [ ] The record change of ADR-095, task 2c4: `state` and `tadoru`: the era that a restore moves
-      up after its files are in place and before its mark clears, refused before the replace of
-      the files where it would overflow, the lines of `manual/backup.md`, and the writer rule of `control.sqlite` in
-      `05-storage-layout.md`. Tests of a restored settled key and a restored pending key, of two
-      restores, and of a crash before the era.
+- [x] The record change of ADR-095, task 2c4a: `state`: `check_record_change_era` and
+      `advance_record_change_era`, with one rule of the era for both: one row of the era, an
+      integer era below the maximum, and every row of an integer era through it, and a move that
+      takes: the check runs it and rolls it back. Tests of the rows that a move closes, from era
+      1, 2 and 3, through the start of each key, of an era at its maximum, of the eras that a
+      ledger has not had, a single row of another id among them, of a trigger that aborts the
+      move, ignores it, moves the rows with it, deletes stored answers or changes a command beside
+      it, of a check that moves nothing, and of two stores.
+- [ ] The record change of ADR-095, task 2c4b: `tadoru`: a restore checks the era of the staged
+      copy before anything is replaced, and moves the era right after the files are in place,
+      before its mark clears. An archive with no `control.sqlite` moves nothing. The lines of
+      `manual/backup.md` and `manual/troubleshooting.md` that are true then, and the writer rule of
+      `control.sqlite` in `05-storage-layout.md`. Tests of restored settled, pending and
+      waiting keys, of ledgers from before migrations 11 and 12, and of an era at its maximum on
+      either side.
+- [ ] The record change of ADR-095, task 2c4c: `tadoru`: tests of several restores, each key of
+      each archive checked, and of a crash at each point of a restore: partway through the files,
+      before and after `control.sqlite`, and after the era, the manager, the adoption and the
+      reconcile, with the server start apart from a start of a record change.
 - [x] The record change of ADR-095, task 3a: `zone`: `Edit`, each line held with its text as
       sent, and the octets of Decision 4 with known answers.
 - [x] The record change of ADR-095, task 3b: `zone`: the checks of one line of the request alone
@@ -1311,7 +1337,8 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       Tests: each outcome with no restart, and a sync that failed reads `unknown`.
 - [ ] The record change of ADR-095, task 8a: `config`: the scan of the recovery in `recover`, and
       the generic recovery that passes over record changes. Tests at each crash point, a cut that
-      keeps the frame and one that drops it.
+      keeps the frame and one that drops it. `manual/backup.md` then says that a pending change of
+      an archive settles in the recovery of the next start.
 - [ ] The record change of ADR-095, task 8b: `config`: `applied` after the replay of the start
       publishes the zone, a restore that lists the zone, and a recovered answer that is the live
       answer byte for byte.
@@ -1319,7 +1346,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       start, with its tests. The prune and a start of one request take the same `now`. The tick
       passes a small fixed batch, and holds one budget of batches and time beside the ledger
       prune of ADR-157.
-- [ ] The record change of ADR-095, task 10: `api`: the route, its problems, `If-Match`, the quotas
+- [ ] The record change of ADR-095, task 10 (needs 8a and 8b): `api`: the route, its problems, `If-Match`, the quotas
       with `Retry-After`, and the socket rule. `manual/api.md` and `manual/troubleshooting.md`.
       The route answers `StoreError::IdsTaken` of `start_record_change` with `503` by name, and a
       `Refused` of the start with `500`, because the route checks the request first. A test holds
@@ -1328,7 +1355,8 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       each with `Retry-After`, one tick of 60 seconds where none is known. It maps `RecoveryOwed` to `503` `recovery-owed` with no
       `Retry-After`, and the detail "An earlier change with this key waits for the server to start
       again. Restart the server, then send the change again with the same key." Needs the checkpoint route `/api/zones/{id}/checkpoint` on main, which the way out of
-      `zone-listed` names.
+      `zone-listed` names. `manual/backup.md` then says what a retry of a key of an archive
+      answers, by its status.
 - [x] `ZoneView::records_version` gives no version to a zone that the snapshot stops. A zone that
       `zone.toml` turns off and the start stops for its journal is named `Off` in its state, which
       hides the stop, and gets the version of its files while the snapshot holds an empty zone in
