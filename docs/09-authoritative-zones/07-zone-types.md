@@ -691,7 +691,9 @@ not yet as it says, and is in effect where it is. An update ignores some records
 beside data. Through this route each of them is a `422` that names the line and the rule, and
 nothing changes. ADR-095 holds
 the whole of the route: the lines, the lifetimes, the key, the stored answer, the recovery, the
-quotas and the bound of its audit.
+quotas and the bound of its audit. ADR-158 extends `replaces-itself` to any two lines among the adds
+and the turns on, so a turn on never reads `applied` for a record that a later line of the same
+request replaced.
 
 As built, the stored result is the table `record_changes` of `control.sqlite`, and its `CHECK`s and
 triggers hold the rules of ADR-095 Decision 6 in the database:
@@ -1082,13 +1084,31 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       the files where it would overflow, the lines of `manual/backup.md`, and the writer rule of `control.sqlite` in
       `05-storage-layout.md`. Tests of a restored settled key and a restored pending key, of two
       restores, and of a crash before the era.
-- [ ] The record change of ADR-095, task 3: `zone`: `Edit` and `Zone::edit`, with the off list,
-      `set_ttl` and the six steps of the engine. A property test that every order of one request
-      gives one change, and that it replays.
-- [ ] The record change of ADR-095, task 4: `zone`: the planner, with "serves" as ADR-095 defines
-      it, the lifetimes, the rules of replacement for an add and a turn on, the outcome of each line
-      and the cap of the change. Tests: a set replaced with no lifetime keeps its lifetime, an add
-      at another lifetime is `lifetime-differs`, and a new set takes the default.
+- [ ] The record change of ADR-095, task 3a: `zone`: `Edit`, each line held with its text as
+      sent, and the octets of Decision 4 with known answers.
+- [ ] The record change of ADR-095, task 3b: `zone`: the checks of one line of the request alone
+      (Decision 3), and the rank that names the line of a refusal.
+- [ ] The record change of ADR-095, task 3c: `zone`: the checks of two lines of the request alone
+      (Decision 3 and ADR-158), each refusal with the line that answers for it.
+- [ ] The record change of ADR-095, task 3d: `zone`: the working sets of an update and the list of
+      the replay open to a record change: the record a set holds, a replacement, the lifetime of
+      a set, the record a take gives, and a serial that a change of the list alone moves.
+- [ ] The record change of ADR-095, task 3e: `zone`: the engine of the six steps, with the off
+      list, `set_ttl`, a serial that moves once, and the zone after built by the replay of its
+      change.
+- [ ] The record change of ADR-095, task 3f: `zone`: a property test that every order of one
+      request gives one change, and that the change replays to the zone after.
+- [ ] The record change of ADR-095, task 4a: `zone`: the planner and `Zone::edit`: "serves" as
+      ADR-095 defines it, the table of each list, the lifetimes, `last-apex-ns` on the final NS
+      set, and the outcome of each line. Tests: a set replaced with no lifetime keeps its
+      lifetime, an add at another lifetime is `lifetime-differs`, and a new set takes the
+      default.
+- [ ] The record change of ADR-095, task 4b: `zone`: the rules of replacement for an add and a
+      turn on, the matrix of CNAME and DNAME, the cap of the change, and the table of errors
+      that `config` maps.
+- [ ] The record change of ADR-095, task 4c: `zone`: a property test that a request again on the
+      zone after it is unchanged, and the fuzz target `zone_edit`, with 60-second runs of it, of
+      `zone_update` and of `replay_fold`.
 - [ ] The record change of ADR-095, task 5: `config`: `Payload::RecordChange`, the bytes, the key id
       and the command id with known-answer tests, the gates of Decision 5 with the answers that the
       key keeps, and the quotas at each insert. The outcome of each line is a `RecordOutcome`, its

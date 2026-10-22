@@ -5442,3 +5442,30 @@ Decided 2026-10-21 by the maintainer, with the prune of the ledger in
     runner applies only versions past the highest one it has.
   - `05-storage-layout.md`, `manual/backup.md` and `manual/observability.md` change with the code
     that makes them true.
+
+## ADR-158: `replaces-itself` holds any two lines among the adds and the turns on (extends ADR-095 Decision 3)
+
+Decided 2026-10-21 by the maintainer, with tasks 3 and 4 of the record change in
+`09-authoritative-zones/07-zone-types.md`.
+
+- **Context:**
+  - ADR-095 Decision 3 refuses `replaces-itself`, "two adds that replace each other under RFC
+    2136", from the request alone. A CNAME replaces a CNAME at its name, a DNAME a DNAME, and a WKS
+    record the WKS record of its address and protocol.
+  - The engine turns records on in step 4, before the adds of step 6. A turn on and an add of two
+    CNAMEs at one name would then turn the first on, and the add would replace it. The turn on
+    reads `applied`, and its record is in no list of the zone after: not served, and not off.
+    Two turns on of two CNAMEs at one name do the same inside step 4.
+  - `replaces-record` covers a record that the zone serves, and these records are not served
+    before the request. So no rule of ADR-095 refuses the case. The review of the plan found it
+    (RPZ-009).
+- **Decision:** `replaces-itself` holds two lines among the adds and the turns on of one request
+  that replace each other under RFC 2136: two adds, an add and a turn on, or two turns on. Each
+  case is a `422` of the request alone, which names the second line, as ADR-095 refuses two adds.
+  A turn on is a record line of the request, so the check needs no zone.
+- **Why not let the second line win:** the first line would then read `applied` and do nothing,
+  which is the answer of RFC 2136 that ADR-095 sets aside: each line does what it says.
+- **Consequences:**
+  - The checks of the request alone (`zone::Edit::new`) read the turns on with the adds. The
+    tests hold an add and a turn on, and two turns on, of CNAME, DNAME and WKS.
+  - The other rules of ADR-095 stay as they are.
