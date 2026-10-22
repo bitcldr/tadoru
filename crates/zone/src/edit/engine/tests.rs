@@ -4,7 +4,7 @@ use crate::edit::EditList;
 
 use crate::edit::record_octets;
 use crate::journal::{Addition, Removal};
-use crate::testing::{Draw, drawn_zone};
+use crate::testing::{Draw, drawn_zone_with_aliases, sets_in_order};
 use crate::update::{Identity, identity};
 use crate::{Files, ZoneId};
 
@@ -516,16 +516,6 @@ fn a_change_that_a_start_would_refuse_does_not_replay() {
     );
 }
 
-/// The identity of each record of each set of `zone`, set by set, in the order of the set.
-fn sets_in_order(zone: &Zone) -> std::collections::BTreeMap<(Vec<u8>, u16), Vec<Identity>> {
-    let mut sets: std::collections::BTreeMap<(Vec<u8>, u16), Vec<Identity>> = Default::default();
-    for record in zone.holds() {
-        let key = (crate::key_of(&record.name), record.record_type().value());
-        sets.entry(key).or_default().push(identity(record));
-    }
-    sets
-}
-
 /// The octets of Decision 4 of a drawn step, with no lifetime stated.
 fn octets_of(act: &Act) -> Vec<u8> {
     match act {
@@ -603,24 +593,6 @@ fn drawn_acts(draw: &mut Draw, zone: &Zone) -> Vec<Act> {
         }
     }
     acts
-}
-
-/// A drawn zone with records turned off that a turn on makes aliases of: a CNAME alone at its
-/// name, a CNAME beside an address, and a DNAME. The fold test keeps its own zones, so its seeds
-/// stay as they are (RZ2-001).
-fn drawn_zone_with_aliases(draw: &mut Draw) -> Zone {
-    let (_, mut text) = drawn_zone(draw);
-    for owner in 0..draw.below(4) {
-        match draw.below(3) {
-            0 => text += &format!(";off c{owner} IN CNAME h{}\n", draw.below(12)),
-            1 => {
-                text += &format!(";off c{owner} IN CNAME h{}\n", draw.below(12));
-                text += &format!(";off c{owner} IN A 192.0.2.{}\n", draw.below(250));
-            }
-            _ => text += &format!(";off d{owner} IN DNAME example.net.\n"),
-        }
-    }
-    Zone::read(ZoneId::new("home-arpa").unwrap(), name("home.arpa"), &text).unwrap()
 }
 
 /// A refusal with its line named by the octets of the line, which do not change with the order
@@ -713,7 +685,7 @@ fn every_order_of_one_request_gives_one_change_that_replays() {
     let mut changed = 0;
     for seed in 1..=400u64 {
         let mut draw = Draw(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-        let before = drawn_zone_with_aliases(&mut draw);
+        let before = drawn_zone_with_aliases(&mut draw, 1, "");
         let acts = drawn_acts(&mut draw, &before);
         let run = |acts: &[Act]| {
             before.apply_steps(&sent(acts), SerialScheme::Increment, SystemTime::UNIX_EPOCH)

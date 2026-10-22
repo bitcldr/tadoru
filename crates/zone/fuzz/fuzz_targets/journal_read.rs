@@ -94,7 +94,9 @@ fn valid_header(header: &[u8]) -> bool {
     // The magic and the length (9), the zone id (40), the journal id (16), the base (8) and its
     // checksum (32) come before the flag, the point (8) and the journal replaced (16).
     let number = |range: core::ops::Range<usize>| {
-        signed[range].iter().fold(0u64, |number, octet| number << 8 | u64::from(*octet))
+        signed[range]
+            .iter()
+            .fold(0u64, |number, octet| number << 8 | u64::from(*octet))
     };
     let zeros = |range: core::ops::Range<usize>| signed[range].iter().all(|octet| *octet == 0);
     let point = number(106..114);

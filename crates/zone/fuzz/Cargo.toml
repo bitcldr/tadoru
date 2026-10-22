@@ -64,3 +64,10 @@ path = "fuzz_targets/replay_fold.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "zone_edit"
+path = "fuzz_targets/zone_edit.rs"
+test = false
+doc = false
+bench = false
