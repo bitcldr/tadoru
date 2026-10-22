@@ -425,6 +425,10 @@ pub struct ConfigManager {
     /// The zones that the replay of the start stopped, with the reason, which every generation of
     /// this process keeps stopped (`command/updates.rs`).
     stopped: Mutex<std::collections::HashMap<zone::ZoneId, Arc<str>>>,
+    /// The zones that owe the result of a change of records, one each at most, which no writer of
+    /// the zone's journal passes (ADR-095 Decision 6, [`ConfigManager::owed_barrier`]). `None`
+    /// holds every zone: a command whose zone the ledger does not give.
+    owed: Mutex<std::collections::BTreeMap<Option<zone::ZoneId>, Owed>>,
     /// The zones that the replay of the start left serving their files, or whose missing journal an
     /// update could not make again, with the reason: one source of the zones the health report
     /// names at their files. A zone leaves it when the check of a remake passes, when `bound`
@@ -574,6 +578,7 @@ impl ConfigManager {
             updates_waiting: None,
             heads: view::Counted::default(),
             stopped: Mutex::default(),
+            owed: Mutex::default(),
             at_files: view::Counted::default(),
             frozen: Mutex::default(),
             view: arc_swap::ArcSwapOption::empty(),
@@ -3896,11 +3901,222 @@ pub struct Recovered {
     /// appended: the last run activated the generation of the thaw and stopped before its append
     /// (`09-authoritative-zones/06-freeze-thaw.md`).
     pub thawed: Vec<zone::ZoneId>,
+    /// Commands at `received` that a row of a record change names, which the generic recovery
+    /// passes over: only the recovery of a record change settles them (ADR-095 Decision 6). Each
+    /// stays at `received`, its row as it is, and its zone owes its result. Where the ledger
+    /// cannot say which commands rows name, none is here: every command at `received` with no
+    /// revision goes to `waiting` instead, as [`Owed::Undecided`], and holds every zone until a
+    /// start reads the ledger.
+    pub owed_records: Vec<CommandId>,
+}
+
+/// A result of a change of records that the ledger does not hold yet, which holds its zone back
+/// from every writer of its journal (ADR-095 Decision 6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Owed {
+    /// A pending row that a start left. Only the recovery of a start of a later build decides it.
+    Started { command: CommandId },
+    /// A command at `received` that the start could not tell from a change of records, because
+    /// the ledger did not say which commands its rows name. A start that reads the ledger decides
+    /// it.
+    Undecided { command: CommandId },
+}
+
+impl Owed {
+    /// The command whose result is owed.
+    fn command(&self) -> &CommandId {
+        match self {
+            Owed::Started { command } | Owed::Undecided { command } => command,
+        }
+    }
+}
+
+impl ConfigManager {
+    /// Why zone `id` takes no change of its journal now, where it owes the result of a change of
+    /// records, or where a command whose zone the ledger does not give holds every zone. Each
+    /// writer of the journal asks right after it takes the lock of the applier, before any row and
+    /// any read of the snapshot: a client update, an ACME record, a change of records, a
+    /// checkpoint by hand and by the tick, a freeze, a thaw and a prune of the journal. A refusal
+    /// of it is for now, so no writer keeps it under a key.
+    pub(crate) fn owed_barrier(&self, id: &zone::ZoneId) -> Option<(CommandId, String)> {
+        let owed = self
+            .owed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entry = owed.get(&Some(id.clone())).or_else(|| owed.get(&None))?;
+        let command = entry.command().clone();
+        let reason = match entry {
+            Owed::Started { .. } => format!(
+                "zone {id} owes the result of the change of records {command}, which waits for \
+                 the recovery of a later build, so the zone takes no change of its journal until \
+                 then"
+            ),
+            Owed::Undecided { .. } => format!(
+                "zone {id} waits for command {command}, which the start could not tell from a \
+                 change of records because the ledger did not say, so the zone takes no change \
+                 of its journal until a start reads the ledger"
+            ),
+        };
+        Some((command, reason))
+    }
+
+    /// Whether a command whose zone the ledger does not give holds every zone, so a writer of
+    /// every journal meets the barrier.
+    pub(crate) fn owes_for_every_zone(&self) -> bool {
+        self.owed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(&None)
+    }
+
+    /// The barrier of [`ConfigManager::owed_barrier`] as the refusal of a writer of the
+    /// configuration of the zone: the state of the zone is in the way, for now.
+    pub(crate) fn owed_refusal(&self, id: &zone::ZoneId) -> Result<(), CommandError> {
+        match self.owed_barrier(id) {
+            None => Ok(()),
+            Some((_, reason)) => Err(CommandError::ZoneState(ConfigError::invalid(
+                &self
+                    .roots
+                    .config
+                    .path
+                    .join(crate::zones::DIR)
+                    .join(id.as_str()),
+                "zone",
+                reason,
+            ))),
+        }
+    }
+
+    /// Hold the head of each zone that owes a result `Unsettled` at the place that it serves, so
+    /// a generation holds the zone, the health report names it and it has no version (ADR-095
+    /// Decision 6). An entry of every zone holds every zone with a head. Called after the replay
+    /// of the start and after each generation sets its heads.
+    pub(super) fn hold_owed_heads(&self) {
+        let owed: Vec<Option<zone::ZoneId>> = self
+            .owed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect();
+        if owed.is_empty() {
+            return;
+        }
+        let ids: Vec<zone::ZoneId> = match owed.contains(&None) {
+            true => self
+                .heads
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .keys()
+                .cloned()
+                .collect(),
+            false => owed.into_iter().flatten().collect(),
+        };
+        for id in ids {
+            if let Some(updates::Head::At { place, .. }) = self.head(&id) {
+                self.set_head(&id, updates::Head::Unsettled { known: place });
+            }
+        }
+    }
+}
+
+impl ConfigManager {
+    /// Hold the zone of `command`, which a start leaves at `received`, as owing `owed`. `journal`
+    /// is the journal of the place of its row, where the row reads. Only one zone is held, and
+    /// only where the ledger gives exactly that zone for the command and the journal of the row is
+    /// of it. Anything else holds every zone: a zone that the ledger does not give, a list of none
+    /// or of two, a name that is no zone id, a row that does not read, and a journal of another
+    /// zone or of none known (ADR-095 Decision 6). A wrong zone would let a writer change the
+    /// journal whose result is owed.
+    fn owe_from_start(&self, command: &CommandId, owed: Owed, journal: Option<[u8; 16]>) {
+        let zones = self.control.zones_of(command);
+        let held_zone = match (&zones, journal) {
+            (Ok(zones), Some(journal)) => match zones.as_slice() {
+                [zone] => zone::ZoneId::new(zone)
+                    .ok()
+                    .filter(|id| self.journal_is_of(journal, id)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let key = match held_zone {
+            Some(id) => Some(id),
+            None => {
+                tracing::error!(%command, zones = ?zones, "the ledger does not give the one zone of the journal of a change of records that waits, so it holds every zone");
+                None
+            }
+        };
+        self.owed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(key)
+            .or_insert(owed);
+    }
+
+    /// The journal of the place of each owed row of a change of records whose command is in
+    /// `records`, by its command. A row that does not read, or a list that does not, gives none.
+    fn owed_journals(
+        &self,
+        records: &std::collections::HashSet<CommandId>,
+    ) -> std::collections::HashMap<CommandId, [u8; 16]> {
+        if records.is_empty() {
+            return std::collections::HashMap::new();
+        }
+        let rows = match self.control.owed_record_changes() {
+            Ok(rows) => rows,
+            Err(error) => {
+                tracing::error!(%error, "the ledger cannot list the owed changes of records");
+                Vec::new()
+            }
+        };
+        rows.into_iter()
+            .flatten()
+            .filter(|row| records.contains(row.command()))
+            .filter_map(|row| {
+                let place = match row.result() {
+                    state::RecordResult::Pending { place, .. }
+                    | state::RecordResult::Settled {
+                        settled:
+                            state::RecordSettled::Applied { place, .. }
+                            | state::RecordSettled::Failed { place, .. }
+                            | state::RecordSettled::Unknown { place },
+                        ..
+                    } => *place,
+                    state::RecordResult::Settled { .. } => return None,
+                };
+                Some((row.command().clone(), place.place().journal))
+            })
+            .collect()
+    }
+
+    /// Whether `journal` is a journal of zone `id`: by its row in the ledger, or, where the
+    /// ledger gives it no zone, by the header of the journal file of the zone, which names both.
+    fn journal_is_of(&self, journal: [u8; 16], id: &zone::ZoneId) -> bool {
+        match self.control.journal(journal) {
+            Ok(Some(state::JournalRow {
+                zone: Some(zone), ..
+            })) => zone == id.as_str(),
+            Ok(_) => {
+                let path = self
+                    .roots
+                    .state
+                    .path
+                    .join(crate::zones::DIR)
+                    .join(id.as_str())
+                    .join(crate::journal::FILE);
+                journal_prune::read_header(&path).is_some_and(|header| {
+                    header.zone == *id && header.id == zone::journal::JournalId::new(journal)
+                })
+            }
+            Err(_) => false,
+        }
+    }
 }
 
 impl Recovered {
     pub fn is_empty(&self) -> bool {
-        self.finished.is_empty()
+        self.owed_records.is_empty()
+            && self.finished.is_empty()
             && self.discarded.is_empty()
             && self.unfinishable.is_empty()
             && self.superseded.is_empty()
@@ -3936,11 +4152,38 @@ impl ConfigManager {
 
         let mut recovered = Recovered::default();
         let unfinished = self.control.unfinished()?;
+        // The commands that a row of a record change names, by the rows themselves, so a row that
+        // does not read counts too (ADR-095 Decision 6). The generic recovery would move such a
+        // command without its result, which the triggers of the ledger refuse, and the start with
+        // it. Where the read fails, every command at `received` with no revision is passed over,
+        // and none of them is decided here.
+        let without: Vec<CommandId> = unfinished
+            .iter()
+            .filter(|command| command.revision.is_none() && command.state == CommandState::Received)
+            .map(|command| command.id.clone())
+            .collect();
+        let (records, undecided) = match self.control.record_change_commands(&without) {
+            Ok(records) => (records, std::collections::HashSet::new()),
+            Err(error) => {
+                tracing::error!(
+                    %error,
+                    "the ledger cannot say which commands are changes of records, so every \
+                     command without a revision at received waits"
+                );
+                (
+                    std::collections::HashSet::new(),
+                    without.iter().cloned().collect(),
+                )
+            }
+        };
+        // The journal of the place of each owed row that reads, which says which zone owes it.
+        let owed_journals = self.owed_journals(&records);
         // The journals are read only where a command without a revision is left at `received`, the
         // one kind a journal can finish, and only for those commands.
         let wanted: std::collections::HashSet<[u8; 16]> = unfinished
             .iter()
             .filter(|command| command.revision.is_none() && command.state == CommandState::Received)
+            .filter(|command| !records.contains(&command.id) && !undecided.contains(&command.id))
             .map(|command| updates::row_digest(&self.control, command))
             .collect::<Result<_, _>>()?;
         // Built when the first command without a revision comes up. `unfinished` gives every
@@ -4024,6 +4267,31 @@ impl ConfigManager {
                 // names none: a discard would deny a change that can be on disk. It waits for a
                 // start whose scan is complete. Then a transaction in a journal is its commit,
                 // which the design in `09-authoritative-zones/05-dynamic-updates.md` sets out.
+                CommandState::Received
+                    if command.revision.is_none() && records.contains(&command.id) =>
+                {
+                    tracing::warn!(
+                        command = %command.id,
+                        "a change of records waits for the recovery of a later build, and its \
+                         zone takes no change of its journal until then"
+                    );
+                    let owed = Owed::Started {
+                        command: command.id.clone(),
+                    };
+                    let journal = owed_journals.get(&command.id).copied();
+                    self.owe_from_start(&command.id, owed, journal);
+                    recovered.owed_records.push(command.id);
+                }
+                CommandState::Received
+                    if command.revision.is_none() && undecided.contains(&command.id) =>
+                {
+                    // No row is known, so nothing says which journal the command can change.
+                    let owed = Owed::Undecided {
+                        command: command.id.clone(),
+                    };
+                    self.owe_from_start(&command.id, owed, None);
+                    recovered.waiting.push(command.id);
+                }
                 CommandState::Received if command.revision.is_none() => {
                     let scan = scan.get_or_insert_with(|| {
                         // The scan counts the marks of the running generation, and the head of
@@ -4109,6 +4377,15 @@ impl ConfigManager {
                     } else {
                         let reason = "the last run stopped before this finished, and no journal \
                                       holds its transaction";
+                        // Only a change of records takes the prefix, and its row went: the ledger
+                        // is out of step with itself.
+                        if command.id.as_str().starts_with("records:") {
+                            tracing::error!(
+                                command = %command.id,
+                                "a command of a change of records has no row of a record change, \
+                                 so the generic recovery decides it"
+                            );
+                        }
                         // It wrote nothing, so the add of a challenge lets itself go (ADR-082).
                         self.control.fail_unwritten(&command.id, reason, now)?;
                         tracing::warn!(

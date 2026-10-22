@@ -550,6 +550,23 @@ the same reasons. Otherwise keep the journal as it is, because it holds the upda
 answered. Where it cannot come back, `tadoru zone journal cut` keeps the readable frames, and
 `tadoru zone journal remake` makes a new, empty one.
 
+A start can find a change of records that the last run did not finish. The log then says `a change
+of records waits for the recovery of a later build, and its zone takes no change of its journal
+until then`, with the command id. The zone answers as it did after the last run, and it is
+`unsettled`, so `tadoru health` names it and its records have no version. The reason in the health
+report names the command and says that it waits for the recovery of a later build. Where the zone
+is also off, stopped or at its files, the health report gives that state, and its reason adds
+what the zone owes. A restart of this build does not clear it. Until a build that settles the change starts, the zone takes no update, no
+record of an ACME challenge, no change of records, no checkpoint, no freeze, no thaw and no prune
+of its journal. Each refusal says `owes the result of the change of records` and names the
+command, and a refusal under a key is kept nowhere, so the same key works once the change is
+settled. A change of the configuration still runs, and holds the zone as it is. The other zones
+take changes as before. Where the ledger does not give the one zone of such a change, or gives a
+zone that its journal is not of, every zone is held this way. Where the start cannot tell which
+commands are changes of records, the log says `the ledger cannot say which commands are changes of
+records`, every zone is held, and the refusal says `could not tell from a change of records`. A start that reads the
+ledger decides those commands.
+
 ### A lost journal
 
 The server stops a zone whose journal is lost, and writes nothing for it. The reason starts with

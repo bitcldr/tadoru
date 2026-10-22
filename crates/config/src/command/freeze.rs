@@ -81,6 +81,9 @@ impl ConfigManager {
         // so its queue is empty and the wait returns at once.
         {
             let _applying = self.hold_applying()?;
+            // A zone that owes the result of a change of records is in the way for now, so the
+            // refusal is kept under no key (ADR-095 Decision 6).
+            self.owed_refusal(zone)?;
             if let Err(error) = self.refused_at_once(zone) {
                 return Err(self.kept_refusal(keyed, &id, &origin, &summary, error, now));
             }
@@ -88,6 +91,7 @@ impl ConfigManager {
         let _closed = self.close_updates(zone);
         self.wait_for_updates(zone);
         let _applying = self.hold_applying()?;
+        self.owed_refusal(zone)?;
         let answer = self.refused_at_once(zone).and_then(|revision| {
             self.freeze_locked(zone, id.clone(), origin.clone(), now, revision)
         });

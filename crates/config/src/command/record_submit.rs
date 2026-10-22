@@ -411,6 +411,17 @@ impl ConfigManager {
         let Ok(applying) = self.hold_applying() else {
             return answered(RecordChangeAnswer::again("the applier is closed"));
         };
+        // Step 1: a zone that owes the result of a change of records takes no change. Task 7a tries
+        // the owed result here, and a pending row that a start left waits for a start.
+        if let Some((command, reason)) = self.owed_barrier(change.zone()) {
+            return answered(RecordChangeAnswer::Again {
+                status: 503,
+                rule: Some("unsettled"),
+                detail: reason,
+                retry_after: None,
+                command: Some(command),
+            });
+        }
         // Step 2.
         if !wanted() {
             return RecordChangeOutcome::Abandoned;
@@ -3171,6 +3182,614 @@ mod tests {
         assert!(
             matches!(&goes, RecordChangeAnswer::Internal { detail, .. } if detail.contains("6b")),
             "{goes:?}"
+        );
+    }
+
+    /// The start of a manager over `dir` and what its recovery did: the replay of the start
+    /// publishes the zones, and a second recovery, which finds nothing more to decide, gives what
+    /// the start passed over.
+    fn started(
+        dir: &tempfile::TempDir,
+    ) -> (
+        ConfigManager,
+        std::sync::Arc<crate::live::Live>,
+        crate::command::Recovered,
+    ) {
+        let (manager, live, _replayed) = crate::command::updates::tests::restarted(dir);
+        let recovered = manager.recover(195).unwrap();
+        (manager, live, recovered)
+    }
+
+    /// The start passes over each command at `received` that a row of a record change names, by
+    /// the rows: a pending row and a settled one whose command stayed at `received`. Each stays as
+    /// it is, is listed, and its zone owes a result. A command of the prefix with no row is no
+    /// change of records: the generic recovery discards it. The start starts in every case.
+    #[test]
+    fn a_start_passes_over_a_change_of_records_by_its_row() {
+        let (dir, manager, _live) = serving();
+        let pending_row = submission("example-test", "k1", None, "op");
+        let state::RecordStarted::New(pending_command) =
+            start(&manager, &pending_row, 100, |_| pending())
+        else {
+            panic!("a new row");
+        };
+        let settled_row = submission("example-test", "k2", None, "op");
+        let state::RecordStarted::New(settled_command) =
+            start(&manager, &settled_row, 100, |_| pending())
+        else {
+            panic!("a new row");
+        };
+        // A settlement that committed with no state of its command, as a start can find it.
+        manager
+            .control
+            .lock_for_tests()
+            .execute(
+                "UPDATE record_changes SET result = 'failed', outcomes = NULL, serial = NULL, \
+                 status = 500, body = CAST('{}' AS BLOB), settled_at = 100 WHERE command = ?1",
+                [settled_command.as_str()],
+            )
+            .unwrap();
+        let orphan = settled_row.key().command([9; 16]).unwrap();
+        {
+            let connection = manager.control.lock_for_tests();
+            connection
+                .execute(
+                    "INSERT INTO commands (id, revision, origin, actor, summary, state, problem, \
+                     generation, received_at, finished_at) \
+                     VALUES (?1, NULL, 'api', 'op', 'orphan', 'received', NULL, NULL, 100, NULL)",
+                    [orphan.as_str()],
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO command_zones (command, zone) VALUES (?1, 'example-test')",
+                    [orphan.as_str()],
+                )
+                .unwrap();
+        }
+        drop(manager);
+        let (manager, _live, recovered) = started(&dir);
+        let mut owed = recovered.owed_records.clone();
+        owed.sort();
+        let mut expected = vec![pending_command.clone(), settled_command.clone()];
+        expected.sort();
+        assert_eq!(owed, expected);
+        for command in [&pending_command, &settled_command] {
+            let row = manager.control.get(command).unwrap().unwrap();
+            assert_eq!(row.state, tadoru_core::CommandState::Received, "{command}");
+        }
+        assert_eq!(
+            manager.control.get(&orphan).unwrap().unwrap().state,
+            tadoru_core::CommandState::Failed,
+            "the orphan is decided"
+        );
+        let id = zone::ZoneId::new("example-test").unwrap();
+        assert!(manager.owed_barrier(&id).is_some());
+        assert!(
+            manager
+                .control
+                .stored_record_change(&pending_row.key(), 200)
+                .unwrap()
+                .is_some(),
+            "the pending row stays"
+        );
+    }
+
+    /// Where the ledger cannot say which commands rows name, every command at `received` with no
+    /// revision waits, a change of records with them, and the start starts.
+    #[test]
+    fn a_start_that_cannot_read_the_rows_decides_no_change() {
+        use crate::command::updates::tests::{add, command as update};
+        let (dir, manager, _live) = serving();
+        let sent = submission("example-test", "k1", None, "op");
+        let state::RecordStarted::New(command) = start(&manager, &sent, 100, |_| pending()) else {
+            panic!("a new row");
+        };
+        // A client update that the last run left at `received` too.
+        crate::journal::FAIL_NEXT_APPEND.with(|fail| fail.set(true));
+        manager
+            .submit_update(update("u1", add("a", 1)), 110)
+            .expect_err("the write fails");
+        manager
+            .control
+            .lock_for_tests()
+            .execute_batch("ALTER TABLE record_changes RENAME TO record_changes_gone")
+            .unwrap();
+        drop(manager);
+        let (manager, live, recovered) = started(&dir);
+        assert!(recovered.owed_records.is_empty());
+        let mut waiting = recovered.waiting.clone();
+        waiting.sort();
+        let mut expected = vec![command.clone(), tadoru_core::CommandId::new("u1").unwrap()];
+        expected.sort();
+        assert_eq!(waiting, expected);
+        assert_eq!(
+            manager.control.get(&command).unwrap().unwrap().state,
+            tadoru_core::CommandState::Received
+        );
+        let id = zone::ZoneId::new("example-test").unwrap();
+        let (_, reason) = manager.owed_barrier(&id).expect("held");
+        assert!(reason.contains("could not tell"), "{reason}");
+        drop(live);
+    }
+
+    /// A zone that owes the result of a change of records, after a restart, takes no change of
+    /// its journal: a client update is SERVFAIL with no row, another change of records and a
+    /// repeat of the key are `503` `unsettled` with the command, and a checkpoint by hand and a
+    /// freeze name the command that waits. Another zone goes on.
+    #[test]
+    fn a_zone_that_owes_a_result_takes_no_change() {
+        let (dir, manager, _live) = serving();
+        let sent = submission("example-test", "k1", None, "op");
+        let state::RecordStarted::New(owed) = start(&manager, &sent, 100, |_| pending()) else {
+            panic!("a new row");
+        };
+        drop(manager);
+        let (manager, _live, recovered) = started(&dir);
+        assert_eq!(recovered.owed_records, std::slice::from_ref(&owed));
+        let id = zone::ZoneId::new("example-test").unwrap();
+
+        let refused = manager
+            .submit_update(update("u1", add("a", 1)), 300)
+            .expect_err("the zone owes a result");
+        assert!(
+            matches!(&refused, crate::UpdateFailed::Failed { reason } if reason.contains("owes the result")),
+            "{refused}"
+        );
+        assert_eq!(refused.rcode(), dns_proto::Rcode::SERVFAIL);
+        let u1 = tadoru_core::CommandId::new("u1").unwrap();
+        assert!(manager.control.get(&u1).unwrap().is_none(), "no row");
+
+        for key in ["k1", "k2"] {
+            let answered = answer(&manager, &submission("example-test", key, None, "op"), 310);
+            assert!(
+                matches!(
+                    &answered,
+                    RecordChangeAnswer::Again {
+                        status: 503,
+                        rule: Some("unsettled"),
+                        command: Some(command),
+                        ..
+                    } if *command == owed
+                ),
+                "{key}: {answered:?}"
+            );
+        }
+        // The writers of the configuration of the zone, keyed or not, store no refusal.
+        let keyed = CommandId::new("cp-1").unwrap();
+        let checkpoint = manager
+            .checkpoint_keyed(&id, keyed.clone(), crate::command::tests::by_hand(), 320)
+            .expect_err("the zone owes a result");
+        assert!(
+            checkpoint.to_string().contains("owes the result"),
+            "{checkpoint}"
+        );
+        assert!(manager.control.get(&keyed).unwrap().is_none(), "no row");
+        let frozen = CommandId::new("freeze-1").unwrap();
+        let freeze = manager
+            .freeze_keyed(&id, frozen.clone(), crate::command::tests::by_hand(), 330)
+            .expect_err("the zone owes a result");
+        assert!(freeze.to_string().contains("owes the result"), "{freeze}");
+        assert!(manager.control.get(&frozen).unwrap().is_none(), "no row");
+        let thawed = CommandId::new("thaw-1").unwrap();
+        let thaw = manager
+            .thaw(
+                &id,
+                thawed.clone(),
+                crate::command::tests::by_hand(),
+                335,
+                crate::command::thaw::ThawSerial::AsWritten,
+            )
+            .expect_err("the zone owes a result");
+        assert!(thaw.to_string().contains("owes the result"), "{thaw}");
+        assert!(manager.control.get(&thawed).unwrap().is_none(), "no row");
+        // The tick passes the zone over with the same refusal, and the prune leaves it.
+        manager.note_due_for_tests(&id);
+        let ticked = manager.run_one_due_checkpoint(340, std::time::Instant::now(), false);
+        assert!(
+            matches!(&ticked, Some((zone, Err(error))) if zone == &id
+                && error.to_string().contains("owes the result")),
+            "{ticked:?}"
+        );
+        assert!(manager.prune_leaves_for_tests(&id));
+        // Once the result is settled, the same key decides again: its refusal was kept nowhere.
+        manager.owed.lock().unwrap().clear();
+        let again = manager
+            .checkpoint_keyed(&id, keyed, crate::command::tests::by_hand(), 350)
+            .expect_err("the head is still held in this test");
+        assert!(
+            !matches!(again, crate::CommandError::AlreadyFailed { .. }),
+            "{again}"
+        );
+        // The barrier holds this zone alone.
+        let other = stored(answer(
+            &manager,
+            &submission("no-zone", "k3", None, "op"),
+            340,
+        ));
+        assert_eq!(other.status, 404);
+    }
+
+    /// The tick asks the barrier of a zone before it reads the zone: an owed zone whose head is
+    /// at its journal, and which the reading would drop as below its limits, is refused with the
+    /// barrier, and its failure is kept (ADR-095 Decision 6).
+    #[test]
+    fn the_tick_asks_the_barrier_before_it_reads_the_zone() {
+        let (_dir, manager, _live) = serving();
+        first_journal(&manager);
+        let id = zone::ZoneId::new("example-test").unwrap();
+        assert!(matches!(
+            manager.head(&id),
+            Some(crate::command::updates::Head::At { .. })
+        ));
+        // With no barrier, the reading drops the entry, and the tick runs nothing.
+        manager.note_due_for_tests(&id);
+        assert!(
+            manager
+                .run_one_due_checkpoint(300, std::time::Instant::now(), false)
+                .is_none()
+        );
+        manager.owed.lock().unwrap().insert(
+            Some(id.clone()),
+            crate::command::Owed::Started {
+                command: CommandId::new("rc-1").unwrap(),
+            },
+        );
+        manager.note_due_for_tests(&id);
+        let ticked = manager.run_one_due_checkpoint(310, std::time::Instant::now(), false);
+        assert!(
+            matches!(&ticked, Some((zone, Err(error))) if zone == &id
+                && error.to_string().contains("owes the result")),
+            "{ticked:?}"
+        );
+        assert!(manager.checkpoints.lock().unwrap().failed.contains_key(&id));
+    }
+
+    /// The health report names the result that a zone owes, with its command and the later
+    /// build that settles it. A zone that owes and has no head is `unsettled` for it. A zone that
+    /// is off keeps that state, and its reason says what it owes too.
+    #[test]
+    fn the_health_report_names_what_a_zone_owes() {
+        use crate::command::updates::ZoneState;
+        let (_dir, manager, live) = serving();
+        let id = zone::ZoneId::new("example-test").unwrap();
+        let command = CommandId::new("rc-1").unwrap();
+        manager.owed.lock().unwrap().insert(
+            Some(id.clone()),
+            crate::command::Owed::Started {
+                command: command.clone(),
+            },
+        );
+        let owes = format!("owes the result of the change of records {command}");
+        let state_of = |manager: &ConfigManager| {
+            manager
+                .zone_states(&live.snapshot())
+                .into_iter()
+                .find(|(zone, _, _)| zone == &id)
+                .map(|(_, state, reason)| (state, reason.to_string()))
+        };
+        let Some((ZoneState::Unsettled, reason)) = state_of(&manager) else {
+            panic!("{:?}", state_of(&manager));
+        };
+        assert!(
+            reason.contains(&owes) && reason.contains("recovery of a later build"),
+            "{reason}"
+        );
+        // At its files, the zone keeps that state, and its reason says what it owes too.
+        manager.at_files.lock().unwrap().insert(
+            id.clone(),
+            std::sync::Arc::from("the files hold every update"),
+        );
+        let Some((ZoneState::AtFiles, reason)) = state_of(&manager) else {
+            panic!("{:?}", state_of(&manager));
+        };
+        assert!(
+            reason.contains("the files hold every update")
+                && reason.contains(&owes)
+                && reason.contains("recovery of a later build"),
+            "{reason}"
+        );
+        // Stopped, likewise.
+        let snapshot = live.snapshot();
+        live.publish_zones(
+            std::sync::Arc::new(
+                snapshot
+                    .zones
+                    .with_stopped(&[(id.clone(), std::sync::Arc::from("the journal is lost"))]),
+            ),
+            |_| {},
+        );
+        let Some((ZoneState::Stopped, reason)) = state_of(&manager) else {
+            panic!("{:?}", state_of(&manager));
+        };
+        assert!(
+            reason.contains("the journal is lost")
+                && reason.contains(&owes)
+                && reason.contains("recovery of a later build"),
+            "{reason}"
+        );
+        generation(&manager, "off", meta("enabled = false\n"), 200);
+        let Some((ZoneState::Off, reason)) = state_of(&manager) else {
+            panic!("{:?}", state_of(&manager));
+        };
+        assert!(
+            reason.contains("turns the zone off") && reason.contains(&owes),
+            "{reason}"
+        );
+    }
+
+    /// An owed zone is held at what it serves after the replay of the start: its head is
+    /// `Unsettled`, the health report names it, and it has no version. A generation that a start
+    /// runs before the replay, as its reconcile does, and a later generation of another file each
+    /// leave it held.
+    #[test]
+    fn an_owed_zone_stays_unsettled_through_generations() {
+        use crate::command::updates::tests::{add, command as update, note};
+        use crate::command::updates::{Head, ZoneState};
+        let (dir, manager, _live) = serving();
+        manager
+            .submit_update(update("u1", add("a", 1)), 100)
+            .unwrap();
+        let sent = submission("example-test", "k1", None, "op");
+        let state::RecordStarted::New(_) = start(&manager, &sent, 110, |_| pending()) else {
+            panic!("a new row");
+        };
+        drop(manager);
+        let id = zone::ZoneId::new("example-test").unwrap();
+        // The generation of the reconcile holds the zone before the replay does.
+        let (manager, live, _replayed) =
+            crate::command::updates::tests::restarted_with(&dir, |manager| {
+                generation(manager, "reconcile", note(), 190);
+                assert!(
+                    matches!(manager.head(&id), Some(Head::Unsettled { .. })),
+                    "{:?}",
+                    manager.head(&id)
+                );
+            });
+        let held = |manager: &ConfigManager, live: &crate::live::Live| {
+            assert!(
+                matches!(manager.head(&id), Some(Head::Unsettled { .. })),
+                "{:?}",
+                manager.head(&id)
+            );
+            let states = manager.zone_states(&live.snapshot());
+            assert!(
+                states
+                    .iter()
+                    .any(|(zone, state, _)| zone == &id && *state == ZoneState::Unsettled),
+                "{states:?}"
+            );
+            assert_eq!(
+                manager.zone_view().unwrap().records_version(&id),
+                None,
+                "no version"
+            );
+        };
+        held(&manager, &live);
+        // With no generation before it, the replay of the start holds the zone itself.
+        drop(manager);
+        let (manager, live, _replayed) = crate::command::updates::tests::restarted(&dir);
+        held(&manager, &live);
+        generation(
+            &manager,
+            "later",
+            crate::Payload::CreateFile {
+                path: std::path::PathBuf::from("notes/b.md"),
+                content: String::from("b\n"),
+            },
+            300,
+        );
+        held(&manager, &live);
+    }
+
+    /// A pending command whose zone the ledger does not give holds every zone: a client update of
+    /// its zone is refused with no row.
+    #[test]
+    fn a_pending_command_with_no_zone_holds_every_zone() {
+        use crate::command::updates::tests::{add, command as update};
+        let (dir, manager, _live) = serving();
+        let sent = submission("example-test", "k1", None, "op");
+        let state::RecordStarted::New(command) = start(&manager, &sent, 100, |_| pending()) else {
+            panic!("a new row");
+        };
+        manager
+            .control
+            .lock_for_tests()
+            .execute_batch(&format!(
+                "DROP TRIGGER record_change_zone_stays_on_delete;
+                 DELETE FROM command_zones WHERE command = '{command}';"
+            ))
+            .unwrap();
+        drop(manager);
+        let (manager, _live, recovered) = started(&dir);
+        assert_eq!(recovered.owed_records, std::slice::from_ref(&command));
+        let refused = manager
+            .submit_update(update("u1", add("a", 1)), 300)
+            .expect_err("every zone is held");
+        assert!(refused.to_string().contains("owes the result"), "{refused}");
+        let u1 = tadoru_core::CommandId::new("u1").unwrap();
+        assert!(manager.control.get(&u1).unwrap().is_none(), "no row");
+    }
+
+    /// A pending row at sequence 2 of `journal`.
+    fn pending_at(journal: [u8; 16]) -> state::RecordStart {
+        let state::RecordStart::Pending { outcomes, .. } = pending() else {
+            unreachable!("pending() is pending");
+        };
+        state::RecordStart::Pending {
+            place: state::RecordPlace::new(state::JournalPlace {
+                journal,
+                sequence: 2,
+            })
+            .unwrap(),
+            outcomes,
+        }
+    }
+
+    /// An owed row holds its zone alone where the ledger gives that one zone for its command and
+    /// the journal of its row is of that zone: by the ledger, or by the header of the file of the
+    /// zone where the ledger does not know the journal. A change of another zone goes on.
+    #[test]
+    fn an_owed_row_holds_its_zone_alone_where_the_ledger_agrees() {
+        for header in [false, true] {
+            let (dir, manager, _live) = serving();
+            let (first, _) = first_journal(&manager);
+            let journal = match header {
+                false => first,
+                true => {
+                    header_only(
+                        &dir,
+                        "example-test",
+                        [0x27; 16],
+                        Some(zone::journal::Replacement::Cut {
+                            at: 1,
+                            from: zone::journal::JournalId::new(first),
+                        }),
+                    );
+                    [0x27; 16]
+                }
+            };
+            let sent = submission("example-test", "k1", None, "op");
+            let state::RecordStarted::New(command) =
+                start(&manager, &sent, 110, |_| pending_at(journal))
+            else {
+                panic!("a new row");
+            };
+            drop(manager);
+            let (manager, _live, recovered) = started(&dir);
+            assert_eq!(recovered.owed_records, std::slice::from_ref(&command));
+            let id = zone::ZoneId::new("example-test").unwrap();
+            assert!(manager.owed_barrier(&id).is_some(), "{header}");
+            let other = stored(answer(
+                &manager,
+                &submission("no-zone", "k3", None, "op"),
+                300,
+            ));
+            assert_eq!(other.status, 404, "{header}");
+        }
+    }
+
+    /// An owed row whose zone the ledger gives wrong holds every zone, and so does one whose
+    /// command the ledger gives two zones, which `state` reads as a row that does not read: an
+    /// update of the zone of its journal is refused with no row, and so is a change of another
+    /// zone.
+    #[test]
+    fn an_owed_row_whose_zone_the_ledger_gives_wrong_holds_every_zone() {
+        use crate::command::updates::tests::{add, command as update};
+        for damage in [
+            "DROP TRIGGER record_change_zone_stays_on_update;
+             UPDATE command_zones SET zone = 'other-test' WHERE command = '{command}';",
+            "DROP TRIGGER record_change_zone_stays_on_insert;
+             INSERT INTO command_zones (command, zone) VALUES ('{command}', 'other-test');",
+        ] {
+            let (dir, manager, _live) = serving();
+            let (first, _) = first_journal(&manager);
+            let sent = submission("example-test", "k1", None, "op");
+            let state::RecordStarted::New(command) =
+                start(&manager, &sent, 110, |_| pending_at(first))
+            else {
+                panic!("a new row");
+            };
+            manager
+                .control
+                .lock_for_tests()
+                .execute_batch(&damage.replace("{command}", command.as_str()))
+                .unwrap();
+            drop(manager);
+            let (manager, _live, recovered) = started(&dir);
+            assert_eq!(recovered.owed_records, std::slice::from_ref(&command));
+            let refused = manager
+                .submit_update(update("u2", add("b", 2)), 300)
+                .expect_err("every zone is held");
+            assert!(refused.to_string().contains("owes the result"), "{refused}");
+            let u2 = tadoru_core::CommandId::new("u2").unwrap();
+            assert!(manager.control.get(&u2).unwrap().is_none(), "no row");
+            let other = answer(&manager, &submission("no-zone", "k3", None, "op"), 300);
+            assert!(
+                matches!(
+                    &other,
+                    RecordChangeAnswer::Again {
+                        status: 503,
+                        rule: Some("unsettled"),
+                        ..
+                    }
+                ),
+                "{other:?}"
+            );
+        }
+    }
+
+    /// A pending row whose whole frame is in the journal: the start passes it over, the replay
+    /// serves the frame, and the zone is held.
+    #[test]
+    fn a_pending_row_with_a_whole_frame_is_served_and_held() {
+        use crate::command::updates::tests::{add, command as update};
+        let (dir, manager, live) = serving();
+        manager
+            .submit_update(update("u1", add("a", 1)), 100)
+            .unwrap();
+        let id = zone::ZoneId::new("example-test").unwrap();
+        let journal = match manager.head(&id) {
+            Some(crate::command::updates::Head::At { place, .. }) => place.journal,
+            other => panic!("{other:?}"),
+        };
+        let sent = submission("example-test", "k1", None, "op");
+        let place = state::RecordPlace::new(state::JournalPlace {
+            journal,
+            sequence: 2,
+        })
+        .unwrap();
+        let acted = state::RecordOutcome {
+            list: state::RecordList::Add,
+            acted: true,
+        };
+        let state::RecordStarted::New(command) =
+            start(&manager, &sent, 110, |_| state::RecordStart::Pending {
+                place,
+                outcomes: state::RecordOutcomes::new(vec![acted], 2).unwrap(),
+            })
+        else {
+            panic!("a new row");
+        };
+        // The frame of the change at its place, as the append writes it.
+        let served = live.snapshot();
+        let zone = served.zones.iter().find(|zone| zone.id() == &id).unwrap();
+        let at = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(120);
+        let ttl = dns_proto::Ttl::new(3600).unwrap();
+        let Ok(zone::Edited::Applied { applied, .. }) =
+            zone.edit(sent.change().edit(), zone::SerialScheme::Increment, ttl, at)
+        else {
+            panic!("the change acts");
+        };
+        let frame = zone::journal::Transaction::change(
+            2,
+            (zone.soa().serial, applied.zone.soa().serial),
+            120,
+            super::super::updates::command_digest(&command),
+            &applied.change,
+        );
+        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let (mut file, _) = crate::journal::Journal::open(&zones, &id).unwrap();
+        file.append(&frame).unwrap();
+        drop(file);
+        drop(manager);
+        let (manager, live, recovered) = started(&dir);
+        assert_eq!(recovered.owed_records, std::slice::from_ref(&command));
+        let name = Name::from_text("h0.example.test.").unwrap();
+        let snapshot = live.snapshot();
+        let zone = snapshot.zones.iter().find(|zone| zone.id() == &id).unwrap();
+        assert!(
+            zone.holds().any(|record| record.name == name),
+            "the frame is served"
+        );
+        assert!(matches!(
+            manager.head(&id),
+            Some(crate::command::updates::Head::Unsettled { .. })
+        ));
+        assert!(
+            manager
+                .submit_update(update("u2", add("b", 2)), 300)
+                .is_err()
         );
     }
 }

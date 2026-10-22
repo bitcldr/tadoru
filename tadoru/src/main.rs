@@ -802,6 +802,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             superseded = recovered.superseded.len(),
             journaled = recovered.journaled.len(),
             waiting = recovered.waiting.len(),
+            owed_records = recovered.owed_records.len(),
             "recovered commands the last run did not finish"
         );
     }

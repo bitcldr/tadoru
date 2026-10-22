@@ -1455,16 +1455,29 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       due and goes on after a checkpoint; a bound that drifted, a `503` that goes on once counted
       again; and an alias that only the replay of a held zone shows. A change that passes them
       answers `500` until 6b lands.
-- [ ] The record change of ADR-095, task 6b1: `config`: a start passes over each command at
+- [x] The record change of ADR-095, task 6b1: `config`: a start passes over each command at
       `received` that a row of a record change names, by the rows themselves
       (`record_change_commands`), and lists it. A command of the prefix `records:` with no row
       follows the generic recovery. Each zone of a listed row owes a result, and every writer of
       the zone's journal checks that right after the lock and takes no change: a client update, an
-      ACME record, a record change, a checkpoint, a freeze, a thaw and a prune of the journal.
+      ACME record, a record change, a checkpoint by hand and by the tick, a freeze, a thaw and a
+      prune of the journal, and a checkpoint with the server stopped. The tick takes an owed zone
+      from its queue alone, before it reads the running revision, and the prune reads nothing of
+      an owed zone, and nothing at all where every zone owes. A refusal of it is kept under no key. A row holds its zone alone only where the ledger gives exactly
+      that zone for its command and the journal of its row is of it, by the ledger or by the
+      header of the file. Anything else holds every zone, and where the rows do not read, every
+      command at `received` with no revision waits and holds every zone. The head of an owed zone
+      is `Unsettled` at what it serves after the replay of the start and through every
+      generation, and the health report names the command and the later build that settles it.
       `Append::Io` names the write or the sync that failed. `manual/troubleshooting.md` gains the
-      warning of the start. Tests: a pending row with a frame and with none, a settled row whose
-      command stayed at `received`, a command of the prefix with no row, a read of the rows that
-      fails, each writer against a pending row after a restart, and the stage of each failure.
+      warning of the start. Tests: a pending row with a whole frame and with none, a settled row
+      whose command stayed at `received`, a command of the prefix with no row, a read of the rows
+      that fails beside a client update, each writer against a pending row after a restart, keyed
+      or not, a command with no zone, a wrong zone and two, a journal that only the header names,
+      the tick and the prune with a head at its journal, the tick with a pointer that does not
+      read, an ACME record before its row lookups, a checkpoint with the server stopped, the
+      reason of the health report beside off, stopped and at its files, the head through a
+      reconcile and a later generation, and the stage of each failure.
 - [ ] The record change of ADR-095, task 6b2: `config`: the admission of a journal row before
       `made_journal` (`admit_record_change`), with the bases that every start takes under the lock
       (5b2a) and the admission of lane A's task 2c3d: the quotas, the pinned bounds of the zone and

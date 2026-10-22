@@ -175,6 +175,11 @@ impl ConfigManager {
         };
         let reads = {
             let _held = Held::take(self)?;
+            // Where every zone owes the result of a change of records, nothing is read, not even
+            // the list of the zones (ADR-095 Decision 6).
+            if self.owes_for_every_zone() {
+                return None;
+            }
             match self.plans(None) {
                 Ok(reads) => reads,
                 Err(why) => {
@@ -343,6 +348,18 @@ impl ConfigManager {
             .map(|(read, octets, _)| (read, *octets))
     }
 
+    /// Whether the prune leaves zone `id` alone now, as its plan says, for a test.
+    #[cfg(test)]
+    pub(super) fn prune_leaves_for_tests(&self, id: &zone::ZoneId) -> bool {
+        let _held = Held::take(self);
+        self.plans(Some(id)).is_ok_and(|reads| {
+            reads
+                .iter()
+                .filter(|read| &read.id == id)
+                .all(|read| matches!(read.plan, Plan::Left(_)))
+        })
+    }
+
     /// Where zone `id` stands in the order of the prunes, for a test.
     #[cfg(test)]
     pub(super) fn prune_waiting(&self, id: &zone::ZoneId) -> Option<(Instant, bool)> {
@@ -355,22 +372,10 @@ impl ConfigManager {
 
     /// The plan of each zone whose directory under `zones/` of the state root holds a journal, or
     /// of zone `only` alone, under the lock of the applier. It reads the header of each journal and
-    /// no more. A kept record, or the listing of the revisions, that does not read is an error for
+    /// no more. A zone that owes the result of a change of records waits, and nothing of it is
+    /// read. A kept record, or the listing of the revisions, that does not read is an error for
     /// the tick.
     fn plans(&self, only: Option<&zone::ZoneId>) -> Result<Vec<Read>, String> {
-        let records = self.kept_records()?;
-        if let Some(Record::Unread { revision }) = records
-            .iter()
-            .find(|record| matches!(record, Record::Unread { .. }))
-        {
-            return Err(Unread {
-                revision: *revision,
-            }
-            .to_string());
-        }
-        let Ok(Some(running)) = self.generations.current() else {
-            return Ok(Vec::new());
-        };
         let zones_dir = self.roots.state.path.join(crate::zones::DIR);
         let ids: Vec<zone::ZoneId> = match only {
             Some(id) => vec![id.clone()],
@@ -386,13 +391,41 @@ impl ConfigManager {
                 ids
             }
         };
+        // A zone that owes the result of a change of records waits, before any read of it
+        // (ADR-095 Decision 6). Where every zone waits, nothing else is read.
+        let (owed, ids): (Vec<zone::ZoneId>, Vec<zone::ZoneId>) = ids
+            .into_iter()
+            .partition(|id| self.owed_barrier(id).is_some());
+        let mut reads: Vec<Read> = owed
+            .into_iter()
+            .map(|id| Read {
+                id,
+                plan: Plan::Left(Left::Waiting),
+                file_base: 0,
+            })
+            .collect();
+        if ids.is_empty() {
+            return Ok(reads);
+        }
+        let records = self.kept_records()?;
+        if let Some(Record::Unread { revision }) = records
+            .iter()
+            .find(|record| matches!(record, Record::Unread { .. }))
+        {
+            return Err(Unread {
+                revision: *revision,
+            }
+            .to_string());
+        }
+        let Ok(Some(running)) = self.generations.current() else {
+            return Ok(Vec::new());
+        };
         let states = self
             .live
             .as_ref()
             .map(|live| self.zone_states(&live.snapshot()))
             .unwrap_or_default();
         let waiters = self.waiters();
-        let mut reads = Vec::new();
         for id in ids {
             let path = zones_dir.join(id.as_str()).join(FILE);
             if std::fs::symlink_metadata(&path).is_err() {

@@ -143,6 +143,9 @@ impl ConfigManager {
         now: i64,
     ) -> Result<HandCheckpoint, CommandError> {
         let _applying = self.hold_applying()?;
+        // A zone that owes the result of a change of records is in the way for now, so the refusal
+        // is kept under no key (ADR-095 Decision 6).
+        self.owed_refusal(zone)?;
         if keyed
             && let Some(id) = &id
             && let Some(row) = self.control.get(id)?
@@ -273,6 +276,9 @@ impl ConfigManager {
             ));
         }
         let _applying = self.hold_applying()?;
+        // A zone that owes the result of a change of records is in the way, before any read
+        // (ADR-095 Decision 6).
+        self.owed_refusal(zone)?;
         self.nothing_unfinished(zone, ". Start the server once, stop it, and run this again")?;
         let current = self.verified_current()?;
         let Some(revision) = current else {
@@ -545,8 +551,12 @@ impl ConfigManager {
         }
     }
 
-    /// Refuse a zone that this process holds stopped, or whose last update did not settle.
+    /// Refuse a zone that this process holds stopped, whose last update did not settle, or that
+    /// owes the result of a change of records (ADR-095 Decision 6).
     fn settled(&self, zone: &zone::ZoneId) -> Result<(), CommandError> {
+        if let Some((_, reason)) = self.owed_barrier(zone) {
+            return Err(in_the_way(self, zone, &reason));
+        }
         if let Some(reason) = self
             .stopped
             .lock()
@@ -1779,7 +1789,9 @@ impl ConfigManager {
     /// goes back with it. After either, the tick goes on to the next zone. A failure is kept with
     /// the place that the journal holds, or else the place that was noted, and the revision that
     /// the tick read, and is warned once for that place. A panic of the checkpoint puts the zone
-    /// back as due.
+    /// back as due. A zone that owes the result of a change of records is taken before any read of
+    /// it, and refused at once (ADR-095 Decision 6): its failure is kept with the place that was
+    /// noted, and nothing of its state or its journal is read.
     pub fn run_one_due_checkpoint(
         &self,
         now: i64,
@@ -1791,17 +1803,25 @@ impl ConfigManager {
         let Ok(_applying) = self.hold_applying() else {
             return None;
         };
+        // A due zone that owes the result of a change of records is chosen from the queue alone,
+        // the one due longest first, and refused before anything is read: the generation, the
+        // policy, the snapshot or the journal (ADR-095 Decision 6).
+        if let Some(refused) = self.refuse_owed_due(at) {
+            return Some(refused);
+        }
         let running = self.generations.current().ok().flatten();
         {
             let mut checkpoints = self
                 .checkpoints
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // A zone that owes a result stays failed: it is tried again once it owes nothing.
             let again: Vec<(zone::ZoneId, state::JournalPlace)> = checkpoints
                 .failed
                 .iter()
                 .filter(|(zone, failed)| {
-                    !checkpoints.due.contains_key(*zone)
+                    self.owed_barrier(zone).is_none()
+                        && !checkpoints.due.contains_key(*zone)
                         && (at.saturating_duration_since(failed.at) >= retry_wait()
                             || failed.revision != running)
                 })
@@ -1821,7 +1841,7 @@ impl ConfigManager {
         // The candidates in turn, under the lock: one that the reading drops, or puts back with a
         // moment ahead, leaves the tick to the next, so a ripe zone does not wait a minute. Each
         // turn takes an entry that is due now away, or puts it back ahead, so the turns end.
-        let (zone, due) = loop {
+        let (zone, due, owed) = loop {
             let (zone, due) = {
                 // The zones whose moment came, the one due longest first.
                 let mut candidates: Vec<(zone::ZoneId, Due)> = self
@@ -1837,9 +1857,10 @@ impl ConfigManager {
                 // The first that does not give way to waiting updates: it has waited the bound,
                 // nothing waits, or the work of its replay passes twice its limit. Where each one
                 // gives way, the tick runs none.
+                // A zone that owes a result is taken at once, before any read of it.
                 let (zone, due) = candidates.into_iter().find(|(zone, due)| {
                     let waits = busy && at.saturating_duration_since(due.since) < give_way();
-                    !waits || self.pressing(zone, running)
+                    self.owed_barrier(zone).is_some() || !waits || self.pressing(zone, running)
                 })?;
                 self.checkpoints
                     .lock()
@@ -1848,18 +1869,23 @@ impl ConfigManager {
                     .remove(&zone);
                 (zone, due)
             };
+            // The barrier of a change of records, before any read of the zone (ADR-095
+            // Decision 6).
+            if let Some((_, reason)) = self.owed_barrier(&zone) {
+                break (zone, due, Some(reason));
+            }
             // The zone again, as it stands under the lock: a generation can have listed it, or a
             // checkpoint can have taken it below the limits, since it was noted. Where nothing
             // reads, the checkpoint says why, and the failure is kept.
             let Some(revision) = running else {
-                break (zone, due);
+                break (zone, due, None);
             };
             match self.trigger_reading(&zone, revision, self.has_policy(&zone)) {
                 // The room of the set is full, and this checkpoint gives back the room past the
                 // file of the zone, whatever its limits say. A listed zone takes no checkpoint of
                 // a trigger, as below.
                 Trigger::Below | Trigger::Quiet { .. } if due.why == Why::Room => {
-                    break (zone, due);
+                    break (zone, due, None);
                 }
                 Trigger::Listed | Trigger::Below => {
                     self.checkpoints
@@ -1872,12 +1898,12 @@ impl ConfigManager {
                 // other entry takes its moment from the last change, by the clocks of the tick, and
                 // goes back with it where it lies ahead.
                 Trigger::Quiet { place, .. } if due.why == Why::Quiet && due.place == place => {
-                    break (zone, due);
+                    break (zone, due, None);
                 }
                 Trigger::Quiet { place, time } => {
                     let ready = quiet_moment(time, now, at);
                     if ready <= at {
-                        break (zone, due);
+                        break (zone, due, None);
                     }
                     self.checkpoints
                         .lock()
@@ -1892,20 +1918,28 @@ impl ConfigManager {
                             },
                         );
                 }
-                Trigger::Due { .. } | Trigger::Unread | Trigger::Absent => break (zone, due),
+                Trigger::Due { .. } | Trigger::Unread | Trigger::Absent => {
+                    break (zone, due, None);
+                }
             }
         };
-        let mut guard = PutBack {
-            manager: self,
-            zone: Some((zone.clone(), due)),
+        let read = owed.is_none();
+        let outcome = match owed {
+            Some(reason) => Err(in_the_way(self, &zone, &reason)),
+            None => {
+                let mut guard = PutBack {
+                    manager: self,
+                    zone: Some((zone.clone(), due)),
+                };
+                let outcome = self.checkpoint_locked(&zone, now, running, Asked::Trigger);
+                guard.zone = None;
+                outcome
+            }
         };
-        let outcome = self.checkpoint_locked(&zone, now, running, Asked::Trigger);
-        guard.zone = None;
-        let head = outcome
-            .is_err()
+        let head = (read && outcome.is_err())
             .then(|| self.journal_head(&zone).ok())
             .flatten();
-        let size = outcome.is_err().then(|| self.served_size(&zone));
+        let size = (read && outcome.is_err()).then(|| self.served_size(&zone));
         let mut checkpoints = self
             .checkpoints
             .lock()
@@ -1943,6 +1977,50 @@ impl ConfigManager {
             }
         }
         Some((zone, outcome))
+    }
+}
+
+impl ConfigManager {
+    /// The refusal of the tick for the due zone that owes the result of a change of records and
+    /// is due longest, taken from the queue of the checkpoints alone, or `None` where no due zone
+    /// owes one. Its failure is kept with the place that was noted, and the running revision is
+    /// read only for that record, after the barrier.
+    fn refuse_owed_due(
+        &self,
+        at: Instant,
+    ) -> Option<(zone::ZoneId, Result<Checkpointed, CommandError>)> {
+        let mut checkpoints = self
+            .checkpoints
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (zone, due, reason) = checkpoints
+            .due
+            .iter()
+            .filter(|(_, due)| due.since <= at)
+            .filter_map(|(zone, due)| Some((zone.clone(), *due, self.owed_barrier(zone)?.1)))
+            .min_by_key(|(_, due, _)| due.since)?;
+        checkpoints.due.remove(&zone);
+        let running = self.generations.current().ok().flatten();
+        let step = retry_step(checkpoints.limits, 0);
+        let again = checkpoints
+            .failed
+            .insert(
+                zone.clone(),
+                Failed {
+                    place: due.place,
+                    at,
+                    revision: running,
+                    step,
+                },
+            )
+            .is_some_and(|before| before.place == due.place);
+        if again {
+            tracing::debug!(%zone, %reason, "the zone took no checkpoint again");
+        } else {
+            tracing::warn!(%zone, %reason, "the zone took no checkpoint");
+        }
+        let refusal = in_the_way(self, &zone, &reason);
+        Some((zone, Err(refusal)))
     }
 }
 

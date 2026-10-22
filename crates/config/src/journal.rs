@@ -1057,22 +1057,33 @@ impl Journal {
                     source,
                 })?;
         // `sync_data` writes the length of the file with its data, because a reader needs the
-        // length to find the data (fdatasync(2)).
+        // length to find the data (fdatasync(2)). The write and the sync fail apart, and the error
+        // names which (ADR-095 Decision 5): a sync that failed can leave a frame that a later
+        // read finds in the cache and not on the disk.
         let written = if fail_for_a_test() {
-            Err(std::io::Error::other("a write that fails for a test"))
+            Err((
+                WRITE,
+                std::io::Error::other("a write that fails for a test"),
+            ))
         } else {
             self.file
                 .seek(SeekFrom::Start(self.end))
                 .and_then(|_| self.file.write_all(&bytes))
-                .and_then(|()| self.file.sync_data())
+                .map_err(|source| (WRITE, source))
+                .and_then(|()| {
+                    if sync_fails_for_a_test() {
+                        return Err((SYNC, std::io::Error::other("a sync that fails for a test")));
+                    }
+                    self.file.sync_data().map_err(|source| (SYNC, source))
+                })
         };
-        if let Err(source) = written {
+        if let Err((doing, source)) = written {
             self.tail = Tail::Unknown;
             let _ = self
                 .file
                 .set_len(self.end)
                 .and_then(|()| self.file.sync_all());
-            return Err(io(&self.path, "append a transaction", source));
+            return Err(io(&self.path, doing, source));
         }
         self.end += offset(bytes.len());
         self.sequence = transaction.sequence;
@@ -1080,12 +1091,32 @@ impl Journal {
     }
 }
 
+/// What an append did where its write failed, as [`JournalFileError::Io`] names it.
+pub(crate) const WRITE: &str = "write a transaction";
+/// What an append did where its sync failed, after its write.
+pub(crate) const SYNC: &str = "sync a transaction";
+
 #[cfg(test)]
 thread_local! {
     /// Set by a test to make the next append of this thread fail as a write to the disk fails,
     /// which no test can make the disk do.
     pub(crate) static FAIL_NEXT_APPEND: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
+    /// Set by a test to make the sync of the next append of this thread fail, after its write.
+    pub(crate) static FAIL_NEXT_SYNC: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+/// Whether a test asked the sync of the next append to fail. Never in a build that is not a test.
+fn sync_fails_for_a_test() -> bool {
+    #[cfg(test)]
+    {
+        FAIL_NEXT_SYNC.with(|fail| fail.replace(false))
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
 }
 
 /// Whether a test asked the next append to fail. Never in a build that is not a test.
