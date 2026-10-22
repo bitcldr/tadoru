@@ -115,8 +115,9 @@ impl ControlStore {
     /// it by a move up, and [`StoreError::Refused`] where it cannot: an era at its maximum, a
     /// table of the era, or a row, that holds an era the ledger has not had, or an era that does
     /// not take the move. It runs the move in a transaction that it rolls back, so it writes
-    /// nothing. Task 2c4b runs it on the staged copy of the archive, after its migrations and
-    /// before anything is replaced, and [`ControlStore::advance_record_change_era`] holds the
+    /// nothing. A restore runs it on the staged copy of the archive, after its migrations and
+    /// before anything is replaced, or on the ledger of the state root where the archive carries
+    /// none, and [`ControlStore::advance_record_change_era`] holds the
     /// ledger to the same rule.
     pub fn check_record_change_era(&self) -> Result<u64, StoreError> {
         let mut connection = self.lock();
@@ -519,5 +520,55 @@ mod tests {
         });
         assert!(one.is_ok());
         assert_eq!(two.unwrap(), 3);
+    }
+
+    /// A ledger from before migrations 11 and 12, as an old archive holds one: its rows take era
+    /// 1 when the restore opens the staged copy, and a move to 2 closes them.
+    #[test]
+    fn a_ledger_from_before_migrations_11_and_12_is_closed() {
+        for migrations in [10, 11] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(super::super::super::FILE);
+            {
+                let connection = super::super::super::open(
+                    &path,
+                    super::super::super::Durability::Flush,
+                    &super::super::super::MIGRATIONS[..migrations],
+                )
+                .unwrap();
+                connection
+                    .execute_batch(&format!(
+                        "INSERT INTO commands (id, origin, actor, summary, state, received_at,
+                                               finished_at)
+                         VALUES ('records:{key}:{tail}', 'api', 'operator', 'old', 'activated',
+                                 1, 1);
+                         INSERT INTO command_zones VALUES ('records:{key}:{tail}', 'a-test');
+                         INSERT INTO record_changes (key_id, command, caller, fingerprint,
+                           revision, result, settled_at, outcomes, serial, version, status, body)
+                         VALUES (x'{key}', 'records:{key}:{tail}', 'alice', x'{fingerprint}', 4,
+                                 'unchanged', 100, x'00', 1, x'{version}', 200, x'7b7d');",
+                        key = "01".repeat(16),
+                        tail = "ab".repeat(16),
+                        fingerprint = "11".repeat(32),
+                        version = "05".repeat(16),
+                    ))
+                    .unwrap();
+            }
+            let store = ControlStore::open(dir.path()).unwrap();
+            assert!(
+                store
+                    .stored_record_change(&RecordKey::new([1; 16]), 100)
+                    .unwrap()
+                    .is_some()
+            );
+            assert_eq!(store.check_record_change_era().unwrap(), 1, "{migrations}");
+            assert_eq!(store.advance_record_change_era().unwrap(), 2);
+            assert_eq!(
+                store
+                    .stored_record_change(&RecordKey::new([1; 16]), 100)
+                    .unwrap(),
+                None
+            );
+        }
     }
 }

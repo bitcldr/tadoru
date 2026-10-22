@@ -2499,6 +2499,10 @@ fn restore_reporting(
         println!("nothing was replaced. Run it again with --yes to do it");
         return Ok(());
     }
+    // Whether the ledger here stays, which an archive with no ledger keeps: a regular file, and
+    // no link, before the check of the frozen zones opens the state root (F4-003).
+    let keeps_ledger = !carries_ledger(&staged.manifest)
+        && kept_ledger(&roots.state.path.join(state::control::FILE))?;
     if let Some(problem) = frozen_at_restore(roots) {
         return Err(problem);
     }
@@ -2517,6 +2521,30 @@ fn restore_reporting(
     })
     .map_err(|error| error.to_string())?;
 
+    // An archive with no ledger replaces none and deletes none, so the ledger of this state root
+    // stays with its stored answers of record changes, and the restore has to close those
+    // (ADR-095 Decision 10). The same rule as for the ledger of an archive, before the mark, so a
+    // ledger that cannot be closed refuses the restore while nothing is replaced. Review found
+    // those answers left open (E4-001). Here, not in the preview, which opens no database of the
+    // installation.
+    if keeps_ledger {
+        let control = state::ControlStore::open(&roots.state.path).map_err(|error| {
+            format!(
+                "this archive carries no {}, so the restore keeps the one here, and that one \
+                 cannot be opened: {error}. Nothing was replaced",
+                state::control::FILE
+            )
+        })?;
+        control.check_record_change_era().map_err(|error| {
+            format!(
+                "{error}, in the {file} of this state root, which a restore of this archive \
+                 keeps, because the archive carries none. Nothing was replaced. Restore an \
+                 archive that carries {file}",
+                file = state::control::FILE
+            )
+        })?;
+    }
+
     // Before anything is replaced. A restore is several durability domains and
     // cannot be one atomic step, so a failure halfway leaves configuration from the
     // archive beside credentials from the installation that was here. That mixture
@@ -2528,6 +2556,34 @@ fn restore_reporting(
     let written =
         state::backup::put_in_place(&staged, &pinned).map_err(|error| error.to_string())?;
     println!("restored {} files", written.len());
+
+    // Right after the files are in place, before any other database of the installation opens
+    // and before the mark clears (ADR-095 Decision 10): the archive's ledger is in place with
+    // the era that it had, and a move up by one closes every stored answer of the archive. The
+    // check in `usable` held the same file to the same rule, and a run of the same archive puts
+    // it back and moves it once. Where the archive carries no ledger, the one here stays, which
+    // the check above held to the rule, and the move closes its answers. Each run of such an
+    // archive moves that era once more, which closes nothing less (F4-001).
+    if carries_ledger(&staged.manifest) || keeps_ledger {
+        let control = state::ControlStore::open(&roots.state.path).map_err(|error| {
+            format!(
+                "the files are restored and the ledger could not be opened: {error}. Run the \
+                 same archive again"
+            )
+        })?;
+        control.advance_record_change_era().map_err(|error| match keeps_ledger {
+            false => format!(
+                "the files are restored and the stored answers of the archive are not closed \
+                 yet: {error}. Run the same archive again"
+            ),
+            // The ledger here stays, so a run of the same archive moves its era once more.
+            true => format!(
+                "the files are restored and the stored answers of the {} of this state root are \
+                 not closed yet: {error}",
+                state::control::FILE
+            ),
+        })?;
+    }
 
     // The sessions the archive carried belong to the machine that made them. A session
     // is node-local (ADR-023): a cookie one server issued, which a restore onto another
@@ -2694,6 +2750,37 @@ fn print_lines(lines: &[String]) {
 /// database is opened, which is what runs its migrations and refuses a schema from a
 /// newer build. Both happen on the staged copies, so nothing has been replaced when
 /// this refuses.
+/// Whether the state root keeps a ledger at `path` for a restore of an archive that carries none:
+/// `false` where nothing is there, `true` for a regular file, and a refusal for anything else, a
+/// link included, which the restore would follow out of the state root. Review found a link to a
+/// file elsewhere opened, migrated and moved (F4-003).
+fn kept_ledger(path: &Path) -> Result<bool, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(found) if found.file_type().is_file() => Ok(true),
+        Ok(_) => Err(format!(
+            "{} is not a regular file, and a restore of an archive that carries no {} would keep \
+             it. Nothing was replaced. Put a regular file there or remove it, or restore an \
+             archive that carries {}",
+            path.display(),
+            state::control::FILE,
+            state::control::FILE
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!(
+            "{} cannot be read: {error}. Nothing was replaced",
+            path.display()
+        )),
+    }
+}
+
+/// Whether the manifest of an archive lists `control.sqlite`, so the restore puts it in place.
+fn carries_ledger(manifest: &state::backup::Manifest) -> bool {
+    manifest
+        .entries
+        .iter()
+        .any(|entry| entry.path == Path::new(state::control::FILE))
+}
+
 fn usable(staged: &state::backup::Staged) -> Result<(), String> {
     // An archive with no active generation cannot be restored, and finding that out
     // afterwards is the worst way: the restore replaces the databases, then has no
@@ -2827,9 +2914,23 @@ fn usable(staged: &state::backup::Staged) -> Result<(), String> {
     }
 
     let state_root = staged.directory.path().join("state");
-    if state_root.join(state::control::FILE).exists() {
-        state::ControlStore::open(&state_root).map_err(|error| {
+    // By the entry of the manifest, which is what the restore puts in place, and not by a file
+    // that the staged directory happens to hold. Review found a staged ledger checked that the
+    // restore then did not install (E4-001).
+    if carries_ledger(&staged.manifest) {
+        let control = state::ControlStore::open(&state_root).map_err(|error| {
             format!("this archive's command log is not one this build can read: {error}")
+        })?;
+        // The rule of the era of record changes, on the staged copy after its migrations: a
+        // restore closes every stored answer of the archive by a move of the era up, which
+        // only a ledger that holds its own eras and takes the move allows. The same file is put
+        // in place, and the move holds it to the same rule, so a copy that passes here passes
+        // there (ADR-095 Decision 10).
+        control.check_record_change_era().map_err(|error| {
+            format!(
+                "{error}, in the {} of this archive. Nothing was replaced. Restore another archive",
+                state::control::FILE
+            )
         })?;
         // And the generation the archive points at has to match what the archive's own
         // command log recorded for it. Checking the files parse is not the same check: a
@@ -7483,6 +7584,9 @@ mod tests {
 
     use super::*;
     use config::{Decided, Source};
+
+    /// The era of record changes that a restore moves (ADR-095 Decision 10).
+    mod restore_era;
 
     /// A data directory with one adopted generation, the way a first start
     /// leaves it.
