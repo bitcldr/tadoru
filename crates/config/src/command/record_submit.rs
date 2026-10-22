@@ -1,8 +1,9 @@
-//! The way of a change of records through the API into the applier, up to step 7 of ADR-095
-//! Decision 5: the repeat of a key, the gates of the zone, and the answers that the key keeps.
+//! The way of a change of records through the API into the applier, up to step 8 of ADR-095
+//! Decision 5: the repeat of a key, the gates of the zone, the plan of the change, and the answers
+//! that the key keeps.
 //!
-//! The engine of the change, its room, its checks across files and its append come with tasks 6a
-//! and 6b of `07-zone-types.md`. The try of an owed result (step 1) comes with task 7a: no record
+//! The room of the change and its checks across files come with task 6a2 of `07-zone-types.md`,
+//! and its append with task 6b. The try of an owed result (step 1) comes with task 7a: no record
 //! change appends yet, so none is owed. The pinned bound of the audit (`audit-full`, Decision 10)
 //! comes with lane A's task 2c3.
 
@@ -363,27 +364,29 @@ impl ConfigManager {
         Ok(bases)
     }
 
-    /// The one entry point of [`super::Payload::RecordChange`] (ADR-095 Decision 1), up to step 7
+    /// The one entry point of [`super::Payload::RecordChange`] (ADR-095 Decision 1), up to step 8
     /// of Decision 5 in this build. A repeat of a settled row answers before the lock. Under the
     /// lock: the check that the request is still wanted, the repeat by the key id, the published
-    /// snapshot, the zone and its kind, and the gates of the zone in their order. Each refusal of
-    /// steps 5 and 6 is stored under the key with its command row, counted against the caller's
-    /// quota of rows that wrote nothing. A request that passes them answers `500` until the engine
-    /// of task 6a lands.
+    /// snapshot, the zone and its kind, the gates of the zone in their order, and `Zone::edit` with
+    /// the scheme and the default lifetime of the zone at the time of `serial_now`, read once.
+    /// Each refusal is stored under the key with its command row, counted against the caller's
+    /// quota of rows that wrote nothing. A change in effect answers `500` until task 6a1b lands,
+    /// and a change that acts until the room of task 6a2 lands.
     pub fn submit_record_change(
         &self,
         submission: &RecordSubmission,
         now: i64,
         wanted: &dyn Fn() -> bool,
+        serial_now: &dyn Fn() -> i64,
     ) -> RecordChangeOutcome {
-        self.submit_record_change_within(submission, now, wanted, &RECORD_LIMITS)
+        self.submit_record_change_within(submission, (now, serial_now), wanted, &RECORD_LIMITS)
     }
 
     /// [`ConfigManager::submit_record_change`] under the quotas `limits`, so a test reaches one.
     fn submit_record_change_within(
         &self,
         submission: &RecordSubmission,
-        now: i64,
+        (now, serial_now): (i64, &dyn Fn() -> i64),
         wanted: &dyn Fn() -> bool,
         limits: &state::RecordLimits,
     ) -> RecordChangeOutcome {
@@ -550,9 +553,10 @@ impl ConfigManager {
         if let Err(failure) = self.remake_missing(&applying, Writing::RecordChange, id) {
             return answered(RecordChangeAnswer::again(failure.to_string()));
         }
-        if let Err(failure) = self.held_replays(&applying, Writing::RecordChange, id) {
-            return answered(RecordChangeAnswer::again(failure.to_string()));
-        }
+        let held = match self.held_replays(&applying, Writing::RecordChange, id) {
+            Ok(held) => held,
+            Err(failure) => return answered(RecordChangeAnswer::again(failure.to_string())),
+        };
         let lost = std::cell::Cell::new(false);
         if let Err(failure) = self.bound_reading(id, published.revision, &lost) {
             if lost.get() {
@@ -568,14 +572,66 @@ impl ConfigManager {
             }
             return answered(RecordChangeAnswer::again(failure.to_string()));
         }
+        // The zone serves its journal now, so a reason of the start or of a remake to keep it at
+        // its files is over, whatever the change does after, as for an update. Taken to change
+        // only where it names the zone, so a change that writes nothing builds no view.
+        let mut at_files = self
+            .at_files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if at_files.contains_key(id) {
+            at_files.remove(id);
+        }
+        drop(at_files);
         // Step 7.
         if !wanted() {
             return RecordChangeOutcome::Abandoned;
         }
+        // The time of the serial, read once under the lock, as an update reads it.
+        let serial_at = serial_now();
+        let Some(at) = u64::try_from(serial_at).ok().and_then(|seconds| {
+            std::time::SystemTime::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(seconds))
+        }) else {
+            return answered(RecordChangeAnswer::again(format!(
+                "the clock reads {serial_at}, before 1970"
+            )));
+        };
+        // Step 8: the planner and the engine, by the scheme and the default lifetime of the zone.
+        let (scheme, default_ttl) = match edit_settings(zone, &published.server) {
+            Ok(settings) => settings,
+            Err(answer) => return answered(answer),
+        };
+        let edit = change.edit();
+        let (applied, outcomes) = match zone.edit(edit, scheme, default_ttl, at) {
+            // The row of a change in effect comes with task 6a1b.
+            Ok(zone::Edited::Unchanged { .. }) => {
+                return answered(RecordChangeAnswer::Internal {
+                    rule: "internal",
+                    detail: String::from(
+                        "this build plans a change of records and does not store one in effect \
+                         yet (task 6a1b)",
+                    ),
+                });
+            }
+            Ok(zone::Edited::Applied { applied, outcomes }) => {
+                #[cfg(test)]
+                PLANNED.with(|planned| planned.replace(Some(applied.zone.clone())));
+                (applied, outcomes)
+            }
+            Err(error) => {
+                return match refusal_of_edit(error, edit, id) {
+                    Ok(refusal) => store(refusal),
+                    Err(answer) => answered(answer),
+                };
+            }
+        };
+        // The room of ADR-094 and the checks across files of step 10 come with task 6a2, and the
+        // rows of the change and the append with task 6b.
+        let _ = (applied, outcomes, held);
         answered(RecordChangeAnswer::Internal {
             rule: "internal",
             detail: String::from(
-                "this build checks a change of records and does not apply one yet (task 6a)",
+                "this build plans a change of records and does not check its room yet (task 6a2)",
             ),
         })
     }
@@ -699,6 +755,113 @@ impl ConfigManager {
     }
 }
 
+/// The scheme of the serial and the default lifetime of a change of `zone`: each from its
+/// `zone.toml`, else from `[zones]` of `server` (`08-zone-defaults.md`). A lifetime that is no
+/// lifetime is a defect, because config bounds it, so it is a `500`.
+fn edit_settings(
+    zone: &zone::Zone,
+    server: &crate::server::Server,
+) -> Result<(zone::SerialScheme, dns_proto::Ttl), RecordChangeAnswer> {
+    let defaults = server.zone_defaults();
+    let scheme = zone
+        .overrides()
+        .serial()
+        .unwrap_or_else(|| defaults.serial());
+    let seconds = zone
+        .overrides()
+        .default_ttl()
+        .unwrap_or_else(|| defaults.default_ttl());
+    Ok((scheme, default_lifetime(seconds, zone.id())?))
+}
+
+/// The default lifetime `seconds` of zone `id` as a lifetime. Config bounds it, so a value past
+/// the largest lifetime is a defect, a `500`, and never a `503` that a client sends again.
+fn default_lifetime(seconds: u32, id: &zone::ZoneId) -> Result<dns_proto::Ttl, RecordChangeAnswer> {
+    dns_proto::Ttl::new(seconds).ok_or_else(|| RecordChangeAnswer::Internal {
+        rule: "internal",
+        detail: format!(
+            "the default lifetime {seconds} of zone {id} is no lifetime, which config bounds"
+        ),
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The zone that the last change of this thread planned, so a test reads what the engine
+    /// made of the settings before the append.
+    static PLANNED: std::cell::RefCell<Option<zone::Zone>> = const { std::cell::RefCell::new(None) };
+}
+
+/// What a failure of `Zone::edit` of `edit` on zone `id` stores: a refusal of the zone, a `422`
+/// with its rule and its line where one line caused it, and a change that does not replay, the
+/// stored `500` `unreplayable`. A zone that this build does not edit is a defect that the gates
+/// answer first, a `500` that stores nothing. So is a line of a refusal that a row does not keep:
+/// the request alone refused a line with a NUL, so each line here converts.
+fn refusal_of_edit(
+    error: zone::EditError,
+    edit: &zone::Edit,
+    id: &zone::ZoneId,
+) -> Result<Refusal, RecordChangeAnswer> {
+    match error {
+        zone::EditError::Refused(refused) => {
+            // The line as the row keeps it, its excerpt cut once, so the body quotes the row.
+            let line = match refused.line() {
+                None => None,
+                Some(line) => {
+                    let kept = edit.text(line).and_then(|text| {
+                        let index = u16::try_from(line.index()).ok()?;
+                        let excerpt = state::Excerpt::new(&text)?;
+                        state::RefusedLine::new(record_list(line.list()), index, excerpt)
+                    });
+                    let Some(kept) = kept else {
+                        return Err(RecordChangeAnswer::Internal {
+                            rule: "internal",
+                            detail: format!(
+                                "line {} of {} of the refusal {} names no line that a row keeps",
+                                line.index(),
+                                line.list().label(),
+                                refused.rule()
+                            ),
+                        });
+                    };
+                    Some(kept)
+                }
+            };
+            Ok(Refusal {
+                rule: refused.rule(),
+                status: 422,
+                detail: refused.to_string(),
+                line,
+            })
+        }
+        error @ zone::EditError::Unreplayable { .. } => Ok(Refusal {
+            rule: "unreplayable",
+            status: 500,
+            detail: error.to_string(),
+            line: None,
+        }),
+        // Steps 5 and 6 answer a zone of this build and a stopped zone first.
+        zone::EditError::NotEditable(why) => {
+            tracing::error!(zone = %id, %why, "a change of records met a zone that it does not edit");
+            Err(RecordChangeAnswer::Internal {
+                rule: "internal",
+                detail: format!("zone {id} takes no change of records: {why}"),
+            })
+        }
+    }
+}
+
+/// The list of a line as the row names it.
+fn record_list(list: zone::EditList) -> state::RecordList {
+    match list {
+        zone::EditList::Add => state::RecordList::Add,
+        zone::EditList::Remove => state::RecordList::Remove,
+        zone::EditList::TurnOff => state::RecordList::TurnOff,
+        zone::EditList::TurnOn => state::RecordList::TurnOn,
+        zone::EditList::SetTtl => state::RecordList::SetTtl,
+    }
+}
+
 /// [`record_answer::repeat_of`], for the rows of the store.
 fn repeat_of(row: Option<&state::RecordChange>, caller: &str, fingerprint: [u8; 32]) -> Repeat {
     record_answer::repeat_of(row, caller, fingerprint)
@@ -767,7 +930,7 @@ mod tests {
         submission: &RecordSubmission,
         now: i64,
     ) -> RecordChangeAnswer {
-        match manager.submit_record_change(submission, now, &|| true) {
+        match manager.submit_record_change(submission, now, &|| true, &|| now) {
             RecordChangeOutcome::Answered(answer) => answer,
             RecordChangeOutcome::Abandoned => panic!("abandoned"),
         }
@@ -921,6 +1084,7 @@ mod tests {
             &submission("example-test", "k2", None, "op"),
             120,
             &|| false,
+            &|| 120,
         );
         assert_eq!(abandoned, RecordChangeOutcome::Abandoned);
         let key = submission("example-test", "k2", None, "op").key();
@@ -932,8 +1096,12 @@ mod tests {
                 .is_none()
         );
         // Before step 5, so a zone not held stores nothing either.
-        let abandoned =
-            manager.submit_record_change(&submission("no-zone", "k5", None, "op"), 120, &|| false);
+        let abandoned = manager.submit_record_change(
+            &submission("no-zone", "k5", None, "op"),
+            120,
+            &|| false,
+            &|| 120,
+        );
         assert_eq!(abandoned, RecordChangeOutcome::Abandoned);
         let key = submission("no-zone", "k5", None, "op").key();
         assert!(
@@ -1181,7 +1349,7 @@ mod tests {
         };
         let within = |key: &str, now: i64| match manager.submit_record_change_within(
             &submission("no-zone", key, None, "op"),
-            now,
+            (now, &|| now),
             &|| true,
             &limits,
         ) {
@@ -1265,7 +1433,7 @@ mod tests {
         };
         let quiet = |key: &str| match manager.submit_record_change_within(
             &submission("no-zone", key, None, "op"),
-            200,
+            (200, &|| 200),
             &|| true,
             &one,
         ) {
@@ -1318,7 +1486,7 @@ mod tests {
         kept_command(&manager, &archived, "example-test", [9; 16]);
         let quiet = |key: &str| match manager.submit_record_change_within(
             &submission("no-zone", key, None, "op"),
-            200,
+            (200, &|| 200),
             &|| true,
             &one,
         ) {
@@ -1357,7 +1525,7 @@ mod tests {
     ) -> RecordChangeAnswer {
         match manager.submit_record_change_within(
             &submission("no-zone", key, None, "op"),
-            200,
+            (200, &|| 200),
             &|| true,
             limits,
         ) {
@@ -1726,7 +1894,7 @@ mod tests {
         };
         let within = |key: &str, now: i64| match manager.submit_record_change_within(
             &submission("no-zone", key, None, "op"),
-            now,
+            (now, &|| now),
             &|| true,
             &limits,
         ) {
@@ -1980,6 +2148,8 @@ mod tests {
             .unwrap();
         std::fs::remove_file(crate::command::updates::tests::journal(&dir)).unwrap();
         manager.heads.lock().unwrap().clear();
+        let id = zone::ZoneId::new("example-test").unwrap();
+        manager.set_at_files(&id, String::from("a reason before the change"));
         let lost = stored(answer(
             &manager,
             &submission("example-test", "k2", None, "op"),
@@ -1988,6 +2158,10 @@ mod tests {
         assert_eq!(
             (lost.status, rule_of(&lost)),
             (409, String::from("journal-lost"))
+        );
+        assert!(
+            manager.at_files.lock().unwrap().contains_key(&id),
+            "a zone that bound refuses stays at its files"
         );
         let value: serde_json::Value = serde_json::from_slice(&lost.body).unwrap();
         assert!(
@@ -2066,7 +2240,7 @@ mod tests {
             asked.get() == 1
         };
         let sent = submission("example-test", "k5", None, "op");
-        let outcome = manager.submit_record_change(&sent, 100, &once);
+        let outcome = manager.submit_record_change(&sent, 100, &once, &|| 100);
         assert_eq!(outcome, RecordChangeOutcome::Abandoned);
         assert_eq!(asked.get(), 2, "asked at step 2 and at step 7");
         assert!(
@@ -2215,6 +2389,345 @@ mod tests {
                 }
             ),
             "{answered:?}"
+        );
+    }
+
+    /// One line of `list` of the record `text` at `owner`, A `192.0.2.<last>`.
+    fn one(list: zone::EditList, owner: &str, last: u8) -> zone::Lists {
+        fn sent<T>(item: T, text: &str) -> zone::Sent<T> {
+            zone::Sent {
+                item,
+                text: text.to_owned(),
+            }
+        }
+        let item = zone::Item::new(
+            Name::from_text(owner).unwrap(),
+            RData::A(std::net::Ipv4Addr::new(192, 0, 2, last)),
+        );
+        let text = format!("{owner} IN A 192.0.2.{last}");
+        match list {
+            zone::EditList::Add => zone::Lists {
+                add: vec![sent(
+                    zone::Add {
+                        item,
+                        lifetime: None,
+                    },
+                    &text,
+                )],
+                ..zone::Lists::default()
+            },
+            zone::EditList::Remove => zone::Lists {
+                remove: vec![sent(item, &text)],
+                ..zone::Lists::default()
+            },
+            zone::EditList::TurnOff => zone::Lists {
+                turn_off: vec![sent(item, &text)],
+                ..zone::Lists::default()
+            },
+            _ => zone::Lists {
+                turn_on: vec![sent(item, &text)],
+                ..zone::Lists::default()
+            },
+        }
+    }
+
+    /// A refusal of the zone is stored with its rule, and with the list, the index and the
+    /// excerpt of its line where one line caused it. The last NS record of the apex names none.
+    #[test]
+    fn a_refusal_of_the_zone_is_stored_with_its_line() {
+        let (_dir, manager, _live) = serving();
+        let absent = stored(answer(
+            &manager,
+            &submission_of(
+                "example-test",
+                "k1",
+                None,
+                "op",
+                one(zone::EditList::TurnOff, "gone.example.test.", 7),
+            ),
+            100,
+        ));
+        let value: serde_json::Value = serde_json::from_slice(&absent.body).unwrap();
+        assert_eq!(
+            (absent.status, rule_of(&absent)),
+            (422, String::from("absent"))
+        );
+        assert_eq!(value["list"], "turn_off");
+        assert_eq!(value["index"], 0);
+        assert_eq!(value["excerpt"], "gone.example.test. IN A 192.0.2.7");
+        let ns = zone::Lists {
+            remove: vec![zone::Sent {
+                item: zone::Item::new(
+                    Name::from_text("example.test.").unwrap(),
+                    RData::Ns(Name::from_text("ns.example.test.").unwrap()),
+                ),
+                text: String::from("example.test. IN NS ns.example.test."),
+            }],
+            ..zone::Lists::default()
+        };
+        let last = stored(answer(
+            &manager,
+            &submission_of("example-test", "k2", None, "op", ns),
+            110,
+        ));
+        let value: serde_json::Value = serde_json::from_slice(&last.body).unwrap();
+        assert_eq!(
+            (last.status, rule_of(&last)),
+            (422, String::from("last-apex-ns"))
+        );
+        assert!(value.get("list").is_none(), "{value}");
+    }
+
+    /// A refused line of 16 KiB with a character of two octets across octet 200 is a stored `422`,
+    /// never a `500` past the bound of a stored answer. The body and the row quote one excerpt, cut
+    /// once at the last character boundary at or before octet 200, and a repeat gets the same
+    /// bytes.
+    #[test]
+    fn a_long_line_is_stored_with_one_excerpt() {
+        let (_dir, manager, _live) = serving();
+        let mut lists = one(zone::EditList::TurnOff, "gone.example.test.", 7);
+        let text = format!(
+            "gone.example.test. IN A 192.0.2.7 x{}",
+            "é".repeat(8 * 1024)
+        );
+        lists.turn_off[0].text = text.clone();
+        let sent = submission_of("example-test", "k1", None, "op", lists);
+        let first = stored(answer(&manager, &sent, 100));
+        assert_eq!(
+            (first.status, rule_of(&first)),
+            (422, String::from("absent"))
+        );
+        let value: serde_json::Value = serde_json::from_slice(&first.body).unwrap();
+        let mut end = 200;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        assert_eq!(end, 199);
+        assert_eq!(value["excerpt"], text[..end]);
+        let row = manager
+            .control
+            .stored_record_change(&sent.key(), 100)
+            .unwrap()
+            .unwrap();
+        let state::RecordResult::Settled {
+            settled: state::RecordSettled::Refused { refusal, .. },
+            ..
+        } = row.result()
+        else {
+            panic!("{row:?}");
+        };
+        let line = refusal.line().unwrap();
+        assert_eq!(line.excerpt().as_str(), &text[..end], "the row");
+        assert_eq!((line.list(), line.index()), (state::RecordList::TurnOff, 0));
+        assert_eq!(stored(answer(&manager, &sent, 110)), first, "a repeat");
+    }
+
+    /// A change that does not replay is a stored `500` `unreplayable`, whose repeat gets the same
+    /// bytes. A zone that this build does not edit is a `500` that stores nothing.
+    #[test]
+    fn a_failure_of_the_engine_is_stored_or_answered() {
+        let (_dir, manager, _live) = serving();
+        let id = zone::ZoneId::new("example-test").unwrap();
+        let sent = submission("example-test", "k1", None, "op");
+        let unreplayable = zone::EditError::Unreplayable {
+            name: Name::from_text("h0.example.test.").unwrap(),
+            rtype: dns_proto::RecordType::A,
+        };
+        let Ok(refusal) = refusal_of_edit(unreplayable, sent.change().edit(), &id) else {
+            panic!("stored");
+        };
+        assert_eq!((refusal.rule, refusal.status), ("unreplayable", 500));
+        let first = stored(manager.store_refusal(
+            &sent,
+            (
+                manager.live.as_ref().unwrap().snapshot().revision,
+                &RECORD_LIMITS,
+            ),
+            refusal,
+            100,
+        ));
+        assert_eq!(
+            (first.status, rule_of(&first)),
+            (500, String::from("unreplayable"))
+        );
+        assert_eq!(stored(answer(&manager, &sent, 110)), first, "a repeat");
+
+        let other = submission("example-test", "k2", None, "op");
+        let stopped = zone::EditError::NotEditable(zone::NotEditable::Stopped);
+        let answered = refusal_of_edit(stopped, other.change().edit(), &id);
+        assert!(
+            matches!(
+                answered,
+                Err(RecordChangeAnswer::Internal {
+                    rule: "internal",
+                    ..
+                })
+            ),
+            "{:?}",
+            answered.err()
+        );
+        assert!(
+            manager
+                .control
+                .stored_record_change(&other.key(), 110)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    /// The scheme of the serial and the default lifetime come from `zone.toml` first, else from
+    /// `[zones]`, else from their defaults.
+    #[test]
+    fn the_settings_of_a_change_come_from_its_zone_first() {
+        let (_dir, manager, live) = serving();
+        let settings = |live: &crate::live::Live| {
+            let snapshot = live.snapshot();
+            let zone = snapshot
+                .zones
+                .iter()
+                .find(|zone| zone.id().as_str() == "example-test")
+                .unwrap();
+            let Ok((scheme, ttl)) = edit_settings(zone, &snapshot.server) else {
+                panic!("settings");
+            };
+            (scheme, ttl.seconds())
+        };
+        assert_eq!(settings(&live), (zone::SerialScheme::Increment, 3600));
+        generation(
+            &manager,
+            "zones",
+            crate::command::tests::replace(
+                "server.toml",
+                "[zones]\nserial = \"unixtime\"\ndefault_ttl = 900\n",
+            ),
+            100,
+        );
+        assert_eq!(settings(&live), (zone::SerialScheme::UnixTime, 900));
+        generation(
+            &manager,
+            "zone",
+            meta("serial = \"date\"\ndefault_ttl = 600\n"),
+            110,
+        );
+        assert_eq!(settings(&live), (zone::SerialScheme::Date, 600));
+    }
+
+    /// A change that acts takes the scheme of the serial and the default lifetime of its zone, for
+    /// each source of them: the defaults, `increment` and 3,600 seconds, give the serial after
+    /// the one served; `[zones]` with `unixtime` and 900 gives the time of the clock; and
+    /// `zone.toml` with `date` and 600 gives the day of the clock. The planned zone shows each,
+    /// and an add with no lifetime lives the default. A default lifetime past the largest one is
+    /// a `500`.
+    #[test]
+    fn a_change_plans_with_the_settings_of_its_zone() {
+        let (_dir, manager, _live) = serving();
+        // 2027-01-15 in UTC.
+        let clock = || 1_800_000_000;
+        let planned = |key: &str| {
+            let sent = submission("example-test", key, None, "op");
+            manager.submit_record_change(&sent, 200, &|| true, &clock);
+            let planned = PLANNED
+                .with(|planned| planned.take())
+                .expect("a planned zone");
+            let name = Name::from_text("h0.example.test.").unwrap();
+            let added = planned.holds().find(|record| record.name == name).unwrap();
+            (planned.soa().serial, added.ttl.seconds())
+        };
+        assert_eq!(planned("k1"), (2, 3600), "the defaults");
+        generation(
+            &manager,
+            "zones",
+            crate::command::tests::replace(
+                "server.toml",
+                "[zones]\nserial = \"unixtime\"\ndefault_ttl = 900\n",
+            ),
+            100,
+        );
+        assert_eq!(planned("k2"), (1_800_000_000, 900), "[zones]");
+        generation(
+            &manager,
+            "zone",
+            meta("serial = \"date\"\ndefault_ttl = 600\n"),
+            110,
+        );
+        assert_eq!(planned("k3"), (2_027_011_500, 600), "zone.toml");
+        let id = zone::ZoneId::new("example-test").unwrap();
+        assert_eq!(default_lifetime(600, &id).map(|ttl| ttl.seconds()), Ok(600));
+        assert!(matches!(
+            default_lifetime(1 << 31, &id),
+            Err(RecordChangeAnswer::Internal {
+                rule: "internal",
+                ..
+            })
+        ));
+    }
+
+    /// A refusal of a line on a zone that is not at its files changes no map of the zones at
+    /// their files, so the reader finds the same view after it.
+    #[test]
+    fn a_refusal_of_a_line_builds_no_view() {
+        let (_dir, manager, _live) = serving();
+        let before = manager.zone_view().unwrap();
+        let lists = one(zone::EditList::TurnOff, "gone.example.test.", 7);
+        let sent = submission_of("example-test", "k1", None, "op", lists);
+        assert_eq!(stored(answer(&manager, &sent, 100)).status, 422);
+        assert!(std::sync::Arc::ptr_eq(
+            &before,
+            &manager.zone_view().unwrap()
+        ));
+    }
+
+    /// The clock of the serial is read once under the lock, for a change that acts and for one in
+    /// effect.
+    #[test]
+    fn the_clock_of_the_serial_is_read_once() {
+        let (_dir, manager, _live) = serving();
+        for (key, lists) in [
+            ("k1", adds(1)),
+            ("k2", one(zone::EditList::Add, "ns.example.test.", 1)),
+        ] {
+            let read = std::cell::Cell::new(0);
+            let clock = || {
+                read.set(read.get() + 1);
+                100
+            };
+            let sent = submission_of("example-test", key, None, "op", lists);
+            manager.submit_record_change(&sent, 100, &|| true, &clock);
+            assert_eq!(read.get(), 1, "{key}");
+        }
+    }
+
+    /// A change that lands is planned, and meets the end of this build. A clock before 1970 is a
+    /// `503` that stores nothing.
+    #[test]
+    fn a_change_that_lands_reaches_the_append() {
+        let (_dir, manager, _live) = serving();
+        let landing = submission_of(
+            "example-test",
+            "k1",
+            None,
+            "op",
+            one(zone::EditList::Add, "new.example.test.", 9),
+        );
+        let late = match manager.submit_record_change(&landing, 100, &|| true, &|| -1) {
+            RecordChangeOutcome::Answered(answer) => answer,
+            RecordChangeOutcome::Abandoned => panic!("abandoned"),
+        };
+        assert!(
+            matches!(&late, RecordChangeAnswer::Again { status: 503, detail, .. } if detail.contains("-1")),
+            "{late:?}"
+        );
+        assert!(
+            manager
+                .control
+                .stored_record_change(&landing.key(), 100)
+                .unwrap()
+                .is_none()
+        );
+        let lands = answer(&manager, &landing, 110);
+        assert!(
+            matches!(&lands, RecordChangeAnswer::Internal { detail, .. } if detail.contains("6a2")),
+            "{lands:?}"
         );
     }
 }
