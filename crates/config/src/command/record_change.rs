@@ -1,0 +1,1046 @@
+//! The command of a change of records through the API (ADR-095 Decision 1), and the bytes that
+//! name it (Decision 4).
+//!
+//! The route reads a request into the lines of `zone::Lists`, and [`RecordSubmission::new`] checks
+//! them alone with `zone::Edit::new`, before any lock. Each line keeps its text as sent beside its
+//! item, so a stored refusal quotes the line it names. [`Payload::RecordChange`](super::Payload)
+//! holds the four things of Decision 1, and the submission holds the rest of the request, which a
+//! command does not name.
+
+use sha2::Digest as _;
+
+/// The most octets of a caller id and of an idempotency key (ADR-095 Decision 4).
+pub const MAX_KEY_OCTETS: usize = 255;
+/// The most octets of the precondition, the field lines of `If-Match` joined with `, `.
+pub const MAX_PRECONDITION: usize = 1024;
+
+/// The caller id of a change, which never changes: the account id of ADR-021, or `uid:<n>` for a
+/// peer of the socket. 1 to [`MAX_KEY_OCTETS`] octets with no NUL, as the row keeps it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallerId(String);
+
+impl CallerId {
+    /// `None` for no octet, for more than [`MAX_KEY_OCTETS`], or for a NUL.
+    pub fn new(text: impl Into<String>) -> Option<Self> {
+        let text = text.into();
+        ((1..=MAX_KEY_OCTETS).contains(&text.len()) && !text.contains('\0')).then_some(Self(text))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The `Idempotency-Key` of a request: text of 1 to [`MAX_KEY_OCTETS`] octets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdempotencyKey(String);
+
+impl IdempotencyKey {
+    /// `None` for no octet, or for more than [`MAX_KEY_OCTETS`].
+    pub fn new(text: impl Into<String>) -> Option<Self> {
+        let text = text.into();
+        (1..=MAX_KEY_OCTETS)
+            .contains(&text.len())
+            .then_some(Self(text))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The precondition of a request: the field lines of `If-Match` joined with `, `, 1 to
+/// [`MAX_PRECONDITION`] octets of visible ASCII with a space or a tab between, and a visible octet
+/// first and last, as the row of the change keeps it. The bound counts the joined form, separators
+/// included, so a request that passes it fits the row (ADR-160). The text reads as RFC 9110
+/// section 13.1.1 writes `If-Match`: a bare `*`, or a list of entity tags, so a field that is
+/// neither makes no precondition, and the route answers it `400` with no row (ADR-095 Decision 4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Precondition {
+    text: String,
+    asked: Asked,
+}
+
+/// What a precondition asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Asked {
+    /// `*`: whatever is current, as no `If-Match` asks.
+    Any,
+    /// A list of entity tags, as the opaque text of each strong one. `If-Match` compares tags
+    /// strongly, so a weak tag of the list matches nothing, and none is kept.
+    Tags(Vec<String>),
+}
+
+/// `bytes` with the optional whitespace of RFC 9110, a space or a tab, taken off its start.
+fn skip_blanks(bytes: &[u8]) -> &[u8] {
+    let start = bytes
+        .iter()
+        .position(|octet| !matches!(octet, b' ' | b'\t'))
+        .unwrap_or(bytes.len());
+    &bytes[start..]
+}
+
+/// What `text` asks for, or `None` where it is not a bare `*` or a list of entity tags. The list
+/// takes the empty elements that RFC 9110 section 5.6.1 lets a recipient accept, and `"*"` in its
+/// quotes is a tag like any other.
+fn asked(text: &str) -> Option<Asked> {
+    if text == "*" {
+        return Some(Asked::Any);
+    }
+    let (mut strong, mut tags) = (Vec::new(), 0_usize);
+    let mut rest = text.as_bytes();
+    loop {
+        rest = skip_blanks(rest);
+        if rest.is_empty() {
+            break;
+        }
+        if let Some(after) = rest.strip_prefix(b",") {
+            rest = after;
+            continue;
+        }
+        let (weak, quoted) = match rest.strip_prefix(b"W/") {
+            Some(quoted) => (true, quoted),
+            None => (false, rest),
+        };
+        let opened = quoted.strip_prefix(b"\"")?;
+        let end = opened.iter().position(|octet| *octet == b'"')?;
+        let opaque = &opened[..end];
+        // etagc of visible ASCII: no space, no control and no quote.
+        if !opaque
+            .iter()
+            .all(|octet| *octet == 0x21 || (0x23..=0x7e).contains(octet))
+        {
+            return None;
+        }
+        tags += 1;
+        if !weak {
+            strong.push(std::str::from_utf8(opaque).ok()?.to_owned());
+        }
+        rest = skip_blanks(&opened[end + 1..]);
+        match rest.strip_prefix(b",") {
+            Some(after) => rest = after,
+            None if rest.is_empty() => break,
+            None => return None,
+        }
+    }
+    (tags > 0).then_some(Asked::Tags(strong))
+}
+
+impl Precondition {
+    /// The precondition of the field lines `lines` of `If-Match`, joined with `, `, or `None`
+    /// where the joined form is one that the row does not keep, or no `If-Match`.
+    pub fn from_lines(lines: &[&str]) -> Option<Self> {
+        Self::new(lines.join(", "))
+    }
+
+    /// `None` for text that the row does not keep, and for text that is not a bare `*` or a list
+    /// of entity tags.
+    pub fn new(text: impl Into<String>) -> Option<Self> {
+        let text = text.into();
+        let visible = |octet: &u8| octet.is_ascii_graphic();
+        let fits = text.len() <= MAX_PRECONDITION
+            && text.as_bytes().first().is_some_and(visible)
+            && text.as_bytes().last().is_some_and(visible)
+            && text
+                .bytes()
+                .all(|octet| octet.is_ascii_graphic() || matches!(octet, b' ' | b'\t'));
+        if !fits {
+            return None;
+        }
+        let asked = asked(&text)?;
+        Some(Self { text, asked })
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    /// Whether this is a bare `*`, which holds for whatever is current, a version not known now
+    /// included.
+    pub fn is_any(&self) -> bool {
+        self.asked == Asked::Any
+    }
+
+    /// Whether this holds for the current version `version` of the records, its 32 hex digits
+    /// (ADR-095 Decision 4, ADR-099 point 4): a bare `*`, or a strong tag of the list whose
+    /// opaque text is `version`. A weak tag, `"*"` in its quotes and any other tag never match.
+    pub fn holds(&self, version: &str) -> bool {
+        match &self.asked {
+            Asked::Any => true,
+            Asked::Tags(strong) => strong.iter().any(|opaque| opaque == version),
+        }
+    }
+}
+
+/// Which quotas of Decision 10 a change counts against: the zone and the server for an operator,
+/// or the caller alone for an admin and for a peer of the socket. The route sets it from the
+/// caller, so `config` never reads a role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuotaScope {
+    Shared,
+    CallerOnly,
+}
+
+/// The command of a change of records: the zone, the caller, the checked lines and the
+/// fingerprint of Decision 4 (ADR-095 Decision 1). Only [`RecordSubmission::new`] makes one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordChange {
+    zone: zone::ZoneId,
+    caller: CallerId,
+    edit: zone::Edit,
+    fingerprint: [u8; 32],
+}
+
+impl RecordChange {
+    pub fn zone(&self) -> &zone::ZoneId {
+        &self.zone
+    }
+
+    pub fn caller(&self) -> &CallerId {
+        &self.caller
+    }
+
+    pub fn edit(&self) -> &zone::Edit {
+        &self.edit
+    }
+
+    pub fn fingerprint(&self) -> [u8; 32] {
+        self.fingerprint
+    }
+
+    /// The change into the hash of its command: the zone, the caller and the fingerprint, which
+    /// names every line.
+    pub(super) fn hash(&self, hasher: &mut sha2::Sha256) {
+        hasher.update(b"record-change");
+        field(self.zone.as_str().as_bytes(), hasher);
+        field(self.caller.as_str().as_bytes(), hasher);
+        hasher.update(self.fingerprint);
+    }
+
+    /// The summary of the row of the command, with the first octets of the fingerprint.
+    pub(super) fn summary(&self) -> String {
+        let digest: String = self.fingerprint[..8]
+            .iter()
+            .map(|octet| format!("{octet:02x}"))
+            .collect();
+        format!("change the records of zone {} ({digest})", self.zone)
+    }
+}
+
+/// The refusal of a request alone, before any lock, which no row keeps (ADR-095 Decision 3), with
+/// the excerpt of the line that caused it where one did (Decision 2). No row keeps this excerpt,
+/// so it is the line cut at the last character boundary at or before
+/// [`state::MAX_EXCERPT`] octets, a NUL included, which the JSON of the answer escapes. A line
+/// with a NUL is refused for it, and its answer quotes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestRefusal {
+    pub error: zone::RequestError,
+    pub excerpt: Option<String>,
+}
+
+/// `text` cut at the last character boundary at or before `limit` octets.
+fn cut(mut text: String, limit: usize) -> String {
+    if text.len() > limit {
+        let mut end = limit;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+    }
+    text
+}
+
+/// The text of `line` of `lists`, as `zone::Edit::text` gives it: a record line as sent, and a
+/// `set_ttl` item as `<owner> <TYPE> <ttl>`.
+fn text_of(lists: &zone::Lists, line: zone::EditLine) -> Option<String> {
+    let at = line.index();
+    match line.list() {
+        zone::EditList::Add => lists.add.get(at).map(|sent| sent.text.clone()),
+        zone::EditList::Remove => lists.remove.get(at).map(|sent| sent.text.clone()),
+        zone::EditList::TurnOff => lists.turn_off.get(at).map(|sent| sent.text.clone()),
+        zone::EditList::TurnOn => lists.turn_on.get(at).map(|sent| sent.text.clone()),
+        zone::EditList::SetTtl => lists
+            .set_ttl
+            .get(at)
+            .map(|item| format!("{} {} {}", item.owner, item.rtype, item.ttl.seconds())),
+    }
+}
+
+/// A change of records as the route submits it: the command, and what the request carries that
+/// the command does not name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordSubmission {
+    change: RecordChange,
+    key: state::RecordKey,
+    precondition: Option<Precondition>,
+    user: String,
+    scope: QuotaScope,
+}
+
+impl RecordSubmission {
+    /// The submission of `lists` for zone `zone` by `caller` under `key`, or the refusal of the
+    /// request alone, which no row keeps (Decision 3), with the excerpt of its line. `user` is the
+    /// audit name: the account name, or `uid:<n>` for a peer of the socket. It takes no lock.
+    pub fn new(
+        zone: zone::ZoneId,
+        caller: CallerId,
+        key: &IdempotencyKey,
+        lists: zone::Lists,
+        precondition: Option<Precondition>,
+        user: String,
+        scope: QuotaScope,
+    ) -> Result<Self, RequestRefusal> {
+        // The lines go into the edit, so a refusal quotes its line from a copy, made only for a
+        // request of 1 to 1,000 lines. A request of no line or of more names no line.
+        let count = lists.add.len()
+            + lists.remove.len()
+            + lists.turn_off.len()
+            + lists.turn_on.len()
+            + lists.set_ttl.len();
+        let sent = (1..=state::MAX_RECORD_LINES)
+            .contains(&count)
+            .then(|| lists.clone());
+        let edit = zone::Edit::new(lists).map_err(|error| RequestRefusal {
+            excerpt: error
+                .line()
+                .zip(sent.as_ref())
+                .and_then(|(line, sent)| text_of(sent, line))
+                .map(|text| cut(text, state::MAX_EXCERPT)),
+            error,
+        })?;
+        let fingerprint = fingerprint(&zone, &edit);
+        let key = key_id(&caller, key);
+        Ok(Self {
+            change: RecordChange {
+                zone,
+                caller,
+                edit,
+                fingerprint,
+            },
+            key,
+            precondition,
+            user,
+            scope,
+        })
+    }
+
+    pub fn change(&self) -> &RecordChange {
+        &self.change
+    }
+
+    pub fn key(&self) -> state::RecordKey {
+        self.key
+    }
+
+    pub fn precondition(&self) -> Option<&Precondition> {
+        self.precondition.as_ref()
+    }
+
+    pub fn user(&self) -> &str {
+        &self.user
+    }
+
+    pub fn scope(&self) -> QuotaScope {
+        self.scope
+    }
+}
+
+/// The length of `octets` as a `u64` little-endian, then `octets`: `field` of Decision 4.
+fn field(octets: &[u8], hasher: &mut sha2::Sha256) {
+    hasher.update((octets.len() as u64).to_le_bytes());
+    hasher.update(octets);
+}
+
+/// The fingerprint of Decision 4: `SHA-256("tadoru/record-change/v3" ‖ field(zone id) ‖ L(add) ‖
+/// L(remove) ‖ L(turn_off) ‖ L(turn_on) ‖ L(set_ttl))`, where `L` is the count as a `u64`
+/// little-endian, then `field` of the octets of each line, in the order sent.
+pub fn fingerprint(zone: &zone::ZoneId, edit: &zone::Edit) -> [u8; 32] {
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(b"tadoru/record-change/v3");
+    field(zone.as_str().as_bytes(), &mut hasher);
+    for list in zone::EditList::ALL {
+        let lines = edit.octets(list);
+        hasher.update((lines.len() as u64).to_le_bytes());
+        for line in lines {
+            field(line, &mut hasher);
+        }
+    }
+    hasher.finalize().into()
+}
+
+/// The key id of Decision 4: the first 16 octets of `SHA-256("tadoru/record-change-key/v1" ‖
+/// field(caller id) ‖ field(key))`. So one caller and one key name one row, whatever the body.
+pub fn key_id(caller: &CallerId, key: &IdempotencyKey) -> state::RecordKey {
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(b"tadoru/record-change-key/v1");
+    field(caller.as_str().as_bytes(), &mut hasher);
+    field(key.as_str().as_bytes(), &mut hasher);
+    let digest: [u8; 32] = hasher.finalize().into();
+    let mut octets = [0; 16];
+    octets.copy_from_slice(&digest[..16]);
+    state::RecordKey::new(octets)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use dns_proto::{Name, RData, RecordType, Ttl};
+
+    // The known answers come from Python's hashlib, built apart from this code:
+    //
+    //     import hashlib, struct, ipaddress
+    //     def name(text, lower=True):
+    //         out = b''
+    //         for label in text.rstrip('.').split('.'):
+    //             out += bytes([len(label)]) + (label.lower() if lower else label).encode()
+    //         return out + b'\x00'
+    //     def record(owner, rtype, ttl, data):
+    //         return name(owner) + struct.pack('>HHIH', rtype, 1, ttl, len(data)) + data
+    //     def field(x):
+    //         return struct.pack('<Q', len(x)) + x
+    //     v4 = lambda text: ipaddress.IPv4Address(text).packed
+    //     v6 = lambda text: ipaddress.IPv6Address(text).packed
+    //     NONE = 0xFFFFFFFF
+    //     lists = [
+    //         [record('WWW.Example.COM.', 1, 300, v4('192.0.2.1')),
+    //          record('mail.example.com.', 1, NONE, v4('192.0.2.25'))],
+    //         [record('www.example.com.', 1, NONE, v4('192.0.2.2')),
+    //          record('old.example.com.', 1, NONE, v4('192.0.2.3'))],
+    //         [record('example.com.', 15, NONE,
+    //                 struct.pack('>H', 10) + name('MAIL.Example.com.')),
+    //          record('example.com.', 65, NONE,
+    //                 struct.pack('>H', 1) + name('SVC.Example.com.', lower=False))],
+    //         [record('lab.example.com.', 1, NONE, v4('192.0.2.40')),
+    //          record('lab.example.com.', 28, NONE, v6('2001:db8::40'))],
+    //         [name('MAIL.Example.com.') + struct.pack('<H', 1) + struct.pack('<I', 600),
+    //          name('lab.example.com.') + struct.pack('<H', 28) + struct.pack('<I', 900)],
+    //     ]
+    //     h = hashlib.sha256(b'tadoru/record-change/v3' + field(b'example-test'))
+    //     for items in lists:
+    //         h.update(struct.pack('<Q', len(items)))
+    //         for item in items:
+    //             h.update(field(item))
+    //     h.hexdigest()
+    //     key = 'ключ-🔑'.encode()
+    //     k = hashlib.sha256(b'tadoru/record-change-key/v1' + field(b'acct-1')
+    //                        + field(key)).digest()[:16]
+    //     'records:' + k.hex() + ':' + '5a' * 16
+    const FINGERPRINT: &str = "72f56774b7f60969b955a26f6bd1541cba14e94761cb100f5f87e9c2c38e7fca";
+    const OCTETS: [&str; 10] = [
+        "03777777076578616d706c6503636f6d00000100010000012c0004c0000201",
+        "046d61696c076578616d706c6503636f6d0000010001ffffffff0004c0000219",
+        "03777777076578616d706c6503636f6d0000010001ffffffff0004c0000202",
+        "036f6c64076578616d706c6503636f6d0000010001ffffffff0004c0000203",
+        "076578616d706c6503636f6d00000f0001ffffffff0014000a046d61696c076578616d706c6503636f6d00",
+        "076578616d706c6503636f6d0000410001ffffffff0013000103535643074578616d706c6503636f6d00",
+        "036c6162076578616d706c6503636f6d0000010001ffffffff0004c0000228",
+        "036c6162076578616d706c6503636f6d00001c0001ffffffff001020010db8000000000000000000000040",
+        "046d61696c076578616d706c6503636f6d00010058020000",
+        "036c6162076578616d706c6503636f6d001c0084030000",
+    ];
+    const KEY_ID: &str = "dfea17787ed4f67a2bfcdefb74fa479f";
+    const KEY_ID_SOCKET: &str = "43070b94ccece8de927841f70fd6b9ef";
+    const COMMAND: &str =
+        "records:dfea17787ed4f67a2bfcdefb74fa479f:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a";
+
+    fn name(text: &str) -> Name<'static> {
+        Name::from_text(text).unwrap()
+    }
+
+    fn hex(octets: &[u8]) -> String {
+        octets.iter().map(|octet| format!("{octet:02x}")).collect()
+    }
+
+    fn sent<T>(item: T, text: &str) -> zone::Sent<T> {
+        zone::Sent {
+            item,
+            text: text.to_owned(),
+        }
+    }
+
+    fn address(owner: &str, last: u8) -> zone::Item {
+        zone::Item::new(
+            name(owner),
+            RData::A(std::net::Ipv4Addr::new(192, 0, 2, last)),
+        )
+    }
+
+    /// The lines of the known answers, two in each list: an add with a lifetime and one without,
+    /// two removals, a turn off of an MX whose exchange is in another case and of an HTTPS record
+    /// whose target keeps its case, two turns on, and two set_ttl items, one with its owner in
+    /// another case.
+    fn lists() -> zone::Lists {
+        let https =
+            dns_proto::ServiceBinding::new(1, name("SVC.Example.com."), Vec::new()).unwrap();
+        zone::Lists {
+            add: vec![
+                sent(
+                    zone::Add {
+                        item: address("WWW.Example.COM.", 1),
+                        lifetime: Ttl::new(300),
+                    },
+                    "WWW.Example.COM. 300 IN A 192.0.2.1",
+                ),
+                sent(
+                    zone::Add {
+                        item: address("mail.example.com.", 25),
+                        lifetime: None,
+                    },
+                    "mail.example.com. IN A 192.0.2.25",
+                ),
+            ],
+            remove: vec![
+                sent(
+                    address("www.example.com.", 2),
+                    "www.example.com. IN A 192.0.2.2",
+                ),
+                sent(
+                    address("old.example.com.", 3),
+                    "old.example.com. IN A 192.0.2.3",
+                ),
+            ],
+            turn_off: vec![
+                sent(
+                    zone::Item::new(
+                        name("example.com."),
+                        RData::Mx {
+                            preference: 10,
+                            exchange: name("MAIL.Example.com."),
+                        },
+                    ),
+                    "example.com. IN MX 10 MAIL.Example.com.",
+                ),
+                sent(
+                    zone::Item::new(name("example.com."), RData::Https(https)),
+                    "example.com. IN HTTPS 1 SVC.Example.com.",
+                ),
+            ],
+            turn_on: vec![
+                sent(
+                    address("lab.example.com.", 40),
+                    "lab.example.com. IN A 192.0.2.40",
+                ),
+                sent(
+                    zone::Item::new(
+                        name("lab.example.com."),
+                        RData::Aaaa("2001:db8::40".parse().unwrap()),
+                    ),
+                    "lab.example.com. IN AAAA 2001:db8::40",
+                ),
+            ],
+            set_ttl: vec![
+                zone::SetTtl {
+                    owner: name("MAIL.Example.com."),
+                    rtype: RecordType::A,
+                    ttl: Ttl::new(600).unwrap(),
+                },
+                zone::SetTtl {
+                    owner: name("lab.example.com."),
+                    rtype: RecordType::AAAA,
+                    ttl: Ttl::new(900).unwrap(),
+                },
+            ],
+        }
+    }
+
+    fn submit(zone: &str, caller: &str, key: &str, lists: zone::Lists) -> RecordSubmission {
+        RecordSubmission::new(
+            zone::ZoneId::new(zone).unwrap(),
+            CallerId::new(caller).unwrap(),
+            &IdempotencyKey::new(key).unwrap(),
+            lists,
+            None,
+            String::from("operator"),
+            QuotaScope::Shared,
+        )
+        .unwrap()
+    }
+
+    fn submission(caller: &str, key: &str) -> RecordSubmission {
+        submit("example-test", caller, key, lists())
+    }
+
+    /// The octets of each line, the fingerprint, the key id and the command id are the ones that
+    /// Python's hashlib gives (ADR-095 Decision 4). RDLENGTH is in the octets of a record, a line
+    /// with no lifetime writes `0xFFFFFFFF`, a name in an owner, in a set_ttl item and in the data
+    /// of an MX is in lowercase, the target of an HTTPS record, a type off the list of RFC 4034
+    /// section 6.2, keeps its case, and the key of several octets per character is hashed by its
+    /// octets.
+    #[test]
+    fn the_bytes_are_the_known_answers() {
+        let first = submission("acct-1", "ключ-🔑");
+        let edit = first.change().edit();
+        let octets: Vec<String> = zone::EditList::ALL
+            .into_iter()
+            .flat_map(|list| edit.octets(list).iter().map(|line| hex(line)))
+            .collect();
+        assert_eq!(octets, OCTETS);
+        assert_eq!(hex(&first.change().fingerprint()), FINGERPRINT);
+        assert_eq!("ключ-🔑".len(), 13, "octets, not characters");
+        assert_eq!("ключ-🔑".chars().count(), 6);
+        assert_eq!(hex(&first.key().octets()), KEY_ID);
+        let command = first.key().command([0x5a; 16]).unwrap();
+        assert_eq!(command.as_str(), COMMAND);
+        assert_eq!(command.as_str().len(), 73);
+        let socket = submission("uid:1000", "run-1");
+        assert_eq!(hex(&socket.key().octets()), KEY_ID_SOCKET);
+        assert_eq!(
+            socket.change().fingerprint(),
+            first.change().fingerprint(),
+            "the fingerprint names the lines, not the caller"
+        );
+    }
+
+    /// The fingerprint names the zone, each item of each list and their order in each list, and
+    /// the key id names the caller and the key alone.
+    #[test]
+    fn the_fingerprint_and_the_key_name_what_they_say() {
+        let first = submission("acct-1", "k");
+        let print = |lists: zone::Lists| submit("example-test", "acct-1", "k", lists);
+        assert_ne!(
+            submit("other-zone", "acct-1", "k", lists())
+                .change()
+                .fingerprint(),
+            first.change().fingerprint(),
+            "another zone"
+        );
+        let swaps: [fn(&mut zone::Lists); 5] = [
+            |lists| lists.add.reverse(),
+            |lists| lists.remove.reverse(),
+            |lists| lists.turn_off.reverse(),
+            |lists| lists.turn_on.reverse(),
+            |lists| lists.set_ttl.reverse(),
+        ];
+        for (at, swap) in swaps.iter().enumerate() {
+            let mut swapped = lists();
+            swap(&mut swapped);
+            let swapped = print(swapped);
+            assert_ne!(
+                swapped.change().fingerprint(),
+                first.change().fingerprint(),
+                "the order of list {at}"
+            );
+            assert_eq!(swapped.key(), first.key(), "the body does not name the key");
+        }
+        let mut other = lists();
+        other.turn_on[1] = sent(
+            zone::Item::new(
+                name("lab.example.com."),
+                RData::Aaaa("2001:db8::41".parse().unwrap()),
+            ),
+            "lab.example.com. IN AAAA 2001:db8::41",
+        );
+        assert_ne!(
+            print(other).change().fingerprint(),
+            first.change().fingerprint(),
+            "another item of turn_on, at the same count"
+        );
+        assert_ne!(submission("acct-2", "k").key(), first.key());
+        assert_ne!(submission("acct-1", "k2").key(), first.key());
+    }
+
+    /// A refusal of the request alone keeps no row, and gives the excerpt of the line that caused
+    /// it, in each list: the second of two lines that name one record, or one set. A line that
+    /// holds a NUL is quoted with it, because no row keeps this excerpt and JSON escapes the NUL.
+    /// A request of no line or of more than 1,000 names no line.
+    #[test]
+    fn a_refusal_of_the_request_alone_quotes_its_line() {
+        let refuse = |lists: zone::Lists| {
+            RecordSubmission::new(
+                zone::ZoneId::new("example-test").unwrap(),
+                CallerId::new("acct-1").unwrap(),
+                &IdempotencyKey::new("k").unwrap(),
+                lists,
+                None,
+                String::from("operator"),
+                QuotaScope::Shared,
+            )
+            .unwrap_err()
+        };
+        let empty = refuse(zone::Lists::default());
+        assert_eq!(
+            (empty.error, empty.excerpt),
+            (zone::RequestError::Empty, None)
+        );
+        let pair = || {
+            vec![
+                sent(
+                    address("www.example.com.", 2),
+                    "www.example.com. IN A 192.0.2.2",
+                ),
+                sent(
+                    address("WWW.example.com.", 2),
+                    "WWW.example.com. IN A 192.0.2.2",
+                ),
+            ]
+        };
+        let adds = || {
+            pair()
+                .into_iter()
+                .map(|line| {
+                    sent(
+                        zone::Add {
+                            item: line.item,
+                            lifetime: None,
+                        },
+                        &line.text,
+                    )
+                })
+                .collect()
+        };
+        let cases = [
+            (
+                zone::Lists {
+                    add: adds(),
+                    ..zone::Lists::default()
+                },
+                zone::EditList::Add,
+            ),
+            (
+                zone::Lists {
+                    remove: pair(),
+                    ..zone::Lists::default()
+                },
+                zone::EditList::Remove,
+            ),
+            (
+                zone::Lists {
+                    turn_off: pair(),
+                    ..zone::Lists::default()
+                },
+                zone::EditList::TurnOff,
+            ),
+            (
+                zone::Lists {
+                    turn_on: pair(),
+                    ..zone::Lists::default()
+                },
+                zone::EditList::TurnOn,
+            ),
+        ];
+        for (lists, list) in cases {
+            let refused = refuse(lists);
+            assert_eq!(refused.error.rule(), Some("named-twice"), "{list:?}");
+            assert_eq!(refused.error.line(), Some(zone::EditLine::new(list, 1)));
+            assert_eq!(
+                refused.excerpt.as_deref(),
+                Some("WWW.example.com. IN A 192.0.2.2"),
+                "{list:?}"
+            );
+        }
+        let lifetimes = zone::Lists {
+            set_ttl: vec![
+                zone::SetTtl {
+                    owner: name("www.example.com."),
+                    rtype: RecordType::A,
+                    ttl: Ttl::new(600).unwrap(),
+                },
+                zone::SetTtl {
+                    owner: name("WWW.example.com."),
+                    rtype: RecordType::A,
+                    ttl: Ttl::new(900).unwrap(),
+                },
+            ],
+            ..zone::Lists::default()
+        };
+        let refused = refuse(lifetimes);
+        assert_eq!(
+            refused.error.line(),
+            Some(zone::EditLine::new(zone::EditList::SetTtl, 1))
+        );
+        assert_eq!(refused.excerpt.as_deref(), Some("WWW.example.com. A 900"));
+        let nul = zone::Lists {
+            add: vec![sent(
+                zone::Add {
+                    item: address("www.example.com.", 2),
+                    lifetime: None,
+                },
+                "www.example.com. IN A 192.0.2.2\0",
+            )],
+            ..zone::Lists::default()
+        };
+        let refused = refuse(nul);
+        assert!(
+            matches!(refused.error, zone::RequestError::Nul { .. }),
+            "{:?}",
+            refused.error
+        );
+        assert_eq!(
+            refused.excerpt.as_deref(),
+            Some("www.example.com. IN A 192.0.2.2\0")
+        );
+        let many = zone::Lists {
+            add: (0..1001)
+                .map(|at| {
+                    sent(
+                        zone::Add {
+                            item: address(&format!("h{at}.example.com."), 2),
+                            lifetime: None,
+                        },
+                        "h",
+                    )
+                })
+                .collect(),
+            ..zone::Lists::default()
+        };
+        let refused = refuse(many);
+        assert!(
+            matches!(refused.error, zone::RequestError::TooManyLines { .. }),
+            "{:?}",
+            refused.error
+        );
+        assert_eq!(refused.excerpt, None);
+    }
+
+    /// A caller id and a key are 1 to 255 octets, and a caller id holds no NUL, as the row keeps
+    /// it. A precondition is 1 to 1,024 octets of visible ASCII with blanks between, counted on
+    /// the field lines joined with `, `.
+    #[test]
+    fn each_text_holds_its_bounds() {
+        for (text, holds) in [
+            (String::new(), false),
+            ("a".repeat(255), true),
+            ("a".repeat(256), false),
+            ("я".repeat(127), true),
+            ("я".repeat(128), false),
+        ] {
+            assert_eq!(CallerId::new(text.clone()).is_some(), holds, "{text}");
+            assert_eq!(IdempotencyKey::new(text.clone()).is_some(), holds, "{text}");
+        }
+        assert_eq!(CallerId::new("a\0b"), None, "a NUL");
+        let tag = |letter: &str, octets: usize| format!("\"{}\"", letter.repeat(octets - 2));
+        for (text, holds) in [
+            (String::from("*"), true),
+            (String::from("\"a\",\t\"b\""), true),
+            (tag("a", 1024), true),
+            (tag("a", 1025), false),
+            (String::new(), false),
+            (String::from(" \"a\""), false),
+            (String::from("\"a\" "), false),
+            (String::from("\"é\""), false),
+            (String::from("\"a\"\n"), false),
+        ] {
+            assert_eq!(Precondition::new(text.clone()).is_some(), holds, "{text:?}");
+        }
+        let (left, right) = (tag("a", 511), tag("b", 511));
+        let joined = Precondition::from_lines(&[&left, &right]).expect("1,024 octets joined");
+        assert_eq!(joined.as_str().len(), 1024);
+        assert_eq!(joined.as_str(), format!("{left}, {right}"));
+        let longer = tag("b", 512);
+        assert_eq!(Precondition::from_lines(&[&left, &longer]), None, "1,025");
+        assert_eq!(
+            Precondition::from_lines(&["\"x\""]).map(|one| one.as_str().to_owned()),
+            Some(String::from("\"x\""))
+        );
+    }
+
+    /// A precondition reads as RFC 9110 writes `If-Match`: a bare `*`, or a list of entity tags,
+    /// strong or weak, with blanks and empty elements between them. `*` in a list and a token
+    /// that is no tag make no precondition, so the route answers them `400` and no row starts.
+    /// It holds for a bare `*` and for a strong tag of the version alone.
+    #[test]
+    fn a_precondition_reads_as_if_match() {
+        let version = "0f".repeat(16);
+        let tag = format!("\"{version}\"");
+        for (text, holds) in [
+            (String::from("*"), true),
+            (tag.clone(), true),
+            (format!("\"other\", {tag}"), true),
+            (format!("\"other\",\t{tag}"), true),
+            (format!("W/\"x\",{tag}"), true),
+            (format!(",\"other\", , {tag},"), true),
+            (format!("W/{tag}"), false),
+            (format!("\"other\", W/{tag}"), false),
+            (String::from("\"*\""), false),
+            (String::from("\"00\""), false),
+            (format!("\"{}\"", version.to_uppercase()), false),
+        ] {
+            let precondition = Precondition::new(text.clone()).expect(&text);
+            assert_eq!(precondition.holds(&version), holds, "{text}");
+            assert_eq!(precondition.is_any(), text == "*", "{text}");
+            assert_eq!(precondition.as_str(), text, "kept as sent");
+        }
+        for refused in [
+            format!("*, {tag}"),
+            format!("{tag}, *"),
+            String::from("*,*"),
+            String::from("**"),
+            format!("garbage, {tag}"),
+            version.clone(),
+            format!("{tag} \"other\""),
+            format!("{tag}x"),
+            String::from("\"a"),
+            String::from("\"a b\""),
+            String::from("w/\"a\""),
+            String::from("W/ \"a\""),
+            String::from(","),
+            String::from(", ,"),
+        ] {
+            assert_eq!(Precondition::new(refused.clone()), None, "{refused}");
+        }
+        let lines = Precondition::from_lines(&["\"other\"", &tag]).expect("two lines");
+        assert!(lines.holds(&version));
+        assert_eq!(
+            Precondition::from_lines(&["*", &tag]),
+            None,
+            "* beside a tag"
+        );
+    }
+
+    /// A revision, a batch, a thaw that holds one, `submit_if_changed`, `refuse_on` and
+    /// `submit_update` refuse a change of records by name, with no row and no revision:
+    /// `submit_record_change` alone takes it (ADR-095 Decision 1). The summary of its row names
+    /// the zone and the first octets of the fingerprint, and the hash of its command names the
+    /// zone, the caller and the lines.
+    #[test]
+    fn only_its_own_entry_takes_a_record_change() {
+        let (_dir, manager) = crate::command::tests::manager();
+        let change = submission("acct-1", "k").change().clone();
+        let command = |name: &str, payload: crate::Payload| crate::Command {
+            id: tadoru_core::CommandId::new(name).unwrap(),
+            origin: tadoru_core::ChangeOrigin::Api {
+                user: String::from("operator"),
+            },
+            revision: None,
+            payload,
+        };
+        manager
+            .submit(
+                command(
+                    "seed",
+                    crate::Payload::ReplaceFile {
+                        path: std::path::PathBuf::from("server.toml"),
+                        content: String::from("# a revision to run\n"),
+                    },
+                ),
+                50,
+            )
+            .unwrap();
+        let before = manager.generations.current().unwrap();
+        assert!(before.is_some());
+        let thaw = crate::generation::ThawRecord {
+            zone: String::from("example-test"),
+            sequence: 2,
+            serial_before: 1,
+            serial_after: 1,
+            time: 100,
+            command: [0; 16],
+            bumped_from: None,
+        };
+        let held = crate::Payload::RecordChange(change.clone());
+        let payloads = [
+            held.clone(),
+            crate::Payload::Batch(vec![held.clone()]),
+            crate::Payload::Thaw {
+                zone: change.zone().clone(),
+                files: vec![held.clone()],
+                thaw: thaw.clone(),
+            },
+            crate::Payload::Batch(vec![crate::Payload::Thaw {
+                zone: change.zone().clone(),
+                files: vec![held.clone()],
+                thaw,
+            }]),
+        ];
+        for (at, payload) in payloads.into_iter().enumerate() {
+            let id = format!("c{at}");
+            let refused = manager
+                .submit(command(&id, payload.clone()), 100)
+                .expect_err("no revision takes it");
+            assert!(
+                refused.to_string().contains("submit_record_change"),
+                "{refused}"
+            );
+            let refused = manager
+                .submit_if_changed(command(&format!("i{at}"), payload.clone()), 100)
+                .expect_err("not already applied");
+            assert!(
+                refused.to_string().contains("submit_record_change"),
+                "{refused}"
+            );
+            let refused = manager
+                .refuse_on(
+                    Some(&command(&format!("r{at}"), payload.clone())),
+                    None,
+                    None,
+                    "refused",
+                    before.unwrap_or_default(),
+                    100,
+                )
+                .expect_err("no refusal row of it");
+            assert!(
+                refused.to_string().contains("submit_record_change"),
+                "{refused}"
+            );
+            // `submit_on` refuses it by name first, at the base that runs and at a stale one,
+            // whether or not it asks for a change.
+            let running = before.unwrap_or_default();
+            for (base, if_changed) in [
+                (running, false),
+                (running, true),
+                (running + 7, false),
+                (running + 7, true),
+            ] {
+                let refused = manager
+                    .submit_on(
+                        command(&format!("o{at}"), payload.clone()),
+                        base,
+                        if_changed,
+                        100,
+                    )
+                    .expect_err("no revision takes it");
+                assert!(
+                    refused.to_string().contains("submit_record_change"),
+                    "{base} {if_changed}: {refused}"
+                );
+            }
+            for prefix in ["c", "i", "r", "o"] {
+                let id = tadoru_core::CommandId::new(format!("{prefix}{at}")).unwrap();
+                assert!(manager.control.get(&id).unwrap().is_none(), "no row");
+            }
+        }
+        assert_eq!(manager.generations.current().unwrap(), before);
+        let refused = manager
+            .submit_update(command("u1", held), 100)
+            .expect_err("no update takes it");
+        assert!(
+            refused.to_string().contains("submit_record_change"),
+            "{refused}"
+        );
+        let summary = crate::command::summarize(&crate::Payload::RecordChange(change.clone()));
+        assert_eq!(
+            summary,
+            format!(
+                "change the records of zone example-test ({})",
+                &FINGERPRINT[..16]
+            )
+        );
+        let digest = |change: &RecordChange| {
+            let mut hasher = sha2::Sha256::new();
+            crate::command::hash_payload(
+                &crate::Payload::RecordChange(change.clone()),
+                &mut hasher,
+            );
+            hasher.finalize()
+        };
+        let mut swapped = lists();
+        swapped.add.reverse();
+        let lines = submit("example-test", "acct-1", "k", swapped)
+            .change()
+            .clone();
+        let zone = submit("other-zone", "acct-1", "k", lists())
+            .change()
+            .clone();
+        let caller = submission("acct-2", "k").change().clone();
+        let again = submission("acct-1", "another key").change().clone();
+        assert_ne!(digest(&change), digest(&lines), "other lines");
+        assert_ne!(digest(&change), digest(&zone), "another zone");
+        assert_ne!(digest(&change), digest(&caller), "another caller");
+        assert_eq!(
+            digest(&change),
+            digest(&again),
+            "another key, the same command"
+        );
+    }
+}
