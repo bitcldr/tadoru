@@ -119,8 +119,14 @@ the design of each stays in `05-dynamic-updates.md`.
       an anchor, a current journal or a target to append to. It also needs one hold of the lock of
       the applier for the check of the kept set and the gates, the record of that state, and the
       deletion, so that no rollback or new zone takes the journal in between. The maintainer split
-      it from ADR-151 on 2026-10-20, so that the prune lands first. (Needs a design of its own: the
-      terminal state of the ledger above, and its ADR.)
+      it from ADR-151 on 2026-10-20, so that the prune lands first. (Parked on 2026-10-22 at the
+      maintainer's call. Until then, the journal of a deleted zone stays on disk, as ADR-151 says,
+      which costs only disk space. A plan pass of a first design left six decisions open. A gone
+      state must also cover a journal that a link names with no row of its own. A zone can be made
+      again while a cleanup is unfinished. An older archive can still need the journal, which is
+      easier to decide once backups carry journals. The work under the lock of the applier needs
+      a bound. The ADR must supersede the parts of ADR-079 and ADR-151 that it changes. And a
+      stopped cut or remake needs a rule for a gone journal.)
 - [ ] Aging, A1a of ADR-156: the time of a record in the zone, an `Addition::New` of a served record
       as a set or a clear of its time, no time on `TurnedOn` or `AddedOff`, a lifetime change that
       carries its time, adds judged after the removals, and a serial that only a transaction of time
