@@ -1442,11 +1442,12 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       comes from, a planned zone with the scheme and the lifetime of each source of them, the clock
       read once, a zone that `bound` refuses kept at its files, a refusal that builds no view, and
       a clock before 1970.
-- [ ] The record change of ADR-095, task 6a1b: `config`: the row `unchanged` of a change in
+- [x] The record change of ADR-095, task 6a1b: `config`: the row `unchanged` of a change in
       effect, with its outcomes, its serial and the version of the zone as its entity tag, through
-      one start of the rows that write no journal. Outcomes that no row keeps are a `500`. Tests:
-      a change in effect and its repeat, the zone out of `at_files`, and a change that writes
-      nothing and finds no zone at its files, which builds no view.
+      one start of the rows that write no journal, which passes the bases of the journals and
+      answers each bound of the audit. Outcomes that no row keeps are a `500`. Tests: a change in
+      effect and its repeat, the zone out of `at_files`, and a change in effect on a zone that is
+      not at its files, which builds no view.
 - [ ] The record change of ADR-095, task 6a2: `config`: the room of ADR-094 and the checks across
       files of step 10, the set of an update shared by both writers. Tests: a zone past one
       master file, a set past the room, and a check across files.
