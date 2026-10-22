@@ -10,6 +10,7 @@ mod admission;
 mod audit;
 #[cfg(test)]
 mod era;
+mod era_move;
 mod insert;
 mod kinds;
 mod prune;
