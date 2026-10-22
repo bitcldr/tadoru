@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use rusqlite::Connection;
 
 use super::super::{ControlStore, JournalPlace};
-use super::insert::{RecordLimits, RecordStarted, release};
+use super::insert::{RecordBound, RecordLimits, release};
 use super::prune::{MAX_PRUNE_READ, MAX_PRUNE_ROWS};
 use crate::error::StoreError;
 
@@ -244,14 +244,14 @@ pub(super) fn pinned_count(
 /// Room for one more command in the audit, where it is at `audit_rows`: the oldest commands that
 /// can go, pruned in the transaction of the start, so a later refusal of the start takes the
 /// prune back. `None` where there is room, or where the prune made it, and
-/// [`RecordStarted::AuditFull`] where too few commands can go within the walk, or more than
+/// [`RecordBound::AuditFull`] where too few commands can go within the walk, or more than
 /// [`MAX_PRUNE_ROWS`] would have to.
 pub(super) fn audit_room(
     connection: &Connection,
     limits: &RecordLimits,
     bases: &JournalBases,
     (era, now): (i64, i64),
-) -> rusqlite::Result<Option<RecordStarted>> {
+) -> rusqlite::Result<Option<RecordBound>> {
     let count: i64 = connection.query_row(AUDIT_COUNT, [], |row| row.get(0))?;
     let count = u64::try_from(count).unwrap_or(0);
     let Some(need) = (count + 1)
@@ -264,11 +264,11 @@ pub(super) fn audit_room(
         .ok()
         .filter(|cap| *cap <= MAX_PRUNE_ROWS)
     else {
-        return Ok(Some(RecordStarted::AuditFull { retry_after: None }));
+        return Ok(Some(RecordBound::AuditFull { retry_after: None }));
     };
     let walk = walk_audit(connection, limits, bases, (era, now), need, cap)?;
     if walk.taken.len() < cap {
-        return Ok(Some(RecordStarted::AuditFull {
+        return Ok(Some(RecordBound::AuditFull {
             retry_after: room_after(&walk, cap, now),
         }));
     }

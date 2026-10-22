@@ -6,7 +6,7 @@ use rusqlite::{OptionalExtension as _, params};
 use tadoru_core::{ChangeOrigin, CommandId, CommandState};
 
 use super::super::{ControlStore, MAX_TEXT, hex, truncated};
-use super::audit::{JournalBases, audit_room, pinned_count};
+use super::audit::{JournalBases, audit_room, current_era, pinned_count};
 use super::kinds::{
     AnswerBody, ProblemStatus, RECORD_CHANGE_WINDOW, RecordChange, RecordKey, RecordOutcomes,
     RecordPlace, RecordRefusal, RecordResult, RecordSettled, RecordsVersion, answers_at, is_caller,
@@ -186,6 +186,29 @@ pub enum RecordStarted {
     AuditFull { retry_after: Option<u64> },
 }
 
+/// The first bound that a start of a record change meets, in the order of the start: a quota,
+/// then, for a journal start, the pinned commands of its zone and of the server, then the room of
+/// the audit (ADR-095 Decisions 5 and 10). A start answers each as the [`RecordStarted`] of the
+/// same name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordBound {
+    OverQuota(RecordOverQuota),
+    PinnedZone,
+    PinnedServer,
+    AuditFull { retry_after: Option<u64> },
+}
+
+impl From<RecordBound> for RecordStarted {
+    fn from(bound: RecordBound) -> Self {
+        match bound {
+            RecordBound::OverQuota(over) => Self::OverQuota(over),
+            RecordBound::PinnedZone => Self::PinnedZone,
+            RecordBound::PinnedServer => Self::PinnedServer,
+            RecordBound::AuditFull { retry_after } => Self::AuditFull { retry_after },
+        }
+    }
+}
+
 impl ControlStore {
     /// Start a record change with its command and its zone, in one SQL transaction, as `start`
     /// gives it for the command id that the transaction draws (ADR-095 Decision 6). So the body
@@ -278,32 +301,7 @@ impl ControlStore {
         draw: &mut dyn FnMut() -> [u8; 16],
         start: impl FnOnce(&CommandId) -> RecordStart,
     ) -> Result<RecordStarted, StoreError> {
-        let refused = |problem: &str| StoreError::Refused {
-            problem: format!("a change of records whose {problem} a row does not keep"),
-        };
-        if !is_caller(request.caller) {
-            return Err(refused("caller"));
-        }
-        if request
-            .precondition
-            .is_some_and(|text| !is_precondition(text))
-        {
-            return Err(refused("If-Match"));
-        }
-        if request.zone.is_empty() {
-            return Err(refused("zone"));
-        }
-        let revision = i64::try_from(request.revision)
-            .ok()
-            .filter(|revision| *revision >= 1)
-            .ok_or_else(|| refused("revision"))?;
-        if bases.revision != request.revision {
-            return Err(StoreError::Refused {
-                problem: "a change of records with the bases of journals of another revision \
-                          than it read"
-                    .to_string(),
-            });
-        }
+        let revision = revision_of(request, bases)?;
         let failed =
             |error: rusqlite::Error| StoreError::failed("starting a record change", &error);
         let mut connection = self.lock();
@@ -312,97 +310,21 @@ impl ControlStore {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(failed)?;
         let key = request.key.octets();
-        let era: i64 = transaction
-            .query_row(
-                "SELECT era FROM record_change_era WHERE id = 1",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(failed)?;
-        let found = transaction
-            .query_row(
-                "SELECT settled_at, CASE WHEN typeof(era) = 'integer' THEN era END
-                 FROM record_changes WHERE key_id = ?1",
-                [key.as_slice()],
-                |row| {
-                    Ok((
-                        row.get_ref(0)?.as_i64_or_null(),
-                        row.get::<_, Option<i64>>(1)?,
-                    ))
-                },
-            )
-            .optional()
-            .map_err(failed)?;
-        if let Some((settled, of)) = found {
-            let broken =
-                |problem: &str| StoreError::unreadable("record_changes", hex(&key), problem);
-            let settled = settled.map_err(|_| broken("a time of settlement that is no number"))?;
-            // The era of the row, where it is an integer that the ledger has had. It is decided
-            // after the window: a row that would answer with another is unreadable, and one past
-            // its window goes whatever its era.
-            let of = of.filter(|of| (1..=era).contains(of));
-            match of {
-                None if answers_at(settled, now) => {
-                    return Err(broken("an era that the ledger has not had"));
-                }
-                Some(of) if of < era && settled.is_none() => {
-                    return Err(StoreError::RecoveryOwed { key: hex(&key) });
-                }
-                _ => {}
-            }
-            if of == Some(era) && answers_at(settled, now) {
-                let held = stored_between(&transaction, &request.key, now, &mut || {})?;
-                let held = held.ok_or_else(|| broken("a row that answers and does not read"))?;
-                return Ok(RecordStarted::Held(Box::new(held)));
-            }
-            // A row of `applied`, `failed` or `unknown` whose command stayed at `received` waits
-            // for the repair of the next start, which finds it by its key, so it stays.
-            let owed: bool = transaction
-                .query_row(
-                    "SELECT EXISTS (SELECT 1 FROM record_changes r JOIN commands c
-                                     ON c.id = CASE WHEN octet_length(r.command) <= 73
-                                                     AND octet_length(r.result) <= 9
-                                                     AND r.result IN ('applied', 'failed', 'unknown')
-                                                    THEN r.command END
-                                     WHERE r.key_id = ?1 AND c.state = 'received')",
-                    [key.as_slice()],
-                    |row| row.get(0),
-                )
-                .map_err(failed)?;
-            if owed {
-                return Err(StoreError::RecoveryOwed { key: hex(&key) });
-            }
-            // The command of an `unchanged` row goes with it. It is read only where it is within
-            // its bound, so no value of a damaged row past its window is read. A command past its
-            // bound stays as audit.
-            let command: Option<String> = transaction
-                .query_row(
-                    "SELECT CASE WHEN octet_length(result) <= 9 AND octet_length(command) <= 73
-                                  AND result = 'unchanged'
-                             THEN command END
-                     FROM record_changes WHERE key_id = ?1",
-                    [key.as_slice()],
-                    |row| row.get(0),
-                )
-                .map_err(failed)?;
-            transaction
-                .execute(
-                    "DELETE FROM record_changes WHERE key_id = ?1",
-                    [key.as_slice()],
-                )
-                .map_err(failed)?;
-            if let Some(command) = command {
-                transaction
-                    .execute("DELETE FROM commands WHERE id = ?1", [&command])
-                    .map_err(failed)?;
-            }
+        let era = current_era(&transaction).map_err(failed)?;
+        if let Some(held) = clear_key(
+            &transaction,
+            request,
+            (era, now),
+            "starting a record change",
+        )? {
+            return Ok(RecordStarted::Held(Box::new(held)));
         }
         let mut free = None;
         for _ in 0..DRAWS {
             let id = request
                 .key
                 .command(draw())
-                .ok_or_else(|| refused("command id"))?;
+                .ok_or_else(|| kept_not("command id"))?;
             let taken: Option<i64> = transaction
                 .query_row(
                     "SELECT 1 FROM commands WHERE id = ?1",
@@ -417,35 +339,15 @@ impl ControlStore {
             }
         }
         let id = free.ok_or(StoreError::IdsTaken { draws: DRAWS })?;
-        let (result, problem) = start(&id).split(now).map_err(refused)?;
+        let (result, problem) = start(&id).split(now).map_err(kept_not)?;
         let class = match result {
             RecordResult::Pending { .. } => RecordClass::Journal,
             RecordResult::Settled { .. } => RecordClass::Quiet,
         };
-        if let Some(over) =
-            over_quota(&transaction, request, limits, era, class, now).map_err(failed)?
+        if let Some(bound) =
+            first_bound(&transaction, request, class, limits, bases, (era, now)).map_err(failed)?
         {
-            return Ok(RecordStarted::OverQuota(over));
-        }
-        // The bound of the audit after the quotas, as Decision 5 orders them: the pinned rows of
-        // a journal start, then room in the audit for any start, which a prune makes in this
-        // transaction, so a refusal takes it back.
-        if class == RecordClass::Journal {
-            let zone_pinned = limits.zone_pinned.get();
-            if pinned_count(&transaction, Some(request.zone), bases, zone_pinned).map_err(failed)?
-                >= zone_pinned
-            {
-                return Ok(RecordStarted::PinnedZone);
-            }
-            let server_pinned = limits.server_pinned.get();
-            if pinned_count(&transaction, None, bases, server_pinned).map_err(failed)?
-                >= server_pinned
-            {
-                return Ok(RecordStarted::PinnedServer);
-            }
-        }
-        if let Some(full) = audit_room(&transaction, limits, bases, (era, now)).map_err(failed)? {
-            return Ok(full);
+            return Ok(bound.into());
         }
         let columns = Columns::of(&result)?;
         let state = match (&result, &problem) {
@@ -515,6 +417,167 @@ impl ControlStore {
         transaction.commit().map_err(failed)?;
         Ok(RecordStarted::New(id))
     }
+}
+
+/// The refusal of a request whose `what` a row does not keep.
+fn kept_not(what: &str) -> StoreError {
+    StoreError::Refused {
+        problem: format!("a change of records whose {what} a row does not keep"),
+    }
+}
+
+/// The revision of `request` as a row keeps it, where its caller, its precondition, its zone and
+/// its revision are ones that a row keeps, and `bases` are of the revision that it read. These are
+/// the checks of a start before its lock.
+fn revision_of(request: &RecordRequest<'_>, bases: &JournalBases) -> Result<i64, StoreError> {
+    if !is_caller(request.caller) {
+        return Err(kept_not("caller"));
+    }
+    if request
+        .precondition
+        .is_some_and(|text| !is_precondition(text))
+    {
+        return Err(kept_not("If-Match"));
+    }
+    if request.zone.is_empty() {
+        return Err(kept_not("zone"));
+    }
+    let revision = i64::try_from(request.revision)
+        .ok()
+        .filter(|revision| *revision >= 1)
+        .ok_or_else(|| kept_not("revision"))?;
+    if bases.revision != request.revision {
+        return Err(StoreError::Refused {
+            problem: "a change of records with the bases of journals of another revision than it \
+                      read"
+                .to_string(),
+        });
+    }
+    Ok(revision)
+}
+
+/// The row of the key of `request` before a start in `era` at `now`, in `transaction`, with a
+/// failure of SQL named by `operation`: the row where it answers, so the start writes nothing;
+/// [`StoreError::RecoveryOwed`] where it waits for the recovery, a pending row of an earlier era
+/// or a settled row whose command stayed at `received`; [`StoreError::Unreadable`] where it would
+/// answer with an era that the ledger has not had. Any other row of the key is past its window,
+/// or of an earlier era, and goes, with its command where it was `unchanged`, so `None`.
+fn clear_key(
+    transaction: &rusqlite::Transaction<'_>,
+    request: &RecordRequest<'_>,
+    (era, now): (i64, i64),
+    operation: &'static str,
+) -> Result<Option<RecordChange>, StoreError> {
+    let failed = |error: rusqlite::Error| StoreError::failed(operation, &error);
+    let key = request.key.octets();
+    let found = transaction
+        .query_row(
+            "SELECT settled_at, CASE WHEN typeof(era) = 'integer' THEN era END
+             FROM record_changes WHERE key_id = ?1",
+            [key.as_slice()],
+            |row| {
+                Ok((
+                    row.get_ref(0)?.as_i64_or_null(),
+                    row.get::<_, Option<i64>>(1)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(failed)?;
+    let Some((settled, of)) = found else {
+        return Ok(None);
+    };
+    let broken = |problem: &str| StoreError::unreadable("record_changes", hex(&key), problem);
+    let settled = settled.map_err(|_| broken("a time of settlement that is no number"))?;
+    // The era of the row, where it is an integer that the ledger has had. It is decided after the
+    // window: a row that would answer with another is unreadable, and one past its window goes
+    // whatever its era.
+    let of = of.filter(|of| (1..=era).contains(of));
+    match of {
+        None if answers_at(settled, now) => {
+            return Err(broken("an era that the ledger has not had"));
+        }
+        Some(of) if of < era && settled.is_none() => {
+            return Err(StoreError::RecoveryOwed { key: hex(&key) });
+        }
+        _ => {}
+    }
+    if of == Some(era) && answers_at(settled, now) {
+        let held = stored_between(transaction, &request.key, now, &mut || {})?;
+        return held
+            .map(Some)
+            .ok_or_else(|| broken("a row that answers and does not read"));
+    }
+    // A row of `applied`, `failed` or `unknown` whose command stayed at `received` waits for the
+    // repair of the next start, which finds it by its key, so it stays.
+    let owed: bool = transaction
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM record_changes r JOIN commands c
+                             ON c.id = CASE WHEN octet_length(r.command) <= 73
+                                             AND octet_length(r.result) <= 9
+                                             AND r.result IN ('applied', 'failed', 'unknown')
+                                            THEN r.command END
+                             WHERE r.key_id = ?1 AND c.state = 'received')",
+            [key.as_slice()],
+            |row| row.get(0),
+        )
+        .map_err(failed)?;
+    if owed {
+        return Err(StoreError::RecoveryOwed { key: hex(&key) });
+    }
+    // The command of an `unchanged` row goes with it. It is read only where it is within its
+    // bound, so no value of a damaged row past its window is read. A command past its bound stays
+    // as audit.
+    let command: Option<String> = transaction
+        .query_row(
+            "SELECT CASE WHEN octet_length(result) <= 9 AND octet_length(command) <= 73
+                          AND result = 'unchanged'
+                     THEN command END
+             FROM record_changes WHERE key_id = ?1",
+            [key.as_slice()],
+            |row| row.get(0),
+        )
+        .map_err(failed)?;
+    transaction
+        .execute(
+            "DELETE FROM record_changes WHERE key_id = ?1",
+            [key.as_slice()],
+        )
+        .map_err(failed)?;
+    if let Some(command) = command {
+        transaction
+            .execute("DELETE FROM commands WHERE id = ?1", [&command])
+            .map_err(failed)?;
+    }
+    Ok(None)
+}
+
+/// The first bound of `limits` that a start of `request` of `class` in `era` at `now` meets, as
+/// ADR-095 Decision 5 orders them: a quota, then for a journal start the pinned commands of the
+/// zone and of the server by `bases`, then room in the audit, which a prune makes in `connection`'s
+/// transaction, so a refusal, or a caller that rolls back, takes it back.
+fn first_bound(
+    connection: &rusqlite::Connection,
+    request: &RecordRequest<'_>,
+    class: RecordClass,
+    limits: &RecordLimits,
+    bases: &JournalBases,
+    (era, now): (i64, i64),
+) -> rusqlite::Result<Option<RecordBound>> {
+    if let Some(over) = over_quota(connection, request, limits, era, class, now)? {
+        return Ok(Some(RecordBound::OverQuota(over)));
+    }
+    if class == RecordClass::Journal {
+        let zone_pinned = limits.zone_pinned.get();
+        if pinned_count(connection, Some(request.zone), bases, zone_pinned)? >= zone_pinned {
+            return Ok(Some(RecordBound::PinnedZone));
+        }
+        let server_pinned = limits.server_pinned.get();
+        if pinned_count(connection, None, bases, server_pinned)? >= server_pinned {
+            return Ok(Some(RecordBound::PinnedServer));
+        }
+    }
+    audit_room(connection, limits, bases, (era, now))
 }
 
 /// The journal rows of a caller in an era since a time, and the oldest of them. Each count names
