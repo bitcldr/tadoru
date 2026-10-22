@@ -299,6 +299,24 @@ pub enum EditRefusal {
     /// A zone that `$INCLUDE` splits, which takes hand edits alone.
     #[error("the zone is split over more than one file, and takes hand edits alone")]
     Kind,
+    #[error("the line names a record outside the zone")]
+    OutsideZone { line: EditLine },
+    /// An add of a record that the zone holds turned off, which only a turn on brings back.
+    #[error("the zone holds the record turned off, and only a turn on brings it back")]
+    TurnedOff { line: EditLine },
+    /// A turn off or a turn on of a record that the zone neither serves nor holds off, or a
+    /// set_ttl item whose set ends empty.
+    #[error("the zone holds no such record or set")]
+    Absent { line: EditLine },
+    /// Two lifetimes for a set that the zone does not serve: its adds and its turns on disagree.
+    #[error("the adds and the turns on of a new set state two lifetimes")]
+    TwoLifetimes { line: EditLine },
+    /// An add whose lifetime is not that of its set as the request leaves it.
+    #[error("the lifetime of the add is not the lifetime of its set")]
+    LifetimeDiffers { line: EditLine },
+    /// The apex serves no NS record in the zone that the change leaves.
+    #[error("the apex keeps one NS record at least")]
+    LastApexNs,
     /// A CNAME added or turned on at a name that holds other data.
     #[error("a CNAME and other data never share a name")]
     CnameBesideData { line: EditLine },
@@ -577,6 +595,9 @@ pub(crate) fn record_octets(item: &Item, lifetime: Option<Ttl>) -> Vec<u8> {
     out.extend_from_slice(&data);
     out
 }
+mod plan;
+
+pub use plan::{Edited, Outcome, Outcomes};
 
 mod engine;
 
