@@ -491,6 +491,17 @@ and the `zones` list of the health route names each zone with the reason.
 | `unsettled` | With or without the update | An update did not finish: its write to the journal, or the change of the answers after it. The answers can hold that update or not, and come from the files after a later change of the configuration                                                                                                                                                                                                                  |
 | `frozen`    | As before                  | `tadoru zone freeze` or `POST /api/zones/{id}/freeze` froze it, so you can edit its files. It answers REFUSED to an update until its thaw. After a day, the entry carries a `note`, because a freeze that was forgotten refuses every update of a DHCP server. Run `tadoru zone thaw`                                                                                                                                  |
 
+A zone is `stopped` for its journal where an update in it gives a record a refresh time that a zone
+cannot hold. The reason names the record and ends in one of these:
+
+- `which is turned on, turned off or added off, and such a record has no time`
+- `past the last time that a mark can hold`
+- `and the SOA never ages`
+
+This build writes no such update, so the journal comes from another build, or it is damaged. Run
+`tadoru zone journal remake <zone-id>`, which drops the updates past the files, or restore the zone
+from a backup.
+
 A zone that a rollback left `at_files` takes updates again after `tadoru zone checkpoint <zone-id>`,
 which binds its journal to the files that it serves. The updates of the journal that those files
 lack stay out of the zone.

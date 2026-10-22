@@ -138,18 +138,19 @@ the design of each stays in `05-dynamic-updates.md`.
       `Zone::times` gives them in canonical DNS order: the owner by RFC 4034 section 6.1, then the
       type number, then the canonical data. No writer writes a time yet, so until A1a4 a
       replacement of a marked record drops its time, in the zone and in the replay alike.
-- [ ] Aging, A1a3a: the replay and the fold of the times of a frame. An `Addition::New` is a new
+- [x] Aging, A1a3a: the replay and the fold of the times of a frame. An `Addition::New` is a new
       record, a set or a clear of the time of a record that the zone serves as written after the
       removals, and the SOA is never a time. A time on `TurnedOn`, on `AddedOff`, on a record held
       off, or on a record that the same frame adds or turns on is refused, and so is a time outside
       the range of a mark. A serial stays only for a change of times alone. The pins of A1a1 take
       these results. Tests: a removal hidden in a frame with an equal serial, a time on a turn on, a
+      record added twice or turned on and given a time in one frame, an add off at an equal serial, a
       lifetime change over a restart, and frames of a build of today. Fuzz: `journal_read` and
       `replay_fold`.
 - [ ] Aging, A1a3b: the oracle of the replay of times, each row with its times written out: the last
-      time that a mark holds and one second past it, the SOA, a record held off, a record added
-      twice or turned on and given a time in one frame, each kind of add at an equal serial, and a
-      fold that runs on frames of times. Seeds of `replay_fold` and `journal_read`.
+      time that a mark holds and one second past it, the SOA, a record held off, the other kinds of
+      add at an equal serial, and a fold that runs on frames of times. Seeds of `replay_fold` and
+      `journal_read`.
 - [ ] Aging, A1a4: the time carried through a replacement with the same identity: a new lifetime, or
       another case of the owner or of a name in the data. `Change.times` carries it into the zone
       after and into the frame, the only place where A1a writes a time. Tests: a crash after the

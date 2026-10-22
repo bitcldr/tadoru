@@ -1,13 +1,18 @@
-//! The frames of aging (ADR-156), as this build replays them (A1a1 of
+//! The frames of aging (ADR-156), as this build replays them (A1a1 and A1a3 of
 //! `09-authoritative-zones/10-dynamic-updates-later.md`).
 //!
 //! The writer of this build writes no time: every frame that `Transaction::change` writes carries
 //! `refreshed: None`. Those frames are made here by that writer, from a zone whose file marks a
 //! record. The frames of aging that no writer of this build writes are made by hand: a time on an
 //! add, a change of times alone at an equal serial, a time on a turn on, an add off, the SOA and a
-//! record held off. Each test holds what this build does with them. Point 4 of ADR-156 counts on it:
-//! a build before aging stops a zone at such a frame, with the error of the table below, and a later
-//! build reads them by the rules of aging.
+//! record held off.
+//!
+//! A build before A1a3 stopped a zone at each frame of aging, by point 4 of ADR-156, and A1a1 held
+//! it: a time set alone, a time set and one cleared, a change with a time set, and a time on a turn
+//! on, an add off, the SOA, a record held off or out of range gave `Refreshed`. A time cleared
+//! alone and a removal at an equal serial gave `SerialNotAhead`, and a change that clears the time
+//! of a kept record gave `Held`. This build replays each by the rules of aging, and the expected
+//! times of each case are written out as literal lists, never computed by the code under test.
 
 use std::num::NonZeroU64;
 
@@ -19,6 +24,9 @@ const MARKED: &str = "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS
                       www 60 IN A 192.0.2.80 ;refreshed=2026-10-01T00:00:00Z\n\
                       alias 60 IN CNAME mail ;refreshed=2026-10-01T00:00:00Z\n\
                       ;off old 60 IN A 192.0.2.9\nmail IN A 192.0.2.25\n";
+
+/// The time of the marks of [`MARKED`], 2026-10-01T00:00:00Z.
+const MARKED_AT: u64 = 1_790_812_800;
 
 fn marked() -> Zone {
     Zone::read(
@@ -58,15 +66,48 @@ fn times_alone(zone: &Zone, added: Vec<Added>) -> Transaction {
     }
 }
 
-/// The frames that this build's writer writes from [`marked`], one for each way a record changes:
-/// a removal, a turn off, a turn on, an add off, a new lifetime, another case of the owner, another
-/// case of a name in the data, a delete and an add of the same record, and the SOA alone.
-fn written() -> Vec<(&'static str, Transaction)> {
+/// The times of `zone`: one `owner type data time` for each timed record, in canonical order.
+fn times(zone: &Zone) -> Vec<String> {
+    zone.times()
+        .into_iter()
+        .map(|(record, time)| {
+            format!(
+                "{} {} {} {time}",
+                record.name.to_string().to_ascii_lowercase(),
+                record.record_type(),
+                record.rdata
+            )
+        })
+        .collect()
+}
+
+fn www_at(time: u64) -> String {
+    format!("www.home.arpa. A 192.0.2.80 {time}")
+}
+
+fn alias_at(time: u64) -> String {
+    format!("alias.home.arpa. CNAME mail.home.arpa. {time}")
+}
+
+/// What a frame gives: the times of the zone after it, or the error that stops it.
+#[derive(Debug)]
+enum Want {
+    Times(Vec<String>),
+    Error(ReplayError),
+}
+
+/// The frames that this build's writer writes from [`marked`], one for each way a record changes,
+/// each with the times after it. A removal, a turn off, a new lifetime, another case of the owner,
+/// another case of a name in the data and a delete and an add of the same record each remove a
+/// marked record and add none with a time, so its time goes (A1a4 carries it). A turn on, an add off
+/// and the SOA alone keep the times.
+fn written() -> Vec<(&'static str, Transaction, Vec<String>)> {
     let zone = marked();
     let (www, old) = (
         record("www 60 IN A 192.0.2.80"),
         record("old 60 IN A 192.0.2.9"),
     );
+    let both = vec![alias_at(MARKED_AT), www_at(MARKED_AT)];
     let changes = [
         (
             "removal",
@@ -74,6 +115,7 @@ fn written() -> Vec<(&'static str, Transaction)> {
                 removed: vec![www.clone()],
                 ..Change::default()
             },
+            vec![alias_at(MARKED_AT)],
         ),
         (
             "turn off",
@@ -82,6 +124,7 @@ fn written() -> Vec<(&'static str, Transaction)> {
                 off_added: vec![www.clone()],
                 ..Change::default()
             },
+            vec![alias_at(MARKED_AT)],
         ),
         (
             "turn on",
@@ -90,6 +133,7 @@ fn written() -> Vec<(&'static str, Transaction)> {
                 off_removed: vec![old],
                 ..Change::default()
             },
+            both.clone(),
         ),
         (
             "add off",
@@ -97,6 +141,7 @@ fn written() -> Vec<(&'static str, Transaction)> {
                 off_added: vec![record("new IN A 192.0.2.30")],
                 ..Change::default()
             },
+            both.clone(),
         ),
         (
             "new lifetime",
@@ -105,6 +150,7 @@ fn written() -> Vec<(&'static str, Transaction)> {
                 added: vec![record("www 600 IN A 192.0.2.80")],
                 ..Change::default()
             },
+            vec![alias_at(MARKED_AT)],
         ),
         (
             "owner case",
@@ -113,6 +159,7 @@ fn written() -> Vec<(&'static str, Transaction)> {
                 added: vec![record("WWW 60 IN A 192.0.2.80")],
                 ..Change::default()
             },
+            vec![alias_at(MARKED_AT)],
         ),
         (
             "data case",
@@ -121,6 +168,7 @@ fn written() -> Vec<(&'static str, Transaction)> {
                 added: vec![record("alias 60 IN CNAME MAIL")],
                 ..Change::default()
             },
+            vec![www_at(MARKED_AT)],
         ),
         (
             "same record",
@@ -129,22 +177,24 @@ fn written() -> Vec<(&'static str, Transaction)> {
                 added: vec![www],
                 ..Change::default()
             },
+            vec![alias_at(MARKED_AT)],
         ),
-        ("soa alone", Change::default()),
+        ("soa alone", Change::default(), both),
     ];
     changes
         .into_iter()
-        .map(|(label, change)| (label, moving(&zone, change)))
+        .map(|(label, change, want)| (label, moving(&zone, change), want))
         .collect()
 }
 
 /// This build's writer writes no time on any add, whatever the zone before marks, and each of its
-/// frames replays, alone and in a fold, to one zone. Break: write a time on an `Addition::New` in
-/// `Transaction::change`, and the first assertion fails.
+/// frames replays, alone and in a fold, to one zone with the times of its row. Break: write a time
+/// on an `Addition::New` in `Transaction::change`, and the first assertion fails. Keep the time of
+/// a removed record, and the rows that remove one fail.
 #[test]
 fn the_frames_of_this_writer_carry_no_time_and_replay() {
     let zone = marked();
-    for (label, frame) in written() {
+    for (label, frame, want) in written() {
         assert!(
             frame.added.iter().all(|added| added.refreshed.is_none()),
             "{label}: a time"
@@ -156,21 +206,23 @@ fn the_frames_of_this_writer_carry_no_time_and_replay() {
             .replay_all(std::iter::once(&frame))
             .unwrap_or_else(|error| panic!("{label}: {error}"));
         assert_eq!(one, fold, "{label}");
+        assert_eq!(times(&one), want, "{label}");
     }
 }
 
 /// The frames of aging that no writer of this build writes, made by hand from [`marked`], each
-/// with the error that this build gives it. This is the table of point 4 of ADR-156 for a build
-/// before aging, and a later build answers each by the rules of aging.
-fn by_hand() -> Vec<(&'static str, Transaction, ReplayError)> {
+/// with what this build gives it.
+fn by_hand() -> Vec<(&'static str, Transaction, Want)> {
     let zone = marked();
     let name = |text: &str| Name::from_text(text).unwrap();
-    let not_ahead = ReplayError::SerialNotAhead {
-        sequence: 1,
-        before: 1,
-        after: 1,
+    let not_ahead = || {
+        Want::Error(ReplayError::SerialNotAhead {
+            sequence: 1,
+            before: 1,
+            after: 1,
+        })
     };
-    let refreshed = ReplayError::Refreshed { sequence: 1 };
+    let at = time().unwrap().get();
     let mut cases = Vec::new();
     cases.push((
         "times set alone",
@@ -178,7 +230,7 @@ fn by_hand() -> Vec<(&'static str, Transaction, ReplayError)> {
             &zone,
             vec![add("www 60 IN A 192.0.2.80", time(), Addition::New)],
         ),
-        refreshed.clone(),
+        Want::Times(vec![alias_at(MARKED_AT), www_at(at)]),
     ));
     cases.push((
         "times cleared alone",
@@ -186,7 +238,7 @@ fn by_hand() -> Vec<(&'static str, Transaction, ReplayError)> {
             &zone,
             vec![add("www 60 IN A 192.0.2.80", None, Addition::New)],
         ),
-        not_ahead.clone(),
+        Want::Times(vec![alias_at(MARKED_AT)]),
     ));
     cases.push((
         "times set and cleared",
@@ -197,7 +249,7 @@ fn by_hand() -> Vec<(&'static str, Transaction, ReplayError)> {
                 add("alias 60 IN CNAME mail", None, Addition::New),
             ],
         ),
-        refreshed.clone(),
+        Want::Times(vec![www_at(at)]),
     ));
     let mut with_time = moving(
         &zone,
@@ -207,7 +259,15 @@ fn by_hand() -> Vec<(&'static str, Transaction, ReplayError)> {
         },
     );
     with_time.added[1].refreshed = time();
-    cases.push(("a change with a time set", with_time, refreshed.clone()));
+    cases.push((
+        "a change with a time set",
+        with_time,
+        Want::Times(vec![
+            alias_at(MARKED_AT),
+            format!("new.home.arpa. A 192.0.2.30 {at}"),
+            www_at(MARKED_AT),
+        ]),
+    ));
     let mut clears_kept = moving(&zone, Change::default());
     clears_kept
         .added
@@ -215,11 +275,7 @@ fn by_hand() -> Vec<(&'static str, Transaction, ReplayError)> {
     cases.push((
         "a change that clears the time of a kept record",
         clears_kept,
-        ReplayError::Held {
-            sequence: 1,
-            name: name("www.home.arpa"),
-            rtype: RecordType::A,
-        },
+        Want::Times(vec![alias_at(MARKED_AT)]),
     ));
     // A removal hidden among time changes, so the frame looks like a change of times alone.
     let mut hidden = times_alone(
@@ -230,7 +286,7 @@ fn by_hand() -> Vec<(&'static str, Transaction, ReplayError)> {
         record: record("www 60 IN A 192.0.2.80"),
         how: Removal::Deleted,
     });
-    cases.push(("a removal at an equal serial", hidden, not_ahead.clone()));
+    cases.push(("a removal at an equal serial", hidden, not_ahead()));
     let mut turned_on = moving(
         &zone,
         Change {
@@ -240,7 +296,15 @@ fn by_hand() -> Vec<(&'static str, Transaction, ReplayError)> {
         },
     );
     turned_on.added[1].refreshed = time();
-    cases.push(("a time on a turn on", turned_on, refreshed.clone()));
+    cases.push((
+        "a time on a turn on",
+        turned_on,
+        Want::Error(ReplayError::TimeNotNew {
+            sequence: 1,
+            name: name("old.home.arpa"),
+            rtype: RecordType::A,
+        }),
+    ));
     let mut added_off = moving(
         &zone,
         Change {
@@ -249,15 +313,35 @@ fn by_hand() -> Vec<(&'static str, Transaction, ReplayError)> {
         },
     );
     added_off.added[1].refreshed = time();
-    cases.push(("a time on an add off", added_off, refreshed.clone()));
-    let mut soa = moving(&zone, Change::default());
-    soa.added[0].refreshed = time();
-    cases.push(("a time on the SOA", soa, refreshed.clone()));
+    cases.push((
+        "a time on an add off",
+        added_off,
+        Want::Error(ReplayError::TimeNotNew {
+            sequence: 1,
+            name: name("new.home.arpa"),
+            rtype: RecordType::A,
+        }),
+    ));
+    let mut timed_soa = moving(&zone, Change::default());
+    timed_soa.added[0].refreshed = time();
+    cases.push((
+        "a time on the SOA",
+        timed_soa,
+        Want::Error(ReplayError::TimedSoa { sequence: 1 }),
+    ));
     let mut held_off = moving(&zone, Change::default());
     held_off
         .added
         .push(add("old 60 IN A 192.0.2.9", time(), Addition::New));
-    cases.push(("a time on a record held off", held_off, refreshed.clone()));
+    cases.push((
+        "a time on a record held off",
+        held_off,
+        Want::Error(ReplayError::TimeNotNew {
+            sequence: 1,
+            name: name("old.home.arpa"),
+            rtype: RecordType::A,
+        }),
+    ));
     let mut far = moving(
         &zone,
         Change {
@@ -266,24 +350,116 @@ fn by_hand() -> Vec<(&'static str, Transaction, ReplayError)> {
         },
     );
     far.added[1].refreshed = NonZeroU64::new(u64::MAX);
-    cases.push(("a time out of range", far, refreshed));
+    cases.push((
+        "a time out of range",
+        far,
+        Want::Error(ReplayError::TimeRange {
+            sequence: 1,
+            name: name("new.home.arpa"),
+            rtype: RecordType::A,
+            time: u64::MAX,
+        }),
+    ));
+    // A key that the same frame turns on, then adds with a time, and a record that the frame adds
+    // twice (A1N-001).
+    let mut on_then_time = moving(
+        &zone,
+        Change {
+            added: vec![record("old 60 IN A 192.0.2.9")],
+            off_removed: vec![record("old 60 IN A 192.0.2.9")],
+            ..Change::default()
+        },
+    );
+    on_then_time
+        .added
+        .push(add("old 60 IN A 192.0.2.9", time(), Addition::New));
+    cases.push((
+        "a time on a record turned on in the same frame",
+        on_then_time,
+        Want::Error(ReplayError::TimeNotNew {
+            sequence: 1,
+            name: name("old.home.arpa"),
+            rtype: RecordType::A,
+        }),
+    ));
+    let mut twice = moving(
+        &zone,
+        Change {
+            added: vec![record("new IN A 192.0.2.30")],
+            ..Change::default()
+        },
+    );
+    twice
+        .added
+        .push(add("new IN A 192.0.2.30", None, Addition::New));
+    cases.push((
+        "a record added twice in one frame",
+        twice,
+        Want::Error(ReplayError::Held {
+            sequence: 1,
+            name: name("new.home.arpa"),
+            rtype: RecordType::A,
+        }),
+    ));
+    cases.push((
+        "an add off at an equal serial",
+        times_alone(
+            &zone,
+            vec![add("new IN A 192.0.2.30", None, Addition::AddedOff)],
+        ),
+        not_ahead(),
+    ));
     cases
 }
 
-/// Each frame made by hand stops in this build with the error of its row, alone and in a fold.
-/// The time is read before the serial. Break: read the serial first in `Zone::alone`, and the rows
-/// of a time set at an equal serial give `SerialNotAhead`.
+/// Each frame made by hand gives what its row says, alone and in a fold: the times after it, or the
+/// error that stops the zone. Breaks: read the serial before the shape of a change of times alone
+/// in `Zone::alone`, and the rows of an equal serial that replay fail; drop the check of the SOA
+/// before the set or the clear, and the SOA at an equal serial replays.
 #[test]
-fn the_frames_of_aging_stop_this_build() {
+fn the_frames_of_aging_replay_by_their_rules() {
     let zone = marked();
-    for (label, frame, error) in by_hand() {
-        assert_eq!(zone.replay(&frame), Err(error.clone()), "{label}");
-        assert_eq!(
-            zone.replay_all(std::iter::once(&frame)),
-            Err(error),
-            "{label}: the fold"
-        );
+    for (label, frame, want) in by_hand() {
+        let one = zone.replay(&frame);
+        let fold = zone.replay_all(std::iter::once(&frame));
+        match want {
+            Want::Times(want) => {
+                let one = one.unwrap_or_else(|error| panic!("{label}: {error}"));
+                assert_eq!(times(&one), want, "{label}");
+                assert_eq!(fold.as_ref(), Ok(&one), "{label}: the fold");
+            }
+            Want::Error(error) => {
+                assert_eq!(one, Err(error.clone()), "{label}");
+                assert_eq!(fold, Err(error), "{label}: the fold");
+            }
+        }
     }
+}
+
+/// A new lifetime carries the time of the record: a removal of `www` at 60 and an add at 600 with
+/// the time. The add is judged after the removal, so it is a new record with its time. A restart
+/// reads the file again and replays the journal, alone and in a fold, and the record has its time
+/// at its new lifetime. Break: drop the time of a new record in `Zone::onto`, and the time goes.
+#[test]
+fn a_lifetime_change_keeps_its_time_over_a_restart() {
+    let zone = marked();
+    let mut frame = moving(
+        &zone,
+        Change {
+            removed: vec![record("www 60 IN A 192.0.2.80")],
+            added: vec![record("www 600 IN A 192.0.2.80")],
+            ..Change::default()
+        },
+    );
+    frame.added[1].refreshed = NonZeroU64::new(MARKED_AT);
+    let restarted = marked();
+    let one = restarted.replay(&frame).unwrap();
+    let fold = restarted.replay_all(std::iter::once(&frame)).unwrap();
+    assert_eq!(one, fold);
+    assert_eq!(times(&one), [alias_at(MARKED_AT), www_at(MARKED_AT)]);
+    let at_600 = record("www 600 IN A 192.0.2.80");
+    assert!(one.holds().any(|held| identity(held) == identity(&at_600)));
+    assert_eq!(one.time_of(&at_600), NonZeroU64::new(MARKED_AT));
 }
 
 /// The seeds of the fuzz target `replay_fold` for the frames of aging: each frame of [`written`]
@@ -292,11 +468,14 @@ fn the_frames_of_aging_stop_this_build() {
 #[test]
 fn seeds_of_aging_for_the_replay_fold_target() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/replay_fold");
-    let frames = written().into_iter().chain(
-        by_hand()
-            .into_iter()
-            .map(|(label, frame, _)| (label, frame)),
-    );
+    let frames = written()
+        .into_iter()
+        .map(|(label, frame, _)| (label, frame))
+        .chain(
+            by_hand()
+                .into_iter()
+                .map(|(label, frame, _)| (label, frame)),
+        );
     for (label, frame) in frames {
         let label = format!("aging-{}", label.replace(' ', "-"));
         let bytes = fold_input(MARKED, std::slice::from_ref(&frame));

@@ -2003,16 +2003,28 @@ undo. `03-config-store-and-api/14-backup-restore.md` gets a note in the same com
 
 ADR-156 decides the design, and the aging tasks of `10-dynamic-updates-later.md` build it.
 
-As built so far (A1a2): `Zone` keeps `times`, a map from the identity of each served record
-(`RecordKey`) to its time. The marks of the files give the times, each turned into the identity of
-its record before the compile moves records into cuts and glue. A change of the zone that keeps its
-records keeps the times, a stop clears them, and a removal and a turn off drop the time of their
-record (`Replaying::remove_as_written`). A zone keeps only the times of the records it serves.
-`Zone::times` gives them in canonical DNS order: the owner by RFC 4034 section 6.1, then the type
-number, then the canonical data. That is not the order of the export. `Zone::time_of` reads one by
-identity. No writer writes a time yet, and the export writes no mark until A2b. So a checkpoint that
-writes the whole export drops the marks of a zone, and its records become static. That fails safe,
-because nothing ages before the clock of A6a.
+As built so far (A1a2, A1a3):
+
+- `Zone` keeps `times`, a map from the identity of each served record (`RecordKey`) to its time. The
+  marks of the files give the times, each turned into the identity of its record before the compile
+  moves records into cuts and glue. A change of the zone that keeps its records keeps the times, a
+  stop clears them, and a removal and a turn off drop the time of their record
+  (`Replaying::remove_as_written`). A zone keeps only the times of the records it serves.
+  `Zone::times` gives them in canonical DNS order: the owner by RFC 4034 section 6.1, then the type
+  number, then the canonical data. That is not the order of the export. `Zone::time_of` reads one by
+  identity.
+- The replay and the fold read the times of a frame. An `Addition::New` of a record that the zone
+  serves as written after the removals sets or clears its time, and one of any other record adds it,
+  with its time or none. The SOA is never a time change. A time on `TurnedOn`, on `AddedOff`, on a
+  record held off, or on a record that the same frame adds or turns on is `TimeNotNew`. A second add
+  of a record that the frame adds or turns on is `Held`. A time past 9999-12-31T23:59:59Z is
+  `TimeRange`, and a time on the SOA is `TimedSoa`. A frame at an equal serial changes times alone:
+  no removal, no turn on or add off, and every add a time change, else `SerialNotAhead`. Where the
+  serial moves, an add of a record that the zone holds at another lifetime or in another case of the
+  owner is `Held`.
+- No writer writes a time yet, and the export writes no mark until A2b. So a checkpoint that writes
+  the whole export drops the marks of a zone, and its records become static. That fails safe,
+  because nothing ages before the clock of A6a.
 
 - A zone keeps a time per served record, by its identity, in canonical DNS order. The journal
   carries it in `Added.refreshed`, with no new format, and only `Addition::New` carries a time:
