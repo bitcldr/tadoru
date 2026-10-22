@@ -466,3 +466,59 @@ fn a_removal_drops_the_time_in_the_sets_it_replays() {
     assert!(!times.contains_key(&record_key(&www)));
     assert_eq!(times.len(), 6);
 }
+
+/// The setter of a time holds the range of a mark: the last moment that a `;refreshed=` mark can
+/// hold, 9999-12-31T23:59:59Z, is taken, and the second after it is refused with nothing changed, so
+/// no zone holds a time that its file and its export cannot write (A2b-1, ADR-156 point 5). Break:
+/// the setter that takes any time.
+#[test]
+fn the_setter_of_a_time_holds_the_range_of_a_mark() {
+    let zone = marked();
+    let www = zone
+        .holds()
+        .find(|record| record.name == at("www"))
+        .unwrap()
+        .clone();
+    let mut replaying = Replaying::of_zone(&zone);
+    let last = crate::replay::LAST_TIME;
+    assert!(replaying.set_time(&www, NonZeroU64::new(last)));
+    assert!(!replaying.set_time(&www, NonZeroU64::new(last + 1)));
+    let (_, times) = replaying.into_parts();
+    assert_eq!(
+        times.get(&crate::record_key(&www)).map(|time| time.get()),
+        Some(last)
+    );
+}
+
+/// An update whose `Change` gives a time past the last moment of a mark fails with `Unreplayable`,
+/// and gives no zone, because the start could not replay its frame (`ReplayError::TimeRange`). No
+/// update of this build brings such a time, since `carry_times` copies the times of the zone, so
+/// the test builds the `Change` itself and runs the last step of `Zone::update`, `applied`, on it.
+/// The same change at the last moment gives the zone with that time. Break: the failed set of the
+/// time thrown away (review B2C-005).
+#[test]
+fn an_update_with_a_time_past_the_range_of_a_mark_is_unreplayable() {
+    let zone = marked();
+    let www = zone
+        .holds()
+        .find(|record| record.name == at("www"))
+        .unwrap()
+        .clone();
+    let last = crate::replay::LAST_TIME;
+    let step = |time: u64| {
+        let working = Working::of(zone.holds(), HashSet::new(), zone.soa().serial);
+        let change = Change {
+            times: vec![(www.clone(), NonZeroU64::new(time).unwrap())],
+            ..working.change()
+        };
+        zone.applied(working, change)
+    };
+    match step(last + 1) {
+        Err(UpdateError::Unreplayable { name, rtype }) => {
+            assert_eq!((name, rtype), (www.name.clone(), www.record_type()));
+        }
+        other => panic!("a time past the range: {other:?}"),
+    }
+    let applied = step(last).unwrap();
+    assert_eq!(applied.zone.time_of(&www).map(NonZeroU64::get), Some(last));
+}

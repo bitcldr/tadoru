@@ -300,9 +300,12 @@ impl Document {
     /// Rule 5: the `;refreshed=` mark of a record follows its time in `change` (ADR-156 point 5).
     /// A record that `change` adds alone, which an entry already holds exactly, its lifetime
     /// included, is a change of its time: the entry stays, and its mark is set, changed or taken
-    /// away to the time of the record in `change.times`, none for a clear. A time of a record that
-    /// `change` removes and adds again, or of a record of rule 3 or rule 9, gives
-    /// [`Rewrite::Canonical`] until A2b-1b of `10-dynamic-updates-later.md` writes it.
+    /// away to the time of the record in `change.times`, none for a clear. So does a removal and an
+    /// add again of the same record. A record of rule 6, and a record turned on in place by rule 9,
+    /// take the time of their added record where `change.times` gives one, and keep the mark as
+    /// the line has it where it gives none: the checkpoint gives no time of such a record yet
+    /// (A2b-4 of `10-dynamic-updates-later.md`). An added record of rule 3 with a time ends its
+    /// line with the mark.
     ///
     /// The mark changes its time word in place, and it goes as rule 9 takes it away. On a comment
     /// with no mark, `refreshed=<time>` goes right after the `;`, with a blank after it only where
@@ -315,7 +318,9 @@ impl Document {
     ///
     /// Rule 6: a record that `change` removes and adds again with another lifetime alone keeps its
     /// entry, and its lifetime word changes in place. An entry that took its lifetime from `$TTL`
-    /// or from the line above gets one written after its owner.
+    /// or from the line above gets one written after its owner. A removal and an add again of the
+    /// record with the same lifetime is no new lifetime: its entry keeps its lifetime as written,
+    /// and its mark follows rule 5.
     ///
     /// Rule 7: an entry that takes the last lifetime stated above it, with no `$TTL` in force,
     /// gets its own lifetime written out wherever the text above it now states another, or none:
@@ -467,23 +472,25 @@ impl Document {
                 self.write_entry(&mut out, entry, edits)?;
             }
             for record in plan.added.get(&Some(at)).into_iter().flatten() {
-                write_record(&mut out, record, &entry.origin, self.line_end, "")?;
+                let time = plan.time_of(record);
+                write_record(&mut out, record, &entry.origin, self.line_end, "", time)?;
                 last = Some(&record.name);
                 stated = Some(record.ttl);
                 off_above = false;
             }
             for record in plan.off.get(&Some(at)).into_iter().flatten() {
-                write_record(&mut out, record, &entry.origin, self.line_end, MARK)?;
+                write_record(&mut out, record, &entry.origin, self.line_end, MARK, None)?;
                 off_above = true;
             }
         }
         out.push_str(self.slice(cursor..self.text.len())?);
         let end = self.end_origin.as_ref().ok_or(Rewrite::Canonical)?;
         for record in plan.added.get(&None).into_iter().flatten() {
-            write_record(&mut out, record, end, self.line_end, "")?;
+            let time = plan.time_of(record);
+            write_record(&mut out, record, end, self.line_end, "", time)?;
         }
         for record in plan.off.get(&None).into_iter().flatten() {
-            write_record(&mut out, record, end, self.line_end, MARK)?;
+            write_record(&mut out, record, end, self.line_end, MARK, None)?;
         }
         Ok(out)
     }
@@ -629,6 +636,9 @@ impl Document {
                 if let Some(slot) = plan.unmarked.get_mut(at) {
                     *slot = true;
                 }
+                if let Some(time) = plan.time_of(added) {
+                    plan.marks.insert(at, Some(time));
+                }
             } else {
                 if let Some(slot) = plan.gone.get_mut(at) {
                     *slot = true;
@@ -671,7 +681,15 @@ impl Document {
             if let Some(again) = again.and_then(|again| change.added.get(again).map(|a| (again, a)))
             {
                 let (index, added) = again;
-                plan.retimed.insert(at, added.ttl);
+                if added.ttl != record.ttl {
+                    plan.retimed.insert(at, added.ttl);
+                    if let Some(time) = plan.time_of(added) {
+                        plan.marks.insert(at, Some(time));
+                    }
+                } else {
+                    // The same record again: rule 5, a set or a clear, as the add alone.
+                    plan.marks.insert(at, plan.time_of(added));
+                }
                 if let Some(slot) = taken.get_mut(index) {
                     *slot = true;
                 }
@@ -726,12 +744,6 @@ impl Document {
                 .entry(self.last_of(&record.name))
                 .or_default()
                 .push(record);
-        }
-        // Rule 5 writes each time that it takes as a mark. A time of a record of rule 3, rule 6 or
-        // rule 9 is left, and no line holds it until A2b-1b.
-        let written = plan.marks.values().filter(|time| time.is_some()).count();
-        if written != plan.times.len() {
-            return Err(Rewrite::Canonical);
         }
         Ok(plan)
     }
@@ -836,13 +848,15 @@ fn ends_in_escape(text: &str) -> bool {
 
 /// One added record on a line of its own, which ends in `line_end`: `mark`, which is `;off ` for a
 /// record turned off and empty for any other, the owner relative to `origin`, the lifetime, the
-/// class and the type, then the data as the export writes it.
+/// class and the type, then the data as the export writes it, and the `;refreshed=` mark of
+/// `time` where it has one (rule 5).
 fn write_record(
     out: &mut String,
     record: &Record<'_>,
     origin: &Name<'_>,
     line_end: &str,
     mark: &str,
+    time: Option<NonZeroU64>,
 ) -> Result<(), Rewrite> {
     if !out.is_empty() && !out.ends_with('\n') {
         out.push_str(line_end);
@@ -853,6 +867,9 @@ fn write_record(
         let (ttl, rtype) = (record.ttl.seconds(), record.record_type());
         write!(out, " {ttl} IN {rtype} ")?;
         crate::export::write_data(out, record)?;
+        if let Some(time) = time {
+            write!(out, " {REFRESHED}{}", crate::civil::moment_text(time.get()))?;
+        }
         out.push_str(line_end);
         Ok(())
     };
@@ -2390,9 +2407,41 @@ mod tests {
         }
     }
 
+    /// A removal and an add again of a record with a mark, with no time, is a clear: the mark goes,
+    /// the rest of the line stays, and the record reads back with no time. Break: the pair that
+    /// writes a mark only for a set, which keeps the old mark (review B2C-004).
+    #[test]
+    fn the_same_record_removed_and_added_with_no_time_loses_its_mark() {
+        let o = crate::civil::moment_text(OLD_TIME);
+        for (line, expected) in [
+            (
+                format!("www 60 IN A 192.0.2.1 ;refreshed={o} note\n"),
+                "www 60 IN A 192.0.2.1 ; note\n",
+            ),
+            (
+                format!("www 60 IN A 192.0.2.1 ;refreshed={o}\n"),
+                "www 60 IN A 192.0.2.1\n",
+            ),
+        ] {
+            let text = format!("{HEAD}{line}nas IN A 192.0.2.5\n");
+            let (record, time) = held(&text, "www.home.arpa", dns_proto::RecordType::A);
+            assert_eq!(time, Some(OLD_TIME));
+            let pair = Change {
+                removed: vec![record.clone()],
+                added: vec![record.clone()],
+                ..Change::default()
+            };
+            let result = applied(&text, pair).unwrap();
+            assert_eq!(result, format!("{HEAD}{expected}nas IN A 192.0.2.5\n"));
+            let (again, found) = held(&result, "www.home.arpa", dns_proto::RecordType::A);
+            assert_eq!(identity(&again), identity(&record));
+            assert_eq!(found, None);
+        }
+    }
+
     /// A change of a time alone keeps the lifetime as written, whether the line states it, takes it
-    /// from `$TTL`, or takes it from the line above, in the add alone of a frame. Break: rule 6
-    /// taking the add, which writes a lifetime.
+    /// from `$TTL`, or takes it from the line above, in the add alone of a frame and in a removal
+    /// and an add of the same record. Break: rule 6 taking the add, which writes a lifetime.
     #[test]
     fn a_change_of_a_time_alone_keeps_the_lifetime_as_written() {
         let t = crate::civil::moment_text(NEW_TIME);
@@ -2423,64 +2472,91 @@ mod tests {
             let (record, _) = held(&text, "www.home.arpa", rtype);
             assert_eq!(
                 applied(&text, retimed(&record, Some(NEW_TIME))),
-                Ok(expected),
-                "{text:?}"
+                Ok(expected.clone())
             );
+            let pair = Change {
+                removed: vec![record.clone()],
+                ..retimed(&record, Some(NEW_TIME))
+            };
+            assert_eq!(applied(&text, pair), Ok(expected), "{text:?}");
         }
     }
 
-    /// A time of a record of rule 6, rule 9 or rule 3, or of a record removed and added again,
-    /// gives `Canonical` until A2b-1b writes it, so no text drops a time that the change gives. A
-    /// new lifetime with no time keeps the line and its mark. Break: the check of the times left
-    /// taken out.
+    /// Rule 6, rule 9 and rule 3 carry the time of their added record: a new lifetime with a time
+    /// keeps the line, its lifetime and its mark changed; a record turned on in place gets the mark
+    /// of its time; a new record ends its line with its mark; and a new lifetime with no time keeps
+    /// the mark of the line, as a checkpoint needs until A2b-4. Break: the time of rule 6 or rule 9
+    /// dropped.
     #[test]
-    fn a_time_of_rule_3_6_or_9_waits_for_a2b_1b() {
+    fn rules_6_9_and_3_carry_the_time_of_the_added_record() {
+        let t = crate::civil::moment_text(NEW_TIME);
         let o = crate::civil::moment_text(OLD_TIME);
         let a = dns_proto::RecordType::A;
-        let text = format!("{HEAD}www 60 IN A 192.0.2.1 ;refreshed={o}\n;off www IN A 192.0.2.9\n");
+        // Rule 6.
+        let text = format!("{HEAD}www 60 IN A 192.0.2.1 ;refreshed={o}\n");
         let (record, _) = held(&text, "www.home.arpa", a);
         let mut longer = record.clone();
         longer.ttl = dns_proto::Ttl::new(90).unwrap();
-        let (file, _) = read(&text);
-        let off = file.off[0].clone();
-        let new = self::record("new IN A 192.0.2.7");
-        let lifetime = Change {
+        let change = Change {
             removed: vec![record.clone()],
             added: vec![longer.clone()],
+            times: vec![(longer.clone(), time(NEW_TIME))],
             ..Change::default()
         };
-        let turned_on = Change {
+        assert_eq!(
+            applied(&text, change),
+            Ok(format!("{HEAD}www 90 IN A 192.0.2.1 ;refreshed={t}\n"))
+        );
+        // With no time, the line keeps its mark until the checkpoint gives every time (A2b-4).
+        let kept = Change {
+            removed: vec![record.clone()],
+            added: vec![longer],
+            ..Change::default()
+        };
+        assert_eq!(
+            applied(&text, kept),
+            Ok(format!("{HEAD}www 90 IN A 192.0.2.1 ;refreshed={o}\n"))
+        );
+        // Rule 9, a record turned on in place, with the time of its record at the head.
+        let text = format!("{HEAD}www IN A 192.0.2.1\n;off www IN A 192.0.2.9\n");
+        let (file, _) = read(&text);
+        let off = file.off[0].clone();
+        let change = Change {
             off_removed: vec![off.clone()],
             added: vec![off.clone()],
+            times: vec![(off.clone(), time(NEW_TIME))],
             ..Change::default()
         };
-        let added = Change {
-            added: vec![new.clone()],
-            ..Change::default()
-        };
-        let pair = Change {
-            removed: vec![record.clone()],
-            added: vec![record.clone()],
-            ..Change::default()
-        };
-        for (change, timed) in [
-            (&lifetime, &longer),
-            (&turned_on, &off),
-            (&added, &new),
-            (&pair, &record),
-        ] {
-            let with = Change {
-                times: vec![(timed.clone(), time(NEW_TIME))],
-                ..change.clone()
-            };
-            assert_eq!(applied(&text, with), Err(Rewrite::Canonical), "{timed:?}");
-            assert!(applied(&text, change.clone()).is_ok(), "{timed:?}");
-        }
+        let result = applied(&text, change).unwrap();
         assert_eq!(
-            applied(&text, lifetime),
-            Ok(format!(
-                "{HEAD}www 90 IN A 192.0.2.1 ;refreshed={o}\n;off www IN A 192.0.2.9\n"
-            ))
+            result,
+            format!("{HEAD}www IN A 192.0.2.1\nwww IN A 192.0.2.9 ;refreshed={t}\n")
+        );
+        // Rule 3.
+        let text = format!("{HEAD}www IN A 192.0.2.1\n");
+        let new = self::record("www IN AAAA 2001:db8::1");
+        let change = Change {
+            added: vec![new.clone()],
+            times: vec![(new, time(NEW_TIME))],
+            ..Change::default()
+        };
+        let result = applied(&text, change).unwrap();
+        let (_, found) = held(&result, "www.home.arpa", dns_proto::RecordType::AAAA);
+        assert_eq!(found, Some(NEW_TIME), "{result}");
+        assert!(result.ends_with(&format!(" ;refreshed={t}\n")), "{result}");
+        // Rule 3 at the end of the text, for an owner that no entry holds (review B2N-003).
+        let new = self::record("new IN A 192.0.2.7");
+        let change = Change {
+            added: vec![new.clone()],
+            times: vec![(new, time(NEW_TIME))],
+            ..Change::default()
+        };
+        let result = applied(&text, change).unwrap();
+        let (_, found) = held(&result, "new.home.arpa", a);
+        assert_eq!(found, Some(NEW_TIME), "{result}");
+        assert!(
+            result.ends_with(&format!("192.0.2.7 ;refreshed={t}\n")),
+            "{result}"
         );
     }
 

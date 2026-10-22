@@ -663,3 +663,34 @@ fn the_last_time_is_the_last_moment_of_a_mark() {
     );
     assert_eq!(LAST_TIME, 253_402_300_799);
 }
+
+/// `Zone::onto` holds the range of a time on its own, for a caller that skips `Zone::alone`: a time
+/// past the last moment of a mark, on a time change of a served record and on a new record, is
+/// refused with `TimeRange`, and the sets keep no such time. Break: the refused set of the time
+/// thrown away, which loses the time in silence (review B2N-008).
+#[test]
+fn the_replay_onto_the_sets_refuses_a_time_past_the_range() {
+    let zone = marked();
+    for (label, line) in [
+        ("a time change", "www 60 IN A 192.0.2.80"),
+        ("a new record", "new IN A 192.0.2.30"),
+    ] {
+        let mut frame = moving(&zone, Change::default());
+        frame
+            .added
+            .push(add(line, NonZeroU64::new(LAST_TIME + 1), Addition::New));
+        let (mut sets, mut off) = (Replaying::of_zone(&zone), Off::of(zone.turned_off()));
+        let refused = Zone::onto(&frame, &mut sets, &mut off).unwrap_err();
+        let held = record(line);
+        assert_eq!(
+            refused,
+            ReplayError::TimeRange {
+                sequence: 1,
+                name: held.name.clone(),
+                rtype: RecordType::A,
+                time: LAST_TIME + 1,
+            },
+            "{label}"
+        );
+    }
+}
