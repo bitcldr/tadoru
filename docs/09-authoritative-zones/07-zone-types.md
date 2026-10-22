@@ -1430,10 +1430,26 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       listed zone and a lost journal, the order of the gates, the second check, `*` with no view,
       a listed zone that does not read beside the zone of the change, and a kept command under
       the id of the key. A change that passes step 7 answers `500` until 6a lands.
-- [ ] The record change of ADR-095, task 6a: `config`: `Zone::edit` under the lock with the scheme,
-      the default lifetime and the serial clock, the mapping of every error, the unchanged row, the
-      room and the checks across files, and `at_files` after `bound`. A record change moves the
-      serial by the scheme of the zone (`08-zone-defaults.md`).
+- [x] The record change of ADR-095, task 6a1a: `config`: `Zone::edit` under the lock with the
+      scheme and the default lifetime of `zone.toml`, else of `[zones]`, and the serial clock read
+      once, the mapping of every error to its stored answer with the excerpt of its line, and
+      `at_files` after `bound`, changed only where it names the zone. A record change moves the
+      serial by the scheme of the zone (`08-zone-defaults.md`). The row and the body take one
+      `RefusedLine`, and a line that does not convert, a zone that this build does not edit and a
+      default lifetime that is no lifetime are a `500` with no row. Tests: a refusal of a line and
+      one of the whole request, a refused line of 16 KiB with one excerpt in the body and the row,
+      `unreplayable` stored with its repeat, a zone not edited with no row, where each setting
+      comes from, a planned zone with the scheme and the lifetime of each source of them, the clock
+      read once, a zone that `bound` refuses kept at its files, a refusal that builds no view, and
+      a clock before 1970.
+- [ ] The record change of ADR-095, task 6a1b: `config`: the row `unchanged` of a change in
+      effect, with its outcomes, its serial and the version of the zone as its entity tag, through
+      one start of the rows that write no journal. Outcomes that no row keeps are a `500`. Tests:
+      a change in effect and its repeat, the zone out of `at_files`, and a change that writes
+      nothing and finds no zone at its files, which builds no view.
+- [ ] The record change of ADR-095, task 6a2: `config`: the room of ADR-094 and the checks across
+      files of step 10, the set of an update shared by both writers. Tests: a zone past one
+      master file, a set past the room, and a check across files.
 - [ ] The record change of ADR-095, task 6b: `config`: a check before `made_journal` of the quotas,
       the pinned bounds of the zone and of the server and the bound of the audit, the pending row,
       the append, the publish, the head, the notes, one settlement helper with the owed result in

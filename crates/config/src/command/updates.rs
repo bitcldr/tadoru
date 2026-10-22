@@ -3886,7 +3886,7 @@ impl ConfigManager {
     }
 
     /// Name zone `id` at its files with `reason`, in place of an earlier reason.
-    fn set_at_files(&self, id: &zone::ZoneId, reason: String) {
+    pub(super) fn set_at_files(&self, id: &zone::ZoneId, reason: String) {
         self.at_files
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
