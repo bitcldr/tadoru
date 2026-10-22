@@ -593,6 +593,8 @@ mod tests {
     use crate::update::identity;
     use crate::{Change, ZoneId};
 
+    mod aging;
+
     const TEXT: &str = "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\n\
                         ns IN A 192.0.2.1\nwww 60 IN A 192.0.2.80\n;off old 60 IN A 192.0.2.9\n\
                         mail IN A 192.0.2.25\n";

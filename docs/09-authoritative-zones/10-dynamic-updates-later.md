@@ -127,12 +127,37 @@ the design of each stays in `05-dynamic-updates.md`.
       easier to decide once backups carry journals. The work under the lock of the applier needs
       a bound. The ADR must supersede the parts of ADR-079 and ADR-151 that it changes. And a
       stopped cut or remake needs a rule for a gone journal.)
-- [ ] Aging, A1a of ADR-156: the time of a record in the zone, an `Addition::New` of a served record
-      as a set or a clear of its time, no time on `TurnedOn` or `AddedOff`, a lifetime change that
-      carries its time, adds judged after the removals, and a serial that only a transaction of time
-      changes keeps, in the replay and in the fold. Tests: a removal hidden in a frame with an equal
-      serial, a time on a turn on, a lifetime change over a restart, and frames of a build of today.
-      Fuzz: `journal_read` and `replay_fold`.
+- [x] Aging, A1a1 of ADR-156: the frames of aging, as this build replays them, pinned by tests whose
+      frames come from today's writer where it writes them, and made by hand where it never does.
+      A1a was one line here, and it is split into A1a1 to A1a5, each one commit, with A1a3 in two
+      parts, because the plan pass found it about 1,400 lines.
+- [ ] Aging, A1a2: the time of a record in the zone, from the marks of its files, each turned into
+      the identity of its record before the compile moves records into cuts and glue. Every change
+      of the zone that keeps its records keeps the times, a stop clears them, and a removal and a
+      turn off drop the time of their record. A zone keeps only the times of records it serves.
+      `Zone::times` gives them in canonical DNS order: the owner by RFC 4034 section 6.1, then the
+      type number, then the canonical data. No writer writes a time yet, so until A1a4 a
+      replacement of a marked record drops its time, in the zone and in the replay alike.
+- [ ] Aging, A1a3a: the replay and the fold of the times of a frame. An `Addition::New` is a new
+      record, a set or a clear of the time of a record that the zone serves as written after the
+      removals, and the SOA is never a time. A time on `TurnedOn`, on `AddedOff`, on a record held
+      off, or on a record that the same frame adds or turns on is refused, and so is a time outside
+      the range of a mark. A serial stays only for a change of times alone. The pins of A1a1 take
+      these results. Tests: a removal hidden in a frame with an equal serial, a time on a turn on, a
+      lifetime change over a restart, and frames of a build of today. Fuzz: `journal_read` and
+      `replay_fold`.
+- [ ] Aging, A1a3b: the oracle of the replay of times, each row with its times written out: the last
+      time that a mark holds and one second past it, the SOA, a record held off, a record added
+      twice or turned on and given a time in one frame, each kind of add at an equal serial, and a
+      fold that runs on frames of times. Seeds of `replay_fold` and `journal_read`.
+- [ ] Aging, A1a4: the time carried through a replacement with the same identity: a new lifetime, or
+      another case of the owner or of a name in the data. `Change.times` carries it into the zone
+      after and into the frame, the only place where A1a writes a time. Tests: a crash after the
+      append and after the publication, a frame of a build before A1a that replays as static, and a
+      checkpoint after a carry, which keeps the same mark or none. Fuzz: `zone_update`, `zone_edit`
+      and `replay_fold`.
+- [ ] Aging, A1a5: tests in `config` of the times over a cut, a cut of the cut chain, restarts, the
+      crash boundaries of a cut, a rollback and a restore.
 - [ ] Aging, A1b: `Change.times` in canonical order, its frames, 32 octets of text for each timed
       record in the bound of ADR-094, and a transaction of time changes alone that passes the room
       where it does not grow the export. Tests: a zone at the bound, and two orders of one change
@@ -148,8 +173,10 @@ the design of each stays in `05-dynamic-updates.md`.
       `manual/troubleshooting.md`. Fuzz: `zone_read` and `zone_rewrite`.
 - [ ] Aging, A2b: rule 5 of `apply`, before an existing comment, at the end of the line, or taken
       away for a clear, and the marks in `Zone::export`. Fuzz: `zone_rewrite`.
-- [ ] Aging, A3: `Zone::update` with aging: the trace of the adds that took effect, the time of a
-      new record, the no-refresh interval with checked arithmetic, and the groups of RFC 4703 at one
+- [ ] Aging, A3 (needs A2b): its refreshes write frames of times alone. Such a frame sets or clears
+      a mark that a checkpoint keeps only once A2b writes the marks and compares them, so A3 lands
+      after A2b, as the maintainer ordered on 2026-10-22. `Zone::update` with aging: the trace of the
+      adds that took effect, the time of a new record, the no-refresh interval with checked arithmetic, and the groups of RFC 4703 at one
       name (A, AAAA, PTR and DHCID), which a refresh or a new member with a time moves. The gate
       reads one snapshot of the group, after the removals and before the adds. Tests: the scenarios
       of aging in `05-dynamic-updates.md`, and two clients at one name. A new member joins an old
