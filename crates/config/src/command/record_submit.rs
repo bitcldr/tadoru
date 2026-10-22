@@ -1,6 +1,5 @@
-//! The way of a change of records through the API into the applier, up to step 5 of ADR-095
-//! Decision 5: the repeat of a key, the zone and its kind, and the answers that the key keeps.
-//! The gates of step 6 come with task 5b2b.
+//! The way of a change of records through the API into the applier, up to step 7 of ADR-095
+//! Decision 5: the repeat of a key, the gates of the zone, and the answers that the key keeps.
 //!
 //! The engine of the change, its room, its checks across files and its append come with tasks 6a
 //! and 6b of `07-zone-types.md`. The try of an owed result (step 1) comes with task 7a: no record
@@ -14,6 +13,7 @@ use tadoru_core::CommandId;
 use super::ConfigManager;
 use super::record_answer::{self, Repeat, Stored};
 use super::record_change::{QuotaScope, RecordSubmission};
+use super::updates::{Head, Writing};
 
 /// `count` as a quota, where it is at least 1.
 const fn quota(count: u64) -> NonZeroU64 {
@@ -364,11 +364,12 @@ impl ConfigManager {
     }
 
     /// The one entry point of [`super::Payload::RecordChange`] (ADR-095 Decision 1), up to step 7
-    /// of Decision 5 in this build. A repeat of a settled row answers before the lock. Under the lock:
-    /// the check that the request is still wanted, the repeat by the key id, the published
-    /// snapshot, and the zone and its kind. Each refusal of step 5 is stored under the key with
-    /// its command row, counted against the caller's quota of rows that wrote nothing. A request
-    /// that passes it answers `500` until the gates of task 5b2b land.
+    /// of Decision 5 in this build. A repeat of a settled row answers before the lock. Under the
+    /// lock: the check that the request is still wanted, the repeat by the key id, the published
+    /// snapshot, the zone and its kind, and the gates of the zone in their order. Each refusal of
+    /// steps 5 and 6 is stored under the key with its command row, counted against the caller's
+    /// quota of rows that wrote nothing. A request that passes them answers `500` until the engine
+    /// of task 6a lands.
     pub fn submit_record_change(
         &self,
         submission: &RecordSubmission,
@@ -400,7 +401,7 @@ impl ConfigManager {
                 }
             }
         }
-        let Ok(_applying) = self.hold_applying() else {
+        let Ok(applying) = self.hold_applying() else {
             return answered(RecordChangeAnswer::again("the applier is closed"));
         };
         // Step 2.
@@ -469,12 +470,112 @@ impl ConfigManager {
                 line: None,
             });
         }
-        // The gates of step 6 and the second check of step 7 come with task 5b2b.
+        // Step 6, in its order.
+        if !zone.enabled() {
+            return store(Refusal {
+                rule: "zone-off",
+                status: 409,
+                detail: format!("zone {id} is turned off, and takes no change of records"),
+                line: None,
+            });
+        }
+        if let Some(frozen) = zone.frozen() {
+            return store(Refusal {
+                rule: "zone-frozen",
+                status: 409,
+                detail: format!(
+                    "zone {id} is frozen since the freeze at serial {}, and takes no change of \
+                     records until its thaw",
+                    frozen.serial
+                ),
+                line: None,
+            });
+        }
+        if let Some(reason) = zone.stopped() {
+            return answered(RecordChangeAnswer::again(format!(
+                "zone {id} is stopped in this process: {reason}"
+            )));
+        }
+        if matches!(self.head(id), Some(Head::Unsettled { .. })) {
+            return answered(RecordChangeAnswer::again(format!(
+                "the last append to the journal of zone {id} did not settle, and the zone takes \
+                 no change until the next start"
+            )));
+        }
+        // A bare `*` holds for whatever is current, as no `If-Match` does, so it reads no version.
+        if let Some(precondition) = submission.precondition()
+            && !precondition.is_any()
+        {
+            let Some(version) = self.zone_view().and_then(|view| view.records_version(id)) else {
+                return answered(RecordChangeAnswer::again(format!(
+                    "the version of the records of zone {id} is not known now"
+                )));
+            };
+            if !precondition.holds(&version) {
+                return store(Refusal {
+                    rule: "version-moved",
+                    status: 409,
+                    detail: format!(
+                        "the records of zone {id} changed since the version that If-Match names. \
+                         Read them again"
+                    ),
+                    line: None,
+                });
+            }
+        }
+        match self.listed_unanchored(id, published.revision) {
+            Err(error) => return answered(RecordChangeAnswer::again(error.to_string())),
+            Ok(None) => {
+                return answered(RecordChangeAnswer::again(format!(
+                    "the record of revision {} does not read",
+                    published.revision
+                )));
+            }
+            Ok(Some(true)) => {
+                return store(Refusal {
+                    rule: "zone-listed",
+                    status: 409,
+                    detail: format!(
+                        "nothing says which updates the files of zone {id} hold. Run tadoru zone \
+                         checkpoint {id}, and where its journal is not whole, tadoru zone journal \
+                         remake {id} first"
+                    ),
+                    line: None,
+                });
+            }
+            Ok(Some(false)) => {}
+        }
+        // The steps of the journal, as an update takes them. The change has no command row until
+        // its start draws its id, so no row of the ledger answers it here.
+        if let Err(failure) = self.remake_missing(&applying, Writing::RecordChange, id) {
+            return answered(RecordChangeAnswer::again(failure.to_string()));
+        }
+        if let Err(failure) = self.held_replays(&applying, Writing::RecordChange, id) {
+            return answered(RecordChangeAnswer::again(failure.to_string()));
+        }
+        let lost = std::cell::Cell::new(false);
+        if let Err(failure) = self.bound_reading(id, published.revision, &lost) {
+            if lost.get() {
+                return store(Refusal {
+                    rule: "journal-lost",
+                    status: 409,
+                    detail: format!(
+                        "{failure}. Run tadoru zone journal remake {id} to make it again from \
+                         the files"
+                    ),
+                    line: None,
+                });
+            }
+            return answered(RecordChangeAnswer::again(failure.to_string()));
+        }
+        // Step 7.
+        if !wanted() {
+            return RecordChangeOutcome::Abandoned;
+        }
         answered(RecordChangeAnswer::Internal {
             rule: "internal",
             detail: String::from(
-                "this build checks a change of records up to its zone, and not its gates yet \
-                 (task 5b2b)",
+                "this build checks a change of records and does not apply one yet (task 6a)",
             ),
         })
     }
@@ -607,8 +708,11 @@ fn repeat_of(row: Option<&state::RecordChange>, caller: &str, fingerprint: [u8; 
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::Payload;
     use crate::command::record_change::{CallerId, IdempotencyKey, Precondition};
-    use crate::command::updates::tests::{generation, serving};
+    use crate::command::updates::tests::{
+        add, command as update, generation, generation_of_files, journal, note, restarted, serving,
+    };
     use dns_proto::{Name, RData};
 
     /// `count` adds of `h<n>.example.test.`, each a line of its own.
@@ -775,9 +879,16 @@ mod tests {
         }
     }
 
-    /// A zone that the server does not hold is stored under the key, with its command row and the
-    /// command id in the body, and a repeat gets the same bytes. A request that is no longer
-    /// wanted stores nothing.
+    fn meta(extra: &str) -> Payload {
+        Payload::ReplaceFile {
+            path: std::path::PathBuf::from("zones/example-test/zone.toml"),
+            content: format!("{extra}{}", crate::command::tests::ZONE_META),
+        }
+    }
+
+    /// A zone that the server does not hold, a zone turned off and a frozen zone are each stored
+    /// under the key, with its command row and the command id in the body, and a repeat gets the
+    /// same bytes. A request that is no longer wanted stores nothing.
     #[test]
     fn each_refusal_of_the_gates_is_stored_under_the_key() {
         let (_dir, manager, _live) = serving();
@@ -831,6 +942,100 @@ mod tests {
                 .stored_record_change(&key, 120)
                 .unwrap()
                 .is_none()
+        );
+
+        generation(&manager, "off", meta("enabled = false\n"), 200);
+        let off = stored(answer(
+            &manager,
+            &submission("example-test", "k3", None, "op"),
+            210,
+        ));
+        assert_eq!((off.status, rule_of(&off)), (409, String::from("zone-off")));
+        generation(&manager, "on", meta(""), 220);
+        manager
+            .freeze(
+                &zone::ZoneId::new("example-test").unwrap(),
+                tadoru_core::CommandId::new("freeze-1").unwrap(),
+                crate::command::tests::by_hand(),
+                230,
+            )
+            .unwrap();
+        let frozen = stored(answer(
+            &manager,
+            &submission("example-test", "k4", None, "op"),
+            240,
+        ));
+        assert_eq!(
+            (frozen.status, rule_of(&frozen)),
+            (409, String::from("zone-frozen"))
+        );
+        assert_eq!(
+            stored(answer(
+                &manager,
+                &submission("example-test", "k3", None, "op"),
+                250
+            )),
+            off,
+            "the zone came back, and the refusal under the key holds"
+        );
+    }
+
+    /// A rename of the account and another `If-Match` get the first answer of the key: a repeat
+    /// compares the caller id and the fingerprint alone (ADR-095 Decision 4). A stored
+    /// `version-moved` holds after the version comes back, so a refusal under a key never turns
+    /// into an apply.
+    #[test]
+    fn a_repeat_gets_the_first_answer_and_a_stored_version_moved_holds() {
+        let (_dir, manager, _live) = serving();
+        let id = zone::ZoneId::new("example-test").unwrap();
+        let version =
+            |manager: &ConfigManager| manager.zone_view().unwrap().records_version(&id).unwrap();
+        let first = version(&manager);
+        let tag = format!("\"{first}\"");
+        generation(&manager, "comment", meta("# a comment\n"), 200);
+        assert_ne!(version(&manager), first);
+        let moved = stored(answer(
+            &manager,
+            &submission("example-test", "k1", Some(&tag), "alice"),
+            210,
+        ));
+        assert_eq!(
+            (moved.status, rule_of(&moved)),
+            (409, String::from("version-moved"))
+        );
+        let renamed = submission("example-test", "k1", Some("*"), "alice-renamed");
+        assert_eq!(
+            stored(answer(&manager, &renamed, 220)),
+            moved,
+            "a rename and another If-Match"
+        );
+        generation(&manager, "back", meta(""), 230);
+        assert_eq!(version(&manager), first, "the version came back");
+        assert_eq!(
+            stored(answer(
+                &manager,
+                &submission("example-test", "k1", Some(&tag), "alice"),
+                240
+            )),
+            moved,
+            "the stored refusal holds"
+        );
+        // Another key with the version that is current passes the gate, and meets the end of
+        // this build.
+        let passes = answer(
+            &manager,
+            &submission("example-test", "k2", Some(&tag), "alice"),
+            250,
+        );
+        assert!(
+            matches!(
+                passes,
+                RecordChangeAnswer::Internal {
+                    rule: "internal",
+                    ..
+                }
+            ),
+            "{passes:?}"
         );
     }
 
@@ -1559,11 +1764,11 @@ mod tests {
     #[test]
     fn a_stub_is_stored_as_another_kind() {
         let (_dir, manager, live) = serving();
-        let file = |path: &str, content: &str| crate::Payload::CreateFile {
+        let file = |path: &str, content: &str| Payload::CreateFile {
             path: std::path::PathBuf::from(path),
             content: content.to_owned(),
         };
-        let stubs = crate::Payload::Batch(vec![
+        let stubs = Payload::Batch(vec![
             file(
                 "zones/lab-stub/zone.toml",
                 "name = \"lab.example\"\nkind = \"stub\"\n",
@@ -1689,5 +1894,327 @@ mod tests {
             }
         );
         assert_eq!(rows(&manager), before, "nothing written");
+    }
+
+    /// An update moves the head, and the change of records reads the gates on the zone that the
+    /// head serves: an unsettled head answers `503` and stores nothing.
+    #[test]
+    fn an_unsettled_head_stores_nothing() {
+        let (_dir, manager, _live) = serving();
+        manager
+            .submit_update(update("u1", add("h1", 1)), 100)
+            .unwrap();
+        let id = zone::ZoneId::new("example-test").unwrap();
+        let place = match manager.head(&id) {
+            Some(Head::At { place, .. }) => place,
+            other => panic!("{other:?}"),
+        };
+        manager.set_head(&id, Head::Unsettled { known: place });
+        let again = answer(&manager, &submission("example-test", "k1", None, "op"), 110);
+        assert!(
+            matches!(again, RecordChangeAnswer::Again { status: 503, .. }),
+            "{again:?}"
+        );
+        let key = submission("example-test", "k1", None, "op").key();
+        assert!(
+            manager
+                .control
+                .stored_record_change(&key, 110)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    /// A zone that a rollback lists as unmarked with no anchor stores `zone-listed`, which names
+    /// the checkpoint, and a journal that the marks name and that is gone stores `journal-lost`,
+    /// which names the remake (ADR-095 Decision 5, step 6).
+    #[test]
+    fn a_listed_zone_and_a_lost_journal_are_stored() {
+        let (_dir, manager, _live) = serving();
+        manager
+            .submit_update(update("u1", add("a", 1)), 200)
+            .unwrap();
+        generation(
+            &manager,
+            "note",
+            crate::command::updates::tests::note(),
+            250,
+        );
+        generation(&manager, "back", Payload::Rollback { to: 1 }, 300);
+        let listed = stored(answer(
+            &manager,
+            &submission("example-test", "k1", None, "op"),
+            310,
+        ));
+        assert_eq!(
+            (listed.status, rule_of(&listed)),
+            (409, String::from("zone-listed"))
+        );
+        let value: serde_json::Value = serde_json::from_slice(&listed.body).unwrap();
+        assert!(
+            value["detail"]
+                .as_str()
+                .unwrap()
+                .contains("tadoru zone checkpoint example-test"),
+            "{value}"
+        );
+
+        let (dir, manager, _live) = serving();
+        let header = zone::journal::Header {
+            zone: zone::ZoneId::new("example-test").unwrap(),
+            id: crate::journal::new_id(),
+            base: 0,
+            base_checksum: [0; 32],
+            replacement: None,
+        };
+        crate::journal::Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header)
+            .unwrap();
+        generation(
+            &manager,
+            "note",
+            crate::command::updates::tests::note(),
+            150,
+        );
+        manager
+            .submit_update(update("u1", add("a", 1)), 200)
+            .unwrap();
+        std::fs::remove_file(crate::command::updates::tests::journal(&dir)).unwrap();
+        manager.heads.lock().unwrap().clear();
+        let lost = stored(answer(
+            &manager,
+            &submission("example-test", "k2", None, "op"),
+            300,
+        ));
+        assert_eq!(
+            (lost.status, rule_of(&lost)),
+            (409, String::from("journal-lost"))
+        );
+        let value: serde_json::Value = serde_json::from_slice(&lost.body).unwrap();
+        assert!(
+            value["detail"]
+                .as_str()
+                .unwrap()
+                .contains("tadoru zone journal remake example-test"),
+            "{value}"
+        );
+    }
+
+    /// The gates answer in the order of Decision 5, so the refusal that a key keeps does not hang
+    /// on which of two a zone breaks: turned off before a stale `If-Match`, frozen before it, and
+    /// a stale `If-Match` before a zone that a rollback lists. A request still wanted at step 2
+    /// and no longer at step 7 stores nothing.
+    #[test]
+    fn the_gates_answer_in_their_order() {
+        let stale = format!("\"{}\"", "00".repeat(16));
+        let rule = |manager: &ConfigManager, key: &str| {
+            let sent = submission("example-test", key, Some(&stale), "op");
+            rule_of(&stored(answer(manager, &sent, 400)))
+        };
+        let (_dir, manager, live) = serving();
+        generation(&manager, "off", meta("enabled = false\n"), 100);
+        assert_eq!(rule(&manager, "k1"), "zone-off");
+        generation(&manager, "on", meta(""), 110);
+        manager
+            .freeze(
+                &zone::ZoneId::new("example-test").unwrap(),
+                CommandId::new("freeze-1").unwrap(),
+                crate::command::tests::by_hand(),
+                120,
+            )
+            .unwrap();
+        assert_eq!(rule(&manager, "k2"), "zone-frozen");
+        // Turned off and frozen: turned off comes first, and its repeat holds. No path of the
+        // configuration makes a zone both, because a frozen zone takes no generation and a zone
+        // turned off takes no freeze, so the zones are put in place by hand.
+        let snapshot = live.snapshot();
+        let frozen = snapshot
+            .zones
+            .iter()
+            .find(|zone| zone.id().as_str() == "example-test")
+            .unwrap();
+        assert!(frozen.frozen().is_some());
+        let both = frozen.clone().with_enabled(false);
+        live.publish_zones(
+            std::sync::Arc::new(snapshot.zones.with_zone(both).unwrap()),
+            |_| {},
+        );
+        let both = submission("example-test", "k6", None, "op");
+        let off = stored(answer(&manager, &both, 140));
+        assert_eq!((off.status, rule_of(&off)), (409, String::from("zone-off")));
+        assert_eq!(stored(answer(&manager, &both, 150)), off, "a repeat");
+
+        let (_dir, manager, _live) = serving();
+        manager
+            .submit_update(update("u1", add("a", 1)), 200)
+            .unwrap();
+        generation(&manager, "note", note(), 250);
+        generation(&manager, "back", Payload::Rollback { to: 1 }, 300);
+        assert_eq!(rule(&manager, "k3"), "version-moved");
+        assert_eq!(
+            rule_of(&stored(answer(
+                &manager,
+                &submission("example-test", "k4", None, "op"),
+                400
+            ))),
+            "zone-listed"
+        );
+
+        let (_dir, manager, _live) = serving();
+        let asked = std::cell::Cell::new(0);
+        let once = || {
+            asked.set(asked.get() + 1);
+            asked.get() == 1
+        };
+        let sent = submission("example-test", "k5", None, "op");
+        let outcome = manager.submit_record_change(&sent, 100, &once);
+        assert_eq!(outcome, RecordChangeOutcome::Abandoned);
+        assert_eq!(asked.get(), 2, "asked at step 2 and at step 7");
+        assert!(
+            manager
+                .control
+                .stored_record_change(&sent.key(), 100)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    /// A bare `*` reads no version, as no `If-Match` does: where no view of the zones is in place,
+    /// as before the first release of the lock after a start, `*` goes on, and a tag answers `503`
+    /// and stores nothing.
+    #[test]
+    fn a_bare_wildcard_reads_no_version() {
+        let (_dir, manager, _live) = serving();
+        manager.view.store(None);
+        let any = answer(
+            &manager,
+            &submission("example-test", "k1", Some("*"), "op"),
+            100,
+        );
+        assert!(
+            matches!(
+                any,
+                RecordChangeAnswer::Internal {
+                    rule: "internal",
+                    ..
+                }
+            ),
+            "{any:?}"
+        );
+        // The release of the lock puts a view in place again.
+        assert!(manager.zone_view().is_some());
+        manager.view.store(None);
+        let tag = format!("\"{}\"", "0f".repeat(16));
+        let sent = submission("example-test", "k2", Some(&tag), "op");
+        let unknown = answer(&manager, &sent, 100);
+        assert!(
+            matches!(unknown, RecordChangeAnswer::Again { status: 503, .. }),
+            "{unknown:?}"
+        );
+        assert!(
+            manager
+                .control
+                .stored_record_change(&sent.key(), 100)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    /// A change of records has no command row before its start, so a command that the ledger
+    /// keeps under the id of the key with no random octets, as audit after its row left the
+    /// window, does not stop the remake of a missing journal.
+    #[test]
+    fn a_kept_command_of_the_key_stops_no_remake() {
+        let (dir, manager, _live) = serving();
+        let header = zone::journal::Header {
+            zone: zone::ZoneId::new("example-test").unwrap(),
+            id: crate::journal::new_id(),
+            base: 0,
+            base_checksum: [0; 32],
+            replacement: None,
+        };
+        let revision = manager.generations.current().unwrap().unwrap();
+        manager
+            .control
+            .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
+            .unwrap();
+        let zones = dir.path().join("state").join(crate::zones::DIR);
+        drop(crate::journal::Journal::create(&zones, &header).unwrap());
+        manager.control.record_in_place(header.id.octets()).unwrap();
+        drop(manager);
+        std::fs::remove_file(journal(&dir)).unwrap();
+        let (manager, _live, _replayed) = restarted(&dir);
+        let sent = submission("example-test", "k1", None, "op");
+        // A command of a record change that its row left, kept as audit. Only a start writes
+        // such a command, so the test writes it as the start leaves it.
+        let kept = sent.key().command([0; 16]).unwrap();
+        manager
+            .control
+            .lock_for_tests()
+            .execute(
+                "INSERT INTO commands (id, revision, origin, actor, summary, state, problem, \
+                 generation, received_at, finished_at) \
+                 VALUES (?1, NULL, 'api', 'op', 'kept', 'failed', 'kept', NULL, 100, 100)",
+                [kept.as_str()],
+            )
+            .unwrap();
+        let answered = answer(&manager, &sent, 110);
+        assert!(
+            matches!(
+                answered,
+                RecordChangeAnswer::Internal {
+                    rule: "internal",
+                    ..
+                }
+            ),
+            "{answered:?}"
+        );
+        assert!(journal(&dir).exists(), "the journal is made again");
+    }
+
+    /// The listed gate reads the chain of its own zone alone, so a listed zone whose chain the
+    /// ledger cannot give holds back no change of another zone.
+    #[test]
+    fn a_listed_zone_that_does_not_read_holds_back_no_other() {
+        let (dir, manager, _live) = serving();
+        let file = |name: &str, content: &str| Payload::CreateFile {
+            path: std::path::PathBuf::from(format!("zones/other-test/{name}")),
+            content: content.to_owned(),
+        };
+        let other = Payload::Batch(vec![
+            file("zone.toml", "name = \"other.test\"\nkind = \"primary\"\n"),
+            file(
+                "records.zone",
+                "$TTL 300\n@ IN SOA ns.other.test. admin.other.test. ( 1 3600 600 604800 300 )\n\
+                 @ IN NS ns.other.test.\nns IN A 192.0.2.2\n",
+            ),
+        ]);
+        generation(&manager, "other", other, 100);
+        let zones = dir.path().join("state").join(crate::zones::DIR);
+        std::fs::create_dir_all(zones.join("other-test")).unwrap();
+        manager
+            .control
+            .lock_for_tests()
+            .execute_batch(
+                "PRAGMA ignore_check_constraints = ON;
+                 INSERT INTO journals (journal, zone, base, base_checksum, remake, in_place)
+                   VALUES (x'0102', 'other-test', 0, zeroblob(32), 0, 1);
+                 PRAGMA ignore_check_constraints = OFF;",
+            )
+            .unwrap();
+        generation_of_files(&manager, "note", note(), 150);
+        let revision = manager.generations.current().unwrap().unwrap();
+        let record = manager.recorded_generation(revision).unwrap().unwrap();
+        assert_eq!(record.unmarked, ["other-test"]);
+        let answered = answer(&manager, &submission("example-test", "k1", None, "op"), 200);
+        assert!(
+            matches!(
+                answered,
+                RecordChangeAnswer::Internal {
+                    rule: "internal",
+                    ..
+                }
+            ),
+            "{answered:?}"
+        );
     }
 }
