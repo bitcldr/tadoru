@@ -1091,8 +1091,9 @@ validation. It is `failed` where no reply came or the server left a reply undeci
 where the server asked nothing. A check is `failed` too where what it rests on changed while it ran.
 For example, a learned stub got other servers, or the trust anchors changed. A change of the zones
 that moves a route of the suffix, or of a name above it, does the same. The next check, 5 minutes
-later, decides. A check whose reply holds an alias, such as a CNAME at the suffix, is `failed`. The
-entry then acts until its `until`, or until you delete it. The counter `dns_nta_answers_total` counts the answers that carry
+later, decides. A check whose reply holds an alias, such as a CNAME at the suffix, is `failed`, and
+the entry stays active after it. A later check whose reply holds no alias and validates can still
+end it early. The counter `dns_nta_answers_total` counts the answers that carry
 code 33, one per answer. It also counts an answer to a query with no EDNS, which gets no code.
 
 ### Defaults of a zone
