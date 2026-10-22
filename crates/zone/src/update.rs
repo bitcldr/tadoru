@@ -1093,6 +1093,26 @@ impl Replaying {
         true
     }
 
+    /// Whether the sets hold `record` as written: its owner in its case, its type, its data and its
+    /// lifetime, as [`Replaying::remove_as_written`] reads it.
+    pub(crate) fn serves_as_written(&self, record: &Record<'static>) -> bool {
+        self.owners
+            .get(&key_of(&record.name))
+            .and_then(|sets| sets.get(&record.record_type().value()))
+            .and_then(|set| set.index.get(&data_of(record)).map(|at| &set.records[*at]))
+            .and_then(Option::as_ref)
+            .is_some_and(|held| identity(held) == identity(record))
+    }
+
+    /// Give `record`, which the sets hold, the time `time`, or clear its time for `None`.
+    pub(crate) fn set_time(&mut self, record: &Record<'static>, time: Option<NonZeroU64>) {
+        let key = record_key(record);
+        match time {
+            Some(time) => self.times.insert(key, time),
+            None => self.times.remove(&key),
+        };
+    }
+
     /// The places that the sets hold, records and gaps, for the test that bounds a long fold.
     #[cfg(test)]
     pub(crate) fn places(&self) -> usize {
@@ -1670,9 +1690,13 @@ a.b.deep A     192.0.2.60
             }),
             ReplayError::OffSoa { sequence: 1 }
         );
+        // A time on the SOA is refused, because the SOA never ages (ADR-156).
         assert_eq!(
-            refused(&|t| t.added[0].refreshed = NonZeroU64::new(17)),
-            ReplayError::Refreshed { sequence: 1 }
+            refused(&|t| {
+                let at = soa(&t.added.iter().map(|a| a.record.clone()).collect::<Vec<_>>());
+                t.added[at].refreshed = NonZeroU64::new(17);
+            }),
+            ReplayError::TimedSoa { sequence: 1 }
         );
         // A removed record of another lifetime, or in another case, is not the record the zone
         // holds as written. Each refusal names the record that failed.
@@ -1736,12 +1760,13 @@ a.b.deep A     192.0.2.60
                 },
             );
         }
-        // An added record that the zone holds.
+        // An added record that the zone holds at another lifetime. One that it holds as written is
+        // a change of its time (ADR-156 point 2), which `replay/tests/aging.rs` holds.
         assert_eq!(
             refused(&|t| t.added.push(added(Record::new(
                 at("ns"),
                 Class::IN,
-                Ttl::new(300).unwrap(),
+                Ttl::new(600).unwrap(),
                 a(1)
             )))),
             ReplayError::Held {

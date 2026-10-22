@@ -12,7 +12,7 @@
 //! of a zone run on the zone at the head alone. On any refusal it replays one by one, so every
 //! error is the error of [`Zone::replay`] at the same transaction.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use dns_proto::{Class, Name, Record, RecordType};
 
@@ -64,12 +64,33 @@ pub enum ReplayError {
     /// that holds one (`07-zone-types.md`).
     #[error("transaction {sequence} turns off a SOA record, and a zone holds one SOA")]
     OffSoa { sequence: u64 },
-    /// An added record with a refresh time, which the task of aging replays.
+    /// A time on a record turned on, added off, or added while the zone holds it off. A record
+    /// turned off has no time, and a turn on gives none (ADR-156 points 1 and 2). No writer of
+    /// this build writes one.
     #[error(
-        "transaction {sequence} adds a record with a refresh time, which this build does not \
-         replay yet"
+        "transaction {sequence} gives a refresh time to the {rtype} record at {name}, which is \
+         turned on, turned off or added off, and such a record has no time"
     )]
-    Refreshed { sequence: u64 },
+    TimeNotNew {
+        sequence: u64,
+        name: Name<'static>,
+        rtype: RecordType,
+    },
+    /// A time past the last moment that a `;refreshed=` mark can hold, 9999-12-31T23:59:59Z, so a
+    /// zone never holds a time that its file cannot keep (ADR-156 point 5).
+    #[error(
+        "transaction {sequence} gives the {rtype} record at {name} the refresh time {time}, past \
+         the last time that a mark can hold"
+    )]
+    TimeRange {
+        sequence: u64,
+        name: Name<'static>,
+        rtype: RecordType,
+        time: u64,
+    },
+    /// A time on the SOA record, which never ages (ADR-156 point 5).
+    #[error("transaction {sequence} gives the SOA record a refresh time, and the SOA never ages")]
+    TimedSoa { sequence: u64 },
     /// A record of a class other than IN, which no zone of this server holds.
     #[error(
         "transaction {sequence} holds a {rtype} record at {name} in class {class}, and a zone \
@@ -91,8 +112,9 @@ pub enum ReplayError {
         name: Name<'static>,
         rtype: RecordType,
     },
-    /// A change whose serial after is not ahead of its serial before by RFC 1982, which no update
-    /// writes.
+    /// A change whose serial after is not ahead of its serial before by RFC 1982, and that is no
+    /// change of times alone: at an equal serial, a frame that removes a record, turns one on, adds
+    /// one off, adds a record that is new or held off, or adds nothing (ADR-156 point 3).
     #[error("transaction {sequence} moves the serial from {before} to {after}, which is not ahead")]
     SerialNotAhead {
         sequence: u64,
@@ -129,7 +151,9 @@ pub enum ReplayError {
         name: Name<'static>,
         rtype: RecordType,
     },
-    /// A record that the transaction adds, which the zone already holds.
+    /// A record that the transaction adds, where the zone holds its identity at another lifetime or
+    /// in another case of its owner, or where the same frame added or turned on the record already.
+    /// An add of a record that the zone serves as written is a change of its time, not this.
     #[error("transaction {sequence} adds a {rtype} record at {name} that the zone already holds")]
     Held {
         sequence: u64,
@@ -161,7 +185,9 @@ impl ReplayError {
             | Self::FreezeMovesSerial { sequence, .. }
             | Self::FreezeSerial { sequence, .. }
             | Self::OffSoa { sequence }
-            | Self::Refreshed { sequence }
+            | Self::TimeNotNew { sequence, .. }
+            | Self::TimeRange { sequence, .. }
+            | Self::TimedSoa { sequence }
             | Self::Class { sequence, .. }
             | Self::NotZoneData { sequence, .. }
             | Self::SerialNotAhead { sequence, .. }
@@ -181,8 +207,11 @@ impl Zone {
     /// Every record is of class IN, and an added record is of a type that a zone file holds. The
     /// serial moves ahead by RFC 1982, from the zone's serial to the serial after. Each removed
     /// record must be in the zone as written, as [`crate::Change`] counts a record: its owner in
-    /// its case, its type, its data and its lifetime. Each added record must be new to its set. A
-    /// record of a set keeps its place, and an added record goes after the others. [`Zone::update`]
+    /// its case, its type, its data and its lifetime. The adds are judged after the removals. An
+    /// `Addition::New` of a record that the zone then serves as written changes its time (ADR-156):
+    /// a time sets it, none clears it. Any other added record must be new to its set, and takes the
+    /// time it carries. A change keeps its serial only where it changes times alone. A record of a
+    /// set keeps its place, and an added record goes after the others. [`Zone::update`]
     /// builds the zone after the same way from its change, so the replay of the change of an
     /// update, onto the zone before it, gives the zone after it, set by set in order.
     ///
@@ -342,12 +371,28 @@ impl Zone {
                 });
             }
         }
-        if transaction
-            .added
-            .iter()
-            .any(|added| added.refreshed.is_some())
-        {
-            return Err(ReplayError::Refreshed { sequence });
+        // A time goes on a record that a change adds as new and nowhere else, and only within the
+        // range of a mark (ADR-156 points 2 and 5).
+        for added in &transaction.added {
+            let Some(time) = added.refreshed else {
+                continue;
+            };
+            let (name, rtype) = (added.record.name.clone(), added.record.record_type());
+            if added.how != Addition::New {
+                return Err(ReplayError::TimeNotNew {
+                    sequence,
+                    name,
+                    rtype,
+                });
+            }
+            if time.get() > LAST_TIME {
+                return Err(ReplayError::TimeRange {
+                    sequence,
+                    name,
+                    rtype,
+                    time: time.get(),
+                });
+            }
         }
         let records = transaction
             .removed
@@ -391,7 +436,17 @@ impl Zone {
         {
             return Err(ReplayError::OffSoa { sequence });
         }
-        if !is_ahead(transaction.serial_after, transaction.serial_before) {
+        // A change keeps its serial only where it changes times alone: it removes nothing and adds
+        // each record as new, and `Zone::onto` holds each add to a time change (ADR-156 point 3).
+        // Any other change moves the serial ahead.
+        let times_alone = transaction.serial_after == transaction.serial_before
+            && transaction.removed.is_empty()
+            && !transaction.added.is_empty()
+            && transaction
+                .added
+                .iter()
+                .all(|added| added.how == Addition::New);
+        if !times_alone && !is_ahead(transaction.serial_after, transaction.serial_before) {
             return Err(ReplayError::SerialNotAhead {
                 sequence,
                 before: transaction.serial_before,
@@ -441,24 +496,87 @@ impl Zone {
         // of the transaction, and a fold of a journal builds the index once. Review found the
         // list read again for each transaction.
         let mut decided: HashMap<RecordKey, bool> = HashMap::new();
+        // A frame at an equal serial changes times alone: each of its adds sets or clears the time
+        // of a record that the zone serves as written, and nothing else (ADR-156 point 3).
+        let times_alone = transaction.serial_after == transaction.serial_before;
+        let not_ahead = || ReplayError::SerialNotAhead {
+            sequence,
+            before: transaction.serial_before,
+            after: transaction.serial_after,
+        };
+        // The keys that this frame adds or turns on. A set or a clear reads the sets as the
+        // removals left them, so a later add of such a key is no time change: it is a second add
+        // of one record, or a time on a record that the frame turned on. Review found both read as
+        // time changes (A1N-001).
+        let mut brought: HashSet<RecordKey> = HashSet::new();
         for added in &transaction.added {
             let record = &added.record;
             let key = record_key(record);
             match added.how {
                 Addition::New => {
+                    // The SOA never ages, so an add of it is never a time change. The check comes
+                    // before the set or the clear, so a frame at an equal serial cannot clear
+                    // the time of the SOA. Review found it read as one (A1P-006).
+                    let soa = record.record_type() == RecordType::SOA;
+                    if soa && added.refreshed.is_some() {
+                        return Err(ReplayError::TimedSoa { sequence });
+                    }
+                    if brought.contains(&key) {
+                        return Err(match added.refreshed {
+                            Some(_) => ReplayError::TimeNotNew {
+                                sequence,
+                                name: record.name.clone(),
+                                rtype: record.record_type(),
+                            },
+                            None => held(sequence, record),
+                        });
+                    }
                     let held_off = match decided.get(&key) {
                         Some(off) => *off,
                         None => off.holds(&key),
                     };
                     if held_off {
+                        // An add of a record that is off changes nothing, and gives it no time.
+                        if added.refreshed.is_some() {
+                            return Err(ReplayError::TimeNotNew {
+                                sequence,
+                                name: record.name.clone(),
+                                rtype: record.record_type(),
+                            });
+                        }
+                        if times_alone {
+                            return Err(not_ahead());
+                        }
                         continue;
                     }
+                    // An add of a record that the zone serves, the same as written with its
+                    // lifetime, is a time change: a time sets it, none clears it. The removals of
+                    // the frame came first, so a record that it removes and adds again is new.
+                    if !soa && replaying.serves_as_written(record) {
+                        replaying.set_time(record, added.refreshed);
+                        continue;
+                    }
+                    if times_alone {
+                        return Err(not_ahead());
+                    }
+                    if !replaying.insert_new(record.clone()) {
+                        return Err(held(sequence, record));
+                    }
+                    replaying.set_time(record, added.refreshed);
+                    brought.insert(key);
+                    continue;
+                }
+                // A change of times alone turns nothing on and adds nothing off. `Zone::alone`
+                // refuses both already, and this holds the replay to it on its own (A1N-004).
+                Addition::TurnedOn | Addition::AddedOff if times_alone => {
+                    return Err(not_ahead());
                 }
                 Addition::TurnedOn => {
                     if !off.take(record) {
                         return Err(not_off(sequence, record));
                     }
-                    decided.insert(key, false);
+                    decided.insert(key.clone(), false);
+                    brought.insert(key);
                 }
                 Addition::AddedOff => {
                     decided.insert(key, true);
@@ -579,6 +697,10 @@ fn held(sequence: u64, record: &Record<'static>) -> ReplayError {
         rtype: record.record_type(),
     }
 }
+
+/// The last moment that a `;refreshed=` mark can hold, 9999-12-31T23:59:59Z, in seconds since 1970
+/// (ADR-156 point 5).
+pub(crate) const LAST_TIME: u64 = 253_402_300_799;
 
 /// Whether a zone file holds records of `rtype`, by the rules of the reader of a zone file: not
 /// OPT, a meta or reserved type, or a type that a signer makes.
@@ -1392,7 +1514,7 @@ mod tests {
         ));
         let mut refreshed = plain();
         refreshed.added[0].refreshed = std::num::NonZeroU64::new(1);
-        cases.push((refreshed, ReplayError::Refreshed { sequence: 1 }));
+        cases.push((refreshed, ReplayError::TimedSoa { sequence: 1 }));
         let mut back = plain();
         back.serial_after = 1;
         cases.push((

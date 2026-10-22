@@ -19655,7 +19655,7 @@ pub(super) mod tests {
             reason: "damaged".into(),
         };
         assert!(matches!(Stop::of_replay(&stopped, false), Stop::Failed(_)));
-        let other = zone::ReplayError::Refreshed { sequence: 1 };
+        let other = zone::ReplayError::TimedSoa { sequence: 1 };
         assert!(matches!(Stop::of_replay(&other, false), Stop::Journal(_)));
         assert!(matches!(Stop::of_replay(&other, true), Stop::Failed(_)));
     }
