@@ -1235,6 +1235,9 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       the rows that give none, of the order of `OverQuota`, the pinned bounds and `AuditFull`
       together, of bases of another revision, of the query plans and the work, and of two stores
       at each pinned bound.
+- [x] The record change of ADR-095, task 2c3c: `state`: the steps of the start in shared
+      functions, with no change of behavior: the checks before the lock, the row of the key, and
+      the bounds in their order as `RecordBound`. The tests of the start hold it.
 - [ ] The record change of ADR-095, task 2c4: `state` and `tadoru`: the era that a restore moves
       up after its files are in place and before its mark clears, refused before the replace of
       the files where it would overflow, the lines of `manual/backup.md`, and the writer rule of `control.sqlite` in
