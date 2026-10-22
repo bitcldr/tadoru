@@ -246,11 +246,27 @@ impl Document {
    it from the change as a removed SOA and an added one that differ in the serial alone, compared
    by their wire bytes, so a change of case in a name is a new SOA. A SOA in the generic form has
    no serial word, so it is removed and added.
-5. A refresh of a record changes its `;refreshed=` comment in place. Where the entry has none, the
-   mark goes right after the `;` of the comment on its last line, or at the end of that line where
-   it has no comment. A clear takes the mark away, and leaves the rest of the comment. `Change`
-   carries a time in `Change.times`, never as an add of a record that the zone holds, so rule 3
-   never writes a second line for it (ADR-156).
+5. The `;refreshed=` mark of a record follows its time (ADR-156 point 5). A change of the time of
+   a record is the form of the frames: an add alone of the record that an entry holds exactly, its
+   lifetime included, with its time in `Change.times` for a set and none for a clear. Rule 5 takes
+   that add before rule 3, so it never writes a second line: the entry stays, and only its mark
+   changes. A time of a record removed and added again, of a new lifetime (rule 6), of a record
+   turned on (rule 9) or of an added record (rule 3) gives `Rewrite::Canonical` until A2b-1b of
+   `10-dynamic-updates-later.md`. The edit, by what the line has:
+   - a mark: its time changes in place, or a clear takes it away as rule 9 does, the rest of the
+     comment kept byte for byte;
+   - a comment with no mark: `refreshed=<time>` goes right after the `;`. A blank goes after the
+     time only where the rest of the comment is not empty and starts with no blank (a space, a tab
+     or a CR), so `;` becomes `;refreshed=<time>` and `;note` becomes `;refreshed=<time> note`;
+   - no comment: ` ;refreshed=<time>` goes right after the last word, `(` or `)` of the last line
+     of the entry, before the blanks and the line end after it. An escaped blank, a quoted word and
+     a `;` inside quotes are part of their word.
+
+   Some times give `Rewrite::Canonical`: a time of a record that the change does not add, a time
+   on the SOA, and a time past 9999-12-31T23:59:59Z. So does a time for a comment with no mark that
+   has a later word starting `;refreshed=`. The words of a comment are those of the reader, which a
+   space, a tab or a CR delimit, and a mark in front of such a word would make it a second mark.
+   The reader and `apply` share that one rule.
 6. A new lifetime of a set changes the lifetime word of each entry of the set. An entry that took
    its lifetime from `$TTL` or from the line above gets one written after its owner. `apply` reads
    it from the change as a removed record and an added one that differ in the lifetime alone, so
@@ -544,7 +560,7 @@ that changes. A link also costs no `fsync` of its own, where a copy costs one pe
 - [x] `apply` with rule 8 for a removal: the first kept entry after an `;off` line names its owner.
       Rule 7 covers an `;off` line too: `apply` writes the inherited lifetime out on it. Turning a
       record off or on through the journal is rule 9.
-- [ ] `apply` with rule 5, the `;refreshed=` comment: before an existing comment, at the end of the
+- [x] `apply` with rule 5, the `;refreshed=` comment: before an existing comment, at the end of the
       line, or taken away for a clear (aging A2b of `10-dynamic-updates-later.md`, ADR-156).
 - [x] `apply` with rule 9 that drops the `;refreshed=` mark of a record turned off (aging A2a3 of
       `10-dynamic-updates-later.md`, ADR-156).

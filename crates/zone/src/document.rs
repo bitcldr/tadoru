@@ -9,11 +9,13 @@
 
 use core::fmt::Write as _;
 use std::collections::HashMap;
+use std::num::NonZeroU64;
 use std::ops::Range;
 
 use dns_proto::{Name, RData, Record, Soa, Ttl};
 
 use crate::Change;
+use crate::master::REFRESHED;
 use crate::update::{Identity, identity};
 
 /// A master file as it was written, with each record mapped to the lines that hold it.
@@ -62,6 +64,9 @@ pub(crate) struct Words {
     pub(crate) serial: Option<Range<usize>>,
     /// The comment on the last line of the entry, where it has one.
     pub(crate) comment: Option<Comment>,
+    /// The byte after the last word, `(` or `)` of the last line of the entry, before the blanks
+    /// and the line end after it. A mark of a line with no comment goes here (rule 5).
+    pub(crate) words_end: usize,
 }
 
 /// The comment on the last line of an entry, by its bytes in the text.
@@ -114,6 +119,18 @@ struct Plan<'c> {
     marked: Vec<bool>,
     /// The `;off` entries of records turned on that lose the mark in place.
     unmarked: Vec<bool>,
+    /// The entries whose `;refreshed=` mark rule 5 sets, changes or takes away, with the time that
+    /// their record ends with, none for a clear.
+    marks: HashMap<usize, Option<NonZeroU64>>,
+    /// The time of each added record of the change, by its identity.
+    times: HashMap<Identity, NonZeroU64>,
+}
+
+impl Plan<'_> {
+    /// The time of the added `record`, none where the change gives it none.
+    fn time_of(&self, record: &Record<'_>) -> Option<NonZeroU64> {
+        self.times.get(&identity(record)).copied()
+    }
 }
 
 /// What one entry of the file holds.
@@ -148,6 +165,25 @@ pub enum Rewrite {
 
 /// The mark of a record turned off (ADR-069).
 const MARK: &str = ";off ";
+
+/// The time of each added record of `change`, by its identity. A time of a record that `change`
+/// does not add, a time on a SOA, and a time past the last moment of a mark give
+/// [`Rewrite::Canonical`]: no line can hold it (rule 5).
+fn times_of(change: &Change) -> Result<HashMap<Identity, NonZeroU64>, Rewrite> {
+    let added: std::collections::HashSet<Identity> = change.added.iter().map(identity).collect();
+    let mut times = HashMap::with_capacity(change.times.len());
+    for (record, time) in &change.times {
+        let id = identity(record);
+        if !added.contains(&id)
+            || record.record_type() == dns_proto::RecordType::SOA
+            || time.get() > crate::replay::LAST_TIME
+        {
+            return Err(Rewrite::Canonical);
+        }
+        times.insert(id, *time);
+    }
+    Ok(times)
+}
 
 /// What the reader finds of the `;refreshed=` marks of a zone, for the fuzz target `zone_read`
 /// alone (ADR-156).
@@ -261,6 +297,22 @@ impl Document {
     /// entry, and the serial word changes in place. A SOA in the generic form has no serial word,
     /// so it is removed and added as rules 1 and 3 say.
     ///
+    /// Rule 5: the `;refreshed=` mark of a record follows its time in `change` (ADR-156 point 5).
+    /// A record that `change` adds alone, which an entry already holds exactly, its lifetime
+    /// included, is a change of its time: the entry stays, and its mark is set, changed or taken
+    /// away to the time of the record in `change.times`, none for a clear. A time of a record that
+    /// `change` removes and adds again, or of a record of rule 3 or rule 9, gives
+    /// [`Rewrite::Canonical`] until A2b-1b of `10-dynamic-updates-later.md` writes it.
+    ///
+    /// The mark changes its time word in place, and it goes as rule 9 takes it away. On a comment
+    /// with no mark, `refreshed=<time>` goes right after the `;`, with a blank after it only where
+    /// the rest of the comment is not empty and starts with no blank (a space, a tab or a CR). On
+    /// a line with no comment, ` ;refreshed=<time>` goes right after the last word, `(` or `)` of
+    /// the line. A time that no added record of `change` names, a time on a SOA, and a time past
+    /// the last moment of a mark give [`Rewrite::Canonical`]. So does a time for a comment with no
+    /// mark that has a later word, a word that blanks delimit, starting `;refreshed=`: a mark in
+    /// front of it would make that word a second mark.
+    ///
     /// Rule 6: a record that `change` removes and adds again with another lifetime alone keeps its
     /// entry, and its lifetime word changes in place. An entry that took its lifetime from `$TTL`
     /// or from the line above gets one written after its owner.
@@ -338,6 +390,9 @@ impl Document {
                     }
                     Lifetime::Last | Lifetime::Every => {}
                 }
+                if let Some(time) = plan.marks.get(&at) {
+                    edits.extend(self.mark(entry, *time)?);
+                }
                 self.write_entry(&mut out, entry, edits)?;
                 last = Some(&record.name);
                 off_above = false;
@@ -354,7 +409,7 @@ impl Document {
                     edits.push((insert, format!("{} ", record.ttl.seconds())));
                 }
                 // A record turned off has no time, and the reader refuses a mark on an `;off`
-                // line (ADR-156).
+                // line (ADR-156). Rule 5 never names such an entry.
                 if let Some(unmark) = self.unmark(entry)? {
                     edits.push(unmark);
                 }
@@ -406,6 +461,9 @@ impl Document {
                     let word = entry.words.serial.clone().ok_or(Rewrite::Canonical)?;
                     edits.push((word, serial.to_string()));
                 }
+                if let Some(time) = plan.marks.get(&at) {
+                    edits.extend(self.mark(entry, *time)?);
+                }
                 self.write_entry(&mut out, entry, edits)?;
             }
             for record in plan.added.get(&Some(at)).into_iter().flatten() {
@@ -448,6 +506,48 @@ impl Document {
             return Ok(Some((comment.after_words..comment.span.end, String::new())));
         }
         Ok(Some((mark.span.start + 1..mark.span.end, String::new())))
+    }
+
+    /// The edit that rule 5 makes to the `;refreshed=` mark of `entry`, so its record ends with
+    /// `time`, or none for a clear, or `None` where the line already says so.
+    fn mark(
+        &self,
+        entry: &Entry,
+        time: Option<NonZeroU64>,
+    ) -> Result<Option<(Range<usize>, String)>, Rewrite> {
+        let comment = entry.words.comment.as_ref();
+        let Some(time) = time else {
+            return self.unmark(entry);
+        };
+        let text = crate::civil::moment_text(time.get());
+        if let Some(mark) = comment.and_then(|comment| comment.mark.as_ref()) {
+            if mark.time == time {
+                return Ok(None);
+            }
+            return Ok(Some((
+                mark.span.start + REFRESHED.len()..mark.span.end,
+                text,
+            )));
+        }
+        if let Some(comment) = comment {
+            let after = comment.span.start + 1;
+            let rest = self.slice(after..comment.span.end)?;
+            // A later word of the comment that starts `;refreshed=` is a comment while the comment
+            // has no mark, and a second mark once one opens it, which the reader refuses. So such
+            // a comment takes no mark here (the zone_rewrite fuzz target found it). The words are
+            // those of the reader, which a CR delimits too (review B2N-001).
+            if crate::master::has_a_mark_word(rest.as_bytes()) {
+                return Err(Rewrite::Canonical);
+            }
+            let blank = match rest.as_bytes().first() {
+                Some(byte) if !crate::master::comment_blank(byte) => " ",
+                _ => "",
+            };
+            let edit = format!("{}{text}{blank}", &REFRESHED[1..]);
+            return Ok(Some((after..after, edit)));
+        }
+        let at = entry.words.words_end;
+        Ok(Some((at..at, format!(" {REFRESHED}{text}"))))
     }
 
     /// The span of `entry` with `edits` made in it, each a range of the text and what replaces it.
@@ -496,6 +596,8 @@ impl Document {
             off: HashMap::new(),
             marked: vec![false; self.entries.len()],
             unmarked: vec![false; self.entries.len()],
+            marks: HashMap::new(),
+            times: times_of(change)?,
         };
         // Rule 9: a record turned on is the added record of the same identity, its owner in any
         // case, its type and its canonical data, whatever its lifetime. It loses the mark in place
@@ -595,6 +697,17 @@ impl Document {
                 *slot = true;
             }
         }
+        for (index, record) in change.added.iter().enumerate() {
+            if taken.get(index).copied().unwrap_or(true) {
+                continue;
+            }
+            if let Some(at) = holding.get_mut(&identity(record)).and_then(Vec::pop) {
+                plan.marks.insert(at, plan.time_of(record));
+                if let Some(slot) = taken.get_mut(index) {
+                    *slot = true;
+                }
+            }
+        }
         let left = change
             .added
             .iter()
@@ -613,6 +726,12 @@ impl Document {
                 .entry(self.last_of(&record.name))
                 .or_default()
                 .push(record);
+        }
+        // Rule 5 writes each time that it takes as a mark. A time of a record of rule 3, rule 6 or
+        // rule 9 is left, and no line holds it until A2b-1b.
+        let written = plan.marks.values().filter(|time| time.is_some()).count();
+        if written != plan.times.len() {
+            return Err(Rewrite::Canonical);
         }
         Ok(plan)
     }
@@ -1827,7 +1946,8 @@ mod tests {
                 || plan.marked.get(at).copied().unwrap_or(false)
                 || plan.unmarked.get(at).copied().unwrap_or(false)
                 || plan.retimed.contains_key(&at)
-                || plan.serials.contains_key(&at);
+                || plan.serials.contains_key(&at)
+                || plan.marks.contains_key(&at);
             if named {
                 continue;
             }
@@ -2107,6 +2227,341 @@ mod tests {
                 bytes,
                 "{label} is stale: TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds"
             );
+        }
+    }
+
+    /// A time of the tests of rule 5, 2026-10-22T00:00:00Z, and an older one, 2020-01-01T00:00:00Z.
+    const NEW_TIME: u64 = 1_792_627_200;
+    const OLD_TIME: u64 = 1_577_836_800;
+
+    fn time(seconds: u64) -> NonZeroU64 {
+        NonZeroU64::new(seconds).unwrap()
+    }
+
+    /// The record of `text` at `owner` of `rtype`, as the file holds it, and its time there.
+    fn held(
+        text: &str,
+        owner: &str,
+        rtype: dns_proto::RecordType,
+    ) -> (Record<'static>, Option<u64>) {
+        let (file, _) = read(text);
+        let name = Name::from_text(owner).unwrap();
+        let at = file
+            .records
+            .iter()
+            .position(|record| record.name.eq_exact(&name) && record.record_type() == rtype)
+            .unwrap_or_else(|| panic!("no {rtype} at {owner} in {text:?}"));
+        let time = file
+            .refreshed
+            .iter()
+            .find(|(place, _)| *place == at)
+            .map(|(_, time)| time.get());
+        (file.records[at].clone(), time)
+    }
+
+    /// The change of the time of `record` alone, in its form of a frame: an add alone of the record
+    /// as it is held, with `time` for a set and none for a clear (ADR-156).
+    fn retimed(record: &Record<'static>, time: Option<u64>) -> Change {
+        Change {
+            added: vec![record.clone()],
+            times: time
+                .map(|time| (record.clone(), self::time(time)))
+                .into_iter()
+                .collect(),
+            ..Change::default()
+        }
+    }
+
+    /// Rule 5 on the line of `www` of each layout: the mark is set at the end of a line with no
+    /// comment, right after the `;` of a comment (with a blank only where the rest of the comment
+    /// starts with no blank, and none for a `;` alone), changed in place, and taken away, alone or
+    /// with the rest of its comment kept. Each result is exact, keeps every other byte, and reads
+    /// back with the record and its time. Breaks: the blank always added; the mark put before
+    /// trailing blanks lost or after the line end; the end of the words found by trimming the
+    /// line, which cuts an escaped blank or puts the mark inside parentheses.
+    #[test]
+    fn rule_5_writes_the_mark_where_the_reader_reads_it() {
+        let (t, o) = (
+            crate::civil::moment_text(NEW_TIME),
+            crate::civil::moment_text(OLD_TIME),
+        );
+        let fill = |text: &str| {
+            text.replace(";r=", ";refreshed=")
+                .replace("{t}", &t)
+                .replace("{o}", &o)
+        };
+        let (a, txt) = (dns_proto::RecordType::A, dns_proto::RecordType::TXT);
+        let set = Some(NEW_TIME);
+        let www = "www IN A 192.0.2.1";
+        // The record, the rest of its line before and after the change, with `;r=` for the mark,
+        // `{t}` for the new time and `{o}` for the old one.
+        let cases = [
+            (www, a, set, "\n", " ;r={t}\n"),
+            (www, a, set, "   \n", " ;r={t}   \n"),
+            (www, a, set, "  \r\n", " ;r={t}  \r\n"),
+            (www, a, set, " ;\n", " ;r={t}\n"),
+            (www, a, set, " ; note\n", " ;r={t} note\n"),
+            (www, a, set, " ;\tnote\n", " ;r={t}\tnote\n"),
+            (www, a, set, " ;note\n", " ;r={t} note\n"),
+            (www, a, set, " ; n;refreshed=x\n", " ;r={t} n;refreshed=x\n"),
+            (www, a, set, " ;r={o} note\n", " ;r={t} note\n"),
+            (www, a, None, " ;r={o} note\n", " ; note\n"),
+            (www, a, None, " ;r={o}\n", "\n"),
+            (www, a, None, " ; note\n", " ; note\n"),
+            ("www IN TXT \"a;b\"", txt, set, "\n", " ;r={t}\n"),
+            ("www IN TXT x\\ ", txt, set, "\n", " ;r={t}\n"),
+            ("www IN TXT ( \"a\"\n  \"b\" )", txt, set, "\n", " ;r={t}\n"),
+        ];
+        for (record, rtype, time, before, after) in cases {
+            let line = format!("{record}{}", fill(before));
+            let text = format!("{HEAD}{line}nas IN A 192.0.2.5 ; kept\n");
+            let (held_record, _) = held(&text, "www.home.arpa", rtype);
+            let result = applied(&text, retimed(&held_record, time)).unwrap();
+            let want = format!("{HEAD}{record}{}nas IN A 192.0.2.5 ; kept\n", fill(after));
+            assert_eq!(result, want, "{line:?}");
+            let (again, found) = held(&result, "www.home.arpa", rtype);
+            assert_eq!(identity(&again), identity(&held_record), "{line:?}");
+            assert_eq!(found, time, "{line:?}");
+        }
+        // The same time changes nothing.
+        let text = format!("{HEAD}www IN A 192.0.2.1 ;refreshed={t} note\n");
+        let (record, _) = held(&text, "www.home.arpa", a);
+        assert_eq!(applied(&text, retimed(&record, set)), Ok(text.clone()));
+    }
+
+    /// A comment with no mark whose later word starts `;refreshed=` is a comment, and a mark in
+    /// front of it would make that word a second mark, which the reader refuses. So a set there
+    /// gives `Canonical`, while a clear leaves the line as it is. The fuzz target `zone_rewrite`
+    /// found the text that the reader refused. Break: the check of the later words taken out.
+    #[test]
+    fn a_comment_with_a_later_word_of_a_mark_takes_no_mark() {
+        for comment in [
+            "; see ;refreshed=x",
+            ";refresh AAAA 2001:db8::25 ;refreshed=1979-03-19T23:10:01Z",
+            // A CR delimits a word of a comment, as a space and a tab do (review B2N-001).
+            "; a\r;refreshed=x",
+            ";\r;refreshed=x",
+        ] {
+            let text = format!("{HEAD}www IN A 192.0.2.1 {comment}\n");
+            let (record, time) = held(&text, "www.home.arpa", dns_proto::RecordType::A);
+            assert_eq!(time, None, "{comment}");
+            assert_eq!(
+                applied(&text, retimed(&record, Some(NEW_TIME))),
+                Err(Rewrite::Canonical),
+                "{comment}"
+            );
+            assert_eq!(applied(&text, retimed(&record, None)), Ok(text.clone()));
+        }
+        // Inside a word, the text is comment, and the mark goes in front of it.
+        let text = format!("{HEAD}www IN A 192.0.2.1 ; see;refreshed=x\n");
+        let (record, _) = held(&text, "www.home.arpa", dns_proto::RecordType::A);
+        assert!(applied(&text, retimed(&record, Some(NEW_TIME))).is_ok());
+        // The rule holds for the line of the record alone: a clean record beside such a comment,
+        // or beside quoted text that holds the words, takes its mark (review B2C-001).
+        let t = crate::civil::moment_text(NEW_TIME);
+        for (other, rtype) in [
+            (
+                "nas IN A 192.0.2.5 ; see ;refreshed=x",
+                dns_proto::RecordType::A,
+            ),
+            ("nas IN TXT \"a ;refreshed=x\"", dns_proto::RecordType::TXT),
+            (
+                "nas IN TXT \"a;b;refreshed=x\" ; note",
+                dns_proto::RecordType::TXT,
+            ),
+        ] {
+            let text = format!("{HEAD}{other}\nwww IN A 192.0.2.1\n");
+            let (record, _) = held(&text, "www.home.arpa", dns_proto::RecordType::A);
+            assert_eq!(
+                applied(&text, retimed(&record, Some(NEW_TIME))),
+                Ok(format!(
+                    "{HEAD}{other}\nwww IN A 192.0.2.1 ;refreshed={t}\n"
+                )),
+                "{other}"
+            );
+            // And the quoted words are no comment of their own line.
+            if rtype == dns_proto::RecordType::TXT {
+                let (txt, _) = held(&text, "nas.home.arpa", rtype);
+                assert!(
+                    applied(&text, retimed(&txt, Some(NEW_TIME))).is_ok(),
+                    "{other}"
+                );
+            }
+        }
+    }
+
+    /// A change of a time alone keeps the lifetime as written, whether the line states it, takes it
+    /// from `$TTL`, or takes it from the line above, in the add alone of a frame. Break: rule 6
+    /// taking the add, which writes a lifetime.
+    #[test]
+    fn a_change_of_a_time_alone_keeps_the_lifetime_as_written() {
+        let t = crate::civil::moment_text(NEW_TIME);
+        let texts = [
+            (
+                format!("{HEAD}www IN A 192.0.2.1\n"),
+                format!("{HEAD}www IN A 192.0.2.1 ;refreshed={t}\n"),
+            ),
+            (
+                format!("{HEAD}www 60 IN A 192.0.2.1\n"),
+                format!("{HEAD}www 60 IN A 192.0.2.1 ;refreshed={t}\n"),
+            ),
+            (
+                "@ 300 IN SOA ns admin 1 3600 600 604800 300\n IN NS ns\nwww 60 IN A 192.0.2.1\n\
+                 \x20IN AAAA 2001:db8::1\n"
+                    .to_string(),
+                format!(
+                    "@ 300 IN SOA ns admin 1 3600 600 604800 300\n IN NS ns\n\
+                     www 60 IN A 192.0.2.1\n IN AAAA 2001:db8::1 ;refreshed={t}\n"
+                ),
+            ),
+        ];
+        for (text, expected) in texts {
+            let rtype = match text.contains("AAAA") {
+                true => dns_proto::RecordType::AAAA,
+                false => dns_proto::RecordType::A,
+            };
+            let (record, _) = held(&text, "www.home.arpa", rtype);
+            assert_eq!(
+                applied(&text, retimed(&record, Some(NEW_TIME))),
+                Ok(expected),
+                "{text:?}"
+            );
+        }
+    }
+
+    /// A time of a record of rule 6, rule 9 or rule 3, or of a record removed and added again,
+    /// gives `Canonical` until A2b-1b writes it, so no text drops a time that the change gives. A
+    /// new lifetime with no time keeps the line and its mark. Break: the check of the times left
+    /// taken out.
+    #[test]
+    fn a_time_of_rule_3_6_or_9_waits_for_a2b_1b() {
+        let o = crate::civil::moment_text(OLD_TIME);
+        let a = dns_proto::RecordType::A;
+        let text = format!("{HEAD}www 60 IN A 192.0.2.1 ;refreshed={o}\n;off www IN A 192.0.2.9\n");
+        let (record, _) = held(&text, "www.home.arpa", a);
+        let mut longer = record.clone();
+        longer.ttl = dns_proto::Ttl::new(90).unwrap();
+        let (file, _) = read(&text);
+        let off = file.off[0].clone();
+        let new = self::record("new IN A 192.0.2.7");
+        let lifetime = Change {
+            removed: vec![record.clone()],
+            added: vec![longer.clone()],
+            ..Change::default()
+        };
+        let turned_on = Change {
+            off_removed: vec![off.clone()],
+            added: vec![off.clone()],
+            ..Change::default()
+        };
+        let added = Change {
+            added: vec![new.clone()],
+            ..Change::default()
+        };
+        let pair = Change {
+            removed: vec![record.clone()],
+            added: vec![record.clone()],
+            ..Change::default()
+        };
+        for (change, timed) in [
+            (&lifetime, &longer),
+            (&turned_on, &off),
+            (&added, &new),
+            (&pair, &record),
+        ] {
+            let with = Change {
+                times: vec![(timed.clone(), time(NEW_TIME))],
+                ..change.clone()
+            };
+            assert_eq!(applied(&text, with), Err(Rewrite::Canonical), "{timed:?}");
+            assert!(applied(&text, change.clone()).is_ok(), "{timed:?}");
+        }
+        assert_eq!(
+            applied(&text, lifetime),
+            Ok(format!(
+                "{HEAD}www 90 IN A 192.0.2.1 ;refreshed={o}\n;off www IN A 192.0.2.9\n"
+            ))
+        );
+    }
+
+    /// A time that no line can hold gives `Canonical`: a time of a record that the change does not
+    /// add, a time on the SOA, and a time past the last moment of a mark, while the last moment
+    /// itself is written. An ANAME beside a change of time keeps its line byte for byte.
+    #[test]
+    fn a_time_that_no_line_can_hold_is_canonical() {
+        let text = format!("{HEAD}www IN A 192.0.2.1\nnas IN ANAME lb.example.net.\n");
+        let (www, _) = held(&text, "www.home.arpa", dns_proto::RecordType::A);
+        let (soa, _) = held(&text, "home.arpa", dns_proto::RecordType::SOA);
+        let unnamed = Change {
+            times: vec![(www.clone(), time(NEW_TIME))],
+            ..Change::default()
+        };
+        assert_eq!(applied(&text, unnamed), Err(Rewrite::Canonical));
+        assert_eq!(
+            applied(&text, retimed(&soa, Some(NEW_TIME))),
+            Err(Rewrite::Canonical)
+        );
+        let last = crate::replay::LAST_TIME;
+        assert_eq!(
+            applied(&text, retimed(&www, Some(last + 1))),
+            Err(Rewrite::Canonical)
+        );
+        let result = applied(&text, retimed(&www, Some(last))).unwrap();
+        assert!(
+            result.contains("www IN A 192.0.2.1 ;refreshed=9999-12-31T23:59:59Z\n"),
+            "{result}"
+        );
+        assert!(
+            result.contains("\nnas IN ANAME lb.example.net.\n"),
+            "{result}"
+        );
+        assert_eq!(read(&result).0.anames, read(&text).0.anames);
+    }
+
+    /// Each text of the property, with a mark on every record that can hold one, takes a set, a
+    /// change and a clear of the time of each record: the text reads back with the times of the
+    /// change, by record, and keeps every entry that the plan does not name.
+    #[test]
+    fn every_change_of_a_time_reads_back() {
+        for text in &rewrite_texts() {
+            for with in [text.clone(), marked(text).0] {
+                let (file, document) = read(&with);
+                for (at, record) in file.records.iter().enumerate() {
+                    if record.record_type() == dns_proto::RecordType::SOA {
+                        continue;
+                    }
+                    let before = file
+                        .refreshed
+                        .iter()
+                        .find(|(place, _)| *place == at)
+                        .map(|(_, time)| time.get());
+                    for after in [Some(NEW_TIME), Some(OLD_TIME + 1), None] {
+                        let change = retimed(record, after);
+                        let result = document.apply(&change).unwrap();
+                        let (again, _) = read(&result);
+                        assert_eq!(again.records, file.records, "{with:?}\n{result}");
+                        let found = again
+                            .refreshed
+                            .iter()
+                            .find(|(place, _)| *place == at)
+                            .map(|(_, time)| time.get());
+                        assert_eq!(found, after, "{with:?}\n{result}");
+                        // Every other record keeps its time.
+                        let others = |refreshed: &[(usize, NonZeroU64)]| -> Vec<(usize, u64)> {
+                            refreshed
+                                .iter()
+                                .filter(|(place, _)| *place != at)
+                                .map(|(place, time)| (*place, time.get()))
+                                .collect()
+                        };
+                        assert_eq!(others(&again.refreshed), others(&file.refreshed));
+                        keeps_the_rest(&document, &change, &result);
+                        if after == before {
+                            assert_eq!(result, with, "no change of the time");
+                        }
+                    }
+                }
+            }
         }
     }
 }

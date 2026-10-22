@@ -176,12 +176,40 @@ the design of each stays in `05-dynamic-updates.md`.
       a second mark, a mark where no record ends, and a mark on an `;off` line, on the SOA or on an
       ANAME. Rule 9 of `apply` drops the mark of a record turned off. `manual/zones.md` and
       `manual/troubleshooting.md`. Fuzz: `zone_read` and `zone_rewrite`.
-- [ ] Aging, A2b: rule 5 of `apply`, before an existing comment, at the end of the line, or taken
-      away for a clear, and the marks in `Zone::export`. `change_between` in `config` fills
-      `Change.times` with the sets and the clears from the zone of the files to the zone at the
-      head, and `same_records` compares the times, so a kept checkpoint writes the time of each
-      record. The test `a_kept_checkpoint_keeps_a_mark_whose_time_the_zone_dropped_until_a2b`
-      flips. Fuzz: `zone_rewrite`.
+- [x] Aging, A2b-1a (plan 2 of A2b): rule 5 of `apply` for the add alone of a held record, a change
+      of its time, before rule 3. The mark is set right after the `;` of a comment or after the last
+      word of the line, changed in place, or taken away for a clear, the rest of the comment byte
+      for byte. `Canonical` for a time that no line can hold, and for a comment with no mark that
+      has a later word of a mark, by the one rule of words that the reader uses. A time of a record
+      removed and added again, or of rule 3, 6 or 9, gives `Canonical` until A2b-1b. Tests of each
+      edit by its exact text, of the lifetime kept, of the later words (a CR included, beside a
+      clean record, and inside quotes), of the times that no line can hold, and of every change of
+      a time over the texts of the property.
+- [ ] Aging, A2b-1b: a removal and an add again of the same record as rule 5, a set or a clear;
+      rule 6, rule 9 and rule 3 with the time of their added record, and rule 6 and rule 9 keeping
+      the mark of the line where the change gives no time, until A2b-4. The setter of a time in a
+      zone refuses a time past 9999-12-31T23:59:59Z: an update with one fails with `Unreplayable`,
+      and the replay onto the sets refuses one with `TimeRange` on its own. Tests of the pair, a
+      clear included, of the rules that carry a time, of rule 3 at the end of the text, of the
+      setter at the edge of the range, of the last step of an update, and of the replay.
+- [ ] Aging, A2b-2: the fuzz of rule 5: `zone_rewrite` with a format of its own for steps of time,
+      an add alone that sets or clears the time of a record, a model of the times of its own that
+      the replayed zone and the text both give, a branch of times that no line can hold, and new
+      seeds. The text keeps the time of the file where rule 6 keeps its mark. A `Canonical` for a
+      later word of a mark passes only where the change times the record of that line, as the
+      reader cuts its comment. The input that the target found refused is a regression, which
+      `tests/regressions.rs` replays. The old inputs kept in the repository keep their meaning.
+- [ ] Aging, A2b-3 (needs A1b): the marks in `Zone::export`, each line with the time of its own
+      record (`time_of`). Tests of the order of the export against the order of the times, and of
+      the bound of A1b against the export with marks.
+- [ ] Aging, A2b-4 (needs A2b-3): the checkpoint: `change_between` in `config` writes the add alone
+      of each time that the zone at the head changed against the zone of the files, and the times of
+      rule 6, rule 3 and a turn on, and rule 6 and rule 9 of `apply` then take a mark away where
+      the change gives no time; a comparison of the checkpoint alone,
+      `same_checkpoint_state`, compares the times, and `same_records` stays as it is for the thaw,
+      the rollback and the warning of a serial. The test
+      `a_kept_checkpoint_keeps_a_mark_whose_time_the_zone_dropped_until_a2b` flips. 05, 04 and
+      `manual/zones.md`.
 - [ ] Aging, A3 (needs A2b): its refreshes write frames of times alone. Such a frame sets or clears
       a mark that a checkpoint keeps only once A2b writes the marks and compares them, so A3 lands
       after A2b, as the maintainer ordered on 2026-10-22. `Zone::update` with aging: the trace of the
