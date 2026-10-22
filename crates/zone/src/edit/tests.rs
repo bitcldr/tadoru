@@ -64,6 +64,15 @@ fn line(list: EditList, index: usize) -> EditLine {
     EditLine::new(list, index)
 }
 
+/// A WKS record of 192.0.2.1 at `owner`, for `protocol`, with `bitmap`.
+fn wks(owner: &str, protocol: u8, bitmap: u8) -> Item {
+    let data = [192, 0, 2, 1, protocol, bitmap];
+    let rdata = UnknownRdata::new(RecordType::new(11), &data)
+        .unwrap()
+        .into_owned();
+    Item::new(name(owner), RData::Unknown(rdata))
+}
+
 /// The SOA record of example.com, as an item.
 fn soa_item() -> Item {
     let text =
@@ -253,6 +262,221 @@ fn a_record_with_no_wire_form_or_a_nul_is_refused() {
 }
 
 #[test]
+fn one_record_or_one_set_named_twice_is_refused() {
+    // Across lists, the later list names it.
+    let lists = Lists {
+        add: vec![add(WWW_A, None)],
+        remove: vec![sent(WWW_A)],
+        ..Lists::default()
+    };
+    assert_eq!(
+        Edit::new(lists),
+        Err(RequestError::NamedTwice {
+            line: line(EditList::Remove, 0)
+        })
+    );
+    // The owner in another case, and a name in the data in another case, are one record.
+    let lists = Lists {
+        remove: vec![sent(WWW_A), sent("WWW.example.com. IN A 192.0.2.1")],
+        ..Lists::default()
+    };
+    assert_eq!(
+        Edit::new(lists),
+        Err(RequestError::NamedTwice {
+            line: line(EditList::Remove, 1)
+        })
+    );
+    let lists = Lists {
+        turn_off: vec![
+            sent("example.com. IN MX 10 MAIL.example.com."),
+            sent("example.com. IN MX 10 mail.example.com."),
+        ],
+        ..Lists::default()
+    };
+    assert_eq!(
+        Edit::new(lists),
+        Err(RequestError::NamedTwice {
+            line: line(EditList::TurnOff, 1)
+        })
+    );
+    let lists = Lists {
+        set_ttl: vec![
+            set_ttl("www.example.com", RecordType::A, 60),
+            set_ttl("WWW.example.com", RecordType::A, 60),
+        ],
+        ..Lists::default()
+    };
+    assert_eq!(
+        Edit::new(lists),
+        Err(RequestError::NamedTwice {
+            line: line(EditList::SetTtl, 1)
+        })
+    );
+    // The control: two records of one set, and two sets of one name.
+    let lists = Lists {
+        remove: vec![sent(WWW_A), sent("www.example.com. IN A 192.0.2.9")],
+        set_ttl: vec![
+            set_ttl("www.example.com", RecordType::A, 60),
+            set_ttl("www.example.com", RecordType::AAAA, 60),
+        ],
+        ..Lists::default()
+    };
+    assert_eq!(Edit::new(lists).unwrap().len(), 4);
+}
+
+#[test]
+fn two_lifetimes_stated_for_one_set_are_refused() {
+    let one = "www.example.com. IN A 192.0.2.1";
+    let two = "www.example.com. IN A 192.0.2.2";
+    let lists = Lists {
+        add: vec![add(two, Some(600)), add(one, Some(300))],
+        ..Lists::default()
+    };
+    // The octets of the lifetime order the two adds: 300 first, so the add at 600 answers.
+    assert_eq!(
+        Edit::new(lists),
+        Err(RequestError::TwoLifetimes {
+            line: line(EditList::Add, 0)
+        })
+    );
+    let lists = Lists {
+        add: vec![add(one, Some(300))],
+        set_ttl: vec![set_ttl("www.example.com", RecordType::A, 600)],
+        ..Lists::default()
+    };
+    assert_eq!(
+        Edit::new(lists),
+        Err(RequestError::TwoLifetimes {
+            line: line(EditList::SetTtl, 0)
+        })
+    );
+    // The controls: a lifetime that agrees, and an add that states none.
+    let agrees = Lists {
+        add: vec![add(one, Some(300)), add(two, None)],
+        set_ttl: vec![set_ttl("www.example.com", RecordType::A, 300)],
+        ..Lists::default()
+    };
+    assert_eq!(Edit::new(agrees).unwrap().len(), 3);
+    let none = Lists {
+        add: vec![add(one, None)],
+        set_ttl: vec![set_ttl("www.example.com", RecordType::A, 600)],
+        ..Lists::default()
+    };
+    assert_eq!(Edit::new(none).unwrap().len(), 2);
+}
+
+#[test]
+fn two_adds_or_turns_on_that_replace_each_other_are_refused() {
+    let cname = |target: &str| format!("alias.example.com. IN CNAME {target}.example.com.");
+    let dname = |target: &str| format!("map.example.com. IN DNAME {target}.example.net.");
+    let refused = |lists: Lists, at: EditLine| {
+        assert_eq!(
+            Edit::new(lists),
+            Err(RequestError::ReplacesItself { line: at })
+        );
+    };
+    // Two adds, an add and a turn on, and two turns on (ADR-158).
+    refused(
+        Lists {
+            add: vec![add(&cname("a"), None), add(&cname("b"), None)],
+            ..Lists::default()
+        },
+        line(EditList::Add, 1),
+    );
+    refused(
+        Lists {
+            add: vec![add(&cname("a"), None)],
+            turn_on: vec![sent(&cname("b"))],
+            ..Lists::default()
+        },
+        line(EditList::TurnOn, 0),
+    );
+    refused(
+        Lists {
+            turn_on: vec![sent(&dname("a")), sent(&dname("b"))],
+            ..Lists::default()
+        },
+        line(EditList::TurnOn, 1),
+    );
+    refused(
+        Lists {
+            add: vec![add(&dname("a"), None)],
+            turn_on: vec![sent(&dname("b"))],
+            ..Lists::default()
+        },
+        line(EditList::TurnOn, 0),
+    );
+    refused(
+        Lists {
+            turn_on: vec![
+                sent_item(wks("svc.example.com", 6, 0x40), "w"),
+                sent_item(wks("svc.example.com", 6, 0x80), "w"),
+            ],
+            ..Lists::default()
+        },
+        line(EditList::TurnOn, 1),
+    );
+    refused(
+        Lists {
+            add: vec![Sent {
+                item: Add {
+                    item: wks("svc.example.com", 6, 0x40),
+                    lifetime: None,
+                },
+                text: "w".into(),
+            }],
+            turn_on: vec![sent_item(wks("svc.example.com", 6, 0x80), "w")],
+            ..Lists::default()
+        },
+        line(EditList::TurnOn, 0),
+    );
+    // The cases that ADR-095 and ADR-158 add up to: two turns on of CNAME, two adds of DNAME, and
+    // two adds of WKS.
+    refused(
+        Lists {
+            turn_on: vec![sent(&cname("a")), sent(&cname("b"))],
+            ..Lists::default()
+        },
+        line(EditList::TurnOn, 1),
+    );
+    refused(
+        Lists {
+            add: vec![add(&dname("a"), None), add(&dname("b"), None)],
+            ..Lists::default()
+        },
+        line(EditList::Add, 1),
+    );
+    let wks_add = |bitmap: u8| Sent {
+        item: Add {
+            item: wks("svc.example.com", 6, bitmap),
+            lifetime: None,
+        },
+        text: "w".into(),
+    };
+    refused(
+        Lists {
+            add: vec![wks_add(0x40), wks_add(0x80)],
+            ..Lists::default()
+        },
+        line(EditList::Add, 1),
+    );
+    // The controls: WKS of another protocol, CNAMEs at two names, and a removal beside an add.
+    let fine = Lists {
+        add: vec![
+            add(&cname("a"), None),
+            add("other.example.com. IN CNAME b.example.com.", None),
+        ],
+        remove: vec![sent(&cname("b"))],
+        turn_on: vec![
+            sent_item(wks("svc.example.com", 6, 0x40), "w"),
+            sent_item(wks("svc.example.com", 17, 0x40), "w"),
+        ],
+        ..Lists::default()
+    };
+    assert_eq!(Edit::new(fine).unwrap().len(), 5);
+}
+
+#[test]
 fn the_octets_of_each_line_are_those_of_decision_4() {
     let lists = Lists {
         add: vec![
@@ -302,6 +526,49 @@ fn the_text_of_a_line_is_as_sent_and_a_set_ttl_item_is_rendered() {
     assert_eq!(edit.text(line(EditList::Remove, 0)), None);
     let each: Vec<EditLine> = edit.each().collect();
     assert_eq!(each, [line(EditList::Add, 0), line(EditList::SetTtl, 0)]);
+}
+
+#[test]
+fn two_orders_of_one_request_name_the_same_line() {
+    // Two pairs: a and A, b and B. In rank order the pair of a comes first, whatever the order
+    // sent.
+    let lines = [
+        "a.example.com. IN A 192.0.2.1",
+        "b.example.com. IN A 192.0.2.2",
+        "A.example.com. IN A 192.0.2.1",
+        "B.example.com. IN A 192.0.2.2",
+    ];
+    let named = |order: &[usize]| {
+        let lists = Lists {
+            remove: order.iter().map(|at| sent(lines[*at])).collect(),
+            ..Lists::default()
+        };
+        let Err(RequestError::NamedTwice { line }) = Edit::new(lists.clone()) else {
+            panic!("named twice");
+        };
+        lists.remove[line.index()].item.key()
+    };
+    let one = named(&[0, 1, 2, 3]);
+    assert_eq!(named(&[3, 2, 1, 0]), one);
+    assert_eq!(named(&[1, 3, 0, 2]), one);
+}
+
+/// Of two lines with equal octets, the later one sent is named, in each order (RZ1-003).
+#[test]
+fn of_two_lines_with_equal_octets_the_later_one_sent_is_named() {
+    let lower = "www.example.com. IN A 192.0.2.1";
+    let upper = "WWW.example.com. IN A 192.0.2.1";
+    for (first, second) in [(lower, upper), (upper, lower)] {
+        let lists = Lists {
+            remove: vec![sent(first), sent(second)],
+            ..Lists::default()
+        };
+        let edit_lists = lists.clone();
+        let Err(RequestError::NamedTwice { line }) = Edit::new(lists) else {
+            panic!("named twice");
+        };
+        assert_eq!(edit_lists.remove[line.index()].text, second);
+    }
 }
 
 #[test]

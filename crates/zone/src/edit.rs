@@ -7,12 +7,13 @@
 //! rank that orders the lines of one step, come from the same value.
 
 use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 
 use dns_proto::{Class, Name, RData, Record, RecordType, Ttl};
 
 use crate::master::not_record_data;
-use crate::update::MAX_UPDATE_RECORDS;
-use crate::{canonical_data, made_by_a_signer};
+use crate::update::{MAX_UPDATE_RECORDS, wks_head};
+use crate::{RecordKey, canonical_data, key_of, made_by_a_signer, record_key};
 
 /// One of the five lists of a request, in the order of the fingerprint (ADR-095 Decision 4) and of
 /// the outcomes that a row keeps (Decision 6).
@@ -107,6 +108,12 @@ impl Item {
     pub(crate) fn record(&self, ttl: Ttl) -> Record<'static> {
         Record::new(self.owner.clone(), Class::IN, ttl, self.rdata.clone())
     }
+
+    /// What tells the record of the item from another: its owner in any case, its type and its
+    /// canonical data, as a set holds a record once.
+    pub(crate) fn key(&self) -> RecordKey {
+        record_key(&self.record(Ttl::ZERO))
+    }
 }
 
 /// An add: the record, and its lifetime where the line states one.
@@ -188,6 +195,15 @@ impl Lists {
                 .map(|item| (&item.owner, item.record_type())),
         }
     }
+
+    /// The lifetime that the line states for its set: an add with one, and a set_ttl item.
+    fn stated(&self, line: EditLine) -> Option<Ttl> {
+        match line.list {
+            EditList::Add => self.add.get(line.index).and_then(|sent| sent.item.lifetime),
+            EditList::SetTtl => self.set_ttl.get(line.index).map(|item| item.ttl),
+            _ => None,
+        }
+    }
 }
 
 /// Why a request is refused alone, with no zone. None of them is stored under the key: the
@@ -214,6 +230,12 @@ pub enum RequestError {
     Soa { line: EditLine },
     #[error("the line names a type that a signer makes")]
     SignerType { line: EditLine },
+    #[error("the request names one record or one set in two lines")]
+    NamedTwice { line: EditLine },
+    #[error("the request states two lifetimes for one set")]
+    TwoLifetimes { line: EditLine },
+    #[error("two lines of the request replace each other")]
+    ReplacesItself { line: EditLine },
 }
 
 impl RequestError {
@@ -228,6 +250,9 @@ impl RequestError {
             | Self::Nul { .. } => None,
             Self::Soa { .. } => Some("soa"),
             Self::SignerType { .. } => Some("signer-type"),
+            Self::NamedTwice { .. } => Some("named-twice"),
+            Self::TwoLifetimes { .. } => Some("two-lifetimes"),
+            Self::ReplacesItself { .. } => Some("replaces-itself"),
         }
     }
 
@@ -239,16 +264,20 @@ impl RequestError {
             | Self::NoWire { line }
             | Self::Nul { line }
             | Self::Soa { line }
-            | Self::SignerType { line } => Some(*line),
+            | Self::SignerType { line }
+            | Self::NamedTwice { line }
+            | Self::TwoLifetimes { line }
+            | Self::ReplacesItself { line } => Some(*line),
         }
     }
 }
 
 /// A request of the record route that passed every check of the request alone.
 ///
-/// It holds 1 to [`MAX_UPDATE_RECORDS`] lines and set_ttl items. No line is a SOA, a type that a
-/// signer makes or a type that no zone holds, each record writes in wire form, and no text holds a
-/// NUL.
+/// It holds 1 to [`MAX_UPDATE_RECORDS`] lines and set_ttl items. No identity is in two lines and
+/// no set in two set_ttl items, no set gets two stated lifetimes, no line is a SOA, a type that a
+/// signer makes or a type that no zone holds, each record writes in wire form, no text holds a
+/// NUL, and no two adds or turns on replace each other (ADR-158).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Edit {
     lists: Lists,
@@ -258,8 +287,8 @@ pub struct Edit {
 
 impl Edit {
     /// Check `lists` alone. Where several lines break a rule, the one of the lowest rank answers,
-    /// so two orders of one request name the same line. The rules run in the order of
-    /// [`RequestError`].
+    /// and of a pair the one met second in rank order, so two orders of one request name the same
+    /// line. The rules run in the order of [`RequestError`].
     pub fn new(lists: Lists) -> Result<Self, RequestError> {
         let lines: usize = EditList::ALL.iter().map(|list| lists.len(*list)).sum();
         if lines == 0 {
@@ -275,6 +304,7 @@ impl Edit {
         let edit = Self { lists, octets };
         let ranked = edit.ranked();
         edit.check_each(&ranked)?;
+        edit.check_pairs(&ranked)?;
         Ok(edit)
     }
 
@@ -378,6 +408,75 @@ impl Edit {
             return Err(RequestError::SignerType { line });
         }
         Ok(())
+    }
+
+    /// The rules of two lines, in rank order: the second line of the first pair answers.
+    fn check_pairs(&self, ranked: &[EditLine]) -> Result<(), RequestError> {
+        // One identity in two lines, and one set in two set_ttl items.
+        let mut records: HashSet<RecordKey> = HashSet::new();
+        let mut sets: HashSet<(Vec<u8>, RecordType)> = HashSet::new();
+        for line in ranked {
+            let fresh = match self.item(*line) {
+                Some(item) => records.insert(item.key()),
+                None => self
+                    .lists
+                    .named(*line)
+                    .is_some_and(|(owner, rtype)| sets.insert((key_of(owner), rtype))),
+            };
+            if !fresh {
+                return Err(RequestError::NamedTwice { line: *line });
+            }
+        }
+        // Two stated lifetimes for one set: two adds, or an add and a set_ttl item.
+        let mut stated: HashMap<(Vec<u8>, RecordType), Ttl> = HashMap::new();
+        for line in ranked {
+            let (Some((owner, rtype)), Some(ttl)) =
+                (self.lists.named(*line), self.lists.stated(*line))
+            else {
+                continue;
+            };
+            let held = *stated.entry((key_of(owner), rtype)).or_insert(ttl);
+            if held != ttl {
+                return Err(RequestError::TwoLifetimes { line: *line });
+            }
+        }
+        // Two adds or turns on that replace each other (ADR-158): two CNAME or two DNAME at one
+        // name, and two WKS of one name, address and protocol.
+        let mut replacing: HashSet<(Vec<u8>, Replaces)> = HashSet::new();
+        for line in ranked
+            .iter()
+            .filter(|line| matches!(line.list, EditList::Add | EditList::TurnOn))
+        {
+            let Some(item) = self.item(*line) else {
+                continue;
+            };
+            let Some(kind) = Replaces::of(item) else {
+                continue;
+            };
+            if !replacing.insert((key_of(item.owner()), kind)) {
+                return Err(RequestError::ReplacesItself { line: *line });
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What one record replaces under RFC 2136 at its name: the CNAME, the DNAME, or the WKS record of
+/// its address and protocol.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Replaces {
+    Cname,
+    Dname,
+    Wks(Vec<u8>),
+}
+
+impl Replaces {
+    fn of(item: &Item) -> Option<Self> {
+        match item.record_type() {
+            RecordType::CNAME => Some(Self::Cname),
+            RecordType::DNAME => Some(Self::Dname),
+            _ => wks_head(&item.record(Ttl::ZERO)).map(Self::Wks),
+        }
     }
 }
 

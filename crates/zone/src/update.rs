@@ -1121,7 +1121,7 @@ pub(crate) fn identity(record: &Record<'_>) -> Identity {
 
 /// The address and protocol of a WKS record, the first five octets of its data, or `None` for a
 /// record of another type or of data too short to hold them.
-fn wks_head(record: &Record<'_>) -> Option<Vec<u8>> {
+pub(crate) fn wks_head(record: &Record<'_>) -> Option<Vec<u8>> {
     if record.record_type() != WKS {
         return None;
     }
