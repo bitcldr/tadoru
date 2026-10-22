@@ -272,6 +272,53 @@ impl RequestError {
     }
 }
 
+/// Why a record change does not apply to a zone, under the lock. A refusal is stored under the key
+/// of the request (ADR-095 Decision 5), and so is a change that does not replay. A zone that takes
+/// no edit is a guard of config, which refuses such a zone first, and nothing stores it.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum EditError {
+    #[error("{0}")]
+    Refused(EditRefusal),
+    /// The change of the request does not replay onto the zone before it, which is a defect of
+    /// this build: a stored `500` (ADR-095 Decision 3).
+    #[error(
+        "the change does not replay onto the zone at the {rtype} record of {name}, which is a \
+         defect of this server"
+    )]
+    Unreplayable {
+        name: Name<'static>,
+        rtype: RecordType,
+    },
+    #[error("{0}")]
+    NotEditable(NotEditable),
+}
+
+/// A refusal of a record change by the zone, a stored `422` with its rule.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum EditRefusal {
+    /// A zone that `$INCLUDE` splits, which takes hand edits alone.
+    #[error("the zone is split over more than one file, and takes hand edits alone")]
+    Kind,
+    /// A CNAME added or turned on at a name that holds other data.
+    #[error("a CNAME and other data never share a name")]
+    CnameBesideData { line: EditLine },
+    /// Data added or turned on at a name that holds a CNAME.
+    #[error("a name that holds a CNAME holds no other data")]
+    DataAtCname { line: EditLine },
+    /// The zone after the change breaks a rule of a zone.
+    #[error("the change leaves a zone that breaks a rule: {0}")]
+    Broken(crate::ZoneError),
+}
+
+/// A zone that no record change edits, which config refuses before it reads one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum NotEditable {
+    #[error("the zone is one this server serves itself")]
+    BuiltIn,
+    #[error("the zone is stopped")]
+    Stopped,
+}
+
 /// A request of the record route that passed every check of the request alone.
 ///
 /// It holds 1 to [`MAX_UPDATE_RECORDS`] lines and set_ttl items. No identity is in two lines and
@@ -519,7 +566,7 @@ fn octets_of(lists: &Lists, list: EditList) -> Vec<Vec<u8>> {
 
 /// A record in the octets of Decision 4. Data past 65,535 octets has no wire form, which
 /// [`Edit::new`] refuses; its RDLENGTH here stops at the top, so the octets still tell it apart.
-fn record_octets(item: &Item, lifetime: Option<Ttl>) -> Vec<u8> {
+pub(crate) fn record_octets(item: &Item, lifetime: Option<Ttl>) -> Vec<u8> {
     let mut out = Vec::new();
     item.owner.write_canonical(&mut out);
     out.extend_from_slice(&item.record_type().value().to_be_bytes());
@@ -530,6 +577,8 @@ fn record_octets(item: &Item, lifetime: Option<Ttl>) -> Vec<u8> {
     out.extend_from_slice(&data);
     out
 }
+
+mod engine;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

@@ -303,7 +303,7 @@ impl Zone {
     /// The checks of `transaction` that read it alone and `serial`, the serial of the zone before
     /// it, in the order of [`Zone::replay`]. Whether it changes records: a freeze that fits
     /// changes none.
-    fn alone(transaction: &Transaction, serial: u32) -> Result<bool, ReplayError> {
+    pub(crate) fn alone(transaction: &Transaction, serial: u32) -> Result<bool, ReplayError> {
         let sequence = transaction.sequence;
         if transaction.kind.is_mark()
             && !(transaction.removed.is_empty() && transaction.added.is_empty())

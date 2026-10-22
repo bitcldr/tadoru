@@ -196,9 +196,12 @@ impl Transaction {
     /// removed to the list. A record removed off and added with the same owner in any case, type
     /// and canonical data is turned on, whatever its lifetime, because the replay takes a record of
     /// the list by that identity and serves the one added. A record removed off alone is deleted
-    /// while off, and one added off alone is added off. The records removed come
-    /// first in the order of `change.removed`, then those deleted while off. The records added
-    /// come in the order of `change.added`, then those added off. No record has a refresh time.
+    /// while off, and one added off alone is added off. The records deleted come first, in the
+    /// order of `change.removed`, then those turned off, in the order of `change.off_added`, which
+    /// is the order that the replay gives the list of records turned off, then those deleted while
+    /// off. Review found the records turned off in the order of the zone, which a record change
+    /// does not keep (RZ1-002). The records added come in the order of `change.added`, then those
+    /// added off. No record has a refresh time.
     pub fn change(
         sequence: u64,
         (serial_before, serial_after): (u32, u32),
@@ -218,13 +221,21 @@ impl Transaction {
         let removals = change
             .removed
             .iter()
+            .filter(|record| !off_added.contains(&crate::update::identity(record)))
             .map(|record| Removed {
                 record: record.clone(),
-                how: match off_added.contains(&crate::update::identity(record)) {
-                    true => Removal::TurnedOff,
-                    false => Removal::Deleted,
-                },
+                how: Removal::Deleted,
             })
+            .chain(
+                change
+                    .off_added
+                    .iter()
+                    .filter(|record| removed.contains(&crate::update::identity(record)))
+                    .map(|record| Removed {
+                        record: record.clone(),
+                        how: Removal::TurnedOff,
+                    }),
+            )
             .chain(
                 change
                     .off_removed
