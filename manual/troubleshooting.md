@@ -475,6 +475,17 @@ refusal names the rule, such as a `[[forward]]` at a name that the updates of th
 answer. Change or delete the `[[forward]]` or the record that the refusal names. The journal of
 such a zone replays, so `tadoru zone journal cut` and `tadoru zone journal remake` do not take it.
 
+## A change of records that one zone holds back
+
+A change of records reads, for every zone, which journals the running revision still reads, so
+that no command whose place a reading needs is pruned. Where the journal of one zone, or what
+`control.sqlite` says of it, does not read, every change of records answers 503 with `so no change
+of records goes in until zone <zone-id> is repaired`, whichever zone it changes. This holds too
+where the server cannot look at the journal file, for example for its permissions, and where the
+header of the journal names another zone. Repair that zone:
+stop the server, run `tadoru zone journal cut <zone-id>` to keep the frames that read, or `tadoru
+zone journal remake <zone-id>` for a new, empty journal, and start the server.
+
 ## A zone that answers SERVFAIL, or takes no update
 
 The journal of a zone is `zones/<zone-id>/updates.jnl` in the state root. It holds each dynamic

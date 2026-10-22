@@ -142,7 +142,7 @@ fn read_whole(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
 }
 
 /// The header of the journal at `path`, from its first octets alone.
-fn read_header(path: &std::path::Path) -> Option<Header> {
+pub(super) fn read_header(path: &std::path::Path) -> Option<Header> {
     use std::io::Read as _;
     let mut head = Vec::new();
     std::fs::File::open(path)

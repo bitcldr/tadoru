@@ -288,6 +288,27 @@ impl Chain {
             })
     }
 
+    /// The journals that a reading of the zone reads, with the last sequence of each: the current
+    /// journal to its end (`None`), then each journal that it replaces through cuts alone, back
+    /// along the links, through its cut point, as [`Chain::counts`] walks them. A journal behind a
+    /// remake is read by nothing, so the walk stops there.
+    pub fn read_through(&self) -> Vec<([u8; 16], Option<u64>)> {
+        let mut at = self.current();
+        let mut read = vec![(at, None)];
+        let mut seen: HashSet<[u8; 16]> = HashSet::from([at]);
+        while let Some(link) = self.links.iter().find(|link| link.to == at) {
+            let Step::Cut { at: point } = link.step else {
+                break;
+            };
+            if !seen.insert(link.from) {
+                break;
+            }
+            read.push((link.from, Some(point)));
+            at = link.from;
+        }
+        read
+    }
+
     /// Whether a pair of a journal id and a sequence counts for the current journal. It counts
     /// where it names the current journal. It also counts where it names a journal that the
     /// current journal replaces through cuts alone, at or below each cut point, inside the chain
