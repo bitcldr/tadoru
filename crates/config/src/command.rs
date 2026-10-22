@@ -336,6 +336,7 @@ pub(crate) mod hand_edit;
 mod journal_prune;
 pub mod record_answer;
 pub mod record_change;
+pub mod record_submit;
 mod remake;
 mod rollback;
 mod room;

@@ -984,6 +984,32 @@ keeps its fields in one order:
   the title "The records moved", as the route of the records gives it.
 - A stored body reads only where it is one JSON object, so a damaged row answers `ledger-unread`,
   a `500` that stores nothing, and never a body that is not JSON.
+- An answer that stores nothing carries a rule token where the route answers it by name: `503`
+  `unsettled` for a pending row of the key, `503` `recovery-owed` for a row that waits for the
+  recovery, with the detail that task 10 gives it, and `503` `ids-taken` where each id drawn names
+  a command already. A `500` is `ledger-unread`, `key-collision` for a row of another caller,
+  `start-refused` for a start that the store refuses, or `internal`. The tokens `ledger-unread`,
+  `key-collision`, `internal`, `ids-taken` and `start-refused` wait for the maintainer to accept
+  them before task 10 answers them.
+- A stub of either kind is held, and is a stored `422` `kind`, whose detail names its kind. Only a
+  name that no zone of an operator and no stub has is `not-held`.
+- Every start passes the `JournalBases` of the running revision, taken under the lock by one
+  function. For each zone of an operator that the snapshot serves, they name the journals that its
+  chain reads, from the floor of the chain: the current one to its end, and each that a cut
+  replaced through its cut point, until one reads nothing below the floor. A journal behind a
+  remake, of a deleted zone or of an archive is named by none. A zone that the revision lists with
+  no anchor pins its journals from 0, which is the safe error. The header of the journal of each
+  zone is read under the lock and given to the chain, as the update path gives it, so a current
+  journal that only its header names is read too (ADR-079), and the fallback from 0 takes it as
+  well. Only a journal file proven missing is no journal. A record, a chain or a header that does
+  not read, a file that cannot be looked at, and a header that names another zone are each a
+  `503`, as the maintainer chose: one zone whose journal does not read holds every change of
+  records back, so the answer names that zone and the cut or the remake that repairs it. A span
+  that `state` refuses is a `500` with no row, never a span left out. A start that meets a bound
+  of the audit answers `503` `audit-full` and stores nothing: the pinned commands of the zone or
+  of the server with `Retry-After` of one tick (Decision 10), and a full audit with the time that
+  the start gives where it knows one (the task 10 line). The limits are those of Decision 10: an audit of 200,000
+  commands kept 90 days, and 5,000 pinned commands for a zone and 50,000 for the server.
 
 `POST /api/zones` follows the same rule. A primary without a `records.zone` in the request gets one
 with the SOA and the NS set of the defaults (`08-zone-defaults.md`). A static stub needs its NS set
@@ -1379,10 +1405,18 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       repeat, which reads a stored body only where it is one JSON object. Tests: the golden bytes
       of each class with each title written out, an excerpt cut across octet 200 for the body and
       the row alike, the longest body under 16 KiB, and bodies that are not one object.
-- [ ] The record change of ADR-095, task 5b2: `config`: the gates of Decision 5 to step 7, with
-      `Abandoned`, and the stored answers through `start_record_change` with the quotas. Tests: a
-      rename, another `If-Match`, a stored `version-moved` after the version comes back, and a
-      stored answer of 1,000 lines byte for byte.
+- [x] The record change of ADR-095, task 5b2a: `config`: steps 2 to 5 of Decision 5, with
+      `Abandoned`, the repeat under the lock, and the stored answers through `start_record_change`
+      with the quotas. A stub of either kind is a stored `kind`, and each failure of the ledger
+      keeps its kind in the answer. Tests: a zone not held stored and its repeat, a stub of each
+      kind, a pending row and `key-reused`, a stored answer of 1,000 lines against its golden
+      bytes, a stored body that is not one object, a pending row of an earlier era, the quota of
+      the caller, and a full audit and each bound of it, which store nothing. A change that passes
+      step 5 answers `500` until 5b2b lands. The try of an owed result of step 1 is task 7a's.
+- [ ] The record change of ADR-095, task 5b2b: `config`: the gates of step 6 of Decision 5 and the
+      second check of step 7, with `journal-lost` told apart by `bound`. Tests: a zone turned off
+      and frozen, a rename, another `If-Match`, a stored `version-moved` after the version comes
+      back, an unsettled head, a listed zone and a lost journal.
 - [ ] The record change of ADR-095, task 6a: `config`: `Zone::edit` under the lock with the scheme,
       the default lifetime and the serial clock, the mapping of every error, the unchanged row, the
       room and the checks across files, and `at_files` after `bound`. A record change moves the
