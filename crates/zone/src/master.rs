@@ -516,6 +516,10 @@ struct Entry {
     places: Vec<Range<usize>>,
     /// The comment on the line where the entry ends, with its `;refreshed=` mark (ADR-156).
     comment: Option<Comment>,
+    /// The byte after the last word, `(` or `)` of the line where the entry ends, where a mark of
+    /// a line with no comment goes (rule 5 of [`document::Document::apply`]). An escaped blank, a
+    /// quoted word and a `;` inside quotes are part of their word.
+    words_end: usize,
 }
 
 /// What the master files of a zone hold: the records, and the ANAME records apart from them.
@@ -934,6 +938,7 @@ impl<'a> Reader<'_, 'a, '_> {
             // A SOA names two servers before its serial.
             serial: Some(place(at_word + 3)).filter(|range| !range.is_empty()),
             comment: entry.comment.clone(),
+            words_end: entry.words_end,
         };
         let ttl = stated
             .or(self.every_ttl)
@@ -1069,6 +1074,24 @@ impl<'a> Reader<'_, 'a, '_> {
             });
         }
     }
+}
+
+/// The start of the `;refreshed=` mark of a time (ADR-156 point 5).
+pub(crate) const REFRESHED: &str = ";refreshed=";
+
+/// Whether `byte` is a blank of a comment: a space, a tab or a CR. Blanks delimit the words of a
+/// comment, and the word of the time of a mark.
+pub(crate) fn comment_blank(byte: &u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\r')
+}
+
+/// Whether a word of the comment text `text`, a word that blanks delimit, starts `;refreshed=`.
+/// After the time of a mark, such a word is a second mark, which the reader refuses. In a comment
+/// with no mark, it is comment, and a mark put in front of it would make it a second mark, so
+/// [`crate::document::Document::apply`] puts none there. One rule for both (ADR-156).
+pub(crate) fn has_a_mark_word(text: &[u8]) -> bool {
+    text.split(comment_blank)
+        .any(|word| word.starts_with(REFRESHED.as_bytes()))
 }
 
 /// Whether the next word of `entry`, the entry the tokenizer is cutting, stands after the type
@@ -1300,6 +1323,7 @@ impl<'a> Cut<'a> {
             comment.span = comment.span.start + from..comment.span.end + from;
             comment.after_words += from;
         }
+        entry.words_end += from;
         Ok(Some((entry, end)))
     }
 
@@ -1313,7 +1337,7 @@ impl<'a> Cut<'a> {
     /// ANAME. Each of those is refused at the line of the mark. Any other comment, `; refreshed=`
     /// and `;REFRESHED=` among them, is a comment.
     fn comment(&mut self, range: Range<usize>) -> Result<(), Refused> {
-        const MARK: &[u8] = b";refreshed=";
+        const MARK: &[u8] = REFRESHED.as_bytes();
         let line = self.line;
         let refuse = |problem: Problem| Refused { line, problem };
         let text = self.raw.get(range.clone()).unwrap_or_default();
@@ -1350,18 +1374,15 @@ impl<'a> Cut<'a> {
             }
         }
         let after = text.get(MARK.len()..).unwrap_or_default();
-        let blank = |byte: &u8| matches!(byte, b' ' | b'\t' | b'\r');
         let word = after
             .iter()
-            .position(blank)
+            .position(comment_blank)
             .map_or(after, |end| after.get(..end).unwrap_or_default());
         // A second mark stands right after the time, inside the word of the time, or at the start
         // of a later word that blanks delimit. The text inside a later word, such as a URL that
         // holds it, is comment (ADR-156).
         let rest = after.get(word.len()..).unwrap_or_default();
-        if word.windows(MARK.len()).any(|window| window == MARK)
-            || rest.split(blank).any(|later| later.starts_with(MARK))
-        {
+        if word.windows(MARK.len()).any(|window| window == MARK) || has_a_mark_word(rest) {
             return Err(refuse(Problem::RefreshedTwice));
         }
         let time = core::str::from_utf8(word)
@@ -1391,6 +1412,7 @@ impl<'a> Cut<'a> {
             let byte = *self.raw.get(self.pos).unwrap_or(&b'\n');
             match byte {
                 b'\n' => {
+                    let words_end = self.after_words.max(self.line_start);
                     self.pos += 1;
                     self.line += 1;
                     self.line_start = self.pos;
@@ -1398,6 +1420,10 @@ impl<'a> Cut<'a> {
                         self.indented = false;
                         self.opened_at = None;
                         if let Some(mut entry) = self.current.take() {
+                            // The record of an `;off` line had its own from its cut.
+                            if !entry.off {
+                                entry.words_end = words_end;
+                            }
                             entry.span.end = self.pos;
                             return Ok(Some(entry));
                         }
@@ -1486,7 +1512,11 @@ impl<'a> Cut<'a> {
             });
         }
         let end = self.raw.len();
+        let words_end = self.after_words.max(self.line_start);
         Ok(self.current.take().map(|mut entry| {
+            if !entry.off {
+                entry.words_end = words_end;
+            }
             entry.span.end = end;
             entry
         }))
@@ -1657,6 +1687,7 @@ fn push_word(
         words: Vec::new(),
         places: Vec::new(),
         comment: None,
+        words_end: start,
     });
     if entry.words.len() >= MAX_WORDS {
         return Err(Refused {
