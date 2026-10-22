@@ -673,7 +673,15 @@ update between the two.
       the restore or needs an explicit flag (CR1-004). A damaged frozen journal that survives the
       restore is named and kept as a freeze (CRN1-003). Until then, a frozen zone whose freeze frame
       is damaged or whose journal is gone is a known dead end that only a backup ends. It changes a
-      durable format of `control.sqlite`, so it needs an ADR addition.
+      durable format of `control.sqlite`, so it needs an ADR addition. (Parked on 2026-10-22 at the
+      maintainer's call. A second design answered the findings of the first one, but its plan pass
+      found a Blocker: a restore into an empty state root would replace the witness rows of the
+      archive with the empty local set, so a frozen zone comes back free. The core gap is that no
+      lasting identity names one life of a zone, so a copied freeze frame, or a zone made again
+      under the same name, can end the wrong freeze. That identity fits with the design of phase
+      12. The open decisions are the identity of a zone, how a restore joins the rows of the
+      archive and of this node, a state for freezes from before the witness, what an abandon of a
+      freeze means, and whether a downgrade is supported.)
 - [x] A restore (`Payload::Adopt`) over a frozen zone: refuse it, or record the thaw it needs, so
       the files that it puts back do not differ from a configuration root that the projection
       leaves alone. A restore that deletes a frozen zone, with its journal kept, also lets a later
