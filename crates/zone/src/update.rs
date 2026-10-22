@@ -17,7 +17,7 @@ use crate::{Aname, Origin, SerialScheme, Zone, ZoneError, ZoneWarning, key_of};
 
 /// WKS, which `dns-proto` names by number alone. An add of it replaces the record of the same
 /// address and protocol (RFC 2136 section 3.4.2.2).
-const WKS: RecordType = RecordType::new(11);
+pub(crate) const WKS: RecordType = RecordType::new(11);
 
 /// How many records one update holds, in its prerequisite and update sections together. A DHCP
 /// server sends three or four. The bound keeps the work of one update small, and more is REFUSED.

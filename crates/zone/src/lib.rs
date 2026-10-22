@@ -59,8 +59,8 @@ pub use document::{Document, Rewrite};
 #[cfg(fuzzing)]
 pub use document::{MarksSeen, marks_for_fuzzing};
 pub use edit::{
-    Add, Edit, EditError, EditLine, EditList, EditRefusal, Edited, Item, Lists, NotEditable,
-    Outcome, Outcomes, RequestError, Sent, SetTtl,
+    Add, Edit, EditError, EditLine, EditList, EditRefusal, Edited, Item, Lists, MAX_CHANGE_OCTETS,
+    MAX_CHANGE_RECORDS, NotEditable, Outcome, Outcomes, RequestError, Sent, SetTtl,
 };
 pub use learned_stub::{
     LearnedStub, LearnedStubError, MAX_STUB_EXPIRE, MAX_STUB_REFRESH, MAX_STUB_RETRY,
