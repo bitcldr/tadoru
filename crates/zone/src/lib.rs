@@ -50,6 +50,9 @@ mod served;
 mod stub;
 mod stub_learn;
 mod stub_set;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod testing;
 mod update;
 
 pub use document::{Document, Rewrite};

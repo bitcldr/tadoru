@@ -1128,7 +1128,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
 - [x] The record change of ADR-095, task 3e: `zone`: the engine of the six steps, with the off
       list, `set_ttl`, a serial that moves once, and the zone after built by the replay of its
       change.
-- [ ] The record change of ADR-095, task 3f: `zone`: a property test that every order of one
+- [x] The record change of ADR-095, task 3f: `zone`: a property test that every order of one
       request gives one change, and that the change replays to the zone after.
 - [ ] The record change of ADR-095, task 4a: `zone`: the planner and `Zone::edit`: "serves" as
       ADR-095 defines it, the table of each list, the lifetimes, `last-apex-ns` on the final NS
