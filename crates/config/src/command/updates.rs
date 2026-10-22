@@ -492,8 +492,10 @@ fn refused_by_policy(
             transport,
             ..
         } => policy_refusal(applying, zone, update, (*sender, *transport), table).is_some(),
-        // No policy reads the record of a challenge, and its own check runs under the lock.
-        Payload::AcmeRecord(_) => false,
+        // No policy reads the record of a challenge, and its own check runs under the lock. Nor
+        // does one read a change of records through the API, whose route is the authorization
+        // (ADR-095 Decision 1).
+        Payload::AcmeRecord(_) | Payload::RecordChange(_) => false,
         _ => true,
     }
 }
@@ -1177,10 +1179,16 @@ impl ConfigManager {
         wanted: &dyn Fn() -> bool,
         serial_now: &dyn Fn() -> i64,
     ) -> Result<UpdateDone, UpdateFailed> {
-        // The record of a challenge has an entry point of its own (ADR-082).
+        // The record of a challenge has an entry point of its own (ADR-082), and so has a change
+        // of records through the API (ADR-095 Decision 1).
         if matches!(command.payload, Payload::AcmeRecord(_)) {
             return Err(UpdateFailed::failed(
                 "the record of an ACME challenge goes through submit_acme_record",
+            ));
+        }
+        if matches!(command.payload, Payload::RecordChange(_)) {
+            return Err(UpdateFailed::failed(
+                "a change of records through the API goes through submit_record_change",
             ));
         }
         self.submit_change(command, now, wanted, serial_now)
@@ -1223,6 +1231,13 @@ impl ConfigManager {
                     return Err(UpdateFailed::Unsettled { reason });
                 }
                 (record.zone(), Writer::Acme(record))
+            }
+            // Its writer comes with `submit_record_change` (ADR-095 Decision 1), and neither
+            // `submit_update` nor `submit_acme_record` takes it.
+            Payload::RecordChange(_) => {
+                return Err(UpdateFailed::failed(
+                    "a change of records through the API goes through submit_record_change",
+                ));
             }
             _ => {
                 return Err(UpdateFailed::failed(
@@ -4547,6 +4562,63 @@ pub(super) mod tests {
                 transport: Transport::Tcp,
             },
         }
+    }
+
+    /// No update policy reads a change of records through the API, as none reads the record of an
+    /// ACME challenge: the route is its authorization, so `remake_missing` and `held_replays` run
+    /// for it (ADR-095 Decision 1). A payload that is no change of records is refused by the check
+    /// of the policy, as before.
+    #[test]
+    fn no_policy_reads_a_record_change() {
+        use crate::command::record_change::{
+            CallerId, IdempotencyKey, QuotaScope, RecordSubmission,
+        };
+        let (_dir, manager, live) = serving();
+        let snapshot = live.snapshot();
+        let zone = snapshot
+            .zones
+            .iter()
+            .find(|zone| zone.id().as_str() == "example-test")
+            .unwrap();
+        let lists = zone::Lists {
+            add: vec![zone::Sent {
+                item: zone::Add {
+                    item: zone::Item::new(
+                        dns_proto::Name::from_text("h.example.test.").unwrap(),
+                        dns_proto::RData::A(std::net::Ipv4Addr::new(192, 0, 2, 9)),
+                    ),
+                    lifetime: None,
+                },
+                text: String::from("h.example.test. IN A 192.0.2.9"),
+            }],
+            ..zone::Lists::default()
+        };
+        let submission = RecordSubmission::new(
+            zone.id().clone(),
+            CallerId::new("acct-1").unwrap(),
+            &IdempotencyKey::new("k").unwrap(),
+            lists,
+            None,
+            String::from("operator"),
+            QuotaScope::Shared,
+        )
+        .unwrap();
+        let applying = manager.hold_applying().unwrap();
+        let of = |name: &str, payload: Payload| Command {
+            id: id(name),
+            origin: tadoru_core::ChangeOrigin::Api {
+                user: String::from("operator"),
+            },
+            revision: None,
+            payload,
+        };
+        let change = of(
+            "records-1",
+            Payload::RecordChange(submission.change().clone()),
+        );
+        assert!(!refused_by_policy(&applying, zone, &change, &[]));
+        let other = of("adopt-1", Payload::Adopt);
+        assert!(refused_by_policy(&applying, zone, &other, &[]));
     }
 
     /// A manager that serves `example.test`, with its live pointer.

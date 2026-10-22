@@ -180,6 +180,10 @@ pub enum Payload {
     /// update policy reads, and which [`ConfigManager::submit_acme_record`] alone takes (ADR-082).
     /// It writes the journal of its zone, as an update does, and makes no revision.
     AcmeRecord(acme::AcmeRecord),
+    /// Change the records of one zone through the API: the desired-state edit of ADR-095. It
+    /// writes the journal of its zone, as an update does, makes no revision, and goes through
+    /// `submit_record_change` alone (Decision 1).
+    RecordChange(record_change::RecordChange),
 }
 
 /// What one command in a batch did.
@@ -330,6 +334,7 @@ pub mod export;
 mod freeze;
 pub(crate) mod hand_edit;
 mod journal_prune;
+pub mod record_change;
 mod remake;
 mod rollback;
 mod room;
@@ -921,6 +926,9 @@ impl ConfigManager {
         if_changed: bool,
         now: i64,
     ) -> Result<Applied, CommandError> {
+        // A payload that makes no revision is refused by its name first, whatever the base and the
+        // ledger say, so neither a stale base nor a repeat answers for it.
+        refuse_no_revision(&command.payload, &self.roots)?;
         let _applying = self.hold_applying()?;
         if let Some(recorded) = self.control.get(&command.id)? {
             return Err(repeat_answer(recorded));
@@ -961,6 +969,11 @@ impl ConfigManager {
         base: u64,
         now: i64,
     ) -> Result<(), CommandError> {
+        // A change of the records of a zone keeps its own row, which no refusal of this path
+        // writes (ADR-095 Decision 6).
+        if let Some(command) = keyed {
+            refuse_no_revision(&command.payload, &self.roots)?;
+        }
         let _applying = self.hold_applying()?;
         if let Some(command) = keyed
             && let Some(recorded) = self.control.get(&command.id)?
@@ -1282,6 +1295,8 @@ impl ConfigManager {
     /// work even when the content matches, because its work is to make the config root
     /// and the generation agree. All three were found by review or by a test.
     pub fn submit_if_changed(&self, command: Command, now: i64) -> Result<Applied, CommandError> {
+        // A payload that makes no revision is no change of files that a revision can hold already.
+        refuse_no_revision(&command.payload, &self.roots)?;
         let _applying = self.hold_applying()?;
         if let Some(applied) = self.already_running(&command)? {
             return Err(CommandError::AlreadyApplied(applied));
@@ -1359,15 +1374,9 @@ impl ConfigManager {
     /// written over a newer command. Found by review.
     fn apply_locked(&self, command: Command, now: i64) -> Result<Applied, CommandError> {
         // An update of a zone makes no revision, so it is refused before one is spent. Review
-        // found a `ZoneUpdate` sent here taking revision 2 and leaving a refused row with it.
-        if holds_zone_update(&command.payload) {
-            return Err(CommandError::Invalid(ConfigError::invalid(
-                &self.roots.config.path,
-                "payload",
-                "an update of a zone changes no file, and is sent as an update, not as a change \
-                 of the configuration",
-            )));
-        }
+        // found a `ZoneUpdate` sent here taking revision 2 and leaving a refused row with it. A
+        // batch and a thaw are read through, and the refusal names the entry point.
+        refuse_no_revision(&command.payload, &self.roots)?;
         // A rollback over a frozen zone meets the freeze first, even where the record of the running
         // revision does not read and the gate below refuses for that: the blind check of
         // `command/hand_edit.rs`. Review found such a rollback answered as a record that does not
@@ -2784,12 +2793,40 @@ fn is_hand_edit(payload: &Payload) -> bool {
     }
 }
 
-/// Whether a payload is, or holds, an update of a zone.
-fn holds_zone_update(payload: &Payload) -> bool {
+/// Why a payload makes no revision, where it is, or holds in a batch or a thaw, a change of the
+/// records of a zone through its journal: an update, the record of an ACME challenge, or a change
+/// of records through the API. Each names its own entry point. `None` for a payload that makes a
+/// revision.
+fn no_revision_reason(payload: &Payload) -> Option<&'static str> {
     match payload {
-        Payload::ZoneUpdate { .. } | Payload::AcmeRecord(_) => true,
-        Payload::Batch(members) => members.iter().any(holds_zone_update),
-        _ => false,
+        Payload::ZoneUpdate { .. } => Some(
+            "an update of a zone changes no file, and is sent as an update, not as a change of \
+             the configuration",
+        ),
+        Payload::AcmeRecord(_) => Some(
+            "the record of an ACME challenge changes no file, and goes through submit_acme_record",
+        ),
+        Payload::RecordChange(_) => Some(
+            "a change of records through the API changes no file, and goes through \
+             submit_record_change",
+        ),
+        Payload::Batch(members) | Payload::Thaw { files: members, .. } => {
+            members.iter().find_map(no_revision_reason)
+        }
+        _ => None,
+    }
+}
+
+/// The refusal of a payload that makes no revision ([`no_revision_reason`]), before any row or
+/// revision is spent on it.
+fn refuse_no_revision(payload: &Payload, roots: &Roots) -> Result<(), CommandError> {
+    match no_revision_reason(payload) {
+        Some(reason) => Err(CommandError::Invalid(ConfigError::invalid(
+            &roots.config.path,
+            "payload",
+            reason,
+        ))),
+        None => Ok(()),
     }
 }
 
@@ -2816,6 +2853,7 @@ fn touched_paths(payload: &Payload, paths: &mut BTreeSet<PathBuf>) {
         | Payload::Checkpoint { .. }
         | Payload::ZoneUpdate { .. }
         | Payload::AcmeRecord(_)
+        | Payload::RecordChange(_)
         | Payload::Rollback { .. } => {}
     }
 }
@@ -2905,6 +2943,19 @@ fn apply_payload(
                     "the record of an ACME challenge in zone {} changes no file, and goes \
                      through submit_acme_record",
                     record.zone()
+                ),
+            )));
+        }
+        // And for a change of records through the API, which `submit_record_change` alone takes
+        // (ADR-095 Decision 1).
+        Payload::RecordChange(change) => {
+            return Err(CommandError::Invalid(ConfigError::invalid(
+                &roots.config.path,
+                "payload",
+                format!(
+                    "a change of the records of zone {} changes no file, and goes through \
+                     submit_record_change",
+                    change.zone()
                 ),
             )));
         }
@@ -3632,6 +3683,7 @@ fn hash_payload(payload: &Payload, hasher: &mut sha2::Sha256) {
             field(transport.label().as_bytes(), hasher);
         }
         Payload::AcmeRecord(record) => record.hash(hasher),
+        Payload::RecordChange(change) => change.hash(hasher),
     }
 }
 
@@ -3803,6 +3855,7 @@ fn summarize(payload: &Payload) -> String {
             format!("update the records of zone {zone} ({digest})")
         }
         Payload::AcmeRecord(record) => record.summary(),
+        Payload::RecordChange(change) => change.summary(),
     }
 }
 

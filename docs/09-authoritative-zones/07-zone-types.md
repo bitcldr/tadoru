@@ -1342,20 +1342,36 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
 - [x] The record change of ADR-095, task 4c: `zone`: a property test that a request again on the
       zone after it is unchanged, and the fuzz target `zone_edit`, with 60-second runs of it, of
       `zone_update` and of `replay_fold`.
-- [ ] The record change of ADR-095, task 5: `config`: `Payload::RecordChange`, the bytes, the key id
-      and the command id with known-answer tests, the gates of Decision 5 with the answers that the
-      key keeps, and the quotas at each insert. The outcome of each line is a `RecordOutcome`, its
-      list and whether it acted, which the row keeps as one octet, so a recovered answer groups
-      the outcomes by list. Tests: a rename, another `If-Match`, a stored
-      `version-moved` after the version comes back, a stored answer of 1,000 lines byte for byte.
-- [ ] The record change of ADR-095, task 6: `config`: the planner and the engine under the lock, the
-      room and the checks across files, a check before `made_journal` of the quotas, the pinned
-      bounds of the zone and of the server and the bound of the audit, the rows of the change, the
-      append and the settlement. The check before `made_journal` writes nothing, and the start
-      stays the authority on each bound, because another start can go in between. A record change
-      moves the serial by the scheme of the zone (`08-zone-defaults.md`). A test that a change past
-      a quota, a pinned bound or the bound of the audit on a zone with no journal leaves no journal
-      and no new version.
+- [x] The record change of ADR-095, task 5a: `config`: `Payload::RecordChange` with the four fields
+      of Decision 1, `RecordSubmission` with the key id, the precondition, the audit user and the
+      quota scope, and the fingerprint, the key id and the command id with known-answer tests. The
+      lines keep their text in `zone::Edit`, which gives the excerpt of each line, so `config`
+      holds no list of its own beside them, and a refusal of the request alone gives the excerpt
+      of its line. The precondition counts its 1,024 octets on the field lines joined with `, `,
+      and reads as `If-Match`: a bare `*`, or a list of entity tags, else no precondition and a
+      `400` with no row. A revision, a batch, a thaw, `refuse_on`, `submit_update` and
+      `submit_acme_record` refuse the payload by name, and no update policy reads it. Tests: the
+      vectors of Python hashlib with two lines in each list, the full command id, a key of several
+      octets per character, and `If-Match` with `*` in a list and a token that is no tag.
+- [ ] The record change of ADR-095, task 5b: `config`: the gates of Decision 5 to step 7, the repeat
+      classifier with `KeyReused`, `Abandoned`, and the stored answers in the bytes of their DTOs,
+      through `start_record_change` with the quotas. The outcome of each line is a
+      `RecordOutcome`, its list and whether it acted, which the row keeps as one octet, so a
+      recovered answer groups the outcomes by list. Tests: a rename, another `If-Match`, a stored
+      `version-moved` after the version comes back, a stored answer of 1,000 lines byte for byte,
+      and the golden bytes of each class.
+- [ ] The record change of ADR-095, task 6a: `config`: `Zone::edit` under the lock with the scheme,
+      the default lifetime and the serial clock, the mapping of every error, the unchanged row, the
+      room and the checks across files, and `at_files` after `bound`. A record change moves the
+      serial by the scheme of the zone (`08-zone-defaults.md`).
+- [ ] The record change of ADR-095, task 6b: `config`: a check before `made_journal` of the quotas,
+      the pinned bounds of the zone and of the server and the bound of the audit, the pending row,
+      the append, the publish, the head, the notes, one settlement helper with the owed result in
+      memory, and `Append::Io` with its stage. The check before `made_journal` writes nothing, and
+      the start stays the authority on each bound, because another start can go in between. Tests:
+      a change that lands, each injected failure, each crash point that the matrix of the design
+      names, and a change past a quota, a pinned bound or the bound of the audit on a zone with no
+      journal that leaves no journal and no new version.
 - [ ] The record change of ADR-095, task 7a: `config`: the try of an owed result in every writer of
       a journal, right after the lock, and the generation that goes on with the zone held. Tests: a
       second change waits, and a rollback runs while one zone owes a result.
