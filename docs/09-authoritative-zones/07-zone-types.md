@@ -775,10 +775,10 @@ every line in effect and the serial of the zone after. The fuzz target `zone_edi
 As built, the stored result is the table `record_changes` of `control.sqlite`, and its `CHECK`s and
 triggers hold the rules of ADR-095 Decision 6 in the database:
 - The precondition is the field lines of `If-Match` joined with `, `. The route bounds that joined
-  value at 1,024 octets, so a request that passes the route fits the row. The value is the visible
-  ASCII of the tags, with a space or a tab between them, and a visible octet first and last. The
-  main agent chose this reading of "visible ASCII" in Decision 6 on 2026-10-21, because a list of
-  tags as sent holds the spaces between them.
+  value at 1,024 octets, separators included (ADR-160), so a request that passes the route fits the
+  row. The value is the visible ASCII of the tags, with a space or a tab between them, and a
+  visible octet first and last. The main agent chose this reading of "visible ASCII" in Decision 6
+  on 2026-10-21, because a list of tags as sent holds the spaces between them.
 - The row keeps no `ETag`. The tag of an answer is the version as a strong tag, so the row cannot
   hold a tag that names another version.
 - No stored answer is a `429` or a `503`, and no text holds a NUL.

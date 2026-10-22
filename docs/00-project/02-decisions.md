@@ -5469,3 +5469,29 @@ Decided 2026-10-21 by the maintainer, with tasks 3 and 4 of the record change in
   - The checks of the request alone (`zone::Edit::new`) read the turns on with the adds. The
     tests hold an add and a turn on, and two turns on, of CNAME, DNAME and WKS.
   - The other rules of ADR-095 stay as they are.
+
+## ADR-160: The 1,024 octets of `If-Match` count the form that the row keeps (narrows ADR-095 Decision 4)
+
+Decided 2026-10-22 by the maintainer, with task 5a of the record change in
+`09-authoritative-zones/07-zone-types.md`.
+
+- **Context:**
+  - ADR-095 Decision 4 refuses "an `If-Match` over 1,024 octets in all its field lines" with a
+    `400`, and says that the row keeps every precondition that passes.
+  - The row keeps the field lines joined with `, `, at most 1,024 octets (Decision 6, migration 9).
+    The join adds two octets between two lines. So two lines of 512 octets each are 1,024 octets
+    in all, and 1,026 joined: by the lines the route takes them, and the row refuses them.
+  - The short check of task 5a found the code bounding the joined form while the decision named
+    the lines (R5B-002).
+- **Decision:** The bound of 1,024 octets counts the precondition as the row keeps it: the field
+  lines of `If-Match`, joined with `, `, separators included. A request whose joined form goes over
+  1,024 octets is a `400` before the lock, as Decision 4 has it. `Precondition::from_lines` joins
+  the lines and holds the bound, so a request that the route takes fits the row.
+- **Why not count the lines alone:** the row then meets a precondition that it does not keep, and
+  the route answers a `500` under the lock for a request that is the client's mistake.
+- **Why not keep the lines apart in the row:** a list of lines needs a table of its own, or a form
+  of its own in one column, for one header that a repeat never compares.
+- **Consequences:**
+  - A client that sends one `If-Match` line meets the same bound as before. A client that sends
+    several lines has two octets fewer for each line past the first.
+  - The rest of Decision 4 stays as it is.
