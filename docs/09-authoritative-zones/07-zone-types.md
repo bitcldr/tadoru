@@ -980,6 +980,17 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       judges the alias before it clears a link, and it reads a loop, a chain over the limit or a
       target with no route as failed. Until then, an alias reply makes the probe fail, and the anchor
       stays until it ends. Review of the stub `dnssec` found the first try unsafe.
+- [x] A probe of a negative trust anchor whose trust moved while it ran decides nothing. A refresh
+      of a learned stub, a change of the zones and a change of the trust anchors come with no
+      revision of the file, so the NTA task does not drop its round. At its start the probe notes
+      what it rests on (`ProbeTrust`). That is the route it asks, with its servers, its trust
+      epoch and its chain store, and the chain store that judges its replies. It is also the trust
+      anchors with the count of their changes, and the route of each DS and DNSKEY question at the
+      suffix and above it. Where the policy in force differs at its end, the probe is `Failed`. A
+      policy built again with the same routes leaves it as it is
+      (`07-dnssec-validation/04-trust-anchors.md`). The plan of the alias probe found the gap.
+      Review made the count of changes a read of a sequence lock, and made a reply of the
+      upstreams that holds an alias fail the probe, as one of a stub does.
 - [x] A validating `[[forward]]` gets a new chain store where the route above its suffix
       changes, as a stub does (`renew_chains`). The route above each validating forward is in
       `AnswerIdentity`, so a change of it moved the cache generation

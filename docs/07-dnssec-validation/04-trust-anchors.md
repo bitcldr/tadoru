@@ -883,6 +883,40 @@ interval. Without the drop, the failure of the last probe decides the next one, 
 never lifted. No answer reads those links while the NTA acts, so the drop costs no answer. The flush
 at a lift drops the links that the probe proved, so the first answer after a lift proves them again.
 
+A probe reads the policy once, at its start, and notes what it rests on, a `ProbeTrust`:
+
+- The route it asks: where it is, its upstreams or its walk, the route of each server of a stub
+  named outside it, its trust epoch and its chain store.
+- The chain store of the validator that judges its replies. A stub that validates nothing keeps
+  its links in a store of the probe alone. There the probe notes the store of the ordinary
+  validator, which the chain questions above the stub use.
+- The trust anchors, with the count of their changes (`Anchors::changes`), none while one runs.
+  The count is read as a sequence lock is read: begun, ended, then begun again, so a change that
+  begins during the read reads as one that runs.
+- The route of the DS and the DNSKEY question at the suffix and at each name above it: a route to
+  ask with the same parts, a zone of this server, or nobody. These are every chain question of a
+  reply with no alias. A reply that holds an alias makes the probe `Failed`, so the chain of a
+  target is never read. That holds for a stub, a forward and the upstreams of the ordinary route.
+  The walk from the root follows an alias inside its own walk, with its own store, as before.
+
+At its end it reads the same from the policy in force, and where any part differs, the probe is
+`Failed`. Where the count of changes is not there at the start or at the end, the probe is `Failed`
+too. So a change of the anchors that never ends holds every probe `Failed` until a restart. Three
+changes come with no revision of the file. One is a refresh of a learned stub that gives it other
+servers. One is a change of the zones. It can move the route above a stub or a
+validating forward, or the address of a server of a stub. One is a change of the trust anchors.
+The NTA task does not drop its round for any of them. Without the check, the replies of the old
+servers or the links of the old store lift an entry that the new trust never proved. Each part is
+compared by what it means, never by the address of the policy. So a policy built again with the
+same routes leaves the probe as it is, and a busy server still lifts. The plan of the probe that
+follows an alias found the gap (`09-authoritative-zones/07-zone-types.md`).
+
+The check at the end of a probe and the lift at the end of its round are not one step. A change can
+come after the check and before the NTA task lifts the entry. A round also lifts its entries at its
+end, after its last probe. That is safe, because a lift turns validation back on. An entry lifted on
+trust that changed after its check answers as one lifted before that change: validated, and
+SERVFAIL where the chain fails. A lift never makes the server accept data that nobody proved.
+
 The probe ignores `dnssec = "insecure"` on a forward as well. Otherwise an NTA below such a forward
 probes as Insecure every time, because nothing validates
 there. The probe then lifts it on a policy rather than on a proof.
