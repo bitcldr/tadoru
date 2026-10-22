@@ -2273,7 +2273,7 @@ impl Zone {
     /// it makes (RFC 6672 section 3.1). The bound of [`MAX_CHAIN`] links counts both.
     fn check_chains(&self) -> Result<(), ZoneError> {
         self.check_dname_loops()?;
-        for start in self.names.values() {
+        for start in self.names_in_key_order(|_, held| self.chain_step(&held.name).is_some()) {
             let mut seen: Vec<Name<'static>> = vec![start.name.clone()];
             let mut at = start.name.clone();
             while let Some(target) = self.chain_step(&at) {
@@ -2295,6 +2295,21 @@ impl Zone {
             }
         }
         Ok(())
+    }
+
+    /// The names of this zone that `keep` takes, by their key and what they hold, in the order of
+    /// their keys. A check that refuses at the first name it meets walks them in this order, so a
+    /// zone with two names at fault is refused for the same one on every run. A walk of the map
+    /// takes another order in each map. The fuzz target `zone_update` found the zone after an
+    /// update refused for either name of one loop of aliases.
+    fn names_in_key_order(&self, keep: impl Fn(&[u8], &Held) -> bool) -> Vec<&Held> {
+        let mut names: Vec<(&Vec<u8>, &Held)> = self
+            .names
+            .iter()
+            .filter(|(key, held)| keep(key, held))
+            .collect();
+        names.sort_unstable_by(|left, right| left.0.cmp(right.0));
+        names.into_iter().map(|(_, held)| held).collect()
     }
 
     /// Refuse a loop of DNAME mappings inside this zone. [`Zones`] checks the loops that cross
@@ -3541,11 +3556,11 @@ impl Zones {
         // suffix tests. With this, each name resolves once.
         let mut rest: HashMap<Vec<u8>, usize> = HashMap::new();
 
+        // The zones in their order and the names of each in the order of their keys, so a loop
+        // is refused for the same name on every run ([`Zone::names_in_key_order`]).
         for zone in self.answering() {
-            for start in zone.names.values() {
-                if start.alias().is_some() {
-                    self.walk_chain(&mut rest, &zone.id, &start.name)?;
-                }
+            for start in zone.names_in_key_order(|_, held| held.alias().is_some()) {
+                self.walk_chain(&mut rest, &zone.id, &start.name)?;
             }
         }
 
@@ -3627,7 +3642,7 @@ impl Zones {
             }
         }
         for zone in self.answering() {
-            for start in zone.names.values() {
+            for start in zone.names_in_key_order(|key, _| rest.contains_key(key)) {
                 let Some(links) = rest.get(&key_of(&start.name)) else {
                     continue;
                 };
@@ -7217,6 +7232,23 @@ ns.iot     IN A  192.168.6.2
         assert!(matches!(refused, ZoneError::ChainLoops { .. }), "{refused}");
     }
 
+    /// A loop of two aliases is refused for the name whose key comes first, on every read. The
+    /// check walked the map of names, whose order changes from one map to the next, so a read named
+    /// either name. Break: walk `self.names.values()` in `Zone::check_chains`.
+    #[test]
+    fn a_loop_of_aliases_is_refused_for_the_same_name_on_every_read() {
+        for _ in 0..32 {
+            let refused = read(&format!(
+                "{HOME}loop-b IN CNAME loop-a\nloop-a IN CNAME loop-b\n"
+            ))
+            .expect_err("two names pointing at each other");
+            let ZoneError::ChainLoops { name, .. } = &refused else {
+                panic!("{refused}");
+            };
+            assert_eq!(name.to_string(), "loop-a.home.arpa.");
+        }
+    }
+
     /// Two wildcards whose CNAMEs point into each other loop the same as two ordinary names do.
     ///
     /// Codex review found this passing validation and looping at query time instead, because
@@ -7337,6 +7369,29 @@ ns.iot     IN A  192.168.6.2
         let refused =
             Zones::new(vec![outer, inner], Served::Upstream).expect_err("a loop between the two");
         assert!(matches!(refused, ZoneError::ChainLoops { .. }), "{refused}");
+    }
+
+    /// A loop across two zones, with two aliases of it in the first zone, is refused for the alias
+    /// whose key comes first, on every build of the set. Break: walk `zone.names.values()` in
+    /// `Zones::check_chains`.
+    #[test]
+    fn a_loop_across_two_zones_is_refused_for_the_same_name_on_every_build() {
+        for _ in 0..32 {
+            let outer = read(&format!(
+                "{HOME}loop-c IN CNAME loop-d.iot.home.arpa.\n\
+                 loop-a IN CNAME loop-b.iot.home.arpa.\n"
+            ))
+            .expect("two links, whose ends this zone cannot see");
+            let inner =
+                iot("loop-b IN CNAME loop-c.home.arpa.\nloop-d IN CNAME loop-a.home.arpa.\n");
+            let refused = Zones::new(vec![outer, inner], Served::Upstream)
+                .expect_err("a loop between the two");
+            let ZoneError::ChainLoops { id, name } = &refused else {
+                panic!("{refused}");
+            };
+            assert_eq!(id.as_str(), "home-arpa");
+            assert_eq!(name.to_string(), "loop-a.home.arpa.");
+        }
     }
 
     #[test]

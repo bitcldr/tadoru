@@ -329,6 +329,11 @@ owners of one zone, and `Zones::new` walks them across the set, because a loop c
 owner where the shortest name below it maps past 255 octets. Every rewrite there is YXDOMAIN, so
 that owner leads nowhere.
 
+Both walks of the aliases, in `Zone` and in `Zones::new`, take the names of a zone in the order of
+their keys. So a zone with two names at fault is refused for the same name on every run. The names
+sit in a map whose walk takes another order in each map. The fuzz target `zone_update` found an
+update whose zone after loops through `ns` and `nas`, and its two modes named the loop apart.
+
 A query below a DNAME owner starts a chain at a name that no file holds. `Zones::new` walks a chain
 from one made-up name below each owner, one label of one byte, which counts the DNAME links and any
 wildcard alias. A query can also map onto a name that starts a chain of aliases. So each such name
@@ -540,6 +545,10 @@ included. It was 4 MiB before, which refused 100,000 such PTR records by the bou
       `manual/rfcs.md` gets the same change for the operator. The index carries the status alone, so
       the notes are the section "What this file adds to the RFCs" above. RFC 9471 is `done`, and
       RFC 9499 is `partial`.
+- [x] The chain checks walk the names of a zone in the order of their keys, so a loop is refused
+      for the same name on every run. The fuzz target `zone_update` found the two modes of an
+      update naming one loop by its two names. Tests: a loop of two aliases, a loop across two
+      zones, and the input of the fuzz target in `fuzz/regressions/zone_update/`.
 - [ ] The live check: a public domain delegated to this server, with a delegated subdomain, passes
       Zonemaster and DNSViz without an error
       (a manual test of the maintainer, on a machine with a public address; the steps are in
