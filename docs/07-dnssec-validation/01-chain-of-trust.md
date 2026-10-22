@@ -1561,6 +1561,16 @@ The order is the build order. Each line is one commit.
       its protocols to the same list (needs `08-encrypted-transports`).
 - [ ] The differential run against Unbound (see Testing), and the numbers in
       `docs/99-reference/benchmarks.md` with the commit hash.
+- [ ] An answer of the ordinary route that holds a signed alias and not its target is SERVFAIL
+      under validation, where the target sits under a validating `[[forward]]`. The pipeline asks
+      the ordinary route once, proves the alias and the DS set of the suffix, and asks the forward
+      for its keys, but never for the target, and answers SERVFAIL. An upstream resolver mostly
+      sends the whole chain, so the case is rare, but one that stops at the alias makes the name
+      fail. A test shows it: a signed root and a signed `example` on the ordinary route,
+      `alias.example. CNAME www.corp.test.` alone, and a validating forward for `corp.test` that
+      keeps the check of rebinding, answer SERVFAIL for `alias.example` A. Decide whether the
+      chase then asks the target on its own route. Found while the test of a shared alias into a
+      forward of the trust epoch was written.
 
 ## Testing
 

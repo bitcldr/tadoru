@@ -1178,6 +1178,15 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       generated.
 - [ ] `docs/99-reference/admin-portal-gaps.md`: C2 is designed and built (needs the record change;
       the row says what is built of the zone routes since 2026-10-19).
+- [ ] Decide what an alias of the ordinary route into a validating `[[forward]]` with
+      `rebind_protection` off answers. Today it is SERVFAIL, and the forward is never asked,
+      though its own answer for the target would read Secure: the rule that refuses an alias of
+      the outside into a forward that does not check rebinding reads it as the attack
+      (`an_alias_into_an_unprotected_forward_is_refused_behind_a_served_zone`). A test shows it: a
+      signed root and a signed `example` on the ordinary route, `alias.example. CNAME
+      www.corp.test.` with its target, and a validating forward for `corp.test` with
+      `rebind_protection` off, answer SERVFAIL for `alias.example` A. Found while the test of a
+      shared alias into a forward of the trust epoch was written.
 
 ## Testing
 
