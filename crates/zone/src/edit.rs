@@ -695,6 +695,9 @@ mod plan;
 pub use plan::{Edited, Outcome, Outcomes};
 
 mod engine;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod property;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

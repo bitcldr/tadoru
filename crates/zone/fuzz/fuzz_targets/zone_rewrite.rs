@@ -93,7 +93,12 @@ fn stepped(
         bytes.extend_from_slice(text.as_bytes());
         let txt = TxtData::new(&bytes)?.into_owned();
         let ttl = Ttl::new(ttl).unwrap_or(Ttl::ZERO);
-        Some(Record::new(owner.name.clone(), owner.class, ttl, RData::Txt(txt)))
+        Some(Record::new(
+            owner.name.clone(),
+            owner.class,
+            ttl,
+            RData::Txt(txt),
+        ))
     };
     match kind % 8 {
         // The SOA stays, because a zone without one is no zone.
@@ -258,13 +263,16 @@ fn hostile(zone: &Zone, mut transaction: Transaction, which: u8, value: u8) {
     let at = usize::from(which) % records;
     match transaction.removed.get_mut(at) {
         Some(removed) => {
-            removed.how = [Removal::Deleted, Removal::TurnedOff, Removal::DeletedWhileOff]
-                [usize::from(value) % 3];
+            removed.how = [
+                Removal::Deleted,
+                Removal::TurnedOff,
+                Removal::DeletedWhileOff,
+            ][usize::from(value) % 3];
         }
         None => {
             if let Some(added) = transaction.added.get_mut(at - transaction.removed.len()) {
-                added.how = [Addition::New, Addition::TurnedOn, Addition::AddedOff]
-                    [usize::from(value) % 3];
+                added.how =
+                    [Addition::New, Addition::TurnedOn, Addition::AddedOff][usize::from(value) % 3];
             }
         }
     }
@@ -273,7 +281,10 @@ fn hostile(zone: &Zone, mut transaction: Transaction, which: u8, value: u8) {
     };
     let served: Vec<Key> = after.holds().map(key).collect();
     assert!(
-        !after.turned_off().iter().any(|off| served.contains(&key(off))),
+        !after
+            .turned_off()
+            .iter()
+            .any(|off| served.contains(&key(off))),
         "a record is served and turned off: {transaction:?}"
     );
     assert_eq!(
@@ -323,7 +334,12 @@ fuzz_target!(|data: &[u8]| {
         if step[0] % 16 == 8 {
             let after = with_serial(&records, serial, by);
             let change = change_with_off((&base, &after), (&base_off, &off));
-            hostile(&zone, transaction(&change, serial, serial.wrapping_add(by)), step[1], step[2]);
+            hostile(
+                &zone,
+                transaction(&change, serial, serial.wrapping_add(by)),
+                step[1],
+                step[2],
+            );
             continue;
         }
         let more = if step[0] % 8 == 3 {

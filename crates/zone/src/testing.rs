@@ -2,6 +2,7 @@
 
 use dns_proto::Name;
 
+use crate::update::{Identity, identity};
 use crate::{Zone, ZoneId};
 
 /// A generator of numbers for the property tests of the fold and of a record change, seeded so
@@ -49,4 +50,42 @@ pub(crate) fn drawn_zone(draw: &mut Draw) -> (Zone, String) {
     )
     .unwrap();
     (zone, text)
+}
+
+/// The identity of each record of each set of `zone`, set by set, in the order of the set.
+pub(crate) fn sets_in_order(
+    zone: &Zone,
+) -> std::collections::BTreeMap<(Vec<u8>, u16), Vec<Identity>> {
+    let mut sets: std::collections::BTreeMap<(Vec<u8>, u16), Vec<Identity>> = Default::default();
+    for record in zone.holds() {
+        let key = (crate::key_of(&record.name), record.record_type().value());
+        sets.entry(key).or_default().push(identity(record));
+    }
+    sets
+}
+
+/// A drawn zone with records turned off that a turn on makes aliases of: a CNAME alone at its
+/// name, a CNAME beside an address, and a DNAME. The fold test keeps its own zones, so its seeds
+/// stay as they are (RZ2-001). Its SOA has the serial `serial`, so a test of the serial after a
+/// change reaches serials other than 1 (RZ7-004), and `extra` is put after the drawn lines as it
+/// is, such as an ANAME that a change must keep (RZ7-005).
+pub(crate) fn drawn_zone_with_aliases(draw: &mut Draw, serial: u32, extra: &str) -> Zone {
+    let (_, text) = drawn_zone(draw);
+    let mut text = text.replacen("admin 1 3600", &format!("admin {serial} 3600"), 1) + extra;
+    for owner in 0..draw.below(4) {
+        match draw.below(3) {
+            0 => text += &format!(";off c{owner} IN CNAME h{}\n", draw.below(12)),
+            1 => {
+                text += &format!(";off c{owner} IN CNAME h{}\n", draw.below(12));
+                text += &format!(";off c{owner} IN A 192.0.2.{}\n", draw.below(250));
+            }
+            _ => text += &format!(";off d{owner} IN DNAME example.net.\n"),
+        }
+    }
+    Zone::read(
+        ZoneId::new("home-arpa").unwrap(),
+        Name::from_text("home.arpa").unwrap(),
+        &text,
+    )
+    .unwrap()
 }

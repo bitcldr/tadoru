@@ -753,6 +753,15 @@ below a DNAME, a DNAME at a cut or at a wildcard, a loop of DNAMEs, or an MX tha
 is `broken`, with no line. An alias into another zone of the set is the `cross-file` check of
 `config`.
 
+A property test draws a zone with records turned off, among them aliases, and a request of lines
+that act, are in effect or are refused, and runs it in four orders: one result in each, by the rule
+and the text of the line a refusal names, or by the change, the zone after and the outcome of each
+line. Each result holds one outcome per line in the order of the lists, and a refusal is one of the
+closed set of rule tokens. A change moves the serial once by the scheme, at serials beyond 1 too,
+and replays to the zone after whole, its ANAMEs included. The same request again is unchanged, with
+every line in effect and the serial of the zone after. The fuzz target `zone_edit` holds
+`Zone::edit` to the same rules on any zone and request that read, and the fuzz jobs of CI run it.
+
 As built, the stored result is the table `record_changes` of `control.sqlite`, and its `CHECK`s and
 triggers hold the rules of ADR-095 Decision 6 in the database:
 - The precondition is the field lines of `If-Match` joined with `, `. The route bounds that joined
@@ -1164,7 +1173,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
 - [x] The record change of ADR-095, task 4b: `zone`: the rules of replacement for an add and a
       turn on, the matrix of CNAME and DNAME, the cap of the change, and the table of errors
       that `config` maps. No code of `config` calls `Zone::edit` before this task.
-- [ ] The record change of ADR-095, task 4c: `zone`: a property test that a request again on the
+- [x] The record change of ADR-095, task 4c: `zone`: a property test that a request again on the
       zone after it is unchanged, and the fuzz target `zone_edit`, with 60-second runs of it, of
       `zone_update` and of `replay_fold`.
 - [ ] The record change of ADR-095, task 5: `config`: `Payload::RecordChange`, the bytes, the key id
