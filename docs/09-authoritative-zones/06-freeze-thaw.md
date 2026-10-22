@@ -686,6 +686,20 @@ update between the two.
       directory that is a link still opens (ADR-030). Tests of a link to a database elsewhere and
       of a dangling link, for each way that a store opens: the target is not made, written or
       narrowed; and of each way through a linked directory.
+- [x] A restore follows no link at the ledger of the state root, for every archive: the check of
+      the frozen zones opens that ledger through `ConfigManager::open_beside`, so
+      `control.sqlite`, its `-wal` and its `-shm` must each be a regular file of one name, or not
+      there, before that open and before the mark. Each kind has its message, and the preview
+      prints it. Tests of a link to a ledger elsewhere and of a dangling link, with a frozen
+      journal here and with none, of a link at the `-wal` and at the `-shm`, of a second name, of a
+      directory at the name, and of the line of the preview: nothing outside the state root
+      changes.
+- [ ] The checks and the opens of a restore before its mark go by the path of the state root, not
+      by the root that it pinned: the check of the ledger here, the check of the frozen zones and
+      the kept ledger. A state root moved and replaced by a link after the pin is found only by
+      the first `still_at_its_path` of `put_in_place`. No store should open by the path until the
+      path is shown to name the pinned root, with a test that moves the root after the pin. This
+      is older than the check of the ledger here (RLN-002).
 - [x] The warning for a static zone whose records changed without its serial.
 - [x] The two routes, the state in `tadoru zone list` and `GET /api/zones`, and the health list.
       The route of the freeze first waits until the queue of updates is empty, at most for the

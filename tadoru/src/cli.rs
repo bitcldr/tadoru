@@ -2480,10 +2480,29 @@ fn restore_reporting(
         print_lines(&blocker_lines(&blockers));
         println!("with --yes, {refusal}");
     }
-    println!(
-        "and it writes {} from the restored configuration",
-        roots.config.path.display()
-    );
+    // The ledger here, which the check of the frozen zones opens and a restore of an archive with
+    // no ledger keeps: its three files are each a regular file of one name, or not there. A link,
+    // anything else, or a second name would take those opens and writes to a file that is not
+    // the state root's alone, so it refuses the restore, for every archive, before the mark, and
+    // the preview names it. Every store also opens with no link followed (`state::open`). Review
+    // found the open of the frozen zones following a link (restore-link, RLN-003, RLC-002).
+    let ledger_here = ledger_here(&roots.state.path);
+    let reported = |report: &mut dyn std::io::Write, line: &str| {
+        writeln!(report, "{line}").map_err(|error| format!("the preview failed: {error}"))
+    };
+    if let Err(refusal) = &ledger_here {
+        if yes {
+            return Err(refusal.clone());
+        }
+        reported(report, &format!("with --yes, {refusal}"))?;
+    }
+    reported(
+        report,
+        &format!(
+            "and it writes {} from the restored configuration",
+            roots.config.path.display()
+        ),
+    )?;
     // The archive carries no journal, so a zone frozen here stays frozen over the restore: the
     // projection would leave its files in the config root while the restored revision serves
     // others, and a zone that the archive lacks would come back frozen with no files to thaw
@@ -2496,13 +2515,15 @@ fn restore_reporting(
         // Replaced, rather than written. The roots and the lock file are there by now,
         // which review was right to call a write. Nothing of the installation was
         // touched, and that is what an operator is reading this line for.
-        println!("nothing was replaced. Run it again with --yes to do it");
+        reported(
+            report,
+            "nothing was replaced. Run it again with --yes to do it",
+        )?;
         return Ok(());
     }
-    // Whether the ledger here stays, which an archive with no ledger keeps: a regular file, and
-    // no link, before the check of the frozen zones opens the state root (F4-003).
-    let keeps_ledger = !carries_ledger(&staged.manifest)
-        && kept_ledger(&roots.state.path.join(state::control::FILE))?;
+    // Whether the ledger here stays, which an archive with no ledger keeps. The check above held
+    // it to a regular file (F4-003).
+    let keeps_ledger = !carries_ledger(&staged.manifest) && matches!(ledger_here, Ok(true));
     if let Some(problem) = frozen_at_restore(roots) {
         return Err(problem);
     }
@@ -2768,33 +2789,58 @@ fn print_lines(lines: &[String]) {
     }
 }
 
-/// Check that a staged restore is one this server can run on.
-///
-/// The configuration files go through the same reader the write path uses, and each
-/// database is opened, which is what runs its migrations and refuses a schema from a
-/// newer build. Both happen on the staged copies, so nothing has been replaced when
-/// this refuses.
-/// Whether the state root keeps a ledger at `path` for a restore of an archive that carries none:
-/// `false` where nothing is there, `true` for a regular file, and a refusal for anything else, a
-/// link included, which the restore would follow out of the state root. Review found a link to a
-/// file elsewhere opened, migrated and moved (F4-003).
-fn kept_ledger(path: &Path) -> Result<bool, String> {
-    match std::fs::symlink_metadata(path) {
-        Ok(found) if found.file_type().is_file() => Ok(true),
-        Ok(_) => Err(format!(
-            "{} is not a regular file, and a restore of an archive that carries no {} would keep \
-             it. Nothing was replaced. Put a regular file there or remove it, or restore an \
-             archive that carries {}",
-            path.display(),
-            state::control::FILE,
-            state::control::FILE
-        )),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(format!(
-            "{} cannot be read: {error}. Nothing was replaced",
-            path.display()
-        )),
+/// Whether the state root `state_root` holds a ledger, read with no link followed: `false` where
+/// `control.sqlite` is not there, `true` where it is, and a refusal where it, its `-wal` or its
+/// `-shm` is anything but a regular file of one name. The check of the frozen zones opens that
+/// ledger, and a restore of an archive with no ledger keeps it and moves its era, so a link, a
+/// file of another kind, or a second name would take those opens and writes to a file that is not
+/// the state root's alone. Review found a link to a file elsewhere opened, migrated and moved
+/// (F4-003), the same open of the frozen zones for an archive that carries a ledger
+/// (restore-link), links at the side files (RLN-003), and hard links (RLC-002).
+fn ledger_here(state_root: &Path) -> Result<bool, String> {
+    use std::os::unix::fs::MetadataExt;
+
+    let mut ledger = false;
+    for side in ["", "-wal", "-shm"] {
+        let path = state_root.join(format!("{}{side}", state::control::FILE));
+        let found = match std::fs::symlink_metadata(&path) {
+            Ok(found) => found,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(format!(
+                    "{} cannot be read: {error}. Nothing was replaced",
+                    path.display()
+                ));
+            }
+        };
+        let kind = found.file_type();
+        if kind.is_symlink() {
+            return Err(format!(
+                "{} is a link, and a restore follows no link in the state root. Nothing was \
+                 replaced. Put the file itself there, or remove the link, and run the restore \
+                 again",
+                path.display()
+            ));
+        }
+        if !kind.is_file() {
+            return Err(format!(
+                "{} is not a regular file, so it is no part of a ledger that a restore can keep \
+                 or replace. Nothing was replaced. Move it away, and run the restore again",
+                path.display()
+            ));
+        }
+        if found.nlink() != 1 {
+            return Err(format!(
+                "{} has {} names, and a restore would change the file under each of them. \
+                 Nothing was replaced. Give the state root a copy of its own, and run the restore \
+                 again",
+                path.display(),
+                found.nlink()
+            ));
+        }
+        ledger |= side.is_empty();
     }
+    Ok(ledger)
 }
 
 /// Whether the manifest of an archive lists `control.sqlite`, so the restore puts it in place.
@@ -2805,6 +2851,12 @@ fn carries_ledger(manifest: &state::backup::Manifest) -> bool {
         .any(|entry| entry.path == Path::new(state::control::FILE))
 }
 
+/// Check that a staged restore is one this server can run on.
+///
+/// The configuration files go through the same reader the write path uses, and each
+/// database is opened, which is what runs its migrations and refuses a schema from a
+/// newer build. Both happen on the staged copies, so nothing has been replaced when
+/// this refuses.
 fn usable(staged: &state::backup::Staged) -> Result<(), String> {
     // An archive with no active generation cannot be restored, and finding that out
     // afterwards is the worst way: the restore replaces the databases, then has no

@@ -851,9 +851,9 @@ triggers hold the rules of ADR-095 Decision 6 in the database:
   restore then checks that ledger by the same rule before its mark, and moves its era after the
   files are in place, so its stored answers close too. Review found them left open (E4-001).
   Each run over such an archive moves the era of that ledger once, so a run again after a stop
-  moves it once more, which closes nothing less. That ledger must be a regular file: a link, or
-  anything else at its name, is refused before the mark, because the restore would follow it out
-  of the state root (F4-003). The restore prints no line about the era. A restore that stops
+  moves it once more, which closes nothing less. That ledger, its `-wal` and its `-shm` must each
+  be a regular file of one name: a link, a file of another kind or a second name is refused
+  before the mark, for every archive (F4-003, `06-freeze-thaw.md`). The restore prints no line about the era. A restore that stops
   after its mark, among its files or after them, leaves the mark, which refuses the server start
   and a backup. The store reads no mark, so the archive's rows answer through it until the same
   archive runs again. A rerun replaces the file again, and moves the era once from the archive's,

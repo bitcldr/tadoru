@@ -373,10 +373,64 @@ fn an_archive_with_no_ledger_over_a_linked_ledger_is_refused() {
         let before = std::fs::read(&target).ok();
         std::os::unix::fs::symlink(&target, root.join(state::control::FILE)).unwrap();
         let refused = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
-        assert!(refused.contains("is not a regular file"), "{refused}");
+        assert!(refused.contains("is a link"), "{refused}");
         assert!(refused.contains("Nothing was replaced"), "{refused}");
         assert!(!state::backup::unfinished(root));
         assert_eq!(std::fs::read(&target).ok(), before, "{dangling}");
+        assert_eq!(target.exists(), !dangling);
+    }
+}
+
+/// Where `control.sqlite` here is a link, an archive that carries a ledger is refused too, before
+/// the check of the frozen zones opens the state root and before the mark, with a frozen journal
+/// here and with none. The preview names the refusal and goes on. Nothing outside the state root
+/// changes: the files beside a real target stay as they were, and a dangling target is not made.
+/// Review found the open of the frozen zones following the link (restore-link).
+#[test]
+fn an_archive_with_a_ledger_over_a_linked_ledger_is_refused() {
+    for (frozen, dangling) in [(true, false), (true, true), (false, false), (false, true)] {
+        let (dir, roots) = adopted();
+        let root = &roots.state.path;
+        if frozen {
+            let file = zone_file(&dir, "home.zone", ZONE);
+            import_zone(&roots, "home-arpa", Some("home.arpa"), &file).unwrap();
+        }
+        let archive = dir.path().join("backup.tar.gz");
+        backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+        if frozen {
+            freeze_zone(&roots, "home-arpa").unwrap();
+            assert!(!config::journal::frozen_zones(root).is_empty());
+        }
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        for side in ["", "-wal", "-shm"] {
+            let name = format!("{}{side}", state::control::FILE);
+            if dangling {
+                let _ = std::fs::remove_file(root.join(&name));
+            } else if root.join(&name).exists() {
+                std::fs::rename(root.join(&name), elsewhere.join(&name)).unwrap();
+            }
+        }
+        let target = elsewhere.join(state::control::FILE);
+        std::os::unix::fs::symlink(&target, root.join(state::control::FILE)).unwrap();
+        let before = super::digests_under(&elsewhere);
+        let preview = previewed(&roots, &archive);
+        let refused = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
+        assert!(
+            refused.contains("is a link"),
+            "{frozen} {dangling}: {refused}"
+        );
+        assert!(
+            preview.contains(&format!("with --yes, {refused}\n")),
+            "{preview}"
+        );
+        assert!(refused.contains("Nothing was replaced"), "{refused}");
+        assert!(!state::backup::unfinished(root));
+        assert_eq!(
+            super::digests_under(&elsewhere),
+            before,
+            "{frozen} {dangling}"
+        );
         assert_eq!(target.exists(), !dangling);
     }
 }
@@ -734,4 +788,128 @@ fn an_archive_whose_ledger_is_from_before_migrations_11_and_12_is_closed() {
         assert_eq!(era_of(root), 2, "{migrations}");
         assert_eq!(answers(root, 1), ["new"], "{migrations}");
     }
+}
+
+/// What the preview of a restore of `archive` writes to its report, which passes. The plan of the
+/// files goes to the standard output, and the lines from the check of the ledger here to the end
+/// go to the report. Review found the preview line of the check untested (RLC-003).
+fn previewed(roots: &Roots, archive: &Path) -> String {
+    let mut report = Vec::new();
+    restore_reporting(roots, archive, None, false, "0.1.0", &mut report).unwrap();
+    let report = String::from_utf8(report).unwrap();
+    assert!(
+        report.ends_with("nothing was replaced. Run it again with --yes to do it\n"),
+        "{report}"
+    );
+    assert!(report.contains("and it writes "), "{report}");
+    report
+}
+
+/// A link at `control.sqlite-wal` or `-shm` here, beside a regular `control.sqlite`, refuses the
+/// restore before the mark, with a frozen journal here and with none, for an archive that carries
+/// a ledger. The open of the frozen zones turned a failed open into a warning and went on, so the
+/// refusal of a zone that a thaw takes failed open (RLN-003). The files beside the target stay.
+#[test]
+fn a_link_at_a_side_file_of_the_ledger_here_is_refused() {
+    for (side, frozen) in [
+        ("-wal", true),
+        ("-wal", false),
+        ("-shm", true),
+        ("-shm", false),
+    ] {
+        let (dir, roots) = adopted();
+        let root = &roots.state.path;
+        if frozen {
+            let file = zone_file(&dir, "home.zone", ZONE);
+            import_zone(&roots, "home-arpa", Some("home.arpa"), &file).unwrap();
+        }
+        let archive = dir.path().join("backup.tar.gz");
+        backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+        if frozen {
+            freeze_zone(&roots, "home-arpa").unwrap();
+        }
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let target = elsewhere.join("side");
+        std::fs::write(&target, b"somebody's file").unwrap();
+        let name = root.join(format!("{}{side}", state::control::FILE));
+        let _ = std::fs::remove_file(&name);
+        std::os::unix::fs::symlink(&target, &name).unwrap();
+        let before = super::digests_under(&elsewhere);
+        let preview = previewed(&roots, &archive);
+        let refused = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
+        assert!(
+            refused.contains(&format!("{}{side} is a link", state::control::FILE)),
+            "{side} {frozen}: {refused}"
+        );
+        assert!(preview.contains("with --yes, "), "{preview}");
+        assert!(!state::backup::unfinished(root));
+        assert_eq!(super::digests_under(&elsewhere), before, "{side} {frozen}");
+    }
+}
+
+/// A ledger here with a second name outside the state root refuses the restore before the mark:
+/// for an archive with no ledger, which would keep it and move its era, and for an archive with a
+/// ledger and a frozen journal here, whose check opens it. The file under the other name stays as
+/// it was. A directory at the name gets its own message. Review found a hard link passing the
+/// check (RLC-002) and one message for every kind (RLC-004).
+#[test]
+fn a_ledger_here_with_a_second_name_or_of_another_kind_is_refused() {
+    for carried in [false, true] {
+        let (dir, roots) = adopted();
+        let root = &roots.state.path;
+        three_rows(root);
+        let archive = dir.path().join("backup.tar.gz");
+        if carried {
+            let file = zone_file(&dir, "home.zone", ZONE);
+            import_zone(&roots, "home-arpa", Some("home.arpa"), &file).unwrap();
+            backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+            freeze_zone(&roots, "home-arpa").unwrap();
+        } else {
+            archive_with_no_ledger(&roots, &archive);
+        }
+        let other = dir.path().join("other.sqlite");
+        std::fs::hard_link(root.join(state::control::FILE), &other).unwrap();
+        let before = std::fs::read(&other).unwrap();
+        let refused = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
+        assert!(refused.contains("has 2 names"), "{carried}: {refused}");
+        assert!(!state::backup::unfinished(root));
+        assert_eq!(std::fs::read(&other).unwrap(), before, "{carried}");
+    }
+    // A second name of the `-wal` or the `-shm` is refused the same way (FL-003).
+    for side in ["-wal", "-shm"] {
+        let (dir, roots) = adopted();
+        let root = &roots.state.path;
+        let archive = dir.path().join("backup.tar.gz");
+        archive_with_no_ledger(&roots, &archive);
+        let name = root.join(format!("{}{side}", state::control::FILE));
+        if !name.exists() {
+            std::fs::write(&name, b"").unwrap();
+        }
+        let other = dir.path().join(format!("other{side}"));
+        std::fs::hard_link(&name, &other).unwrap();
+        let before = std::fs::read(&other).unwrap();
+        let refused = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
+        assert!(
+            refused.contains(&format!("{}{side} has 2 names", state::control::FILE)),
+            "{side}: {refused}"
+        );
+        assert!(!state::backup::unfinished(root));
+        assert_eq!(std::fs::read(&other).unwrap(), before, "{side}");
+    }
+    let (dir, roots) = adopted();
+    let root = &roots.state.path;
+    let archive = dir.path().join("backup.tar.gz");
+    archive_with_no_ledger(&roots, &archive);
+    for side in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(root.join(format!("{}{side}", state::control::FILE)));
+    }
+    std::fs::create_dir(root.join(state::control::FILE)).unwrap();
+    let refused = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
+    assert!(
+        refused.contains("is not a regular file, so it is no part of a ledger"),
+        "{refused}"
+    );
+    assert!(refused.contains("Move it away"), "{refused}");
+    assert!(!state::backup::unfinished(root));
 }
