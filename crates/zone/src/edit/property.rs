@@ -230,9 +230,15 @@ fn a_record_change_gives_one_result_in_every_order_and_holds_again() {
     let (mut applied_count, mut unchanged_count, mut refused_count) = (0, 0, 0);
     for seed in 1..=800u64 {
         let mut draw = Draw(seed.wrapping_mul(0xD1B5_4A32_D192_ED03) | 1);
-        // An ANAME, which no line of a request touches, and which the change and its replay keep.
-        let before =
-            drawn_zone_with_aliases(&mut draw, serial_of(seed), "lb IN ANAME h1.home.arpa.\n");
+        // An ANAME, which no line of a request touches, and which the change and its replay keep,
+        // and two records with a time, which a request can touch (ADR-156).
+        let before = drawn_zone_with_aliases(
+            &mut draw,
+            serial_of(seed),
+            "lb IN ANAME h1.home.arpa.\n\
+             m1 IN A 192.0.2.201 ;refreshed=2026-10-01T00:00:00Z\n\
+             m2 60 IN TXT \"aged\" ;refreshed=2026-10-02T00:00:00Z\n",
+        );
         let lists = drawn_lists(&mut draw, &before);
         let Ok(edit) = Edit::new(lists.clone()) else {
             continue;
@@ -280,6 +286,12 @@ fn a_record_change_gives_one_result_in_every_order_and_holds_again() {
                 // turned off and every state of the zone (RZ7-005).
                 let replayed = before.replay(&transaction).unwrap();
                 assert_eq!(replayed, applied.zone, "seed {seed}");
+                // Every time of the zone after is the time of a record that it serves (A1a2).
+                assert_eq!(
+                    applied.zone.times.len(),
+                    applied.zone.times().len(),
+                    "seed {seed}"
+                );
                 // The same request again changes nothing: an outcome per line, each in effect,
                 // and the serial of the zone after (RZ7-003).
                 let Edited::Unchanged {

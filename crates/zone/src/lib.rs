@@ -81,6 +81,7 @@ pub use update::{Applied, Change, Ignored, MAX_UPDATE_RECORDS, UpdateError};
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use dns_proto::{Name, RData, Record, RecordType, Soa, Ttl};
@@ -1395,6 +1396,12 @@ pub struct Zone {
     /// Whether an `$INCLUDE` line split the records over more than one file. An update, a replay
     /// and a stop keep it, because they change no file.
     split: bool,
+    /// The time of each served record that has one, in whole seconds since 1970, by its
+    /// [`RecordKey`] (ADR-156). A record with no time is static and never ages. The marks of the
+    /// files give the times, and the journal changes them ([`Zone::replay`]). Every key is a record
+    /// that [`Zone::holds`] gives: never a record turned off, an ANAME or the SOA. A map for lookup
+    /// alone: [`Zone::times`] gives them in canonical DNS order.
+    times: HashMap<RecordKey, NonZeroU64>,
 }
 
 /// The values that a zone's `zone.toml` sets in place of `[zones]` of `server.toml`
@@ -1486,7 +1493,17 @@ impl Zone {
 
     /// The zone of what its files hold, with a warning for each file that no `$INCLUDE` read.
     fn from_file(id: ZoneId, apex: Name<'static>, file: master::File) -> Result<Self, ZoneError> {
+        // The marks name places in the records of the file, and the compile moves the records into
+        // names, cuts and glue, so each place becomes the identity of its record first. The reader
+        // gives no mark on a record turned off, the SOA or an ANAME, and the compile keeps every
+        // record or refuses the zone, so each key is a record that the zone holds.
+        let times: HashMap<RecordKey, NonZeroU64> = file
+            .refreshed
+            .iter()
+            .filter_map(|(at, time)| Some((record_key(file.records.get(*at)?), *time)))
+            .collect();
         let mut zone = Self::compile(id, apex, file.records, file.anames)?.with_off(file.off)?;
+        zone.times = times;
         zone.split = file.split;
         let unread = file.unread.into_iter().map(|file| ZoneWarning::Unread {
             id: zone.id.clone(),
@@ -1808,6 +1825,7 @@ impl Zone {
             off: Vec::new(),
             overrides: Overrides::default(),
             split: false,
+            times: HashMap::new(),
         };
         zone.check_chains()?;
         zone.check_aname_places()?;
@@ -2509,7 +2527,48 @@ impl Zone {
             off: Vec::new(),
             overrides: self.overrides.clone(),
             split: self.split,
+            // A stopped zone holds no record, so it holds no time.
+            times: HashMap::new(),
         }
+    }
+
+    /// Whether every time of this zone is the time of a record that it serves, the invariant of
+    /// [`Zone::times`]. The fuzz targets of the zone hold it.
+    pub fn times_are_held(&self) -> bool {
+        if self.times.is_empty() {
+            return true;
+        }
+        let held: HashSet<RecordKey> = self.holds().map(record_key).collect();
+        self.times.keys().all(|key| held.contains(key))
+    }
+
+    /// The time of `record` in this zone (ADR-156), by its [`RecordKey`]: its owner in any case,
+    /// its type and its canonical data, whatever its lifetime. `None` for a static record and for a
+    /// record that the zone does not serve.
+    pub fn time_of(&self, record: &Record<'_>) -> Option<NonZeroU64> {
+        self.times.get(&record_key(record)).copied()
+    }
+
+    /// Each served record that has a time, with its time, in canonical DNS order: the owner by
+    /// [`Name::canonical_cmp`] (RFC 4034 section 6.1), then the type number, then the canonical data.
+    /// The order follows the records, never the history of the zone. It is not the order of the
+    /// export, which puts the SOA and the NS set of an owner first and keeps each set as the zone
+    /// holds it. Review found the two called one (A1C-002).
+    pub fn times(&self) -> Vec<(&Record<'static>, NonZeroU64)> {
+        if self.times.is_empty() {
+            return Vec::new();
+        }
+        let mut timed: Vec<(&Record<'static>, NonZeroU64)> = self
+            .holds()
+            .filter_map(|record| Some((record, self.time_of(record)?)))
+            .collect();
+        timed.sort_by(|(one, _), (other, _)| {
+            one.name
+                .canonical_cmp(&other.name)
+                .then_with(|| one.record_type().value().cmp(&other.record_type().value()))
+                .then_with(|| canonical_data(&one.rdata).cmp(&canonical_data(&other.rdata)))
+        });
+        timed
     }
 
     /// The zone with `off` as its records turned off (ADR-069). Refused: a record turned off outside
@@ -8055,7 +8114,7 @@ ns.iot     IN A  192.168.6.2
         let served = live.covering(&name("home.arpa")).expect("the zone served");
         assert!(served.records() > 0);
         let again = home
-            .with_records(served.holds().cloned().collect())
+            .with_records(served.holds().cloned().collect(), served.times.clone())
             .expect("the stopped zone");
         assert_eq!((again.stopped(), again.records()), (Some("damaged"), 0));
         assert_eq!(live.with_stopped(&[]), live);
@@ -8105,7 +8164,7 @@ ns.iot     IN A  192.168.6.2
         assert_eq!(home.holds().count(), served.holds().count());
         assert!(home.records() > 0, "a frozen zone keeps its records");
         let again = home
-            .with_records(served.holds().cloned().collect())
+            .with_records(served.holds().cloned().collect(), served.times.clone())
             .expect("the frozen zone made again");
         assert_eq!(again.frozen(), Some(freeze));
         let replayed = home

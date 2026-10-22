@@ -255,6 +255,11 @@ fuzz_target!(|data: &[u8]| {
             assert_eq!(serials.1, serials.0.wrapping_add(1), "the serial after");
             let transaction = Transaction::change(1, serials, 0, [0; 16], &applied.change);
             let replayed = before.replay(&transaction).expect("the change replays");
+            // Every time of the zone after is the time of a record that it serves (ADR-156).
+            assert!(
+                applied.zone.times_are_held(),
+                "a time of a record that the zone lacks"
+            );
             assert_eq!(replayed, applied.zone, "the replay");
             let again = edit_of(&applied.zone, &edit);
             let Ok(Edited::Unchanged {

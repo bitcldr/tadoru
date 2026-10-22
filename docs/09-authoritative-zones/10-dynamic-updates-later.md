@@ -131,7 +131,7 @@ the design of each stays in `05-dynamic-updates.md`.
       frames come from today's writer where it writes them, and made by hand where it never does.
       A1a was one line here, and it is split into A1a1 to A1a5, each one commit, with A1a3 in two
       parts, because the plan pass found it about 1,400 lines.
-- [ ] Aging, A1a2: the time of a record in the zone, from the marks of its files, each turned into
+- [x] Aging, A1a2: the time of a record in the zone, from the marks of its files, each turned into
       the identity of its record before the compile moves records into cuts and glue. Every change
       of the zone that keeps its records keeps the times, a stop clears them, and a removal and a
       turn off drop the time of their record. A zone keeps only the times of records it serves.
@@ -158,10 +158,10 @@ the design of each stays in `05-dynamic-updates.md`.
       and `replay_fold`.
 - [ ] Aging, A1a5: tests in `config` of the times over a cut, a cut of the cut chain, restarts, the
       crash boundaries of a cut, a rollback and a restore.
-- [ ] Aging, A1b: `Change.times` in canonical order, its frames, 32 octets of text for each timed
-      record in the bound of ADR-094, and a transaction of time changes alone that passes the room
-      where it does not grow the export. Tests: a zone at the bound, and two orders of one change
-      that write the same bytes.
+- [ ] Aging, A1b: `Change.times` in canonical DNS order (the order of `Zone::times`), its frames, 32
+      octets of text for each timed record in the bound of ADR-094, and a transaction of time
+      changes alone that passes the room where it does not grow the export. Tests: a zone at the
+      bound, and two orders of one change that write the same bytes.
 - [x] Aging, A2a1: the parser and the writer of a moment in `civil.rs`, which the learned stub
       shares. Tests: every date of a span of years reads where it exists, and reads back as its one
       text.

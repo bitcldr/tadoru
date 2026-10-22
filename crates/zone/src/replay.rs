@@ -211,8 +211,9 @@ impl Zone {
         let mut off = Off::of(self.turned_off());
         Self::onto(transaction, &mut replaying, &mut off)?;
         let sequence = transaction.sequence;
+        let (records, times) = replaying.into_parts();
         let zone = self
-            .with_records_and_off(replaying.into_records(), off.into_records())
+            .with_records_and_off(records, off.into_records(), times)
             .map_err(|error| ReplayError::Broken { sequence, error })?;
         let after = zone.soa().serial;
         if after != transaction.serial_after {
@@ -279,7 +280,8 @@ impl Zone {
         let Some((replaying, off)) = sets else {
             return Some(self.clone());
         };
-        self.with_records_and_off(replaying.into_records(), off.into_records())
+        let (records, times) = replaying.into_parts();
+        self.with_records_and_off(records, off.into_records(), times)
             .ok()
             .filter(|zone| zone.soa().serial == serial)
     }

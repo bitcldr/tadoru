@@ -2001,11 +2001,21 @@ undo. `03-config-store-and-api/14-backup-restore.md` gets a note in the same com
 
 ### Aging
 
-ADR-156 decides the design, and the aging tasks of `10-dynamic-updates-later.md` build it. None of
-it is built yet.
+ADR-156 decides the design, and the aging tasks of `10-dynamic-updates-later.md` build it.
 
-- A zone keeps a time per served record, by its identity, in canonical order. The journal carries
-  it in `Added.refreshed`, with no new format, and only `Addition::New` carries a time:
+As built so far (A1a2): `Zone` keeps `times`, a map from the identity of each served record
+(`RecordKey`) to its time. The marks of the files give the times, each turned into the identity of
+its record before the compile moves records into cuts and glue. A change of the zone that keeps its
+records keeps the times, a stop clears them, and a removal and a turn off drop the time of their
+record (`Replaying::remove_as_written`). A zone keeps only the times of the records it serves.
+`Zone::times` gives them in canonical DNS order: the owner by RFC 4034 section 6.1, then the type
+number, then the canonical data. That is not the order of the export. `Zone::time_of` reads one by
+identity. No writer writes a time yet, and the export writes no mark until A2b. So a checkpoint that
+writes the whole export drops the marks of a zone, and its records become static. That fails safe,
+because nothing ages before the clock of A6a.
+
+- A zone keeps a time per served record, by its identity, in canonical DNS order. The journal
+  carries it in `Added.refreshed`, with no new format, and only `Addition::New` carries a time:
   - an `Addition::New` of a record that the zone does not serve adds it with its time
   - an `Addition::New` of a record that the zone serves, the same as written, sets its time, and a
     zero clears it
