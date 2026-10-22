@@ -1975,6 +1975,10 @@ pub(crate) mod tests {
         statuses.get_mut(&unsettled).unwrap().head = config::command::view::ZoneHead::Unsettled;
         let mut snapshot = (*view.snapshot).clone();
         let stopped = zone::ZoneId::new("static-zone").unwrap();
+        // The status of a zone that the snapshot holds stopped, as the view builds it.
+        let status = statuses.get_mut(&stopped).unwrap();
+        status.stopped = true;
+        status.serving = Some((config::ZoneState::Stopped, Arc::from("its journal is lost")));
         snapshot.zones = Arc::new(
             snapshot
                 .zones
