@@ -189,13 +189,25 @@ pub enum RecordStarted {
 /// The first bound that a start of a record change meets, in the order of the start: a quota,
 /// then, for a journal start, the pinned commands of its zone and of the server, then the room of
 /// the audit (ADR-095 Decisions 5 and 10). A start answers each as the [`RecordStarted`] of the
-/// same name.
+/// same name, and [`ControlStore::admit_record_change`] gives it before a start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecordBound {
     OverQuota(RecordOverQuota),
     PinnedZone,
     PinnedServer,
     AuditFull { retry_after: Option<u64> },
+}
+
+/// What [`ControlStore::admit_record_change`] found, before a start writes anything.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecordAdmission {
+    /// The start would meet no bound and write its rows.
+    Admitted,
+    /// The key has a row that answers now, so the start would write nothing and answer it as
+    /// [`RecordStarted::Held`]. The route answers it as a repeat, and makes no journal.
+    Held(Box<RecordChange>),
+    /// The start would meet this bound, and write nothing.
+    Bound(RecordBound),
 }
 
 impl From<RecordBound> for RecordStarted {
@@ -265,29 +277,48 @@ impl ControlStore {
         self.start_record_change_drawing(request, limits, bases, now, &mut rand::random, start)
     }
 
-    /// The quota of `limits` that a start of `request` of `class` at `now` would pass, as the
-    /// start would count it, in a read that writes nothing. Config runs it before it makes a
-    /// journal for the change, so a change past a quota makes none (ADR-095 Decision 5, step 12
-    /// before step 13). The count inside the start stays the authority, because another start
-    /// can go in between.
-    pub fn over_record_quota(
+    /// What a start of `request` of `class` at `now` would meet before it writes, as the start
+    /// meets it, with nothing written: [`RecordAdmission::Held`] where the row of the key
+    /// answers, [`RecordAdmission::Bound`] with the first bound of `limits` in the start's order,
+    /// or [`RecordAdmission::Admitted`]. It runs the start's checks of the request and of
+    /// `bases`, its handling of the row of the key, and its bounds, through the same code: the
+    /// quotas, for a journal start the pinned commands of the zone and of the server by `bases`,
+    /// and the room of the audit. The audit is counted as the start counts it. Where it is at its
+    /// bound, the walk prunes up to [`crate::MAX_PRUNE_ROWS`] commands in the transaction, which
+    /// rolls back. A key whose row waits for the recovery is [`StoreError::RecoveryOwed`], as at
+    /// the start.
+    ///
+    /// Config runs it under the lock of the applier, at the `now` and with the bases of its
+    /// request, before it makes a journal for the change, so a change that the start would not
+    /// write makes none (ADR-095 Decision 5, step 12 before step 13). The start stays the
+    /// authority, because a writer outside that lock can go in between.
+    pub fn admit_record_change(
         &self,
         request: &RecordRequest<'_>,
         class: RecordClass,
         limits: &RecordLimits,
+        bases: &JournalBases,
         now: i64,
-    ) -> Result<Option<RecordOverQuota>, StoreError> {
-        let failed = |error: rusqlite::Error| StoreError::failed("counting record changes", &error);
+    ) -> Result<RecordAdmission, StoreError> {
+        const OPERATION: &str = "admitting a record change";
+        revision_of(request, bases)?;
+        let failed = |error: rusqlite::Error| StoreError::failed(OPERATION, &error);
         let mut connection = self.lock();
-        let transaction = connection.transaction().map_err(failed)?;
-        let era: i64 = transaction
-            .query_row(
-                "SELECT era FROM record_change_era WHERE id = 1",
-                [],
-                |row| row.get(0),
-            )
+        // IMMEDIATE, as the start, so a start on another connection is waited for and then
+        // read: the delete of an expired row of the key and the prune of the audit are written
+        // here, and rolled back.
+        let transaction = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(failed)?;
-        over_quota(&transaction, request, limits, era, class, now).map_err(failed)
+        let era = current_era(&transaction).map_err(failed)?;
+        let admission = match clear_key(&transaction, request, (era, now), OPERATION)? {
+            Some(held) => RecordAdmission::Held(Box::new(held)),
+            None => first_bound(&transaction, request, class, limits, bases, (era, now))
+                .map_err(failed)?
+                .map_or(RecordAdmission::Admitted, RecordAdmission::Bound),
+        };
+        transaction.rollback().map_err(failed)?;
+        Ok(admission)
     }
 
     /// [`ControlStore::start_record_change`] with the random octets of the command id from

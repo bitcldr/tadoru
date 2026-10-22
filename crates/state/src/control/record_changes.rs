@@ -18,10 +18,10 @@ mod quotas;
 mod settle;
 mod stored;
 
-pub use audit::JournalBases;
+pub use audit::{JournalBases, JournalSpan};
 pub use insert::{
-    RecordClass, RecordLimits, RecordOverQuota, RecordQuota, RecordRequest, RecordStart,
-    RecordStarted,
+    RecordAdmission, RecordBound, RecordClass, RecordLimits, RecordOverQuota, RecordQuota,
+    RecordRequest, RecordStart, RecordStarted,
 };
 pub use prune::MAX_PRUNE_ROWS;
 pub use settle::{RecordSettlement, SettledRecordChange};

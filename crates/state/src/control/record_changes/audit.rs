@@ -12,17 +12,37 @@ use crate::error::StoreError;
 
 /// What the running revision reads of one journal: its zone, and the sequences from `base` on,
 /// through `through` where a cut replaced the journal at that point (ADR-079: a cut keeps the
-/// sequences, so the next journal goes on from there).
+/// sequences, so the next journal goes on from there). Config builds one for each journal of the
+/// chain of each zone, from the floors, under the lock of the applier, through
+/// [`JournalSpan::new`], which refuses a span that would pin less than it reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JournalSpan {
-    /// The zone of the journal.
-    pub zone: String,
+    /// The zone of the journal, never empty.
+    pub(crate) zone: String,
     /// The base of the zone in the running revision, as ADR-151 has it: the sequence below which
     /// a checkpoint folded its frames. A journal that a cut replaced takes the base of its chain.
-    pub base: u64,
-    /// The last sequence that a reading reads of a journal that a cut replaced, its cut point;
-    /// `None` for the journal that the zone writes now.
-    pub through: Option<u64>,
+    pub(crate) base: u64,
+    /// The last sequence that a reading reads of a journal that a cut replaced, its cut point, at
+    /// or past `base`; `None` for the journal that the zone writes now.
+    pub(crate) through: Option<u64>,
+}
+
+impl JournalSpan {
+    /// The span of a journal of `zone` read from `base` on, through `through` where a cut
+    /// replaced it there. `None` for an empty zone, whose places would count for no zone, and for
+    /// a cut point below the base, which would pin no place: either lets the prune of the audit
+    /// take a command that a reading still needs. Review found both open to a caller (FA-001).
+    pub fn new(zone: impl Into<String>, base: u64, through: Option<u64>) -> Option<Self> {
+        let zone = zone.into();
+        if zone.is_empty() || through.is_some_and(|through| through < base) {
+            return None;
+        }
+        Some(Self {
+            zone,
+            base,
+            through,
+        })
+    }
 }
 
 /// What the running revision reads of each journal, which config takes under the lock of the

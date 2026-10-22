@@ -861,11 +861,12 @@ triggers hold the rules of ADR-095 Decision 6 in the database:
   window has no end that the ledger can hold. Where a limit was lowered past the count, a retry
   at that time can be past the quota again, and gets a new time. The count takes a row where
   `answers_at` does, so the window in SQL is the window of the read.
-- Decision 5 counts the quotas before `made_journal`, but the start needs the place of a journal
-  change, so config makes the journal before the start. So `over_record_quota` counts the quotas
-  as the start would, in a read that writes nothing, and config runs it before `made_journal`. A
-  change past a quota then makes no journal. The count inside the start stays the authority,
-  because another start can go in between.
+- Decision 5 holds the quotas and the bounds of the audit before `made_journal`, but the start
+  needs the place of a journal change, so config makes the journal before the start. So
+  `admit_record_change` gives what the start would meet, with nothing written, and config runs it
+  before `made_journal` (task 6b). A change that a bound refuses, or a repeat of a key whose row
+  answers, then makes no journal. The start stays the authority, because a writer outside the
+  lock of the applier can go in between.
 - The prune of the window deletes, in one transaction and in batches of 1,000 rows at most, the
   settled rows that no longer answer. It takes the rows of an earlier era first, by era, time and
   key, and then the rows of the current era past the window by `answers_at`, by time and key. An
@@ -919,9 +920,15 @@ triggers hold the rules of ADR-095 Decision 6 in the database:
   `received`, of commands that no span pins. It is none where too few of them are, as where
   pinned commands, rows of an earlier era, rows that wait for the recovery, or rows of an era that
   the ledger has not had are in the way. A refusal writes nothing, a prune of the audit included.
-  `over_record_quota` counts the quotas alone so far. Task 6 adds the check of the pinned bounds
-  and of the bound of the audit before `made_journal`, so a change past one makes no journal, and
-  the start stays the authority.
+  `admit_record_change` gives `RecordAdmission`: `Held` with the row where the row of the key
+  answers, `Bound` with the first `RecordBound` that the start would meet, or `Admitted`. It runs
+  the checks of the start, its handling of the row of the key, and its bounds through the same
+  code and in the same order, in an IMMEDIATE transaction that it rolls back, a prune of the audit
+  included. So it waits for a start on another connection, and reads what that start wrote. A
+  key whose row waits for the recovery is `RecoveryOwed`. `JournalSpan` is exported with
+  `JournalSpan::new`, so config builds the bases of each journal that the running revision reads.
+  The constructor refuses an empty zone and a cut point below the base, which would pin less than
+  the revision reads.
 - The ledger keeps no watermark of the clock. A clock that steps back makes a row answer longer,
   and one that steps forward makes it expire sooner. A change is a desired-state edit, so a repeat
   that applies again lands the same state.
@@ -1238,6 +1245,13 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
 - [x] The record change of ADR-095, task 2c3c: `state`: the steps of the start in shared
       functions, with no change of behavior: the checks before the lock, the row of the key, and
       the bounds in their order as `RecordBound`. The tests of the start hold it.
+- [x] The record change of ADR-095, task 2c3d: `state`: `admit_record_change`, what a start would
+      meet with nothing written, by the code and the order of the start, as `RecordAdmission`,
+      for task 6b, in place of `over_record_quota`, and `JournalSpan` exported with a checked
+      constructor. Tests of each answer against the start, of a prune of the audit rolled back, of
+      a held and an owed key, of bases of another revision, of a second store that waits for a
+      start, of the operation that a failure names, and of spans built outside the crate, a span
+      with no zone or with a cut point below its base refused.
 - [ ] The record change of ADR-095, task 2c4: `state` and `tadoru`: the era that a restore moves
       up after its files are in place and before its mark clears, refused before the replace of
       the files where it would overflow, the lines of `manual/backup.md`, and the writer rule of `control.sqlite` in

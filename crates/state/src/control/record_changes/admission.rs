@@ -1,6 +1,7 @@
 //! Tests of the bounds of the audit in the start: the pinned commands of a zone and of the
 //! server, and the room of the audit, after the quotas (ADR-095 Decisions 5 and 10, task 2c3b of
-//! `07-zone-types.md`).
+//! `07-zone-types.md`). Then the tests of the admission before a start, which gives what the start
+//! would meet with nothing written (task 2c3d).
 
 #![allow(clippy::unwrap_used)]
 
@@ -13,7 +14,10 @@ use super::super::{ControlStore, JournalPlace};
 use super::audit::{
     AUDIT_COUNT, JournalBases, JournalSpan, PINNED_DAMAGED, PINNED_PENDING, PINNED_PLACES,
 };
-use super::insert::{RecordLimits, RecordQuota, RecordRequest, RecordStart, RecordStarted};
+use super::insert::{
+    RecordAdmission, RecordClass, RecordLimits, RecordQuota, RecordRequest, RecordStart,
+    RecordStarted,
+};
 use super::kinds::{
     AnswerBody, RECORD_CHANGE_WINDOW, RecordKey, RecordList, RecordOutcome, RecordOutcomes,
     RecordPlace, RecordsVersion,
@@ -858,4 +862,373 @@ fn the_pinned_count_works_within_its_scope_and_its_limit() {
     };
     let (small, large) = (stopped(10), stopped(3_000));
     assert!(small * 20 < large, "{small} {large}");
+}
+
+/// The id of the audit command of [`admission_ledger`] that a prune of the audit can take.
+const FREE: u8 = 8;
+
+/// The ledger of the admission tests: three audit commands with places in journals 1 and 3, a
+/// settled journal row of alice in the window, of zone b-test, an audit command with no place and
+/// no row that a prune of the audit can take, the oldest, and an `unchanged` row of key 10 past its
+/// window, whose command the start deletes before it counts the audit. So a start of key 10 counts
+/// five commands in the audit.
+fn admission_ledger() -> (tempfile::TempDir, ControlStore) {
+    let (dir, store) = fresh();
+    placed(&store, 1, "a-test", 1, 1, 1);
+    placed(&store, 2, "a-test", 1, 2, 2);
+    placed(&store, 3, "b-test", 3, 1, 3);
+    store
+        .lock_for_tests()
+        .execute(
+            "INSERT INTO commands (id, origin, actor, summary, state, problem, received_at)
+             VALUES (?1, 'api', 'operator', 'zone records', 'failed', 'a test', 0)",
+            [id_of(FREE)],
+        )
+        .unwrap();
+    let started = store.start_record_change(&request(9, "b-test"), &WIDE, &bases(&[]), NOW, |_| {
+        pending(7, 1)
+    });
+    let Ok(RecordStarted::New(command)) = started else {
+        panic!("{started:?}")
+    };
+    store
+        .settle_record_change(&request(9, "b-test").key, &command, NOW, |_| {
+            RecordSettlement::Unknown {
+                problem: "a test".into(),
+                body: AnswerBody::new(b"{}".to_vec()).unwrap(),
+            }
+        })
+        .unwrap();
+    let old = NOW - RECORD_CHANGE_WINDOW - 10;
+    let started =
+        store.start_record_change(&request(10, "a-test"), &WIDE, &bases(&[]), old, |_| {
+            unchanged()
+        });
+    assert!(matches!(started, Ok(RecordStarted::New(_))), "{started:?}");
+    (dir, store)
+}
+
+/// Whether the ledger of `store` holds the command of `id`.
+fn holds_command(store: &ControlStore, id: &str) -> bool {
+    store
+        .lock_for_tests()
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM commands WHERE id = ?1)",
+            [id],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+/// The admission gives what the start meets, for every mix of limits around the counts of the
+/// ledger and both classes, and writes nothing: where it gives a bound, the start answers it;
+/// where it admits, the start writes its row. The expired row of the key, which the start deletes
+/// first, frees its command from the count of the audit in both. So an audit bound of 6 holds the
+/// count, one of 5 makes both prune the free command, which the admission rolls back, and one of
+/// 4 is `AuditFull`.
+#[test]
+fn the_admission_gives_the_bound_that_the_start_meets() {
+    let named = bases(&[(1, 0), (3, 0)]);
+    let mut seen = std::collections::BTreeSet::new();
+    for caller_journal in [1, u64::MAX] {
+        for caller_quiet in [1, u64::MAX] {
+            for zone_pinned in [2, 3] {
+                for server_pinned in [3, 4] {
+                    for audit_rows in [4, 5, 6] {
+                        for class in [RecordClass::Journal, RecordClass::Quiet] {
+                            let limits = RecordLimits {
+                                caller_journal: bound(caller_journal),
+                                caller_quiet: bound(caller_quiet),
+                                zone_pinned: bound(zone_pinned),
+                                server_pinned: bound(server_pinned),
+                                audit_rows: bound(audit_rows),
+                                audit_seconds: bound(u64::MAX),
+                                ..WIDE
+                            };
+                            let (_dir, store) = admission_ledger();
+                            let request = request(10, "a-test");
+                            let before = rows(&store);
+                            let admitted = store
+                                .admit_record_change(&request, class, &limits, &named, NOW)
+                                .unwrap();
+                            assert_eq!(rows(&store), before, "{limits:?} {class:?}");
+                            let started =
+                                store
+                                    .start_record_change(&request, &limits, &named, NOW, |_| {
+                                        match class {
+                                            RecordClass::Journal => pending(1, 9),
+                                            RecordClass::Quiet => unchanged(),
+                                        }
+                                    })
+                                    .unwrap();
+                            match admitted {
+                                RecordAdmission::Bound(bound) => {
+                                    assert_eq!(started, bound.into(), "{limits:?} {class:?}");
+                                    assert_eq!(rows(&store), before, "{limits:?} {class:?}");
+                                    seen.insert(format!("{bound:?}"));
+                                }
+                                RecordAdmission::Admitted => {
+                                    assert!(
+                                        matches!(started, RecordStarted::New(_)),
+                                        "{limits:?} {class:?}: {started:?}"
+                                    );
+                                    let pruned = !holds_command(&store, &id_of(FREE));
+                                    seen.insert(format!("Admitted pruned {pruned}"));
+                                }
+                                RecordAdmission::Held(_) => panic!("{limits:?} {class:?}"),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Each answer came up, so the mix reached each bound, and an admission that pruned.
+    for answer in [
+        "AuditFull",
+        "OverQuota",
+        "PinnedServer",
+        "PinnedZone",
+        "Admitted pruned true",
+        "Admitted pruned false",
+    ] {
+        assert!(
+            seen.iter().any(|found| found.starts_with(answer)),
+            "{answer}: {seen:?}"
+        );
+    }
+}
+
+/// An admission that needs a prune of the audit makes it in its transaction and rolls it back:
+/// it admits, with every row and the count of the audit as they were, and the start then prunes
+/// the free command and writes its row. Review found the grid reaching no prune (LAN-001).
+#[test]
+fn an_admission_that_prunes_the_audit_writes_nothing() {
+    let (_dir, store) = admission_ledger();
+    let limits = RecordLimits {
+        audit_rows: bound(5),
+        ..WIDE
+    };
+    let named = bases(&[(1, 0), (3, 0)]);
+    let before = rows(&store);
+    let count = audit_count(&store);
+    let admitted = store
+        .admit_record_change(
+            &request(10, "a-test"),
+            RecordClass::Quiet,
+            &limits,
+            &named,
+            NOW,
+        )
+        .unwrap();
+    assert_eq!(admitted, RecordAdmission::Admitted);
+    assert_eq!(rows(&store), before);
+    assert_eq!(audit_count(&store), count);
+    assert!(holds_command(&store, &id_of(FREE)));
+    let started = store.start_record_change(&request(10, "a-test"), &limits, &named, NOW, |_| {
+        unchanged()
+    });
+    assert!(matches!(started, Ok(RecordStarted::New(_))), "{started:?}");
+    assert!(!holds_command(&store, &id_of(FREE)));
+}
+
+/// A key whose row answers is `Held` in the admission, with its row, as the start answers it, and
+/// a key whose row waits for the recovery is `RecoveryOwed`, as at the start. Neither writes, and
+/// the admission refuses bases of another revision before the lock.
+#[test]
+fn the_admission_holds_a_held_key_and_refuses_an_owed_one() {
+    let (_dir, store) = admission_ledger();
+    let none = RecordLimits {
+        caller_journal: bound(1),
+        audit_rows: bound(1),
+        ..WIDE
+    };
+    let before = rows(&store);
+    let held = store.admit_record_change(
+        &request(9, "b-test"),
+        RecordClass::Journal,
+        &none,
+        &bases(&[]),
+        NOW,
+    );
+    let Ok(RecordAdmission::Held(row)) = held else {
+        panic!("{held:?}")
+    };
+    let started = store.start_record_change(&request(9, "b-test"), &none, &bases(&[]), NOW, |_| {
+        pending(7, 2)
+    });
+    assert_eq!(started.unwrap(), RecordStarted::Held(row));
+    assert_eq!(rows(&store), before);
+    let started =
+        store.start_record_change(&request(11, "a-test"), &WIDE, &bases(&[]), NOW, |_| {
+            pending(1, 9)
+        });
+    assert!(matches!(started, Ok(RecordStarted::New(_))), "{started:?}");
+    store
+        .lock_for_tests()
+        .execute("UPDATE record_change_era SET era = 2", [])
+        .unwrap();
+    let before_owed = rows(&store);
+    let owed = store.admit_record_change(
+        &request(11, "a-test"),
+        RecordClass::Journal,
+        &WIDE,
+        &bases(&[]),
+        NOW,
+    );
+    assert!(
+        matches!(owed, Err(StoreError::RecoveryOwed { .. })),
+        "{owed:?}"
+    );
+    assert_eq!(rows(&store), before_owed);
+    let other = store.admit_record_change(
+        &request(12, "a-test"),
+        RecordClass::Journal,
+        &WIDE,
+        &JournalBases::new(3),
+        NOW,
+    );
+    assert!(
+        matches!(other, Err(StoreError::Refused { .. })),
+        "{other:?}"
+    );
+}
+
+busy_handler!(WAITED_AT_THE_ADMISSION, busy_at_the_admission);
+
+/// An admission on a second store waits for a start that holds the write lock on the first, and
+/// then reads what that start wrote: the pending row of the start makes the third pinned command
+/// of the zone, so the admission of key 10 finds `PinnedZone`, where it would have admitted
+/// before. It writes nothing, the delete of the expired row of key 10 included. Review found that
+/// a deferred transaction passed every test (LAC-001): it reads before the start commits, and
+/// then cannot write.
+#[test]
+fn an_admission_waits_for_a_start_and_reads_what_it_wrote() {
+    let (dir, first) = admission_ledger();
+    let second = ControlStore::open(dir.path()).unwrap();
+    second
+        .lock_for_tests()
+        .busy_handler(Some(busy_at_the_admission))
+        .unwrap();
+    let limits = RecordLimits {
+        zone_pinned: bound(3),
+        ..WIDE
+    };
+    let named = bases(&[(1, 0), (3, 0)]);
+    assert_eq!(
+        second
+            .admit_record_change(
+                &request(10, "a-test"),
+                RecordClass::Journal,
+                &limits,
+                &named,
+                NOW,
+            )
+            .unwrap(),
+        RecordAdmission::Admitted
+    );
+    let (inside, waiting) = mpsc::channel();
+    let (go, released) = mpsc::channel::<()>();
+    let (first, second, named, limits) = (&first, &second, &named, &limits);
+    let (started, admitted) = std::thread::scope(|scope| {
+        let writer = scope.spawn(move || {
+            first.start_record_change(&request(20, "a-test"), limits, named, NOW, |_| {
+                inside.send(()).unwrap();
+                released.recv().unwrap();
+                pending(1, 20)
+            })
+        });
+        waiting.recv().unwrap();
+        let admission = scope.spawn(move || {
+            second.admit_record_change(
+                &request(10, "a-test"),
+                RecordClass::Journal,
+                limits,
+                named,
+                NOW,
+            )
+        });
+        while !WAITED_AT_THE_ADMISSION.load(Ordering::SeqCst) && !admission.is_finished() {
+            std::thread::yield_now();
+        }
+        go.send(()).unwrap();
+        (writer.join().unwrap(), admission.join().unwrap())
+    });
+    assert!(matches!(started, Ok(RecordStarted::New(_))), "{started:?}");
+    assert!(WAITED_AT_THE_ADMISSION.load(Ordering::SeqCst), "no wait");
+    assert_eq!(
+        admitted.unwrap(),
+        RecordAdmission::Bound(super::insert::RecordBound::PinnedZone)
+    );
+    let after = rows(first);
+    assert_eq!(
+        second
+            .admit_record_change(
+                &request(10, "a-test"),
+                RecordClass::Journal,
+                limits,
+                named,
+                NOW,
+            )
+            .unwrap(),
+        RecordAdmission::Bound(super::insert::RecordBound::PinnedZone)
+    );
+    assert_eq!(rows(first), after);
+    let expired: bool = first
+        .lock_for_tests()
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM record_changes WHERE key_id = ?1)",
+            [[10u8; 16].as_slice()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(expired, "the expired row of key 10 stays");
+}
+
+/// A failure of SQL in the step of the key names the operation that ran it: "admitting a record
+/// change" in the admission, and "starting a record change" in the start. Review found the
+/// admission naming a start (LAN-003), and no test of it (FA-002).
+#[test]
+fn a_failure_in_the_step_of_the_key_names_its_operation() {
+    let (_dir, store) = admission_ledger();
+    store
+        .lock_for_tests()
+        .execute_batch(
+            "CREATE TRIGGER no_delete BEFORE DELETE ON record_changes
+             BEGIN SELECT RAISE(ABORT, 'no delete for the test'); END;",
+        )
+        .unwrap();
+    let before = rows(&store);
+    let admitted = store.admit_record_change(
+        &request(10, "a-test"),
+        RecordClass::Quiet,
+        &WIDE,
+        &bases(&[]),
+        NOW,
+    );
+    assert!(
+        matches!(
+            admitted,
+            Err(StoreError::Failed {
+                operation: "admitting a record change",
+                ..
+            })
+        ),
+        "{admitted:?}"
+    );
+    let started =
+        store.start_record_change(&request(10, "a-test"), &WIDE, &bases(&[]), NOW, |_| {
+            unchanged()
+        });
+    assert!(
+        matches!(
+            started,
+            Err(StoreError::Failed {
+                operation: "starting a record change",
+                ..
+            })
+        ),
+        "{started:?}"
+    );
+    assert_eq!(rows(&store), before);
 }

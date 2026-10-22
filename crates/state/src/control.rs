@@ -23,11 +23,12 @@ use crate::open::{Durability, Migration, open};
 mod record_changes;
 
 pub use record_changes::{
-    AnswerBody, Excerpt, JournalBases, MAX_ANSWER, MAX_EXCERPT, MAX_PRUNE_ROWS, MAX_RECORD_LINES,
-    ProblemStatus, RECORD_CHANGE_WINDOW, RecordChange, RecordClass, RecordKey, RecordLimits,
-    RecordList, RecordOutcome, RecordOutcomes, RecordOverQuota, RecordPlace, RecordQuota,
-    RecordRefusal, RecordRequest, RecordResult, RecordSettled, RecordSettlement, RecordStart,
-    RecordStarted, RecordsVersion, RefusedLine, SettledRecordChange,
+    AnswerBody, Excerpt, JournalBases, JournalSpan, MAX_ANSWER, MAX_EXCERPT, MAX_PRUNE_ROWS,
+    MAX_RECORD_LINES, ProblemStatus, RECORD_CHANGE_WINDOW, RecordAdmission, RecordBound,
+    RecordChange, RecordClass, RecordKey, RecordLimits, RecordList, RecordOutcome, RecordOutcomes,
+    RecordOverQuota, RecordPlace, RecordQuota, RecordRefusal, RecordRequest, RecordResult,
+    RecordSettled, RecordSettlement, RecordStart, RecordStarted, RecordsVersion, RefusedLine,
+    SettledRecordChange,
 };
 
 /// The file name inside the state root.
