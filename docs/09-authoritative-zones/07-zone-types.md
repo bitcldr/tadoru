@@ -929,6 +929,10 @@ triggers hold the rules of ADR-095 Decision 6 in the database:
   `JournalSpan::new`, so config builds the bases of each journal that the running revision reads.
   The constructor refuses an empty zone and a cut point below the base, which would pin less than
   the revision reads.
+- `record_change_commands` gives the commands of a list that a row of `record_changes` names. It
+  reads the column of the command alone, by its unique index, so a row whose other columns do not
+  read is found too. The start of the server decides by it which command of a record change at
+  `received` a row holds (task 6b).
 - The ledger keeps no watermark of the clock. A clock that steps back makes a row answer longer,
   and one that steps forward makes it expire sooner. A change is a desired-state edit, so a repeat
   that applies again lands the same state.
@@ -1252,6 +1256,9 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       a held and an owed key, of bases of another revision, of a second store that waits for a
       start, of the operation that a failure names, and of spans built outside the crate, a span
       with no zone or with a cut point below its base refused.
+- [x] The record change of ADR-095, task 2c3e: `state`: `record_change_commands`, the commands
+      that rows name, by the column of the command alone, for the skip of task 6b. Tests of a row
+      that does not read, of a command with no row, of an empty list, and of the plan.
 - [ ] The record change of ADR-095, task 2c4: `state` and `tadoru`: the era that a restore moves
       up after its files are in place and before its mark clears, refused before the replace of
       the files where it would overflow, the lines of `manual/backup.md`, and the writer rule of `control.sqlite` in
