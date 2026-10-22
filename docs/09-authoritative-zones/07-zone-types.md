@@ -967,6 +967,24 @@ triggers hold the rules of ADR-095 Decision 6 in the database:
   and one that steps forward makes it expire sooner. A change is a desired-state edit, so a repeat
   that applies again lands the same state.
 
+As built in `config`, `record_answer.rs` writes the answers of a change by hand, and each class
+keeps its fields in one order:
+- A change: `command`, `result`, `version`, `serial` and `outcomes`. The result is `applied` or
+  `unchanged`. The version is left out where a recovered `applied` has none, and `unchanged`
+  always has one.
+- A stored problem: `type`, `title`, `status`, `detail`, `rule` and `command`, then `list`, `index`
+  and `excerpt` where one line caused it. The detail is cut to 1,024 octets at a character
+  boundary. The line is the `RefusedLine` that the row keeps, so the body and the row quote one
+  excerpt of 200 octets at most. The longest detail and excerpt, each octet a control character
+  that JSON writes in six, still fit a stored answer of 16 KiB.
+- `key-reused`: `type`, `title`, `status`, `detail`, `command` and `first`, with no `rule`, because
+  the key and not the request is at fault. `first` holds the status and the body of the first
+  answer, or `"pending"`.
+- One table gives the title of each rule, and a test writes the table out. `version-moved` takes
+  the title "The records moved", as the route of the records gives it.
+- A stored body reads only where it is one JSON object, so a damaged row answers `ledger-unread`,
+  a `500` that stores nothing, and never a body that is not JSON.
+
 `POST /api/zones` follows the same rule. A primary without a `records.zone` in the request gets one
 with the SOA and the NS set of the defaults (`08-zone-defaults.md`). A static stub needs its NS set
 and its addresses in the request. A learned stub writes `zone.toml` alone, in a `Batch` of one. As
@@ -1353,13 +1371,18 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       `submit_acme_record` refuse the payload by name, and no update policy reads it. Tests: the
       vectors of Python hashlib with two lines in each list, the full command id, a key of several
       octets per character, and `If-Match` with `*` in a list and a token that is no tag.
-- [ ] The record change of ADR-095, task 5b: `config`: the gates of Decision 5 to step 7, the repeat
-      classifier with `KeyReused`, `Abandoned`, and the stored answers in the bytes of their DTOs,
-      through `start_record_change` with the quotas. The outcome of each line is a
-      `RecordOutcome`, its list and whether it acted, which the row keeps as one octet, so a
-      recovered answer groups the outcomes by list. Tests: a rename, another `If-Match`, a stored
-      `version-moved` after the version comes back, a stored answer of 1,000 lines byte for byte,
-      and the golden bytes of each class.
+- [x] The record change of ADR-095, task 5b1: `config`: the bytes of the answers: a change, a stored
+      problem with its line, and `key-reused`, each with its fields in one order, the title of
+      each rule from one table, and the detail cut to 1,024 octets at a character boundary. The
+      outcome of each line is a `RecordOutcome`, its list and whether it acted, which the row
+      keeps as one octet, so a recovered answer groups the outcomes by list. The classifier of a
+      repeat, which reads a stored body only where it is one JSON object. Tests: the golden bytes
+      of each class with each title written out, an excerpt cut across octet 200 for the body and
+      the row alike, the longest body under 16 KiB, and bodies that are not one object.
+- [ ] The record change of ADR-095, task 5b2: `config`: the gates of Decision 5 to step 7, with
+      `Abandoned`, and the stored answers through `start_record_change` with the quotas. Tests: a
+      rename, another `If-Match`, a stored `version-moved` after the version comes back, and a
+      stored answer of 1,000 lines byte for byte.
 - [ ] The record change of ADR-095, task 6a: `config`: `Zone::edit` under the lock with the scheme,
       the default lifetime and the serial clock, the mapping of every error, the unchanged row, the
       room and the checks across files, and `at_files` after `bound`. A record change moves the

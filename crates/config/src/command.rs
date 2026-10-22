@@ -334,6 +334,7 @@ pub mod export;
 mod freeze;
 pub(crate) mod hand_edit;
 mod journal_prune;
+pub mod record_answer;
 pub mod record_change;
 mod remake;
 mod rollback;

@@ -9,6 +9,11 @@ description = "Where the configuration lives and what it says, and the one write
 # writes files and knows nothing about DNS (`docs/00-project/01-architecture.md`).
 [dependencies]
 serde = { workspace = true, features = ["derive"] }
+# A stored answer of a change of records reads only where it is one JSON object, so a damaged row
+# answers `ledger-unread` and never a body that is not JSON (ADR-095 Decision 6). The test that
+# holds `manual/configuration.md` to the settings these types carry serializes a default with it,
+# which is the way to enumerate the fields without a macro of our own.
+serde_json.workspace = true
 # For `ToSchema` on the raw file types, which the management API answers with. The
 # schema document is generated from the types the handlers use, so the alternative is a
 # second copy of every setting in the `api` crate (`crates/config/src/raw.rs`).
@@ -56,9 +61,6 @@ test-support = []
 [dev-dependencies]
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
-# For the test that holds `manual/configuration.md` to the settings these types carry.
-# Serializing a default is the way to enumerate the fields without a macro of our own.
-serde_json.workspace = true
 # The test that holds a zone warning to the log captures the log.
 tracing-subscriber.workspace = true
 
