@@ -1455,23 +1455,53 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       due and goes on after a checkpoint; a bound that drifted, a `503` that goes on once counted
       again; and an alias that only the replay of a held zone shows. A change that passes them
       answers `500` until 6b lands.
-- [ ] The record change of ADR-095, task 6b: `config`: a check before `made_journal` of the quotas,
-      the pinned bounds of the zone and of the server and the bound of the audit, the pending row,
-      the append, the publish, the head, the notes, one settlement helper with the owed result in
-      memory, and `Append::Io` with its stage. The check before `made_journal` writes nothing, and
-      the start stays the authority on each bound, because another start can go in between. Tests:
-      a change that lands, each injected failure, each crash point that the matrix of the design
-      names, and a change past a quota, a pinned bound or the bound of the audit on a zone with no
-      journal that leaves no journal and no new version.
+- [ ] The record change of ADR-095, task 6b1: `config`: a start passes over each command at
+      `received` that a row of a record change names, by the rows themselves
+      (`record_change_commands`), and lists it. A command of the prefix `records:` with no row
+      follows the generic recovery. Each zone of a listed row owes a result, and every writer of
+      the zone's journal checks that right after the lock and takes no change: a client update, an
+      ACME record, a record change, a checkpoint, a freeze, a thaw and a prune of the journal.
+      `Append::Io` names the write or the sync that failed. `manual/troubleshooting.md` gains the
+      warning of the start. Tests: a pending row with a frame and with none, a settled row whose
+      command stayed at `received`, a command of the prefix with no row, a read of the rows that
+      fails, each writer against a pending row after a restart, and the stage of each failure.
+- [ ] The record change of ADR-095, task 6b2: `config`: the admission of a journal row before
+      `made_journal` (`admit_record_change`), with the bases that every start takes under the lock
+      (5b2a) and the admission of lane A's task 2c3d: the quotas, the pinned bounds of the zone and
+      of the server and the bound of the audit, each a `429` or a `503` `audit-full` that stores
+      nothing. The check before `made_journal` writes nothing, and the start stays the authority
+      on each bound. The refusals of the append that can be known before the pending row are a
+      `500` that stores nothing. Tests: a change past a quota, a pinned bound or the bound of the
+      audit on a zone with no journal that leaves no journal and no new version, and the
+      sequence and the frame of the append checked before the rows.
+- [ ] The record change of ADR-095, task 6b3: `config`: the owed results of this process, each with
+      the head to restore: an append that did not settle, with its stage, a settlement that did not
+      land, and a version that is not known. One settlement helper, the stop of a zone whose row and
+      journal disagree, the append at its intended place, and the stored `500` `append-refused`.
+      Each is dormant until 6b4. Tests through rows that the store starts by hand: an error after
+      the commit, a settlement that does not land, a row settled otherwise, and an intended place
+      that does not match.
+- [ ] The record change of ADR-095, task 6b4: `config`: the change that lands: `made_journal`, the
+      pending row, the append, the publish, the head, the notes, the version and the settlement.
+      Tests: a change that lands, the serial by each scheme, each injected failure, a version that
+      is not known, and the barrier against the next writer for each owed result.
+- [ ] The record change of ADR-095, task 6b5: `config`: each crash point that the matrix of the
+      design names, after a restart, and the as-built text of 6b. Tests: an empty journal with no
+      row, a pending row with no frame, a torn frame, a whole frame, a whole frame with its highest
+      witness, and an `applied` row with no frame, which the lost reading stops.
 - [ ] The record change of ADR-095, task 7a: `config`: the try of an owed result in every writer of
-      a journal, right after the lock, and the generation that goes on with the zone held. Tests: a
-      second change waits, and a rollback runs while one zone owes a result.
+      a journal, right after the lock, in place of the refusal of 6b1, and the generation that goes
+      on with the zone held. A try that settles puts the head to restore back. Tests: a second
+      change waits, and a rollback runs while one zone owes a result.
 - [ ] The record change of ADR-095, task 7b: `config`: the decision in this process of an append
       that did not settle, with `Append::Io` naming the write or the sync, and its rules of sync.
       Tests: each outcome with no restart, and a sync that failed reads `unknown`.
-- [ ] The record change of ADR-095, task 8a: `config`: the scan of the recovery in `recover`, and
-      the generic recovery that passes over record changes. Tests at each crash point, a cut that
-      keeps the frame and one that drops it. `manual/backup.md` then says that a pending change of
+- [ ] The record change of ADR-095, task 8a: `config`: the scan of the recovery in `recover`, of
+      the rows that the start of 6b1 lists, and the check of each settled row with a journal place
+      against the journal. A `failed` or `unknown` row with a frame of its command, and a frame of
+      a command of the prefix `records:` with no row, stop the zone, as a damaged journal stops
+      it. Tests at each crash point, a cut that keeps the frame and one that drops it, and each
+      row that disagrees with its journal. `manual/backup.md` then says that a pending change of
       an archive settles in the recovery of the next start.
 - [ ] The record change of ADR-095, task 8b: `config`: `applied` after the replay of the start
       publishes the zone, a restore that lists the zone, and a recovered answer that is the live
