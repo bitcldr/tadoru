@@ -261,12 +261,37 @@ impl Anchors {
         self.now.load_full()
     }
 
+    /// The count of the changes that began, or `None` while a change runs. Two equal counts read
+    /// at two times mean that no change began between them, so a reader that read both times
+    /// worked under one set of anchors, flush included. The probe of a negative trust anchor reads
+    /// it at its start and its end (`07-dnssec-validation/04-trust-anchors.md`).
+    ///
+    /// It reads the count of changes begun, then the count ended, then the count begun again, as
+    /// the reader of a sequence lock does. A change that begins between the first two reads moves
+    /// the third, so it never reads as no change. Review found the third read missing.
+    pub fn changes(&self) -> Option<u64> {
+        self.changes_with(|| (), || ())
+    }
+
+    /// [`Anchors::changes`], with `first` run between the first read of the count begun and the
+    /// read of the count ended, and `second` between that read and the read of the count begun
+    /// again, so a test puts a change in either window.
+    fn changes_with(&self, first: impl FnOnce(), second: impl FnOnce()) -> Option<u64> {
+        let begun = self.begun.load(Ordering::SeqCst);
+        first();
+        let ended = self.ended.load(Ordering::SeqCst);
+        second();
+        let again = self.begun.load(Ordering::SeqCst);
+        (ended == begun && again == begun).then_some(begun)
+    }
+
     /// Begin a change. The anchor task calls this after it wrote the state file, then
     /// [`Change::store`], then the flush, then [`Change::finish`].
     ///
     /// A change that is dropped without `finish` never ends, and no later change ends it. No cache
-    /// snapshot is written after it, and that fails safe: a snapshot with the wrong anchors brings
-    /// back answers a revoked key proved.
+    /// snapshot is written after it, and no probe of a negative trust anchor lifts an entry after
+    /// it, because [`Anchors::changes`] stays `None`. That fails safe: a snapshot with the wrong
+    /// anchors brings back answers a revoked key proved.
     pub fn change(&self) -> Change<'_> {
         self.begun.fetch_add(1, Ordering::SeqCst);
         Change(self)
@@ -1065,6 +1090,56 @@ mod tests {
         // The change dropped above never ends, and a whole change after it does not end it.
         anchors.change().finish();
         assert_eq!(anchors.unchanged(|_| ()), None);
+    }
+
+    /// The count of changes moves with each change that begins, and reads as none while one
+    /// runs, its store and its flush included, so two equal counts hold no change between them.
+    #[test]
+    fn the_count_of_changes_moves_with_each_change() {
+        let anchors = Anchors::new(TrustAnchors::built_in(SystemTime::now()));
+        assert_eq!(anchors.changes(), Some(0));
+        let change = anchors.change();
+        assert_eq!(anchors.changes(), None, "a change runs");
+        change.store(TrustAnchors::deleted());
+        assert_eq!(anchors.changes(), None, "stored, and not flushed yet");
+        change.finish();
+        assert_eq!(anchors.changes(), Some(1));
+        anchors.change().finish();
+        assert_eq!(anchors.changes(), Some(2));
+        drop(anchors.change());
+        assert_eq!(anchors.changes(), None, "a change that never ends");
+    }
+
+    /// A change that begins after the count begun is read, and before the reader has read the
+    /// count ended and begun again, reads as a change that runs. Without the read again, the count
+    /// read is the one before the change, and a probe takes the new anchors for the old ones
+    /// (NR2-001). A change that begins and ends in either window moves the count too: one between
+    /// the first read and the read of the count ended (NF-001), and one after that read.
+    #[test]
+    fn a_change_that_begins_while_the_count_is_read_reads_as_one() {
+        let anchors = Anchors::new(TrustAnchors::built_in(SystemTime::now()));
+        let mut running = None;
+        assert_eq!(
+            anchors.changes_with(|| (), || running = Some(anchors.change())),
+            None,
+            "a change began in the second window"
+        );
+        let change = running.expect("the change of the window");
+        assert_eq!(anchors.changes(), None, "it runs");
+        change.finish();
+        assert_eq!(anchors.changes(), Some(1));
+        assert_eq!(
+            anchors.changes_with(|| anchors.change().finish(), || ()),
+            None,
+            "a whole change in the first window"
+        );
+        assert_eq!(anchors.changes(), Some(2));
+        assert_eq!(
+            anchors.changes_with(|| (), || anchors.change().finish()),
+            None,
+            "a whole change in the second window"
+        );
+        assert_eq!(anchors.changes(), Some(3));
     }
 
     /// The bytes of the anchors follow the keys they trust and nothing else.

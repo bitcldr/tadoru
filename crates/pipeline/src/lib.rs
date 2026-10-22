@@ -1712,6 +1712,126 @@ impl Policy {
         }
     }
 
+    /// The route that the probe of a negative trust anchor at `question` asks, the validator that
+    /// judges its replies, and what the probe rests on ([`DnsService::probe`]). `None` where the
+    /// probe asks nothing: a zone this server holds answers the name, the route has nobody to ask,
+    /// or nothing validates.
+    ///
+    /// A forward with `dnssec = "insecure"` validates with the validator of the ordinary route.
+    /// So does a stub that validates nothing, which [`Forwarder::probe`] probes all the same,
+    /// because the probe seeks the proof that the operator's rule does not ask for. Such a stub
+    /// keeps the links of its private zone in a chain store of the probe alone, and the trust notes
+    /// the ordinary validator, whose anchors and rules judge, and whose store the chain marks reach.
+    fn probed_route(
+        &self,
+        question: &Question<'_>,
+    ) -> Option<(&Arc<Forwarder>, &Arc<resolver::Validator>, ProbeTrust)> {
+        let forwarder = match self.route(question, true) {
+            // An entry over a zone this server holds changes no answer.
+            Route::Zone(_) => return None,
+            Route::Forwarded(forwarder) => forwarder,
+            // A stub with no servers to start at has nobody to ask.
+            Route::Stub(stub) => stub.forwarder.as_ref()?,
+            Route::Upstream => self.forwarder.as_ref()?,
+        };
+        let validator = forwarder
+            .validator
+            .as_ref()
+            .or(self.settings.dnssec.as_ref())?;
+        let trust = ProbeTrust {
+            data: self.route_mark(forwarder),
+            judge: Arc::clone(&validator.chain),
+            anchors: Arc::clone(&validator.anchors),
+            changes: validator.anchors.changes(),
+            chain: self.chain_marks(&question.name),
+        };
+        Some((forwarder, validator, trust))
+    }
+
+    /// What the probe reads of `forwarder`: where it is, how it asks, with the route of each server
+    /// of a stub named outside it, its trust epoch and its chain store ([`ProbeTrust`]). The servers
+    /// are in the order of their names in canonical form, whatever the order of the start, as
+    /// `resolver::StubStart` compares its servers. So a refresh that learns the same servers in
+    /// another order leaves the mark as it is. Review found the order read.
+    fn route_mark(&self, forwarder: &Forwarder) -> RouteMark {
+        let asks = match &forwarder.walk {
+            Some(RouteWalk::Root(_)) => Asks::Root,
+            Some(RouteWalk::Stub(walk)) => {
+                let mut servers: Vec<(Vec<u8>, Name<'static>, ServerMark)> = walk
+                    .start()
+                    .outside_servers()
+                    .map(|server| {
+                        let mut canonical = Vec::new();
+                        server.write_canonical(&mut canonical);
+                        (canonical, server.clone(), self.server_mark(server))
+                    })
+                    .collect();
+                servers.sort_by(|one, other| one.0.cmp(&other.0));
+                Asks::Stub(
+                    servers
+                        .into_iter()
+                        .map(|(_, server, mark)| (server, mark))
+                        .collect(),
+                )
+            }
+            None => Asks::Upstreams(forwarder.upstreams.clone()),
+        };
+        RouteMark {
+            at: forwarder.suffix.clone(),
+            asks,
+            epoch: forwarder.epoch,
+            chain: forwarder
+                .validator
+                .as_ref()
+                .map(|validator| Arc::clone(&validator.chain)),
+        }
+    }
+
+    /// The route of `server`, a server of a stub named outside it, as the probe reads it: the one
+    /// that [`route_stub_servers`] gives the walk. The addresses of a zone are in order, so a zone
+    /// that holds the same addresses in another order gives the same mark.
+    fn server_mark(&self, server: &Name<'_>) -> ServerMark {
+        match self.server_route(server) {
+            Route::Zone(zone) => {
+                let mut addresses = addresses_in(zone, server);
+                addresses.sort_unstable();
+                ServerMark::Zone(addresses)
+            }
+            Route::Forwarded(forward) => {
+                ServerMark::Forward(forward.suffix.clone(), forward.upstreams.clone())
+            }
+            Route::Stub(stub) => ServerMark::Stub(stub.apex.clone(), stub.epoch),
+            Route::Upstream => ServerMark::Ordinary,
+        }
+    }
+
+    /// The route of the DS and the DNSKEY question at `name` and at each name above it, up to the
+    /// root: every chain question that the proof of an answer or a denial at `name` with no alias
+    /// can ask, because each key that signs at `name` belongs to `name` or to a name above it. A
+    /// reply that holds an alias makes the probe Failed before any of it is judged
+    /// ([`Forwarder::probe`]), so the chain of a target is never read. Review found the arm of the
+    /// upstreams judging the target of an alias, whose routes these marks do not hold.
+    fn chain_marks(&self, name: &Name<'_>) -> Vec<ChainMark> {
+        let mut marks = Vec::new();
+        let mut at = Some(name.clone().into_owned());
+        while let Some(name) = at {
+            for qtype in [RecordType::DS, RecordType::DNSKEY] {
+                let question = Question {
+                    name: name.clone(),
+                    qtype,
+                    qclass: Class::IN,
+                };
+                marks.push(match self.chain_route(&question) {
+                    ChainRoute::Ask(forwarder) => ChainMark::Ask(self.route_mark(forwarder)),
+                    ChainRoute::Local => ChainMark::Local,
+                    ChainRoute::Unreachable => ChainMark::Unreachable,
+                });
+            }
+            at = name.parent().map(Name::into_owned);
+        }
+        marks
+    }
+
     /// Every chain store this policy holds: the ordinary route's, one per `[[forward]]` that
     /// validates, and one per stub that validates (`07-dnssec-validation/01-chain-of-trust.md`).
     /// A flush and the probe of a negative trust anchor reach each one. Review found the stores
@@ -2544,30 +2664,7 @@ fn route_stub_servers(policy: &mut Policy) {
             .start()
             .outside_servers()
             .filter_map(|server| {
-                let question = Question {
-                    name: server.clone(),
-                    qtype: RecordType::A,
-                    qclass: Class::IN,
-                };
-                let route = match policy.route(&question, false) {
-                    Route::Zone(zone) => match zone.look_up(server, RecordType::A) {
-                        // The cut hands the name on: to a stub or a forward that covers it, then
-                        // to a zone of this build at or below the cut, such as a delegated
-                        // `home.arpa`, and to the glue of the cut only where none does.
-                        zone::Found::Referral(cut) => match policy.elsewhere(server) {
-                            Route::Upstream => policy
-                                .settings
-                                .zones
-                                .covering_in(server, zone::Origin::BuiltIn)
-                                .filter(|built| built.apex().is_subdomain_of(cut.name()))
-                                .map_or(Route::Zone(zone), Route::Zone),
-                            other => other,
-                        },
-                        _ => Route::Zone(zone),
-                    },
-                    route => route,
-                };
-                let route = match route {
+                let route = match policy.server_route(server) {
                     Route::Zone(zone) => PrivateRoute::Zone(addresses_in(zone, server)),
                     Route::Forwarded(forward) => {
                         PrivateRoute::Forward(Box::new(resolver::stub::Forwarders::new(
@@ -2587,6 +2684,36 @@ fn route_stub_servers(policy: &mut Policy) {
             .collect();
         let walk = RouteWalk::Stub(walk.clone().with_routes(routes));
         policy.stubs[at].forwarder = Some(Arc::new(forwarder.with_walk(walk)));
+    }
+}
+
+impl Policy {
+    /// The route of `server`, a server of a stub named outside it, as [`route_stub_servers`] gives
+    /// it to the walk of the stub.
+    fn server_route(&self, server: &Name<'_>) -> Route<'_> {
+        let question = Question {
+            name: server.clone(),
+            qtype: RecordType::A,
+            qclass: Class::IN,
+        };
+        match self.route(&question, false) {
+            Route::Zone(zone) => match zone.look_up(server, RecordType::A) {
+                // The cut hands the name on: to a stub or a forward that covers it, then to a zone
+                // of this build at or below the cut, such as a delegated `home.arpa`, and to the
+                // glue of the cut only where none does.
+                zone::Found::Referral(cut) => match self.elsewhere(server) {
+                    Route::Upstream => self
+                        .settings
+                        .zones
+                        .covering_in(server, zone::Origin::BuiltIn)
+                        .filter(|built| built.apex().is_subdomain_of(cut.name()))
+                        .map_or(Route::Zone(zone), Route::Zone),
+                    other => other,
+                },
+                _ => Route::Zone(zone),
+            },
+            route => route,
+        }
     }
 }
 
@@ -2732,6 +2859,103 @@ enum RouteKind {
     Stub(Name<'static>),
     /// The ordinary route.
     Ordinary,
+}
+
+/// What the probe of a negative trust anchor rests on, as it notes it at its start and reads it
+/// again at its end ([`DnsService::probe`]). Each part is compared by what it means, and never by
+/// the address of the policy, so a policy built again with the same routes leaves the probe as it
+/// is. The probe holds the policy it started under, so no store of it goes while the two are
+/// compared, and a new store cannot be at the address of an old one.
+///
+/// The check at the end and the lift at the end of the round are not one step: a change can come
+/// after the check, before the NTA task lifts the entry. That is safe, because a lift only ends
+/// the exception: the answers under the suffix then follow the validation policy in force, which
+/// is never less strict than it was while the entry acted. An entry lifted on trust that changed
+/// just after the check answers as one lifted just before that change
+/// (`07-dnssec-validation/04-trust-anchors.md`).
+#[derive(Debug)]
+struct ProbeTrust {
+    /// The route that the probe asks.
+    data: RouteMark,
+    /// The chain store of the validator that judges its replies. Under a stub that validates
+    /// nothing, the probe keeps the links of the stub in a store of its own, and this is the store
+    /// of the ordinary validator, which the chain questions above the stub use.
+    judge: Arc<resolver::Chain>,
+    /// The trust anchors of that validator, and the count of their changes, `None` while one runs
+    /// ([`resolver::Anchors::changes`]). A count that is `None` at the start or at the end fails the
+    /// probe, so a change that never ends holds every probe Failed.
+    anchors: Arc<resolver::Anchors>,
+    changes: Option<u64>,
+    /// The route of each chain question at the suffix and at the names above it
+    /// ([`Policy::chain_marks`]).
+    chain: Vec<ChainMark>,
+}
+
+impl ProbeTrust {
+    /// Whether the trust noted at the start of a probe still stands in `now`, noted at its end.
+    /// Not where a change of the trust anchors ran as either was noted.
+    fn stands_in(&self, now: &Self) -> bool {
+        self.data == now.data
+            && Arc::ptr_eq(&self.judge, &now.judge)
+            && Arc::ptr_eq(&self.anchors, &now.anchors)
+            && self.changes.is_some()
+            && self.changes == now.changes
+            && self.chain == now.chain
+    }
+}
+
+/// One route as the probe reads it ([`ProbeTrust`]).
+#[derive(Debug)]
+struct RouteMark {
+    /// The suffix of a `[[forward]]` or the apex of a stub, and `None` for the ordinary route.
+    at: Option<Name<'static>>,
+    asks: Asks,
+    epoch: u64,
+    /// The chain store of the route, where it validates.
+    chain: Option<Arc<resolver::Chain>>,
+}
+
+impl PartialEq for RouteMark {
+    fn eq(&self, other: &Self) -> bool {
+        let chain = match (&self.chain, &other.chain) {
+            (Some(one), Some(other)) => Arc::ptr_eq(one, other),
+            (None, None) => true,
+            (Some(_), None) | (None, Some(_)) => false,
+        };
+        self.at == other.at && self.asks == other.asks && self.epoch == other.epoch && chain
+    }
+}
+
+/// How a route asks, as the probe reads it ([`RouteMark`]).
+#[derive(Debug, PartialEq, Eq)]
+enum Asks {
+    /// The upstreams of a forward or of the ordinary route, in order.
+    Upstreams(Vec<Upstream>),
+    /// The walk from the root.
+    Root,
+    /// The walk of a stub, with the route of each of its servers named outside it.
+    Stub(Vec<(Name<'static>, ServerMark)>),
+}
+
+/// The route of one server of a stub named outside it ([`Policy::server_mark`]).
+#[derive(Debug, PartialEq, Eq)]
+enum ServerMark {
+    /// The addresses that a zone of this server holds for it.
+    Zone(Vec<std::net::IpAddr>),
+    /// The upstreams of the `[[forward]]` at this suffix.
+    Forward(Option<Name<'static>>, Vec<Upstream>),
+    /// The walk of the stub at this apex, at this trust epoch.
+    Stub(Name<'static>, u64),
+    /// The ordinary route.
+    Ordinary,
+}
+
+/// Where one chain question goes, as the probe reads it ([`ChainRoute`]).
+#[derive(Debug, PartialEq)]
+enum ChainMark {
+    Ask(RouteMark),
+    Local,
+    Unreachable,
 }
 
 /// The part of `held` that the route that answered may say: its chain from `from` up to the first
@@ -3699,6 +3923,16 @@ impl DnsService {
     /// probe stored does not decide this one. While the entry acts, no answer reads those links.
     /// Each probe that ends moves [`telemetry::NTA_PROBES`] under its outcome. A probe that a
     /// revision drops before its end counts nothing.
+    ///
+    /// A probe whose trust moved while it ran decides nothing, and is Failed. At its start it notes
+    /// what it rests on ([`ProbeTrust`]): the route it asks, with its servers, its trust epoch and
+    /// its chain store, the chain store that judges its replies, the trust anchors and the count of
+    /// their changes, and the route of every chain question at the suffix and above it. At its end
+    /// it reads the same from the policy in force, and any difference fails it. A refresh of a
+    /// learned stub, a change of the zones and a change of the trust anchors come with no revision
+    /// of the configuration, so the NTA task does not drop the round, and the replies of the old
+    /// servers or the links of the old store would lift an entry that the new trust never proved.
+    /// A policy built again with the same routes leaves the probe as it is. The next round decides.
     pub async fn probe(&self, suffix: &Name<'static>) -> Probed {
         let outcome = self.probe_uncounted(suffix).await;
         counter!(telemetry::NTA_PROBES, "outcome" => outcome.as_str()).increment(1);
@@ -3716,37 +3950,25 @@ impl DnsService {
             qtype: RecordType::SOA,
             qclass: Class::IN,
         };
-        let forwarder = match policy.route(&question, true) {
-            // An entry over a zone this server holds changes no answer.
-            Route::Zone(_) => return Probed::Skipped,
-            Route::Forwarded(forwarder) => forwarder,
-            // A stub with no servers to start at has nobody to ask. One that validates nothing is
-            // probed all the same, by [`Forwarder::probe`], because the probe seeks the proof that
-            // the operator's rule does not ask for.
-            Route::Stub(stub) => match &stub.forwarder {
-                Some(forwarder) => forwarder,
-                None => return Probed::Skipped,
-            },
-            Route::Upstream => match &policy.forwarder {
-                Some(forwarder) => forwarder,
-                None => return Probed::Skipped,
-            },
-        };
-        let Some(validator) = forwarder
-            .validator
-            .as_ref()
-            .or(policy.settings.dnssec.as_ref())
-        else {
+        let Some((forwarder, validator, trusted)) = policy.probed_route(&question) else {
             return Probed::Skipped;
         };
         let below = cached::Flush::Below(suffix.clone());
         for chain in policy.chain_stores() {
             chain.flush(&below);
         }
-        match forwarder.probe(validator, &question, &policy).await {
+        let outcome = match forwarder.probe(validator, &question, &policy).await {
             Some(states) => Probed::of(&states),
             // A reply that holds an alias, which the probe does not follow.
             None => Probed::Failed,
+        };
+        let in_force = self.policy.load();
+        let moved = in_force
+            .probed_route(&question)
+            .is_none_or(|(_, _, now)| !trusted.stands_in(&now));
+        match moved {
+            true => Probed::Failed,
+            false => outcome,
         }
     }
 
@@ -8240,7 +8462,9 @@ impl Forwarder {
     /// of a stub, with every negative trust anchor ignored. The walk from the root judges with its
     /// own validator in the same way (`resolver::Iteration::probe`).
     ///
-    /// `None` where a reply of the walk of a stub holds an alias. The probe follows no alias, so it
+    /// `None` where a reply of the walk of a stub or of the upstreams holds an alias. The walk from
+    /// the root follows an alias in its own walk and judges it with its own store, as before. The
+    /// probe follows no alias, so it
     /// cannot decide, and the entry stays until it ends. Such a reply is not a silent server, which
     /// a Secure reply beside it would outweigh. `None` too where the stub is past its expire, or a
     /// chain question of a reply found a stub past its expire.
@@ -8280,11 +8504,11 @@ impl Forwarder {
                 };
                 (replies, validator)
             }
+            // A reply of the upstreams that holds an alias fails the probe, as one of a stub does:
+            // the chain of its target takes routes that the trust of the probe does not note
+            // (`Policy::chain_marks`). Review found the target judged.
             None => {
-                let reply = match self.ask_with_dnssec(question).await {
-                    Some(reply) => resolver::ProbeReply::Read(reply),
-                    None => resolver::ProbeReply::Silent,
-                };
+                let reply = resolver::ProbeReply::of(self.ask_with_dnssec(question).await);
                 (vec![reply], validator)
             }
         };
@@ -39056,6 +39280,609 @@ mod tests {
                 assert_eq!(message.rcode(), Rcode::SERVFAIL, "broken keys");
                 dc.put(corp.key_set());
                 assert_eq!(service.probe(&name("corp")).await, Probed::Fixed);
+            }
+
+            /// The probe of `suffix`, with `change` made to `service` while `held` keeps back its
+            /// first reply for the suffix.
+            async fn probe_across(
+                service: &DnsService,
+                held: &Served,
+                suffix: &str,
+                change: impl FnOnce(&DnsService),
+            ) -> Probed {
+                let (arrived, release) = held.hold(suffix);
+                let probing = tokio::spawn({
+                    let (service, suffix) = (service.clone(), name(suffix));
+                    async move { service.probe(&suffix).await }
+                });
+                arrived.notified().await;
+                change(service);
+                release.send(true).unwrap();
+                let probed = probing.await.unwrap();
+                *held.hold.lock().unwrap() = None;
+                probed
+            }
+
+            /// A probe that runs across a move of its stub to other servers decides nothing: its
+            /// replies came from the servers before, and the route of the suffix is at another
+            /// trust epoch at its end. The next probe asks the new servers and lifts. An `insecure`
+            /// stub has no chain store of its own: the probe keeps its links in a store of the
+            /// probe alone, and the trust notes the store of the ordinary route, which stays. So
+            /// there the epoch alone tells the move.
+            #[tokio::test]
+            async fn a_probe_across_a_move_of_its_stub_decides_nothing() {
+                for rules in [Vec::new(), vec![insecure("corp")]] {
+                    let root = Signed::around_now(".");
+                    let (public, one, two) = (Served::at(60), Served::at(61), Served::at(62));
+                    let corp = delegated(&root, &public, "corp", &[&one]);
+                    two.put_zone(&corp);
+                    let stubs: [(&str, &[&Served]); 2] = [("corp", &[&one]), ("corp", &[&two])];
+                    let first =
+                        signed_settings(&root, &public, &stubs[..1], rules.clone(), Arc::default())
+                            .await;
+                    let second =
+                        signed_settings(&root, &public, &stubs[1..], rules.clone(), Arc::default())
+                            .await;
+                    let service = DnsService::new().built_with(first);
+                    let probed = probe_across(&service, &one, "corp", |service| {
+                        service.reload(
+                            2,
+                            Settings {
+                                walk: second.walk,
+                                stubs: second.stubs,
+                                ..service.settings()
+                            },
+                        );
+                    })
+                    .await;
+                    assert_eq!(probed, Probed::Failed, "{rules:?}");
+                    assert_eq!(
+                        service.probe(&name("corp")).await,
+                        Probed::Fixed,
+                        "{rules:?}"
+                    );
+                    assert!(two.heard("corp", RecordType::SOA) >= 1, "{rules:?}");
+                }
+            }
+
+            /// An `insecure` stub that ends during a probe under it leaves the suffix to the
+            /// ordinary route, at the same trust epoch and with the same chain store, so the kind
+            /// of the route alone tells the change. The probe decides nothing.
+            #[tokio::test]
+            async fn a_probe_across_the_end_of_its_stub_decides_nothing() {
+                let root = Signed::around_now(".");
+                let (public, dc) = (Served::at(60), Served::at(61));
+                delegated(&root, &public, "corp", &[&dc]);
+                let rules = vec![insecure("corp")];
+                let first =
+                    signed_settings(&root, &public, &[("corp", &[&dc])], rules, Arc::default())
+                        .await;
+                let second = signed_settings(&root, &public, &[], Vec::new(), Arc::default()).await;
+                let service = DnsService::new().built_with(first);
+                assert_eq!(service.probe(&name("corp")).await, Probed::Fixed);
+                let probed = probe_across(&service, &dc, "corp", |service| {
+                    service.reload(
+                        2,
+                        Settings {
+                            walk: second.walk,
+                            stubs: second.stubs,
+                            stub_rules: Vec::new(),
+                            ..service.settings()
+                        },
+                    );
+                })
+                .await;
+                assert_eq!(probed, Probed::Failed);
+            }
+
+            /// A probe under the ordinary route that runs across a new chain store of that route
+            /// decides nothing, because the links it read are of the store before. A change of the
+            /// zones that leaves the route as it is puts a new policy in force, and the probe
+            /// stands, so a busy server still lifts.
+            #[tokio::test]
+            async fn a_probe_across_a_new_chain_store_decides_nothing() {
+                let root = Signed::around_now(".");
+                let public = Served::at(60);
+                delegated(&root, &public, "example", &[&public]);
+                let settings =
+                    signed_settings(&root, &public, &[], Vec::new(), Arc::default()).await;
+                let service = DnsService::new().built_with(settings);
+                let kept = probe_across(&service, &public, "example", |service| {
+                    service.reload_zones(service.settings().zones, None);
+                })
+                .await;
+                assert_eq!(kept, Probed::Fixed, "the same route");
+                let renewed = probe_across(&service, &public, "example", |service| {
+                    service.reload(
+                        2,
+                        Settings {
+                            dnssec: Some(validating(root.anchor())),
+                            ..service.settings()
+                        },
+                    );
+                })
+                .await;
+                assert_eq!(renewed, Probed::Failed, "a new store");
+                assert_eq!(service.probe(&name("example")).await, Probed::Fixed);
+            }
+
+            /// A refresh of a learned stub that gives it other servers moves the trust epoch of the
+            /// stub inside it, with no revision of the configuration, so the NTA task does not drop
+            /// its round. A probe under the inner stub that runs across the refresh decides nothing,
+            /// and the next one lifts on the new servers.
+            #[tokio::test]
+            async fn a_probe_across_a_refresh_of_a_learned_stub_decides_nothing() {
+                let (lab, _, held, id, moved, service) = inside_learned_stub(false, false).await;
+                let suffix = name("lab.corp.test");
+                assert_eq!(service.probe(&suffix).await, Probed::Fixed);
+                let probed = probe_across(&service, &lab, "lab.corp.test", |service| {
+                    held.put(id, moved);
+                    service.reload_learned_stubs();
+                })
+                .await;
+                assert_eq!(probed, Probed::Failed);
+                assert_eq!(service.probe(&suffix).await, Probed::Fixed);
+            }
+
+            /// A refresh of a learned stub that gives it other servers gives a validating forward
+            /// inside it a new chain store at the next trust epoch, with no revision of the
+            /// configuration. A probe under the forward that runs across it decides nothing.
+            #[tokio::test]
+            async fn a_probe_across_a_new_route_above_a_forward_decides_nothing() {
+                let (lab, _, held, id, moved, service) = inside_learned_stub(true, false).await;
+                let suffix = name("lab.corp.test");
+                assert_eq!(service.probe(&suffix).await, Probed::Fixed);
+                let probed = probe_across(&service, &lab, "lab.corp.test", |service| {
+                    held.put(id, moved);
+                    service.reload_learned_stubs();
+                })
+                .await;
+                assert_eq!(probed, Probed::Failed);
+                assert_eq!(service.probe(&suffix).await, Probed::Fixed);
+            }
+
+            /// A forward with `dnssec = "insecure"` has no chain store of its own, and the probe
+            /// under it judges with the validator of the ordinary route. A new validator of the
+            /// ordinary route during the probe leaves the forward as it is, and the probe decides
+            /// nothing.
+            #[tokio::test]
+            async fn a_probe_under_an_insecure_forward_across_a_new_validator_decides_nothing() {
+                let root = Signed::around_now(".");
+                let (public, lab) = (Served::at(60), Served::at(63));
+                let corp = delegated(&root, &public, "corp.test", &[&public]);
+                delegated(&corp, &public, "lab.corp.test", &[&lab]);
+                let settings =
+                    signed_settings(&root, &public, &[], Vec::new(), Arc::default()).await;
+                let forward = tadoru_core::Forward::new(
+                    name("lab.corp.test"),
+                    tadoru_core::Forwarder::Plain(lab.serve().await),
+                    Vec::new(),
+                    tadoru_core::Dnssec::Insecure { note: None },
+                    true,
+                );
+                let service = DnsService::new().built_with(Settings {
+                    forwards: tadoru_core::Forwards::of(vec![forward]),
+                    ..settings
+                });
+                let suffix = name("lab.corp.test");
+                assert_eq!(service.probe(&suffix).await, Probed::Fixed);
+                let probed = probe_across(&service, &lab, "lab.corp.test", |service| {
+                    service.reload(
+                        2,
+                        Settings {
+                            dnssec: Some(validating(root.anchor())),
+                            ..service.settings()
+                        },
+                    );
+                })
+                .await;
+                assert_eq!(probed, Probed::Failed);
+                assert_eq!(service.probe(&suffix).await, Probed::Fixed);
+            }
+
+            /// A change of the trust anchors comes with no revision of the configuration, and its
+            /// flush drops links that the probe read. A probe that runs across one decides nothing,
+            /// even where the anchors stored are the same.
+            #[tokio::test]
+            async fn a_probe_across_a_change_of_the_anchors_decides_nothing() {
+                let (_, _, dc, settings) = one_stub(Vec::new()).await;
+                let service = DnsService::new().built_with(settings);
+                let probed = probe_across(&service, &dc, "corp", |service| {
+                    let validator = service.settings().dnssec.expect("a validator");
+                    let change = validator.anchors.change();
+                    change.store(resolver::TrustAnchors::clone(&validator.anchors.load()));
+                    change.finish();
+                })
+                .await;
+                assert_eq!(probed, Probed::Failed);
+                assert_eq!(service.probe(&name("corp")).await, Probed::Fixed);
+            }
+
+            /// A change of the zones that gives a server of a stub named outside it another
+            /// address leaves the start, the trust epoch and the chain store of the stub as they
+            /// are, and moves the route of that server. A probe that runs across it decides
+            /// nothing, and the next one asks the server at its new address.
+            #[tokio::test]
+            async fn a_probe_across_a_new_route_of_a_server_decides_nothing() {
+                let root = Signed::around_now(".");
+                let (public, one, two) = (Served::at(60), Served::at(61), Served::at(62));
+                delegated(&root, &public, "corp", &[&one, &two]);
+                let lab = |server: &Served| {
+                    let text = format!(
+                        "$TTL 300\n\
+                         @  IN SOA ns.lab.test. admin.lab.test. ( 1 3600 600 604800 300 )\n\
+                         @  IN NS  ns.lab.test.\n\
+                         ns IN A   {}\n",
+                        server.ip()
+                    );
+                    let zone = zone::Zone::read(
+                        zone::ZoneId::new("lab-test").expect("an id"),
+                        name("lab.test"),
+                        &text,
+                    )
+                    .expect("a zone");
+                    Arc::new(zone::Zones::new(vec![zone], zone::Served::Upstream).expect("zones"))
+                };
+                let zones = lab(&one);
+                let settings = signed_settings(
+                    &root,
+                    &public,
+                    &[("corp", &[&one, &two])],
+                    Vec::new(),
+                    Arc::clone(&zones),
+                )
+                .await;
+                let stubs =
+                    zone::Stubs::new(vec![stub_served_by("corp", "ns.lab.test", true)], &zones)
+                        .expect("a set of stubs");
+                let service = DnsService::new().built_with(Settings {
+                    stubs: Arc::new(stubs),
+                    ..settings
+                });
+                let epoch = |service: &DnsService| service.policy.load_full().stubs[0].epoch;
+                let before = epoch(&service);
+                assert_eq!(service.probe(&name("corp")).await, Probed::Fixed);
+                // A new set of zones that holds the same address gives the same route of the
+                // server, so the probe stands (NRN2-005).
+                let kept = probe_across(&service, &one, "corp", |service| {
+                    service.reload_zones(lab(&one), None);
+                })
+                .await;
+                assert_eq!(kept, Probed::Fixed, "the same address");
+                let probed = probe_across(&service, &one, "corp", |service| {
+                    service.reload_zones(lab(&two), None);
+                })
+                .await;
+                assert_eq!(epoch(&service), before, "the same epoch");
+                assert_eq!(probed, Probed::Failed);
+                assert_eq!(service.probe(&name("corp")).await, Probed::Fixed);
+                assert!(two.heard("corp", RecordType::SOA) >= 1, "the new address");
+            }
+
+            /// A probe under a stub whose DS question loses its route while the probe runs, as the
+            /// ordinary route loses its upstreams, decides nothing.
+            #[tokio::test]
+            async fn a_probe_across_the_loss_of_the_route_above_decides_nothing() {
+                let (_, _, dc, settings) = one_stub(Vec::new()).await;
+                let service = DnsService::new().built_with(settings);
+                let probed = probe_across(&service, &dc, "corp", |service| {
+                    service.reload(
+                        2,
+                        Settings {
+                            forwarding: Forwarding::to(Vec::new()),
+                            ..service.settings()
+                        },
+                    );
+                })
+                .await;
+                assert_eq!(probed, Probed::Failed);
+            }
+
+            /// A probe under the ordinary route that runs across new upstreams of that route, with
+            /// the same validator, decides nothing: its reply came from the upstream before. The
+            /// next probe asks the new one.
+            #[tokio::test]
+            async fn a_probe_across_new_upstreams_decides_nothing() {
+                let root = Signed::around_now(".");
+                let (public, other) = (Served::at(60), Served::at(64));
+                let example = delegated(&root, &public, "example", &[&public]);
+                other.put(root.key_set());
+                other.put(root.sign(vec![example.ds()]));
+                other.put_zone(&example);
+                let settings =
+                    signed_settings(&root, &public, &[], Vec::new(), Arc::default()).await;
+                let service = DnsService::new().built_with(settings);
+                let moved = other.serve().await;
+                let probed = probe_across(&service, &public, "example", |service| {
+                    service.reload(
+                        2,
+                        Settings {
+                            forwarding: Forwarding::to(vec![Upstream::udp([moved])]),
+                            ..service.settings()
+                        },
+                    );
+                })
+                .await;
+                assert_eq!(probed, Probed::Failed);
+                assert_eq!(service.probe(&name("example")).await, Probed::Fixed);
+                assert!(
+                    other.heard("example", RecordType::SOA) >= 1,
+                    "the new upstream"
+                );
+            }
+
+            /// The trust of the probe reads the addresses of a server of a stub in one order. So a
+            /// new set of zones that holds the same two addresses in the other order gives a trust
+            /// that stands, and one that holds another address gives one that does not (NF-003).
+            #[tokio::test]
+            async fn the_trust_reads_the_addresses_of_a_server_in_one_order() {
+                let root = Signed::around_now(".");
+                let (public, one, two) = (Served::at(60), Served::at(61), Served::at(62));
+                delegated(&root, &public, "corp", &[&one, &two]);
+                let lab = |addresses: &[std::net::Ipv4Addr]| {
+                    let mut text = String::from(
+                        "$TTL 300\n\
+                         @  IN SOA ns.lab.test. admin.lab.test. ( 1 3600 600 604800 300 )\n\
+                         @  IN NS  ns.lab.test.\n",
+                    );
+                    for address in addresses {
+                        text.push_str(&format!("ns IN A {address}\n"));
+                    }
+                    let zone = zone::Zone::read(
+                        zone::ZoneId::new("lab-test").expect("an id"),
+                        name("lab.test"),
+                        &text,
+                    )
+                    .expect("a zone");
+                    Arc::new(zone::Zones::new(vec![zone], zone::Served::Upstream).expect("zones"))
+                };
+                let zones = lab(&[one.ip(), two.ip()]);
+                let settings = signed_settings(
+                    &root,
+                    &public,
+                    &[("corp", &[&one, &two])],
+                    Vec::new(),
+                    Arc::clone(&zones),
+                )
+                .await;
+                let stubs =
+                    zone::Stubs::new(vec![stub_served_by("corp", "ns.lab.test", true)], &zones)
+                        .expect("a set of stubs");
+                let service = DnsService::new().built_with(Settings {
+                    stubs: Arc::new(stubs),
+                    ..settings
+                });
+                let question = Question {
+                    name: name("corp"),
+                    qtype: RecordType::SOA,
+                    qclass: Class::IN,
+                };
+                let trust = |service: &DnsService| {
+                    let policy = service.policy.load_full();
+                    let (_, _, trust) = policy.probed_route(&question).expect("a route to probe");
+                    trust
+                };
+                let before = trust(&service);
+                service.reload_zones(lab(&[two.ip(), one.ip()]), None);
+                assert!(before.stands_in(&trust(&service)), "the same addresses");
+                service.reload_zones(lab(&[one.ip()]), None);
+                assert!(
+                    !before.stands_in(&trust(&service)),
+                    "another set of addresses"
+                );
+            }
+
+            /// A stub whose servers named outside it come in another order, as a primary that
+            /// turns its NS set gives them, keeps its start, its epoch and its store, and the
+            /// trust of the probe reads its servers in one order. So the probe stands (NRN2-006).
+            #[tokio::test]
+            async fn a_probe_across_servers_in_another_order_stands() {
+                let root = Signed::around_now(".");
+                let (public, one, two) = (Served::at(60), Served::at(61), Served::at(62));
+                delegated(&root, &public, "corp", &[&one, &two]);
+                let text = format!(
+                    "$TTL 300\n\
+                     @   IN SOA ns.lab.test. admin.lab.test. ( 1 3600 600 604800 300 )\n\
+                     @   IN NS  ns.lab.test.\n\
+                     ns  IN A   {}\n\
+                     ns2 IN A   {}\n",
+                    one.ip(),
+                    two.ip()
+                );
+                let lab = zone::Zone::read(
+                    zone::ZoneId::new("lab-test").expect("an id"),
+                    name("lab.test"),
+                    &text,
+                )
+                .expect("a zone");
+                let zones =
+                    Arc::new(zone::Zones::new(vec![lab], zone::Served::Upstream).expect("zones"));
+                let stubs = |servers: [&str; 2]| {
+                    let text = servers
+                        .iter()
+                        .map(|server| format!("corp. 300 IN NS {server}.\n"))
+                        .collect::<String>();
+                    let servers = zone::StubServers::read(&name("corp"), &text).expect("a stub");
+                    let stub = zone::StubZone::new(
+                        zone::ZoneId::new("corp").expect("an id"),
+                        name("corp"),
+                        true,
+                        zone::StubSource::Static(servers),
+                    )
+                    .expect("a stub zone");
+                    Arc::new(zone::Stubs::new(vec![stub], &zones).expect("a set of stubs"))
+                };
+                let settings = signed_settings(
+                    &root,
+                    &public,
+                    &[("corp", &[&one, &two])],
+                    Vec::new(),
+                    Arc::clone(&zones),
+                )
+                .await;
+                let service = DnsService::new().built_with(Settings {
+                    stubs: stubs(["ns.lab.test", "ns2.lab.test"]),
+                    ..settings
+                });
+                let epoch = |service: &DnsService| service.policy.load_full().stubs[0].epoch;
+                let before = epoch(&service);
+                let probed = probe_across(&service, &one, "corp", |service| {
+                    service.reload(
+                        2,
+                        Settings {
+                            stubs: stubs(["ns2.lab.test", "ns.lab.test"]),
+                            ..service.settings()
+                        },
+                    );
+                })
+                .await;
+                assert_eq!(epoch(&service), before, "the same start");
+                assert_eq!(probed, Probed::Fixed);
+            }
+
+            /// A reply of the upstreams of a `[[forward]]` that holds an alias makes the probe
+            /// Failed, as one of a stub does: the chain of its target takes routes that the trust
+            /// of the probe does not note. Review found the target judged (NRN2-001).
+            #[tokio::test]
+            async fn an_alias_reply_of_a_forward_fails_the_probe() {
+                let root = Signed::around_now(".");
+                let (public, lab) = (Served::at(60), Served::at(63));
+                let corp = delegated(&root, &public, "corp.test", &[&public]);
+                let inner = delegated(&corp, &public, "lab.corp.test", &[&lab]);
+                // The upstream answers as a resolver does: the alias, and the signed SOA of its
+                // target, which a chase of the whole reply reads as Secure.
+                lab.remove("lab.corp.test", RecordType::SOA);
+                let mut chain = inner.sign(vec![record(
+                    "lab.corp.test",
+                    RData::Cname(name("corp.test")),
+                )]);
+                chain.extend(corp.sign(vec![soa_at(&corp.apex)]));
+                lab.put(chain);
+                let settings =
+                    signed_settings(&root, &public, &[], Vec::new(), Arc::default()).await;
+                let service = DnsService::new().built_with(Settings {
+                    forwards: tadoru_core::Forwards::of(vec![forward_to(
+                        "lab.corp.test",
+                        lab.serve().await,
+                    )]),
+                    ..settings
+                });
+                assert_eq!(service.probe(&name("lab.corp.test")).await, Probed::Failed);
+                assert!(lab.heard("lab.corp.test", RecordType::SOA) >= 1);
+            }
+
+            /// An `insecure` `[[forward]]` inside a learned stub has no chain store, so a refresh
+            /// of the stub to other servers moves neither its epoch nor a store. Only the route of
+            /// the DS question at its suffix, which goes to the stub, tells the move, and the probe
+            /// is Failed (NRN2-002).
+            #[tokio::test]
+            async fn a_probe_under_an_insecure_forward_across_a_refresh_above_decides_nothing() {
+                let (lab, _, held, id, moved, service) = inside_learned_stub(true, false).await;
+                let forward = tadoru_core::Forward::new(
+                    name("lab.corp.test"),
+                    tadoru_core::Forwarder::Plain(lab.serve().await),
+                    Vec::new(),
+                    tadoru_core::Dnssec::Insecure { note: None },
+                    true,
+                );
+                service.reload(
+                    2,
+                    Settings {
+                        forwards: tadoru_core::Forwards::of(vec![forward]),
+                        ..service.settings()
+                    },
+                );
+                let suffix = name("lab.corp.test");
+                assert_eq!(service.probe(&suffix).await, Probed::Fixed);
+                let probed = probe_across(&service, &lab, "lab.corp.test", |service| {
+                    held.put(id, moved);
+                    service.reload_learned_stubs();
+                })
+                .await;
+                assert_eq!(probed, Probed::Failed);
+                assert_eq!(service.probe(&suffix).await, Probed::Fixed);
+            }
+
+            /// A change of the trust anchors that runs from before a probe to after it reads as no
+            /// count at both ends, and the probe is Failed: the links it read can be the ones that
+            /// the flush of the change has yet to drop. Once the change ends, the probe lifts
+            /// (NRN2-003).
+            #[tokio::test]
+            async fn a_probe_inside_a_change_of_the_anchors_decides_nothing() {
+                let (_, _, _, settings) = one_stub(Vec::new()).await;
+                let service = DnsService::new().built_with(settings);
+                let validator = service.settings().dnssec.expect("a validator");
+                let change = validator.anchors.change();
+                change.store(resolver::TrustAnchors::clone(&validator.anchors.load()));
+                assert_eq!(service.probe(&name("corp")).await, Probed::Failed);
+                change.finish();
+                assert_eq!(service.probe(&name("corp")).await, Probed::Fixed);
+            }
+
+            /// A server of a stub named under another stub takes the walk of that stub. A move of
+            /// that stub to other servers leaves the start, the epoch and the store of the first
+            /// stub as they are, and moves the epoch of the route of its server alone. A probe that
+            /// runs across it decides nothing (NRN2-004).
+            #[tokio::test]
+            async fn a_probe_across_a_move_of_the_stub_of_a_server_decides_nothing() {
+                let root = Signed::around_now(".");
+                let (public, one, two) = (Served::at(60), Served::at(61), Served::at(62));
+                delegated(&root, &public, "office", &[&one, &two]);
+                for server in [&one, &two] {
+                    server.put(vec![record("ns0.lab.test", RData::A(server.ip()))]);
+                }
+                let with_lab = |settings: Settings| {
+                    let mut all: Vec<zone::StubZone> = settings.stubs.iter().cloned().collect();
+                    all.push(stub_served_by("office", "ns0.lab.test", true));
+                    let stubs = zone::Stubs::new(all, &settings.zones).expect("stubs");
+                    Settings {
+                        stubs: Arc::new(stubs),
+                        ..settings
+                    }
+                };
+                let first = with_lab(
+                    signed_settings(
+                        &root,
+                        &public,
+                        &[("lab.test", &[&one])],
+                        Vec::new(),
+                        Arc::default(),
+                    )
+                    .await,
+                );
+                let second = with_lab(
+                    signed_settings(
+                        &root,
+                        &public,
+                        &[("lab.test", &[&two])],
+                        Vec::new(),
+                        Arc::default(),
+                    )
+                    .await,
+                );
+                let service = DnsService::new().built_with(first);
+                let office = |service: &DnsService| {
+                    let policy = service.policy.load_full();
+                    let stub = policy.stubs.iter().find(|stub| stub.apex == name("office"));
+                    stub.expect("the stub").epoch
+                };
+                let before = office(&service);
+                assert_eq!(service.probe(&name("office")).await, Probed::Fixed);
+                let probed = probe_across(&service, &one, "office", |service| {
+                    service.reload(
+                        2,
+                        Settings {
+                            walk: second.walk,
+                            stubs: second.stubs,
+                            ..service.settings()
+                        },
+                    );
+                })
+                .await;
+                assert_eq!(office(&service), before, "the same epoch of the stub");
+                assert_eq!(probed, Probed::Failed);
+                assert_eq!(service.probe(&name("office")).await, Probed::Fixed);
+                assert!(two.heard("office", RecordType::SOA) >= 1, "the new servers");
             }
         }
 

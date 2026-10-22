@@ -399,8 +399,9 @@ pub enum ProbeReply {
 }
 
 impl ProbeReply {
-    /// The kind of `reply`: an alias where its answer section holds a CNAME or a DNAME.
-    pub(crate) fn of(reply: Option<Message<'static>>) -> Self {
+    /// The kind of `reply`: an alias where its answer section holds a CNAME or a DNAME, and silent
+    /// where no reply came. The probe of the upstreams of a route reads its reply by it too.
+    pub fn of(reply: Option<Message<'static>>) -> Self {
         let Some(reply) = reply else {
             return Self::Silent;
         };
@@ -632,5 +633,57 @@ impl StubWalk {
                 "the store of a stub refuses its start, and the walk reads the start itself"
             );
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use dns_proto::{Opcode, Question};
+
+    fn name(text: &str) -> Name<'static> {
+        Name::from_text(text).unwrap()
+    }
+
+    /// A reply to the SOA question at `corp` whose answer section holds `rdata` at `corp`.
+    fn reply(rdata: RData<'static>) -> Message<'static> {
+        let question = Question {
+            name: name("corp"),
+            qtype: RecordType::SOA,
+            qclass: Class::IN,
+        };
+        let query = Message::query(0, Opcode::QUERY, question);
+        let mut reply = Message::response_to(&query, 0).into_owned();
+        reply.answers = vec![Record::new(
+            name("corp"),
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            rdata,
+        )];
+        reply
+    }
+
+    /// A reply that holds a bare CNAME, or a bare DNAME with no CNAME made from it, is an alias,
+    /// so the probe fails on it and judges nothing. Any other reply is read, and none is silent
+    /// (NF-004).
+    #[test]
+    fn a_reply_with_an_alias_is_an_alias() {
+        for alias in [
+            RData::Cname(name("www.example")),
+            RData::Dname(name("example")),
+        ] {
+            assert_eq!(
+                ProbeReply::of(Some(reply(alias.clone()))),
+                ProbeReply::Alias,
+                "{alias:?}"
+            );
+        }
+        let address = reply(RData::A([192, 0, 2, 1].into()));
+        assert_eq!(
+            ProbeReply::of(Some(address.clone())),
+            ProbeReply::Read(address)
+        );
+        assert_eq!(ProbeReply::of(None), ProbeReply::Silent);
     }
 }

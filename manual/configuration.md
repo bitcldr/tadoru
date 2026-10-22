@@ -1088,7 +1088,11 @@ Three metrics follow the entries. `dns_nta_active` is the count of entries that 
 counter `dns_nta_probes_total` counts each check by its `outcome`. The outcome is `fixed` where
 every reply was signed and valid or proved unsigned, and `broken` where one reply failed
 validation. It is `failed` where no reply came or the server left a reply undecided, and `skipped`
-where the server asked nothing. The counter `dns_nta_answers_total` counts the answers that carry
+where the server asked nothing. A check is `failed` too where what it rests on changed while it ran.
+For example, a learned stub got other servers, or the trust anchors changed. A change of the zones
+that moves a route of the suffix, or of a name above it, does the same. The next check, 5 minutes
+later, decides. A check whose reply holds an alias, such as a CNAME at the suffix, is `failed`. The
+entry then acts until its `until`, or until you delete it. The counter `dns_nta_answers_total` counts the answers that carry
 code 33, one per answer. It also counts an answer to a query with no EDNS, which gets no code.
 
 ### Defaults of a zone
