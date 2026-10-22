@@ -207,7 +207,8 @@ impl Transaction {
     /// is the order that the replay gives the list of records turned off, then those deleted while
     /// off. Review found the records turned off in the order of the zone, which a record change
     /// does not keep (RZ1-002). The records added come in the order of `change.added`, then those
-    /// added off. No record has a refresh time.
+    /// added off. Only an `Addition::New` takes a refresh time, the one that `change.times` holds
+    /// for that record (ADR-156). A record turned on or added off has none.
     pub fn change(
         sequence: u64,
         (serial_before, serial_after): (u32, u32),
@@ -224,6 +225,12 @@ impl Transaction {
         };
         let (removed, off_added) = (ids(&change.removed), ids(&change.off_added));
         let (added, off_removed) = (keys(&change.added), keys(&change.off_removed));
+        // The time of each added record that carries one, by the record as written in `added`.
+        let times: std::collections::HashMap<crate::update::Identity, NonZeroU64> = change
+            .times
+            .iter()
+            .map(|(record, time)| (crate::update::identity(record), *time))
+            .collect();
         let removals = change
             .removed
             .iter()
@@ -255,13 +262,21 @@ impl Transaction {
         let additions = change
             .added
             .iter()
-            .map(|record| Added {
-                record: record.clone(),
-                refreshed: None,
-                how: match off_removed.contains(&crate::record_key(record)) {
+            .map(|record| {
+                let how = match off_removed.contains(&crate::record_key(record)) {
                     true => Addition::TurnedOn,
                     false => Addition::New,
-                },
+                };
+                // Only a new record carries a time (ADR-156 point 2).
+                let refreshed = match how {
+                    Addition::New => times.get(&crate::update::identity(record)).copied(),
+                    _ => None,
+                };
+                Added {
+                    record: record.clone(),
+                    refreshed,
+                    how,
+                }
             })
             .chain(
                 change
@@ -1560,6 +1575,7 @@ mod tests {
             added: vec![host(2)],
             off_removed: vec![host(2), host(3)],
             off_added: vec![host(1), host(4)],
+            times: Vec::new(),
         };
         let turning = Transaction::change(42, (7, 8), 1, [8; 16], &change);
         let hows: Vec<Removal> = turning.removed.iter().map(|removed| removed.how).collect();

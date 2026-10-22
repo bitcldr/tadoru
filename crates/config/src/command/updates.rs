@@ -4468,6 +4468,8 @@ impl OpenJournal {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 pub(super) mod tests {
+    mod aging;
+
     use super::super::checkpoint::{
         CHECKPOINT_RETRY_SECONDS, CHECKPOINT_RETRY_TRANSACTIONS, CHECKPOINT_WAIT_SECONDS,
     };

@@ -1,11 +1,11 @@
 //! The frames of aging (ADR-156), as this build replays them (A1a1 and A1a3 of
 //! `09-authoritative-zones/10-dynamic-updates-later.md`).
 //!
-//! The writer of this build writes no time: every frame that `Transaction::change` writes carries
-//! `refreshed: None`. Those frames are made here by that writer, from a zone whose file marks a
-//! record. The frames of aging that no writer of this build writes are made by hand: a time on an
-//! add, a change of times alone at an equal serial, a time on a turn on, an add off, the SOA and a
-//! record held off.
+//! The writer of this build writes a time only where a change carries one (`Change.times`), which
+//! is a carry through a replacement since A1a4. The frames of [`written`] come from that writer and
+//! changes that carry no time, from a zone whose file marks a record. The frames of aging that no
+//! writer of this build writes are made by hand: a time on an add, a change of times alone at an
+//! equal serial, a time on a turn on, an add off, the SOA and a record held off.
 //!
 //! A build before A1a3 stopped a zone at each frame of aging, by point 4 of ADR-156, and A1a1 held
 //! it: a time set alone, a time set and one cleared, a change with a time set, and a time on a turn
@@ -96,10 +96,11 @@ enum Want {
     Error(ReplayError),
 }
 
-/// The frames that this build's writer writes from [`marked`], one for each way a record changes,
-/// each with the times after it. A removal, a turn off, a new lifetime, another case of the owner,
-/// another case of a name in the data and a delete and an add of the same record each remove a
-/// marked record and add none with a time, so its time goes (A1a4 carries it). A turn on, an add off
+/// The frames that this build's writer writes from [`marked`] for changes that carry no time, one
+/// for each way a record changes, each with the times after it. A removal, a turn off, a new
+/// lifetime, another case of the owner, another case of a name in the data and a delete and an add
+/// of the same record each remove a marked record and add none with a time, so its time goes. A
+/// frame of a build before A1a4 is such a frame, and it replays as static. A turn on, an add off
 /// and the SOA alone keep the times.
 fn written() -> Vec<(&'static str, Transaction, Vec<String>)> {
     let zone = marked();
@@ -187,10 +188,10 @@ fn written() -> Vec<(&'static str, Transaction, Vec<String>)> {
         .collect()
 }
 
-/// This build's writer writes no time on any add, whatever the zone before marks, and each of its
-/// frames replays, alone and in a fold, to one zone with the times of its row. Break: write a time
-/// on an `Addition::New` in `Transaction::change`, and the first assertion fails. Keep the time of
-/// a removed record, and the rows that remove one fail.
+/// This build's writer writes no time on any add of a change that carries none, whatever the zone
+/// before marks, and each of its frames replays, alone and in a fold, to one zone with the times of
+/// its row. Break: write a time on an `Addition::New` in `Transaction::change`, and the first
+/// assertion fails. Keep the time of a removed record, and the rows that remove one fail.
 #[test]
 fn the_frames_of_this_writer_carry_no_time_and_replay() {
     let zone = marked();

@@ -166,11 +166,12 @@ impl Zone {
         }
         let listed = !off_removed.is_empty() || !off_added.is_empty();
         working.move_serial(apex, scheme, now, listed);
-        let change = Change {
+        let mut change = Change {
             off_removed,
             off_added,
             ..working.change()
         };
+        change.carry_times(self);
         if change.is_empty() {
             return Ok(Applied {
                 zone: self.clone(),

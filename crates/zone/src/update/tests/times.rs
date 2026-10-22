@@ -5,7 +5,7 @@
 use std::num::NonZeroU64;
 
 use super::*;
-use crate::{Add, Edit, Item, Lists, Sent};
+use crate::{Add, Edit, Item, Lists, Sent, SetTtl};
 
 /// 2026-10-01T00:00:00Z and the days after it, as seconds since 1970.
 const DAY_1: u64 = 1_790_812_800;
@@ -150,10 +150,14 @@ fn a_change_that_keeps_the_records_keeps_the_times() {
 
 /// An update of `marked`, with these records in its update section.
 fn update(updates: &[Vec<u8>]) -> Applied {
+    update_of(&marked(), updates)
+}
+
+/// An update of `zone`, with these records in its update section.
+fn update_of(zone: &Zone, updates: &[Vec<u8>]) -> Applied {
     let bytes = message(&[], updates);
     let update = Update::parse(&bytes).expect("an update that reads");
-    marked()
-        .update(&update, SerialScheme::Increment, now())
+    zone.update(&update, SerialScheme::Increment, now())
         .unwrap()
 }
 
@@ -183,11 +187,11 @@ fn sent<T>(item: T) -> Sent<T> {
 /// The oracle of the writers, part 1: what an update and an edit do to the times, each case with
 /// its expected map written out. A removal and a turn off drop the time of their record, a turn on
 /// gives none, a new record is static, a delete and an add of the same record keeps
-/// its time, and a change of the SOA (every change has one) keeps the others. Until A1a4, a new
-/// lifetime and a new case of the owner are a removal and an add that carry no time, so the record
-/// loses its time, as the replay of its frame does. Each zone after holds only timed keys that it
-/// serves, and its export writes no mark until A2b. Break: keep the time of a removed record in
-/// `Replaying::remove_as_written`.
+/// its time, and a change of the SOA (every change has one) keeps the others. A new lifetime and a
+/// new case of the owner are a removal and an add of one identity, so the record keeps its time
+/// (A1a4). Each zone after holds only timed keys that it serves, and its export writes no mark
+/// until A2b. Breaks: keep the time of a removed record in `Replaying::remove_as_written`; drop the
+/// carry of `Change::carry_times`, and the rows of a replacement lose the time.
 #[test]
 fn the_writers_keep_and_drop_the_times() {
     let www = || data("www", Class::IN, 60, a(80));
@@ -212,12 +216,12 @@ fn the_writers_keep_and_drop_the_times() {
         (
             "new lifetime",
             update(&[delete("www", 0, a(80)), data("www", Class::IN, 600, a(80))]).zone,
-            marked_but(&["www."]),
+            marked_but(&[]),
         ),
         (
             "owner case",
             update(&[delete("www", 0, a(80)), data("WWW", Class::IN, 60, a(80))]).zone,
-            marked_but(&["www."]),
+            marked_but(&[]),
         ),
         (
             "turn off",
@@ -339,10 +343,115 @@ fn a_zone_keeps_only_the_times_of_the_records_it_serves() {
     assert!(!stray.times_are_held());
 }
 
-/// A removal drops the time of its record in the sets that a replay or an update works on, not only
-/// in the zone after: the filter of `Zone::with_records_and_off` runs only at the end, and from A1a4
-/// on the carry of a replacement hides the drop from the other tests. Break: keep the time in
-/// `Replaying::remove_as_written`.
+/// The oracle of the writers, part 3 (A1a4): a replacement with the same identity carries the time
+/// of the record, in the zone after and in the frame. A new lifetime by an update carries it in
+/// `Change.times`, and `Transaction::change` writes it on that add alone. A new case of a name in
+/// the data, a CNAME whose target changes case, carries it too, because the identity reads the data
+/// in canonical form. A new lifetime by the API (`set_ttl`) carries it. Breaks: carry by the record
+/// as written instead of by identity, and the case rows lose the time; write no time in
+/// `Transaction::change`, and the frame holds none.
+#[test]
+fn a_replacement_carries_its_time() {
+    let delete = |owner: &str, rdata: RData<'static>| data(owner, Class::NONE, 0, rdata);
+    let applied = update(&[delete("www", a(80)), data("www", Class::IN, 600, a(80))]);
+    let www_600 = Record::new(at("www"), Class::IN, Ttl::new(600).unwrap(), a(80));
+    let day_1 = NonZeroU64::new(DAY_1).unwrap();
+    assert_eq!(applied.change.times, [(www_600.clone(), day_1)]);
+    let frame = transaction_of(&marked(), &applied);
+    for added in &frame.added {
+        let want = (identity(&added.record) == identity(&www_600)).then_some(day_1);
+        assert_eq!(added.refreshed, want, "{:?}", added.record);
+    }
+    assert_eq!(marked().replay(&frame).unwrap(), applied.zone);
+    assert_eq!(applied.zone.time_of(&www_600), Some(day_1));
+
+    let text = format!("{MARKED}alias 60 CNAME mail ;refreshed=2026-10-07T00:00:00Z\n");
+    let with_alias =
+        Zone::read(ZoneId::new("home-arpa").unwrap(), name("home.arpa"), &text).unwrap();
+    let target = |owner: &str| RData::Cname(at(owner));
+    let applied = update_of(
+        &with_alias,
+        &[
+            delete("alias", target("mail")),
+            data("alias", Class::IN, 60, target("MAIL")),
+        ],
+    );
+    let alias = Record::new(
+        at("alias"),
+        Class::IN,
+        Ttl::new(60).unwrap(),
+        target("MAIL"),
+    );
+    assert_eq!(applied.zone.time_of(&alias), NonZeroU64::new(1_791_331_200));
+    assert_eq!(
+        with_alias
+            .replay(&transaction_of(&with_alias, &applied))
+            .unwrap(),
+        applied.zone
+    );
+
+    let zone = edit(Lists {
+        set_ttl: vec![SetTtl {
+            owner: at("www"),
+            rtype: RecordType::A,
+            ttl: Ttl::new(600).unwrap(),
+        }],
+        ..Lists::default()
+    });
+    assert_eq!(times(&zone), marked_but(&[]));
+    assert_eq!(zone.time_of(&www_600), Some(day_1));
+}
+
+/// A replacement with another identity carries no time: an add of a CNAME at a marked alias
+/// replaces it (RFC 2136 section 3.4.2.2), and the new target is new data. The change holds no
+/// time, the frame writes none, and the alias is static, in the zone after and after the replay.
+/// Break: carry by the owner and the type alone in `Change::carry_times`, and the new target takes
+/// the time of the old one.
+#[test]
+fn a_replacement_with_another_identity_carries_no_time() {
+    let text = format!("{MARKED}alias 60 CNAME mail ;refreshed=2026-10-07T00:00:00Z\n");
+    let with_alias =
+        Zone::read(ZoneId::new("home-arpa").unwrap(), name("home.arpa"), &text).unwrap();
+    let applied = update_of(
+        &with_alias,
+        &[data("alias", Class::IN, 60, RData::Cname(at("web")))],
+    );
+    let alias = Record::new(
+        at("alias"),
+        Class::IN,
+        Ttl::new(60).unwrap(),
+        RData::Cname(at("web")),
+    );
+    let cnames = |records: &[Record<'static>]| -> Vec<Record<'static>> {
+        records
+            .iter()
+            .filter(|record| record.record_type() == RecordType::CNAME)
+            .cloned()
+            .collect()
+    };
+    let old = Record::new(
+        at("alias"),
+        Class::IN,
+        Ttl::new(60).unwrap(),
+        RData::Cname(at("mail")),
+    );
+    assert_eq!(cnames(&applied.change.removed), [old]);
+    assert_eq!(cnames(&applied.change.added), std::slice::from_ref(&alias));
+    assert_eq!(applied.change.times, []);
+    let frame = transaction_of(&with_alias, &applied);
+    assert!(frame.added.iter().all(|added| added.refreshed.is_none()));
+    let replayed = with_alias.replay(&frame).unwrap();
+    assert_eq!(replayed, applied.zone);
+    for zone in [&applied.zone, &replayed] {
+        assert_eq!(zone.time_of(&alias), None);
+        assert_eq!(times(zone), marked_but(&[]));
+    }
+}
+
+/// A removal drops the time of its record in the sets that a replay or an update works on, not
+/// only in the zone after: the filter of `Zone::with_records_and_off` runs only at the end, and
+/// from A1a4 on the carry of a replacement hides the drop from the other tests. Break: keep the
+/// time in `Replaying::remove_as_written`.
 #[test]
 fn a_removal_drops_the_time_in_the_sets_it_replays() {
     let zone = marked();

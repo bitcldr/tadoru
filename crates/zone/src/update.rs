@@ -51,15 +51,46 @@ pub struct Applied {
 /// off, each an `;off` line (ADR-069, `07-zone-types.md`), counted the same way. A record in
 /// `removed` and in `off_added` is turned off, and one in `off_removed` and in `added` is turned
 /// on. An update never turns a record off or on, so both lists of its change are empty.
+///
+/// `times` holds the time of each added record that carries one, as the record is written in
+/// `added` (ADR-156). In this build the only time is a carried one: a record that the change
+/// removes and adds again with the same identity, at a new lifetime or in another case of its
+/// owner or of a name in its data, keeps the time it had ([`Change::carry_times`]).
+/// `journal::Transaction::change` writes each time on its `Addition::New`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Change {
     pub removed: Vec<Record<'static>>,
     pub added: Vec<Record<'static>>,
     pub off_removed: Vec<Record<'static>>,
     pub off_added: Vec<Record<'static>>,
+    pub times: Vec<(Record<'static>, NonZeroU64)>,
 }
 
 impl Change {
+    /// Carry the time of each record of `before` that this change replaces with a record of the
+    /// same identity, its [`RecordKey`]: a new lifetime, or another case of the owner or of a name
+    /// in the data (ADR-156 point 1). A turn on gives no time, and neither does an add of a record
+    /// that the change does not also remove. Review found a replacement that lost its time
+    /// (A1P-001, A1P-002).
+    pub(crate) fn carry_times(&mut self, before: &Zone) {
+        if before.times.is_empty() {
+            return;
+        }
+        let removed: HashSet<RecordKey> = self.removed.iter().map(record_key).collect();
+        let turned_on: HashSet<RecordKey> = self.off_removed.iter().map(record_key).collect();
+        self.times = self
+            .added
+            .iter()
+            .filter_map(|record| {
+                let key = record_key(record);
+                if !removed.contains(&key) || turned_on.contains(&key) {
+                    return None;
+                }
+                Some((record.clone(), *before.times.get(&key)?))
+            })
+            .collect();
+    }
+
     /// Whether the change changes nothing.
     pub fn is_empty(&self) -> bool {
         self.removed.is_empty()
@@ -354,7 +385,8 @@ impl Zone {
         }
         working.move_serial(&self.apex, scheme, now, false);
 
-        let change = working.change();
+        let mut change = working.change();
+        change.carry_times(self);
         // The zone after is the zone before with the `Change` replayed, so a replay of the journal
         // gives the same zone, set by set in order. A record that the update deleted and added back
         // unchanged is in no `Change`, and it keeps its place, and an empty `Change` gives the zone
@@ -373,6 +405,9 @@ impl Zone {
             if !replaying.insert_new(record.clone()) {
                 return Err(unreplayable(record));
             }
+        }
+        for (record, time) in &change.times {
+            replaying.set_time(record, Some(*time));
         }
         let (records, times) = replaying.into_parts();
         let zone = self
