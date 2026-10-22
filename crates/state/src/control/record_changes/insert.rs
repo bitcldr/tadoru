@@ -6,6 +6,7 @@ use rusqlite::{OptionalExtension as _, params};
 use tadoru_core::{ChangeOrigin, CommandId, CommandState};
 
 use super::super::{ControlStore, MAX_TEXT, hex, truncated};
+use super::audit::{JournalBases, audit_room, pinned_count};
 use super::kinds::{
     AnswerBody, ProblemStatus, RECORD_CHANGE_WINDOW, RecordChange, RecordKey, RecordOutcomes,
     RecordPlace, RecordRefusal, RecordResult, RecordSettled, RecordsVersion, answers_at, is_caller,
@@ -172,6 +173,17 @@ pub enum RecordStarted {
     Held(Box<RecordChange>),
     /// The start would pass a quota, so nothing is written.
     OverQuota(RecordOverQuota),
+    /// The pinned commands of the zone are at their bound, so this journal start is refused, with
+    /// nothing written, until a checkpoint folds the journal (ADR-095 Decision 10).
+    PinnedZone,
+    /// The pinned commands of the server are at their bound, so this journal start is refused,
+    /// with nothing written.
+    PinnedServer,
+    /// The audit is at its bound and too few of its commands can go, so nothing is written.
+    /// `retry_after` is the time in seconds until enough commands in the way can go, as the rows
+    /// of those that no base pins leave the window, or `None` where no time is known: too few of
+    /// them, as where pinned commands are in the way, or more commands to go than a start prunes.
+    AuditFull { retry_after: Option<u64> },
 }
 
 impl ControlStore {
@@ -198,7 +210,14 @@ impl ControlStore {
     ///
     /// After `start`, the start counts the quotas of `limits` in its transaction, which is the
     /// authority on them, and a start past one is [`RecordStarted::OverQuota`], with nothing
-    /// written, the delete of an expired row of its key rolled back too.
+    /// written, the delete of an expired row of its key rolled back too. Then it holds the bounds
+    /// of the audit, after the quotas as ADR-095 Decision 5 orders them: a journal start whose
+    /// zone or server is at its bound of pinned commands, by `bases`, is
+    /// [`RecordStarted::PinnedZone`] or [`RecordStarted::PinnedServer`], and a start that finds
+    /// the audit at its bound prunes the room for its command, or is
+    /// [`RecordStarted::AuditFull`] where too few commands can go. `bases` must be the bases that
+    /// config took under the lock of the applier, of the revision that the request read, held to
+    /// the commit; bases of another revision are refused before the lock.
     ///
     /// A row of the key of the current era that answers at `now` ([`answers_at`]) writes nothing
     /// and comes back as [`RecordStarted::Held`], and `start` is not called. A pending row of an
@@ -216,10 +235,11 @@ impl ControlStore {
         &self,
         request: &RecordRequest<'_>,
         limits: &RecordLimits,
+        bases: &JournalBases,
         now: i64,
         start: impl FnOnce(&CommandId) -> RecordStart,
     ) -> Result<RecordStarted, StoreError> {
-        self.start_record_change_drawing(request, limits, now, &mut rand::random, start)
+        self.start_record_change_drawing(request, limits, bases, now, &mut rand::random, start)
     }
 
     /// The quota of `limits` that a start of `request` of `class` at `now` would pass, as the
@@ -253,6 +273,7 @@ impl ControlStore {
         &self,
         request: &RecordRequest<'_>,
         limits: &RecordLimits,
+        bases: &JournalBases,
         now: i64,
         draw: &mut dyn FnMut() -> [u8; 16],
         start: impl FnOnce(&CommandId) -> RecordStart,
@@ -276,6 +297,13 @@ impl ControlStore {
             .ok()
             .filter(|revision| *revision >= 1)
             .ok_or_else(|| refused("revision"))?;
+        if bases.revision != request.revision {
+            return Err(StoreError::Refused {
+                problem: "a change of records with the bases of journals of another revision \
+                          than it read"
+                    .to_string(),
+            });
+        }
         let failed =
             |error: rusqlite::Error| StoreError::failed("starting a record change", &error);
         let mut connection = self.lock();
@@ -398,6 +426,26 @@ impl ControlStore {
             over_quota(&transaction, request, limits, era, class, now).map_err(failed)?
         {
             return Ok(RecordStarted::OverQuota(over));
+        }
+        // The bound of the audit after the quotas, as Decision 5 orders them: the pinned rows of
+        // a journal start, then room in the audit for any start, which a prune makes in this
+        // transaction, so a refusal takes it back.
+        if class == RecordClass::Journal {
+            let zone_pinned = limits.zone_pinned.get();
+            if pinned_count(&transaction, Some(request.zone), bases, zone_pinned).map_err(failed)?
+                >= zone_pinned
+            {
+                return Ok(RecordStarted::PinnedZone);
+            }
+            let server_pinned = limits.server_pinned.get();
+            if pinned_count(&transaction, None, bases, server_pinned).map_err(failed)?
+                >= server_pinned
+            {
+                return Ok(RecordStarted::PinnedServer);
+            }
+        }
+        if let Some(full) = audit_room(&transaction, limits, bases, (era, now)).map_err(failed)? {
+            return Ok(full);
         }
         let columns = Columns::of(&result)?;
         let state = match (&result, &problem) {
@@ -552,7 +600,7 @@ fn over_quota(
 
 /// The seconds from `now` until a row settled at `settled` leaves the window, at least 1, or
 /// `None` where the end of its window passes the largest time that the ledger holds.
-fn release(settled: i64, now: i64) -> Option<u64> {
+pub(super) fn release(settled: i64, now: i64) -> Option<u64> {
     let end = i128::from(settled) + i128::from(RECORD_CHANGE_WINDOW);
     if end > i128::from(i64::MAX) {
         return None;
@@ -827,11 +875,17 @@ mod tests {
         for (octet, build, state, problem) in cases {
             let request = request(octet);
             let mut built = None;
-            let started = store.start_record_change(&request, &WIDE, 100, |id| {
-                let start = build(id);
-                built = Some(start.clone());
-                start
-            });
+            let started = store.start_record_change(
+                &request,
+                &WIDE,
+                &crate::JournalBases::new(4),
+                100,
+                |id| {
+                    let start = build(id);
+                    built = Some(start.clone());
+                    start
+                },
+            );
             let id = new_id(started.unwrap());
             let prefix = format!("records:{}:", format!("{octet:02x}").repeat(16));
             assert!(id.as_str().starts_with(&prefix), "{id:?}");
@@ -882,7 +936,9 @@ mod tests {
             ..request(1)
         };
         let started =
-            store.start_record_change(&cut, &WIDE, 100, |id| refused(id, &excerpt, &problem));
+            store.start_record_change(&cut, &WIDE, &crate::JournalBases::new(4), 100, |id| {
+                refused(id, &excerpt, &problem)
+            });
         let id = new_id(started.unwrap());
         let (_, problem, _, actor, summary, ..) = command_row(&store, id.as_str()).unwrap();
         assert_eq!(problem.unwrap(), "p".repeat(MAX_TEXT - 1));
@@ -919,7 +975,13 @@ mod tests {
             },
         ];
         for request in broken {
-            let refused = store.start_record_change(&request, &WIDE, 100, unchanged);
+            let refused = store.start_record_change(
+                &request,
+                &WIDE,
+                &crate::JournalBases::new(4),
+                100,
+                unchanged,
+            );
             assert!(
                 matches!(refused, Err(StoreError::Refused { .. })),
                 "{refused:?}"
@@ -941,7 +1003,13 @@ mod tests {
         type Build<'a> = &'a dyn Fn(&CommandId) -> RecordStart;
         let starts: [Build<'_>; 2] = [&|_| in_effect(), &acting];
         for start in starts {
-            let refused = store.start_record_change(&request(2), &WIDE, 100, start);
+            let refused = store.start_record_change(
+                &request(2),
+                &WIDE,
+                &crate::JournalBases::new(4),
+                100,
+                start,
+            );
             assert!(
                 matches!(refused, Err(StoreError::Refused { .. })),
                 "{refused:?}"
@@ -971,15 +1039,21 @@ mod tests {
             let request = request(octet);
             let first = new_id(
                 store
-                    .start_record_change(&request, &WIDE, 100, build)
+                    .start_record_change(&request, &WIDE, &crate::JournalBases::new(4), 100, build)
                     .unwrap(),
             );
             let before = counts(&store);
             let mut called = false;
-            let held = store.start_record_change(&request, &WIDE, end - 1, |_| {
-                called = true;
-                pending()
-            });
+            let held = store.start_record_change(
+                &request,
+                &WIDE,
+                &crate::JournalBases::new(4),
+                end - 1,
+                |_| {
+                    called = true;
+                    pending()
+                },
+            );
             assert!(
                 matches!(&held, Ok(RecordStarted::Held(row)) if row.command() == &first),
                 "{held:?}"
@@ -988,7 +1062,9 @@ mod tests {
             assert_eq!(counts(&store), before, "a held key writes nothing");
             let second = new_id(
                 store
-                    .start_record_change(&request, &WIDE, end, |_| pending())
+                    .start_record_change(&request, &WIDE, &crate::JournalBases::new(4), end, |_| {
+                        pending()
+                    })
                     .unwrap(),
             );
             assert_ne!(second, first);
@@ -1003,11 +1079,23 @@ mod tests {
         let pending_request = request(4);
         let first = new_id(
             store
-                .start_record_change(&pending_request, &WIDE, 100, |_| pending())
+                .start_record_change(
+                    &pending_request,
+                    &WIDE,
+                    &crate::JournalBases::new(4),
+                    100,
+                    |_| pending(),
+                )
                 .unwrap(),
         );
         let later = 100 + 10 * RECORD_CHANGE_WINDOW;
-        let held = store.start_record_change(&pending_request, &WIDE, later, unchanged);
+        let held = store.start_record_change(
+            &pending_request,
+            &WIDE,
+            &crate::JournalBases::new(4),
+            later,
+            unchanged,
+        );
         assert!(matches!(held, Ok(RecordStarted::Held(row)) if row.command() == &first));
 
         // At the end of the range of the time: a window that ends at the largest time is past
@@ -1019,10 +1107,22 @@ mod tests {
             let request = request(octet);
             new_id(
                 store
-                    .start_record_change(&request, &WIDE, settled, unchanged)
+                    .start_record_change(
+                        &request,
+                        &WIDE,
+                        &crate::JournalBases::new(4),
+                        settled,
+                        unchanged,
+                    )
                     .unwrap(),
             );
-            let again = store.start_record_change(&request, &WIDE, i64::MAX, unchanged);
+            let again = store.start_record_change(
+                &request,
+                &WIDE,
+                &crate::JournalBases::new(4),
+                i64::MAX,
+                unchanged,
+            );
             assert_eq!(
                 matches!(again, Ok(RecordStarted::Held(_))),
                 answers,
@@ -1035,13 +1135,19 @@ mod tests {
         let broken = request(7);
         new_id(
             store
-                .start_record_change(&broken, &WIDE, 100, unchanged)
+                .start_record_change(&broken, &WIDE, &crate::JournalBases::new(4), 100, unchanged)
                 .unwrap(),
         );
         let unreadable = request(8);
         new_id(
             store
-                .start_record_change(&unreadable, &WIDE, 100, unchanged)
+                .start_record_change(
+                    &unreadable,
+                    &WIDE,
+                    &crate::JournalBases::new(4),
+                    100,
+                    unchanged,
+                )
                 .unwrap(),
         );
         store
@@ -1056,12 +1162,24 @@ mod tests {
             ))
             .unwrap();
         for request in [broken, unreadable] {
-            let unread = store.start_record_change(&request, &WIDE, end - 1, |_| pending());
+            let unread = store.start_record_change(
+                &request,
+                &WIDE,
+                &crate::JournalBases::new(4),
+                end - 1,
+                |_| pending(),
+            );
             assert!(
                 matches!(unread, Err(StoreError::Unreadable { .. })),
                 "{unread:?}"
             );
-            let replaced = store.start_record_change(&request, &WIDE, end, |_| pending());
+            let replaced = store.start_record_change(
+                &request,
+                &WIDE,
+                &crate::JournalBases::new(4),
+                end,
+                |_| pending(),
+            );
             assert!(
                 matches!(replaced, Ok(RecordStarted::New(_))),
                 "{replaced:?}"
@@ -1090,7 +1208,14 @@ mod tests {
         take(&request.key.command([0xaa; 16]).unwrap());
         let mut draws = [[0xaa; 16], [0xbb; 16]].into_iter();
         let mut draw = || draws.next().unwrap();
-        let started = store.start_record_change_drawing(&request, &WIDE, 100, &mut draw, unchanged);
+        let started = store.start_record_change_drawing(
+            &request,
+            &WIDE,
+            &crate::JournalBases::new(4),
+            100,
+            &mut draw,
+            unchanged,
+        );
         let id = new_id(started.unwrap());
         let drawn = request.key.command([0xbb; 16]).unwrap();
         assert_eq!(id, drawn);
@@ -1110,7 +1235,14 @@ mod tests {
         take(&request.key.command([0xcc; 16]).unwrap());
         let before = counts(&store);
         let mut same = || [0xcc; 16];
-        let refused = store.start_record_change_drawing(&request, &WIDE, 100, &mut same, unchanged);
+        let refused = store.start_record_change_drawing(
+            &request,
+            &WIDE,
+            &crate::JournalBases::new(4),
+            100,
+            &mut same,
+            unchanged,
+        );
         assert!(
             matches!(refused, Err(StoreError::IdsTaken { draws: 4 })),
             "{refused:?}"
@@ -1176,15 +1308,28 @@ mod tests {
             let (first, second) = (&first, &second);
             let (first_id, held) = std::thread::scope(|scope| {
                 let writer = scope.spawn(move || {
-                    first.start_record_change(&request, &WIDE, 100, |id| {
-                        inside.send(()).unwrap();
-                        released.recv().unwrap();
-                        unchanged(id)
-                    })
+                    first.start_record_change(
+                        &request,
+                        &WIDE,
+                        &crate::JournalBases::new(4),
+                        100,
+                        |id| {
+                            inside.send(()).unwrap();
+                            released.recv().unwrap();
+                            unchanged(id)
+                        },
+                    )
                 });
                 waiting.recv().unwrap();
-                let reader = scope
-                    .spawn(move || second.start_record_change(&request, &WIDE, 100, |_| pending()));
+                let reader = scope.spawn(move || {
+                    second.start_record_change(
+                        &request,
+                        &WIDE,
+                        &crate::JournalBases::new(4),
+                        100,
+                        |_| pending(),
+                    )
+                });
                 while !BUSY_REACHED.load(Ordering::SeqCst) && !reader.is_finished() {
                     std::thread::yield_now();
                 }
@@ -1283,7 +1428,13 @@ mod tests {
         }
         let end = 1 + RECORD_CHANGE_WINDOW;
         for (octet, command, _) in &written {
-            let replaced = store.start_record_change(&request(*octet), &WIDE, end, |_| pending());
+            let replaced = store.start_record_change(
+                &request(*octet),
+                &WIDE,
+                &crate::JournalBases::new(4),
+                end,
+                |_| pending(),
+            );
             assert!(
                 matches!(replaced, Ok(RecordStarted::New(_))),
                 "{replaced:?}"

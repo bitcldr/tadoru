@@ -199,7 +199,13 @@ mod tests {
     }
 
     fn start(store: &ControlStore, octet: u8, at: i64, start: RecordStart) -> CommandId {
-        let started = store.start_record_change(&request(octet), &WIDE, at, |_| start);
+        let started = store.start_record_change(
+            &request(octet),
+            &WIDE,
+            &crate::JournalBases::new(4),
+            at,
+            |_| start,
+        );
         let Ok(RecordStarted::New(command)) = started else {
             panic!("{started:?}")
         };
@@ -473,7 +479,13 @@ mod tests {
                 matches!(read, Err(StoreError::Unreadable { .. })),
                 "{read:?}"
             );
-            let again = store.start_record_change(&request(octet), &WIDE, NOW, |_| unchanged());
+            let again = store.start_record_change(
+                &request(octet),
+                &WIDE,
+                &crate::JournalBases::new(4),
+                NOW,
+                |_| unchanged(),
+            );
             assert!(
                 matches!(again, Err(StoreError::Unreadable { .. })),
                 "{again:?}"
@@ -644,7 +656,13 @@ mod tests {
                 key: RecordKey::new(octets),
                 ..request(0)
             };
-            let started = store.start_record_change(&request, &WIDE, 100, |_| unchanged());
+            let started = store.start_record_change(
+                &request,
+                &WIDE,
+                &crate::JournalBases::new(4),
+                100,
+                |_| unchanged(),
+            );
             assert!(matches!(started, Ok(RecordStarted::New(_))), "{started:?}");
         }
         assert_eq!(
@@ -793,11 +811,17 @@ mod tests {
         let (first, second) = (&first, &second);
         let (started, pruned) = std::thread::scope(|scope| {
             let writer = scope.spawn(move || {
-                first.start_record_change(&request(1), &WIDE, NOW, |_| {
-                    inside.send(()).unwrap();
-                    released.recv().unwrap();
-                    pending(1)
-                })
+                first.start_record_change(
+                    &request(1),
+                    &WIDE,
+                    &crate::JournalBases::new(4),
+                    NOW,
+                    |_| {
+                        inside.send(()).unwrap();
+                        released.recv().unwrap();
+                        pending(1)
+                    },
+                )
             });
             waiting.recv().unwrap();
             let pruner = scope.spawn(move || second.prune_record_changes(NOW, 10));
@@ -857,7 +881,13 @@ mod tests {
 
         start(first, 3, 100, unchanged());
         assert_eq!(first.prune_record_changes(NOW, 10).unwrap(), 1);
-        let again = first.start_record_change(&request(3), &WIDE, NOW, |_| unchanged());
+        let again = first.start_record_change(
+            &request(3),
+            &WIDE,
+            &crate::JournalBases::new(4),
+            NOW,
+            |_| unchanged(),
+        );
         assert!(matches!(again, Ok(RecordStarted::New(_))), "{again:?}");
     }
 
@@ -885,7 +915,13 @@ mod tests {
             });
             waiting.recv().unwrap();
             let writer = scope.spawn(move || {
-                second.start_record_change(&request(1), &WIDE, NOW, |_| unchanged())
+                second.start_record_change(
+                    &request(1),
+                    &WIDE,
+                    &crate::JournalBases::new(4),
+                    NOW,
+                    |_| unchanged(),
+                )
             });
             while !WAITED_FOR_A_PRUNE.load(Ordering::SeqCst) && !writer.is_finished() {
                 std::thread::yield_now();

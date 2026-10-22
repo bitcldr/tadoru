@@ -905,6 +905,23 @@ triggers hold the rules of ADR-095 Decision 6 in the database:
   runs reads, one that a remake replaced, one of a deleted zone, or one of an archive after a
   restore, is not named, and its places pin nothing. A place that does not read pins its
   command.
+- The start holds the bounds of the audit after the quotas, as Decision 5 orders them, in its
+  transaction, from the `JournalBases` of the revision that its request read; bases of another
+  revision are refused. A journal start counts the pinned commands of its zone and of the server,
+  up to the bound and no further: a command for each place that the running revision reads, from
+  the spans of the zone alone for the zone, a command for each place that does not read, and each
+  pending row with no place yet, which will write one. At `zone_pinned` or `server_pinned` it is
+  `PinnedZone` or `PinnedServer`. Every start then finds room in the audit: at `audit_rows` it
+  prunes the oldest commands that can go, as many as it needs, through the walk of the prune of
+  the audit, or it is `AuditFull` where too few can go within the walk, or more than 1,000 would
+  have to. The time of `AuditFull` is when enough commands in the way can go, as the rows that the
+  prune of the window takes leave the window: rows of the current era whose command is past
+  `received`, of commands that no span pins. It is none where too few of them are, as where
+  pinned commands, rows of an earlier era, rows that wait for the recovery, or rows of an era that
+  the ledger has not had are in the way. A refusal writes nothing, a prune of the audit included.
+  `over_record_quota` counts the quotas alone so far. Task 6 adds the check of the pinned bounds
+  and of the bound of the audit before `made_journal`, so a change past one makes no journal, and
+  the start stays the authority.
 - The ledger keeps no watermark of the clock. A clock that steps back makes a row answer longer,
   and one that steps forward makes it expire sooner. A change is a desired-state edit, so a repeat
   that applies again lands the same state.
@@ -1207,12 +1224,17 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       pinning, of cuts, a remake, a deleted zone and a restore, of the prefix and of migration 12
       on a ledger that breaks it, of the count, of the cap and the reads, of the query plans, and
       of a prune beside a settlement.
-- [ ] The record change of ADR-095, task 2c3b: `state`: the start holds the bounds of pinned rows
+- [x] The record change of ADR-095, task 2c3b: `state`: the start holds the bounds of pinned rows
       of a zone and of the server for a journal start, with `PinnedZone` and `PinnedServer`, and
       the bound of the audit for every start, where it prunes room or answers `AuditFull`, after
-      the quotas, as Decision 5 orders them, in its transaction, from the `FloorSnapshot` that it
-      is given. A pending row counts as one pinned place. Tests at each bound, of the order of
-      `OverQuota`, the pinned bounds and `AuditFull` together, and of two stores.
+      the quotas, as Decision 5 orders them, in its transaction, from the `JournalBases` that it is
+      given, of the revision that its request read. The pinned commands are counted from their
+      places, a place that does not read and a pending row included, up to the bound and no
+      further, from the spans of the zone alone for a zone. Tests at each bound, of a cut, of the
+      places of other commands, of a place that does not read, of the time of `AuditFull` and of
+      the rows that give none, of the order of `OverQuota`, the pinned bounds and `AuditFull`
+      together, of bases of another revision, of the query plans and the work, and of two stores
+      at each pinned bound.
 - [ ] The record change of ADR-095, task 2c4: `state` and `tadoru`: the era that a restore moves
       up after its files are in place and before its mark clears, refused before the replace of
       the files where it would overflow, the lines of `manual/backup.md`, and the writer rule of `control.sqlite` in
@@ -1250,10 +1272,13 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       the outcomes by list. Tests: a rename, another `If-Match`, a stored
       `version-moved` after the version comes back, a stored answer of 1,000 lines byte for byte.
 - [ ] The record change of ADR-095, task 6: `config`: the planner and the engine under the lock, the
-      room and the checks across files, `over_record_quota` before `made_journal`, the rows of the
-      change, the append and the settlement. A record change moves the serial by the scheme of the
-      zone (`08-zone-defaults.md`). A test that a change past a quota on a zone with no journal
-      leaves no journal and no new version.
+      room and the checks across files, a check before `made_journal` of the quotas, the pinned
+      bounds of the zone and of the server and the bound of the audit, the rows of the change, the
+      append and the settlement. The check before `made_journal` writes nothing, and the start
+      stays the authority on each bound, because another start can go in between. A record change
+      moves the serial by the scheme of the zone (`08-zone-defaults.md`). A test that a change past
+      a quota, a pinned bound or the bound of the audit on a zone with no journal leaves no journal
+      and no new version.
 - [ ] The record change of ADR-095, task 7a: `config`: the try of an owed result in every writer of
       a journal, right after the lock, and the generation that goes on with the zone held. Tests: a
       second change waits, and a rollback runs while one zone owes a result.
