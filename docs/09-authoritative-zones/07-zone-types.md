@@ -670,7 +670,12 @@ what the records of the zone are made from, and nothing else:
   writer notes, such as a missing journal, moves no snapshot, so the zone keeps the version of
   its head. A zone that the start serves at its files has no head of the journal.
 
-A view that lacks an input of a zone gives it no version, and the routes answer `503`.
+A view that lacks an input of a zone gives it no version, and the routes answer `503`. A zone that
+the snapshot holds stopped for its journal has no version either, whatever its state says. A zone
+that `zone.toml` turns off and the start stops for its journal is named `off` in its state, with the
+reason of the switch, because a zone turned off answers no name. The snapshot holds an empty zone
+in its place. The list of the zones gives it no count of records, and its records and its export
+answer `503` for the stop, as for any zone stopped for its journal.
 
 So two equal versions of one zone name the same records, across a restart, a rollback and a
 restore. A version moves with a change of its zone alone: an update, a checkpoint of that zone, and
@@ -1213,7 +1218,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       `Retry-After`, and the detail "An earlier change with this key waits for the server to start
       again. Restart the server, then send the change again with the same key." Needs the checkpoint route `/api/zones/{id}/checkpoint` on main, which the way out of
       `zone-listed` names.
-- [ ] `ZoneView::records_version` gives no version to a zone that the snapshot stops. A zone that
+- [x] `ZoneView::records_version` gives no version to a zone that the snapshot stops. A zone that
       `zone.toml` turns off and the start stops for its journal is named `Off` in its state, which
       hides the stop, and gets the version of its files while the snapshot holds an empty zone in
       its place. The records and the export answer `503` for a stopped zone before they read the

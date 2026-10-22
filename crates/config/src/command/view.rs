@@ -161,7 +161,10 @@ impl ZoneView {
 
     /// The version of the inputs of the records of zone `id` in this view (ADR-095 Decision 7),
     /// opaque to a client, or `None` where the records that the zone serves are not known: the
-    /// states do not read, an append or a publish did not finish, or the view lacks an input.
+    /// states do not read, the snapshot holds the zone stopped for its journal, an append or a
+    /// publish did not finish, or the view lacks an input. A zone stopped for its journal has none
+    /// whatever its state says: a zone that `zone.toml` also turns off is named
+    /// [`ZoneState::Off`], and the snapshot holds an empty zone in its place.
     ///
     /// It names what the records of the zone are made from, and nothing else: the zone, each file
     /// of its directory in the running revision with the digest of the manifest, and the head. The
@@ -172,6 +175,9 @@ impl ZoneView {
     /// moves it too. It reads no file.
     pub fn records_version(&self, id: &zone::ZoneId) -> Option<String> {
         let status = self.zones.as_ref().ok()?.get(id)?;
+        if status.stopped {
+            return None;
+        }
         let head = match status.head {
             ZoneHead::Files => VersionHead::Files,
             ZoneHead::At(place) => match self.heads.get(id)? {
@@ -222,6 +228,9 @@ impl ZoneView {
 pub struct ZoneStatus {
     /// What the zone answers where it is not served as usual, and why.
     pub serving: Option<(ZoneState, Arc<str>)>,
+    /// Whether the snapshot holds the zone stopped for its journal, whatever `serving` names. A
+    /// zone that `zone.toml` turns off is named [`ZoneState::Off`] though the start stops it.
+    pub stopped: bool,
     /// The place in the journal of the zone that its records follow.
     pub head: ZoneHead,
 }
@@ -414,7 +423,15 @@ impl ConfigManager {
                     Some(Head::Unsettled { .. }) => ZoneHead::Unsettled,
                 };
                 let serving = serving.remove(zone.id());
-                (zone.id().clone(), ZoneStatus { serving, head })
+                let stopped = zone.stopped().is_some();
+                (
+                    zone.id().clone(),
+                    ZoneStatus {
+                        serving,
+                        head,
+                        stopped,
+                    },
+                )
             })
             .collect()
     }
@@ -696,25 +713,105 @@ mod tests {
         }
     }
 
-    /// The version and the records of `example-test` where it serves them: the zone is not
-    /// stopped, unsettled or off, and it has a version. `None` otherwise. A zone turned off serves
-    /// no record.
+    /// The version and the records that the snapshot holds of `example-test`, where it has a
+    /// version. A zone stopped for its journal or unsettled has none, and a zone turned off has
+    /// one, with the records that its files and its journal give.
     fn read_now(manager: &ConfigManager) -> Option<(String, String)> {
         manager.view.store(None);
         manager.publish_view();
-        let view = manager.zone_view()?;
-        let status = view.zones().ok()?.get(&example_test())?.clone();
-        if matches!(
-            status.serving,
-            Some((
-                ZoneState::Stopped | ZoneState::Unsettled | ZoneState::Off,
-                _
-            ))
-        ) {
-            return None;
-        }
-        let version = view.records_version(&example_test())?;
+        let version = manager.zone_view()?.records_version(&example_test())?;
         Some((version, served_text(manager)))
+    }
+
+    /// A zone that the start stops for its journal is named [`ZoneState::Stopped`], is held
+    /// stopped, and has no version, as the snapshot holds an empty zone in its place (ADR-095
+    /// Decision 7). The zone has no head of the journal after the start, so nothing but the stop
+    /// keeps it from the version of its files.
+    #[test]
+    fn a_zone_stopped_for_its_journal_has_no_version() {
+        let (dir, manager) = serving();
+        for (name, label, last) in [("u1", "h1", 1), ("u2", "h2", 2)] {
+            manager
+                .submit_update(command(name, add(label, last)), 200)
+                .unwrap();
+        }
+        drop(manager);
+        let path = crate::command::updates::tests::journal(&dir);
+        let mut bytes = std::fs::read(&path).unwrap();
+        let middle = bytes.len() - 20;
+        bytes[middle] ^= 1;
+        std::fs::write(&path, &bytes).unwrap();
+        let (manager, _live, _) = restarted(&dir);
+        manager.view.store(None);
+        manager.publish_view();
+        let view = manager.zone_view().unwrap();
+        let status = view.zones().unwrap().get(&example_test()).unwrap().clone();
+        assert!(
+            matches!(status.serving, Some((ZoneState::Stopped, _))),
+            "{:?}",
+            status.serving
+        );
+        assert!(status.stopped);
+        assert_eq!(status.head, ZoneHead::Files, "the start keeps no head");
+        assert_eq!(view.records_version(&example_test()), None);
+    }
+
+    /// A zone that `zone.toml` turns off and that the start stops for its journal is named
+    /// [`ZoneState::Off`] in its state, with the reason of the switch, as a zone turned off is.
+    /// The snapshot holds an empty zone in its place, so it has no version (ADR-095 Decision 7). A
+    /// zone turned off whose journal reads keeps its version, and so does the same zone after a
+    /// start.
+    #[test]
+    fn a_zone_turned_off_and_stopped_has_no_version() {
+        let (dir, manager) = serving();
+        for (name, label, last) in [("u1", "h1", 1), ("u2", "h2", 2)] {
+            manager
+                .submit_update(command(name, add(label, last)), 200)
+                .unwrap();
+        }
+        let off = Command {
+            id: id("off"),
+            origin: ChangeOrigin::Filesystem,
+            revision: None,
+            payload: Payload::ReplaceFile {
+                path: std::path::PathBuf::from("zones/example-test/zone.toml"),
+                content: meta_of(true, 0),
+            },
+        };
+        manager.submit(off, 300).unwrap();
+        let state = |manager: &ConfigManager| {
+            manager.view.store(None);
+            manager.publish_view();
+            let view = manager.zone_view().unwrap();
+            let status = view.zones().unwrap().get(&example_test()).unwrap().clone();
+            (status, view.records_version(&example_test()))
+        };
+        let (status, version) = state(&manager);
+        assert!(matches!(status.serving, Some((ZoneState::Off, _))));
+        assert!(!status.stopped);
+        let version = version.expect("a zone turned off has a version");
+        drop(manager);
+        let (manager, _live, _) = restarted(&dir);
+        let (status, again) = state(&manager);
+        assert!(!status.stopped);
+        assert_eq!(again.as_deref(), Some(version.as_str()), "a start");
+        drop(manager);
+
+        let path = crate::command::updates::tests::journal(&dir);
+        let mut bytes = std::fs::read(&path).unwrap();
+        let middle = bytes.len() - 20;
+        bytes[middle] ^= 1;
+        std::fs::write(&path, &bytes).unwrap();
+        let (manager, _live, _) = restarted(&dir);
+        let (status, version) = state(&manager);
+        assert!(status.stopped, "the start stops the zone for its journal");
+        assert!(
+            matches!(&status.serving, Some((ZoneState::Off, reason)) if reason.contains("turns the zone off")),
+            "{:?}",
+            status.serving
+        );
+        assert_eq!(version, None);
+        assert_eq!(read_now(&manager), None);
     }
 
     /// A checkpoint and a thaw write the head into the files, so a start finds no transaction to
