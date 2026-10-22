@@ -5,6 +5,8 @@
 //! outcomes, the rules and the body belongs to `config` and `api`. This store holds them, and
 //! holds each column to the result that needs it.
 
+#[cfg(test)]
+mod admission;
 mod audit;
 #[cfg(test)]
 mod era;

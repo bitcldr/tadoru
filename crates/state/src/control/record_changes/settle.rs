@@ -471,10 +471,13 @@ mod tests {
         now: i64,
     ) -> (RecordKey, CommandId) {
         let request = request(octet);
-        let started = store.start_record_change(&request, &WIDE, now, |_| RecordStart::Pending {
-            place: place(journal),
-            outcomes: outcomes(),
-        });
+        let started =
+            store.start_record_change(&request, &WIDE, &crate::JournalBases::new(4), now, |_| {
+                RecordStart::Pending {
+                    place: place(journal),
+                    outcomes: outcomes(),
+                }
+            });
         let Ok(RecordStarted::New(command)) = started else {
             panic!("{started:?}")
         };
@@ -954,14 +957,20 @@ mod tests {
         let later = 200 + RECORD_CHANGE_WINDOW;
         let (started, late) = std::thread::scope(|scope| {
             let writer = scope.spawn(move || {
-                first.start_record_change(&request(1), &WIDE, later, |_| {
-                    inside.send(()).unwrap();
-                    released.recv().unwrap();
-                    RecordStart::Pending {
-                        place: place(2),
-                        outcomes: outcomes(),
-                    }
-                })
+                first.start_record_change(
+                    &request(1),
+                    &WIDE,
+                    &crate::JournalBases::new(4),
+                    later,
+                    |_| {
+                        inside.send(()).unwrap();
+                        released.recv().unwrap();
+                        RecordStart::Pending {
+                            place: place(2),
+                            outcomes: outcomes(),
+                        }
+                    },
+                )
             });
             waiting.recv().unwrap();
             let settler = scope
@@ -1073,7 +1082,13 @@ mod tests {
         }
         let [(octet, quiet), ..] = quiet_starts();
         store
-            .start_record_change(&request(octet), &WIDE, 100, |_| quiet)
+            .start_record_change(
+                &request(octet),
+                &WIDE,
+                &crate::JournalBases::new(4),
+                100,
+                |_| quiet,
+            )
             .unwrap();
         assert_eq!(owed_keys(&store), [Ok(waiting)], "the pending row alone");
         for octet in [2, 3, 1] {
@@ -1198,7 +1213,13 @@ mod tests {
         let mut named = vec![Ok(waiting)];
         for (octet, start) in quiet_starts() {
             let request = request(octet);
-            let started = store.start_record_change(&request, &WIDE, 100, |_| start);
+            let started = store.start_record_change(
+                &request,
+                &WIDE,
+                &crate::JournalBases::new(4),
+                100,
+                |_| start,
+            );
             let Ok(RecordStarted::New(command)) = started else {
                 panic!("{started:?}")
             };
@@ -1333,7 +1354,9 @@ mod tests {
         {
             let request = request(10 + keys.len() as u8);
             store
-                .start_record_change(&request, &WIDE, 100, |_| start)
+                .start_record_change(&request, &WIDE, &crate::JournalBases::new(4), 100, |_| {
+                    start
+                })
                 .unwrap();
             keys.push((result, request.key));
         }
@@ -1434,10 +1457,15 @@ mod tests {
                 .unwrap();
             left_received(&store, &key);
             let before = rows(&store);
-            let owed =
-                store.start_record_change(&request(octet), &WIDE, later, |_| -> RecordStart {
+            let owed = store.start_record_change(
+                &request(octet),
+                &WIDE,
+                &crate::JournalBases::new(4),
+                later,
+                |_| -> RecordStart {
                     panic!("the builder runs for a row that waits for the repair")
-                });
+                },
+            );
             let hex = format!("{octet:02x}").repeat(16);
             assert!(
                 matches!(&owed, Err(StoreError::RecoveryOwed { key }) if key == &hex),
@@ -1445,12 +1473,16 @@ mod tests {
             );
             assert_eq!(rows(&store), before);
             store.repair_record_change(&key, &command, later).unwrap();
-            let started = store.start_record_change(&request(octet), &WIDE, later, |_| {
-                RecordStart::Pending {
+            let started = store.start_record_change(
+                &request(octet),
+                &WIDE,
+                &crate::JournalBases::new(4),
+                later,
+                |_| RecordStart::Pending {
                     place: place(octet + 10),
                     outcomes: outcomes(),
-                }
-            });
+                },
+            );
             assert!(matches!(started, Ok(RecordStarted::New(_))), "{started:?}");
         }
     }

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use rusqlite::Connection;
 
 use super::super::{ControlStore, JournalPlace};
-use super::insert::RecordLimits;
+use super::insert::{RecordLimits, RecordStarted, release};
 use super::prune::{MAX_PRUNE_READ, MAX_PRUNE_ROWS};
 use crate::error::StoreError;
 
@@ -43,6 +43,14 @@ pub struct JournalBases {
 }
 
 impl JournalBases {
+    /// The bases of the revision `revision`, which reads no journal yet.
+    pub fn new(revision: u64) -> Self {
+        Self {
+            revision,
+            bases: BTreeMap::new(),
+        }
+    }
+
     /// Whether the place at `sequence` of `journal` is pinned.
     pub(super) fn pins(&self, journal: &[u8; 16], sequence: u64) -> bool {
         self.bases.get(journal).is_some_and(|span| {
@@ -157,6 +165,132 @@ fn pinned(
         }
     }
     Ok(false)
+}
+
+/// The places of commands of record changes in the journal `?1` from `?2` through `?3`, `?4` of
+/// them at most. A command has one place, so each place counts as its command; a second place of
+/// one command, which only damage writes, counts again, which is the safe error.
+pub(super) const PINNED_PLACES: &str = "SELECT count(*) FROM (
+     SELECT 1 FROM journal_places p
+      WHERE p.journal = ?1 AND p.sequence >= ?2 AND p.sequence <= ?3
+        AND p.command GLOB 'records:*'
+      LIMIT ?4)";
+
+/// The places of commands of record changes that do not read, of the zone `?1` by
+/// `command_zones`, or of the server where it is NULL, each counted as its command, `?2` of them
+/// at most.
+pub(super) const PINNED_DAMAGED: &str = "SELECT count(*) FROM (
+     SELECT 1 FROM journal_places p INDEXED BY journal_places_damaged
+      WHERE (length(p.journal) <> 16 OR p.sequence < 0) AND p.command GLOB 'records:*'
+        AND (?1 IS NULL
+             OR EXISTS (SELECT 1 FROM command_zones z
+                         WHERE z.command = p.command AND z.zone = ?1))
+      LIMIT ?2)";
+
+/// The pending rows with no place yet, of the zone `?1`, or of the server where it is NULL, `?2`
+/// of them at most.
+pub(super) const PINNED_PENDING: &str = "SELECT count(*) FROM (
+     SELECT 1 FROM record_changes r INDEXED BY record_changes_pending
+      WHERE r.result = 'pending'
+        AND (?1 IS NULL
+             OR EXISTS (SELECT 1 FROM command_zones z
+                         WHERE z.command = r.command AND z.zone = ?1))
+        AND NOT EXISTS (SELECT 1 FROM journal_places p WHERE p.command = r.command)
+      LIMIT ?2)";
+
+/// The pinned commands of record changes of the zone `zone`, or of the server, counted up to
+/// `limit` and no further: a command for each place that the running revision reads, journal by
+/// journal of `bases`, of the zone alone for a zone; a command for each place that does not read;
+/// and each pending row with no place yet, which will write one. Each query reads `limit` rows at
+/// most, less what the count has, so the count reads no more than its limit of rows, and the
+/// spans of the zone, or of the server, that the running revision reads.
+pub(super) fn pinned_count(
+    connection: &Connection,
+    zone: Option<&str>,
+    bases: &JournalBases,
+    limit: u64,
+) -> rusqlite::Result<u64> {
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let mut count: i64 = 0;
+    let mut places = connection.prepare_cached(PINNED_PLACES)?;
+    let spans = bases
+        .bases
+        .iter()
+        .filter(|(_, span)| zone.is_none_or(|zone| span.zone == zone));
+    for (journal, span) in spans {
+        if count >= limit {
+            break;
+        }
+        let base = i64::try_from(span.base).unwrap_or(i64::MAX);
+        let through = span.through.map_or(i64::MAX, |through| {
+            i64::try_from(through).unwrap_or(i64::MAX)
+        });
+        count += places.query_row(
+            rusqlite::params![journal.as_slice(), base, through, limit - count],
+            |row| row.get::<_, i64>(0),
+        )?;
+    }
+    for query in [PINNED_DAMAGED, PINNED_PENDING] {
+        if count >= limit {
+            break;
+        }
+        count += connection.query_row(query, rusqlite::params![zone, limit - count], |row| {
+            row.get::<_, i64>(0)
+        })?;
+    }
+    Ok(u64::try_from(count).unwrap_or(0))
+}
+
+/// Room for one more command in the audit, where it is at `audit_rows`: the oldest commands that
+/// can go, pruned in the transaction of the start, so a later refusal of the start takes the
+/// prune back. `None` where there is room, or where the prune made it, and
+/// [`RecordStarted::AuditFull`] where too few commands can go within the walk, or more than
+/// [`MAX_PRUNE_ROWS`] would have to.
+pub(super) fn audit_room(
+    connection: &Connection,
+    limits: &RecordLimits,
+    bases: &JournalBases,
+    (era, now): (i64, i64),
+) -> rusqlite::Result<Option<RecordStarted>> {
+    let count: i64 = connection.query_row(AUDIT_COUNT, [], |row| row.get(0))?;
+    let count = u64::try_from(count).unwrap_or(0);
+    let Some(need) = (count + 1)
+        .checked_sub(limits.audit_rows.get())
+        .filter(|need| *need > 0)
+    else {
+        return Ok(None);
+    };
+    let Some(cap) = usize::try_from(need)
+        .ok()
+        .filter(|cap| *cap <= MAX_PRUNE_ROWS)
+    else {
+        return Ok(Some(RecordStarted::AuditFull { retry_after: None }));
+    };
+    let walk = walk_audit(connection, limits, bases, (era, now), need, cap)?;
+    if walk.taken.len() < cap {
+        return Ok(Some(RecordStarted::AuditFull {
+            retry_after: room_after(&walk, cap, now),
+        }));
+    }
+    for id in &walk.taken {
+        connection.execute("DELETE FROM commands WHERE id = ?1", [id])?;
+    }
+    Ok(None)
+}
+
+/// The seconds until `need` commands of the walk can go: those that can go now, and then those in
+/// the way whose rows the prune of the window takes as they leave the window. `None` where too few
+/// of them are, as where pinned commands, rows of an earlier era, or rows that wait for the
+/// recovery are in the way, whose time no one knows.
+fn room_after(walk: &AuditWalk, need: usize, now: i64) -> Option<u64> {
+    let more = need.checked_sub(walk.taken.len())?;
+    let mut times: Vec<u64> = walk
+        .held
+        .iter()
+        .filter_map(|settled| release(*settled, now))
+        .collect();
+    times.sort_unstable();
+    more.checked_sub(1).and_then(|at| times.get(at).copied())
 }
 
 /// The current era of record changes.
@@ -375,11 +509,16 @@ mod tests {
             summary: "zone records",
             counts_shared_quotas: true,
         };
-        let held =
-            store.start_record_change(&request, &limits(u64::MAX), 1, |_| RecordStart::NotHeld {
+        let held = store.start_record_change(
+            &request,
+            &limits(u64::MAX),
+            &crate::JournalBases::new(4),
+            1,
+            |_| RecordStart::NotHeld {
                 problem: "the zone is not held".into(),
                 body: super::super::kinds::AnswerBody::new(b"{}".to_vec()).unwrap(),
-            });
+            },
+        );
         let Ok(RecordStarted::New(held)) = held else {
             panic!("{held:?}")
         };
@@ -598,15 +737,20 @@ mod tests {
             1,
         )
         .unwrap();
-        let started =
-            first.start_record_change(&request, &limits(u64::MAX), 2, |_| RecordStart::Pending {
+        let started = first.start_record_change(
+            &request,
+            &limits(u64::MAX),
+            &crate::JournalBases::new(4),
+            2,
+            |_| RecordStart::Pending {
                 place: RecordPlace::new(JournalPlace {
                     journal: [5; 16],
                     sequence: 1,
                 })
                 .unwrap(),
                 outcomes,
-            });
+            },
+        );
         let Ok(RecordStarted::New(command)) = started else {
             panic!("{started:?}")
         };
@@ -896,8 +1040,12 @@ mod tests {
             summary: "zone records",
             counts_shared_quotas: true,
         };
-        let started =
-            store.start_record_change(&request, &limits(u64::MAX), 1, |_| RecordStart::Unchanged {
+        let started = store.start_record_change(
+            &request,
+            &limits(u64::MAX),
+            &JournalBases::new(4),
+            1,
+            |_| RecordStart::Unchanged {
                 outcomes: RecordOutcomes::new(
                     vec![RecordOutcome {
                         list: RecordList::Add,
@@ -908,7 +1056,8 @@ mod tests {
                 .unwrap(),
                 version: super::super::kinds::RecordsVersion::new([5; 16]),
                 body: super::super::kinds::AnswerBody::new(b"{}".to_vec()).unwrap(),
-            });
+            },
+        );
         assert!(matches!(started, Ok(RecordStarted::New(_))), "{started:?}");
         assert_eq!(exact(&store), 3);
         // The prune of the window takes the unchanged row with its command.
