@@ -268,7 +268,7 @@ One writer per file, with one exception at the end of this section:
 | `trust-anchors.toml` | the binary: the start, then the anchor task                             |
 | `pki/acme/`        | the ACME renewal task of the binary, one order at a time. `current` is written under the lock of the certificate slots of the listeners. `tadoru acme rotate-account-key` writes the account key with the server stopped, under the state root's lock |
 | `auth.sqlite`      | the auth manager                                                          |
-| `control.sqlite`   | the command applier                                                       |
+| `control.sqlite`   | the command applier. `tadoru restore` replaces it whole with the server stopped, under the lock of the state root, where the archive carries it, and keeps it where the archive does not. Then it moves the era of record changes up through the store, right after the files are in place and before its mark clears (ADR-095) |
 
 In a cluster the primary decides an account change, and each node's auth manager
 applies the command that carries it (ADR-023). One writer per file still holds inside a

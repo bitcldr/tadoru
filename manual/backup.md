@@ -201,6 +201,15 @@ The accounts stay, because carrying them is what the archive is for.
 A restore without the passphrase leaves that database alone, so the accounts and the
 sessions you have now are the ones you keep.
 
+`control.sqlite` keeps the stored answers of changes of records through the API, apart from the
+commands of those changes in the audit. A restore puts back the stored answers of the archive and
+closes them at once, whatever their time: a settled answer of the archive is never sent again for
+its key, and a change of the archive that was still pending never replays its answer. The commands
+of those changes stay in the audit by its own rules. An archive that carries no `control.sqlite`
+keeps the one in the state root, and the restore closes the stored answers of that one the same
+way. A restore refuses an archive whose stored answers it cannot close, before it replaces
+anything.
+
 ## After a restore
 
 Start the server and read `GET /api/health`, which says the revision it is running. `GET

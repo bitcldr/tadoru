@@ -1373,6 +1373,64 @@ restore opened`. Put the directory that the restore opened back where it was, an
 archive again. Where the restore stopped after its removals, that directory holds its mark, and
 the same archive finishes the job.
 
+A restore refuses an archive whose stored answers of changes of records it cannot close. It
+refuses before it writes its mark and before it replaces anything, also in the preview:
+
+```
+tadoru: the era of the record changes of this ledger is at its maximum, so a restore cannot close its stored answers, in the control.sqlite of this archive. Nothing was replaced. Restore another archive
+```
+
+The same refusal can name another reason in place of the first part:
+
+- `hold an era that it has not had`: a stored answer of the archive, or its table of the era,
+  holds an era that the ledger never had. Examples are an era past its own, 0, or a value that is
+  not a whole number.
+- `does not move up by one`: the ledger of the archive does not take the move of its era, for
+  example because a trigger in it stops or ignores the move.
+
+The roots and the lock file can be there by now, but nothing was replaced. Where no restore mark
+stands in the state root, restore another archive. Where the mark of an earlier run of the same
+archive stands, the restore takes no other archive, and this build refuses that one. Finish that
+restore with the build that started it, and then restore another archive with this build.
+
+An archive that carries no `control.sqlite` keeps the one in the state root, and the restore
+closes the stored answers of that one. Where that ledger cannot be closed, the refusal ends with
+these words:
+
+```
+in the control.sqlite of this state root, which a restore of this archive keeps, because the archive carries none. Nothing was replaced. Restore an archive that carries control.sqlite
+```
+
+Where that ledger cannot be opened, the refusal starts with these words:
+
+```
+this archive carries no control.sqlite, so the restore keeps the one here, and that one cannot be opened
+```
+
+In both cases, restore an archive that carries `control.sqlite`.
+
+That ledger must be a regular file. Where a link or anything else stands at its name, the restore
+refuses before its mark, because it would follow the link out of the state root:
+
+```
+tadoru: /var/lib/tadoru/control.sqlite is not a regular file, and a restore of an archive that carries no control.sqlite would keep it. Nothing was replaced. Put a regular file there or remove it, or restore an archive that carries control.sqlite
+```
+
+Put the ledger itself at that name, or remove the link, and run the restore again.
+
+A restore can stop after it put the files in place, with one of these messages:
+
+```
+the files are restored and the ledger could not be opened
+the files are restored and the stored answers of the archive are not closed yet
+the files are restored and the stored answers of the control.sqlite of this state root are not closed yet
+```
+
+The restore left its mark, and the message names the error. Fix the cause, and run the same
+archive again. Where the archive carries `control.sqlite`, the run puts that ledger back and moves
+its era once. Where it carries none, the run keeps the ledger here, and each run moves its era once
+more. A second move is safe, because it only closes the stored answers again.
+
 A restore that runs as root over a state root that another user owns is refused with `belongs to
 user N, and a restore that runs as root makes files that user cannot open`. Run it as the user of
 the server, with the server stopped, as in `sudo -u tadoru tadoru restore <archive> --yes`.

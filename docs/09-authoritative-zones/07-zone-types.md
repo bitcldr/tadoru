@@ -840,7 +840,20 @@ triggers hold the rules of ADR-095 Decision 6 in the database:
   key replaces a settled row of an earlier era. A pending row of an earlier era stays, and a start
   of its key is `RecoveryOwed`, because the recovery of the next start settles it. So the era, and
   not a time, decides what a restore closes. `advance_record_change_era` moves the era up by one,
-  in one transaction. Task 2c4b calls it at a restore, and until then nothing moves it.
+  in one transaction. `tadoru restore` calls it right after the files of the archive are in place,
+  before any other database of the installation opens and before its mark clears. Where the
+  archive carries a `control.sqlite`, by the entry of its manifest, the restore checks the staged
+  copy of the ledger with the same rule, after its migrations and before anything is replaced,
+  and the installed file is that copy. A failure after the replace leaves the mark, and a run of
+  the same archive puts that copy back and moves its era once. The archive's era decides the
+  result, not the era that ran before the restore. Where the archive carries none, the restore
+  replaces no ledger and deletes none, so the ledger of the state root stays with its rows. The
+  restore then checks that ledger by the same rule before its mark, and moves its era after the
+  files are in place, so its stored answers close too. Review found them left open (E4-001).
+  Each run over such an archive moves the era of that ledger once, so a run again after a stop
+  moves it once more, which closes nothing less. That ledger must be a regular file: a link, or
+  anything else at its name, is refused before the mark, because the restore would follow it out
+  of the state root (F4-003). The restore prints no line about the era.
 - A move up closes every row only where each holds an era that the ledger has had. So one rule,
   `check_record_change_era`, holds the ledger to that: exactly one row of the era, with an integer
   era from 1 and below the largest integer, and every row of `record_changes` of an integer era
@@ -848,7 +861,7 @@ triggers hold the rules of ADR-095 Decision 6 in the database:
   holds it to what it has to do: one row changed in the whole statement, its triggers included,
   one row of the era left, at the new era, and every row of `record_changes` below it. So a
   trigger of the ledger that aborts the move, ignores it, moves the rows with it, or writes beside
-  it in any table is refused too. Task 2c4b runs the check on the staged copy of the
+  it in any table is refused too. A restore runs the check on the staged copy of the
   archive, and the move holds itself to the same rule in its transaction before it commits. A
   ledger that breaks it is refused, with nothing written: an era at its maximum cannot close its
   stored answers, a row of an era past the current one would become current, and a move that
@@ -1279,13 +1292,16 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       ledger has not had, a single row of another id among them, of a trigger that aborts the
       move, ignores it, moves the rows with it, deletes stored answers or changes a command beside
       it, of a check that moves nothing, and of two stores.
-- [ ] The record change of ADR-095, task 2c4b: `tadoru`: a restore checks the era of the staged
+- [x] The record change of ADR-095, task 2c4b: `tadoru`: a restore checks the era of the staged
       copy before anything is replaced, and moves the era right after the files are in place,
-      before its mark clears. An archive with no `control.sqlite` moves nothing. The lines of
+      before its mark clears. An archive with no `control.sqlite` keeps the ledger of the state
+      root, which the restore checks before its mark and moves after the files. The lines of
       `manual/backup.md` and `manual/troubleshooting.md` that are true then, and the writer rule of
       `control.sqlite` in `05-storage-layout.md`. Tests of restored settled, pending and
-      waiting keys, of ledgers from before migrations 11 and 12, and of an era at its maximum on
-      either side.
+      waiting keys, of an era at its maximum on either side, of an archive whose ledger aborts or
+      ignores the move, and of an archive with no ledger over a ledger here with rows of era 2, and
+      over a link to a ledger or to nothing. The ledgers from before migrations 11 and 12 are
+      tested in `state`, and through a restore in 2c4c.
 - [ ] The record change of ADR-095, task 2c4c: `tadoru`: tests of several restores, each key of
       each archive checked, and of a crash at each point of a restore: partway through the files,
       before and after `control.sqlite`, and after the era, the manager, the adoption and the
