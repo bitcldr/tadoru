@@ -160,8 +160,9 @@ the design of each stays in `05-dynamic-updates.md`.
       checkpoint that keeps a mark whose time the zone dropped, until A2b. `manual/configuration.md`
       says to checkpoint each zone with a mark before an older build. Fuzz: `zone_update`,
       `zone_edit` and `replay_fold`.
-- [ ] Aging, A1a5: tests in `config` of the times over a cut, a cut of the cut chain, restarts, the
-      crash boundaries of a cut, a rollback and a restore.
+- [x] Aging, A1a5: tests in `config` of the times over a cut, a cut of the cut chain, restarts, the
+      crash boundaries of a cut, a rollback and a restore. The journal holds five frames, each with
+      an effect on the times, and a carry that takes a time that the journal set.
 - [ ] Aging, A1b: `Change.times` in canonical DNS order (the order of `Zone::times`), its frames, 32
       octets of text for each timed record in the bound of ADR-094, and a transaction of time
       changes alone that passes the room where it does not grow the export. Tests: a zone at the
