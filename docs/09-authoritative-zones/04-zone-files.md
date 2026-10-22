@@ -250,9 +250,12 @@ impl Document {
    a record is the form of the frames: an add alone of the record that an entry holds exactly, its
    lifetime included, with its time in `Change.times` for a set and none for a clear. Rule 5 takes
    that add before rule 3, so it never writes a second line: the entry stays, and only its mark
-   changes. A time of a record removed and added again, of a new lifetime (rule 6), of a record
-   turned on (rule 9) or of an added record (rule 3) gives `Rewrite::Canonical` until A2b-1b of
-   `10-dynamic-updates-later.md`. The edit, by what the line has:
+   changes. A removal and an add again of the same record, with the same lifetime, is read the same
+   way, and keeps the lifetime as written. A new lifetime (rule 6) and a record turned on in place
+   (rule 9) take the time of their added record where `Change.times` gives one, and keep the mark
+   as the line has it where it gives none, until the checkpoint gives every time (A2b-4 of
+   `10-dynamic-updates-later.md`). An added record (rule 3) with a time ends its line with the
+   mark. The edit, by what the line has:
    - a mark: its time changes in place, or a clear takes it away as rule 9 does, the rest of the
      comment kept byte for byte;
    - a comment with no mark: `refreshed=<time>` goes right after the `;`. A blank goes after the
@@ -266,7 +269,8 @@ impl Document {
    on the SOA, and a time past 9999-12-31T23:59:59Z. So does a time for a comment with no mark that
    has a later word starting `;refreshed=`. The words of a comment are those of the reader, which a
    space, a tab or a CR delimit, and a mark in front of such a word would make it a second mark.
-   The reader and `apply` share that one rule.
+   The reader and `apply` share that one rule. A zone holds no time past the range: the setter of a
+   time in a zone refuses it, and so does the replay of a journal.
 6. A new lifetime of a set changes the lifetime word of each entry of the set. An entry that took
    its lifetime from `$TTL` or from the line above gets one written after its owner. `apply` reads
    it from the change as a removed record and an added one that differ in the lifetime alone, so

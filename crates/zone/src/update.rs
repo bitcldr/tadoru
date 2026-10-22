@@ -387,6 +387,12 @@ impl Zone {
 
         let mut change = working.change();
         change.carry_times(self);
+        self.applied(working, change)
+    }
+
+    /// The zone of `working`, the sets after an update, with `change`, the change of that update,
+    /// replayed onto this zone: the last step of [`Zone::update`].
+    fn applied(&self, working: Working, change: Change) -> Result<Applied, UpdateError> {
         // The zone after is the zone before with the `Change` replayed, so a replay of the journal
         // gives the same zone, set by set in order. A record that the update deleted and added back
         // unchanged is in no `Change`, and it keeps its place, and an empty `Change` gives the zone
@@ -406,8 +412,12 @@ impl Zone {
                 return Err(unreplayable(record));
             }
         }
+        // A time that no mark can hold is a change that the start could not replay, because the
+        // replay refuses it (`ReplayError::TimeRange`).
         for (record, time) in &change.times {
-            replaying.set_time(record, Some(*time));
+            if !replaying.set_time(record, Some(*time)) {
+                return Err(unreplayable(record));
+            }
         }
         let (records, times) = replaying.into_parts();
         let zone = self
@@ -1139,13 +1149,19 @@ impl Replaying {
             .is_some_and(|held| identity(held) == identity(record))
     }
 
-    /// Give `record`, which the sets hold, the time `time`, or clear its time for `None`.
-    pub(crate) fn set_time(&mut self, record: &Record<'static>, time: Option<NonZeroU64>) {
+    /// Give `record`, which the sets hold, the time `time`, or clear its time for `None`. A time
+    /// past the last moment that a `;refreshed=` mark can hold is refused, and nothing changes: so
+    /// no zone holds a time that its file and its export cannot write (ADR-156 point 5). Whether
+    /// the time was taken.
+    #[must_use]
+    pub(crate) fn set_time(&mut self, record: &Record<'static>, time: Option<NonZeroU64>) -> bool {
         let key = record_key(record);
         match time {
+            Some(time) if time.get() > crate::replay::LAST_TIME => return false,
             Some(time) => self.times.insert(key, time),
             None => self.times.remove(&key),
         };
+        true
     }
 
     /// The places that the sets hold, records and gaps, for the test that bounds a long fold.

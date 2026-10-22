@@ -552,8 +552,12 @@ impl Zone {
                     // An add of a record that the zone serves, the same as written with its
                     // lifetime, is a time change: a time sets it, none clears it. The removals of
                     // the frame came first, so a record that it removes and adds again is new.
+                    // `Zone::alone` checks the range of a time, and the setter holds it too, so a
+                    // caller that skips `alone` is refused the same way (review B2N-008).
                     if !soa && replaying.serves_as_written(record) {
-                        replaying.set_time(record, added.refreshed);
+                        if !replaying.set_time(record, added.refreshed) {
+                            return Err(time_range(sequence, record, added.refreshed));
+                        }
                         continue;
                     }
                     if times_alone {
@@ -562,7 +566,9 @@ impl Zone {
                     if !replaying.insert_new(record.clone()) {
                         return Err(held(sequence, record));
                     }
-                    replaying.set_time(record, added.refreshed);
+                    if !replaying.set_time(record, added.refreshed) {
+                        return Err(time_range(sequence, record, added.refreshed));
+                    }
                     brought.insert(key);
                     continue;
                 }
@@ -687,6 +693,20 @@ fn not_off(sequence: u64, record: &Record<'static>) -> ReplayError {
         sequence,
         name: record.name.clone(),
         rtype: record.record_type(),
+    }
+}
+
+/// The refusal of `time`, a time past the last moment of a mark, on `record`.
+fn time_range(
+    sequence: u64,
+    record: &Record<'static>,
+    time: Option<std::num::NonZeroU64>,
+) -> ReplayError {
+    ReplayError::TimeRange {
+        sequence,
+        name: record.name.clone(),
+        rtype: record.record_type(),
+        time: time.map_or(0, std::num::NonZeroU64::get),
     }
 }
 

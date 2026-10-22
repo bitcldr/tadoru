@@ -185,7 +185,7 @@ the design of each stays in `05-dynamic-updates.md`.
       edit by its exact text, of the lifetime kept, of the later words (a CR included, beside a
       clean record, and inside quotes), of the times that no line can hold, and of every change of
       a time over the texts of the property.
-- [ ] Aging, A2b-1b: a removal and an add again of the same record as rule 5, a set or a clear;
+- [x] Aging, A2b-1b: a removal and an add again of the same record as rule 5, a set or a clear;
       rule 6, rule 9 and rule 3 with the time of their added record, and rule 6 and rule 9 keeping
       the mark of the line where the change gives no time, until A2b-4. The setter of a time in a
       zone refuses a time past 9999-12-31T23:59:59Z: an update with one fails with `Unreplayable`,
