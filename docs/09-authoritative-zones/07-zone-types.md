@@ -701,7 +701,10 @@ no list of texts can part from the list of records. The text of a `set_ttl` item
 `<owner> <TYPE> <ttl>` such as `www.example.com. A 600`, made from the parsed item rather than cut
 from the JSON. The main agent chose this on 2026-10-21, where ADR-095 is silent, because the item is
 the one source and the rendering is the same for every spelling of it. The octets of Decision 4
-hold RDLENGTH.
+hold RDLENGTH. Beside the checks of ADR-095, the request alone refuses a line of a type that no zone holds, a
+record with no wire form and a text with a NUL, each a `400` with no rule token. The checks run
+in a fixed order, and among the lines that break one, the line of the lowest rank answers: its
+list, then its octets, and of two lines with equal octets the later one sent.
 
 As built, the stored result is the table `record_changes` of `control.sqlite`, and its `CHECK`s and
 triggers hold the rules of ADR-095 Decision 6 in the database:
@@ -1094,7 +1097,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       restores, and of a crash before the era.
 - [x] The record change of ADR-095, task 3a: `zone`: `Edit`, each line held with its text as
       sent, and the octets of Decision 4 with known answers.
-- [ ] The record change of ADR-095, task 3b: `zone`: the checks of one line of the request alone
+- [x] The record change of ADR-095, task 3b: `zone`: the checks of one line of the request alone
       (Decision 3), and the rank that names the line of a refusal.
 - [ ] The record change of ADR-095, task 3c: `zone`: the checks of two lines of the request alone
       (Decision 3 and ADR-158), each refusal with the line that answers for it.

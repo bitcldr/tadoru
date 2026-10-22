@@ -1,7 +1,5 @@
 use super::*;
 
-use dns_proto::Record;
-
 use crate::{Zone, ZoneId};
 
 fn name(text: &str) -> Name<'static> {
@@ -66,12 +64,33 @@ fn line(list: EditList, index: usize) -> EditLine {
     EditLine::new(list, index)
 }
 
+/// The SOA record of example.com, as an item.
+fn soa_item() -> Item {
+    let text =
+        "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\nns IN A 192.0.2.53\n";
+    let zone = Zone::read(
+        ZoneId::new("example-com").unwrap(),
+        name("example.com"),
+        text,
+    )
+    .unwrap();
+    let soa = zone
+        .holds()
+        .find(|record| record.record_type() == RecordType::SOA)
+        .unwrap();
+    Item::new(soa.name.clone(), soa.rdata.clone())
+}
+
 fn sent_item(item: Item, text: &str) -> Sent<Item> {
     Sent {
         item,
         text: text.to_string(),
     }
 }
+
+use dns_proto::UnknownRdata;
+
+const WWW_A: &str = "www.example.com. IN A 192.0.2.1";
 
 #[test]
 fn a_request_with_no_line_or_too_many_is_refused() {
@@ -98,6 +117,139 @@ fn a_request_with_no_line_or_too_many_is_refused() {
         })
     );
     assert_eq!(Edit::new(removes(1_000)).unwrap().len(), 1_000);
+}
+
+#[test]
+fn a_soa_is_refused_in_every_list() {
+    let soa_sent = || sent_item(soa_item(), "soa");
+    let lists = [
+        Lists {
+            add: vec![Sent {
+                item: Add {
+                    item: soa_item(),
+                    lifetime: None,
+                },
+                text: "soa".into(),
+            }],
+            ..Lists::default()
+        },
+        Lists {
+            remove: vec![soa_sent()],
+            ..Lists::default()
+        },
+        Lists {
+            turn_off: vec![soa_sent()],
+            ..Lists::default()
+        },
+        Lists {
+            turn_on: vec![soa_sent()],
+            ..Lists::default()
+        },
+        Lists {
+            set_ttl: vec![set_ttl("example.com", RecordType::SOA, 60)],
+            ..Lists::default()
+        },
+    ];
+    for (at, lists) in lists.into_iter().enumerate() {
+        assert_eq!(
+            Edit::new(lists),
+            Err(RequestError::Soa {
+                line: line(EditList::ALL[at], 0)
+            })
+        );
+    }
+    // The control: an address in each list.
+    let fine = Lists {
+        add: vec![add(WWW_A, None)],
+        remove: vec![sent("a.example.com. IN A 192.0.2.2")],
+        turn_off: vec![sent("b.example.com. IN A 192.0.2.3")],
+        turn_on: vec![sent("c.example.com. IN A 192.0.2.4")],
+        set_ttl: vec![set_ttl("d.example.com", RecordType::A, 60)],
+    };
+    assert_eq!(Edit::new(fine).unwrap().len(), 5);
+}
+
+#[test]
+fn a_type_of_a_signer_or_of_no_zone_is_refused() {
+    let key = dns_proto::Dnskey::from_text("257 3 15 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+        .unwrap();
+    let lists = Lists {
+        remove: vec![sent_item(
+            Item::new(name("example.com"), RData::Dnskey(key)),
+            "key",
+        )],
+        ..Lists::default()
+    };
+    assert_eq!(
+        Edit::new(lists),
+        Err(RequestError::SignerType {
+            line: line(EditList::Remove, 0)
+        })
+    );
+    for rtype in [RecordType::RRSIG, RecordType::NSEC] {
+        let lists = Lists {
+            set_ttl: vec![set_ttl("example.com", rtype, 60)],
+            ..Lists::default()
+        };
+        assert_eq!(
+            Edit::new(lists),
+            Err(RequestError::SignerType {
+                line: line(EditList::SetTtl, 0)
+            }),
+            "{rtype}"
+        );
+    }
+    for rtype in [RecordType::OPT, RecordType::ANY] {
+        let lists = Lists {
+            set_ttl: vec![set_ttl("example.com", rtype, 60)],
+            ..Lists::default()
+        };
+        assert_eq!(
+            Edit::new(lists),
+            Err(RequestError::NotZoneData {
+                line: line(EditList::SetTtl, 0)
+            }),
+            "{rtype}"
+        );
+    }
+}
+
+#[test]
+fn a_record_with_no_wire_form_or_a_nul_is_refused() {
+    let opaque = |length: usize| {
+        let data = vec![7u8; length];
+        let rdata = UnknownRdata::new(RecordType::new(65_280), &data)
+            .unwrap()
+            .into_owned();
+        Item::new(name("big.example.com"), RData::Unknown(rdata))
+    };
+    let lists = |length: usize| Lists {
+        remove: vec![sent_item(opaque(length), "big")],
+        ..Lists::default()
+    };
+    assert_eq!(
+        Edit::new(lists(70_000)),
+        Err(RequestError::NoWire {
+            line: line(EditList::Remove, 0)
+        })
+    );
+    // The owner big.example.com in 17 octets, type, class, lifetime and RDLENGTH in 10.
+    assert_eq!(
+        Edit::new(lists(65_535)).unwrap().octets(EditList::Remove)[0].len(),
+        27 + 65_535
+    );
+    let mut nul = sent(WWW_A);
+    nul.text.push('\0');
+    let lists = Lists {
+        turn_on: vec![sent("a.example.com. IN A 192.0.2.2"), nul],
+        ..Lists::default()
+    };
+    assert_eq!(
+        Edit::new(lists),
+        Err(RequestError::Nul {
+            line: line(EditList::TurnOn, 1)
+        })
+    );
 }
 
 #[test]
@@ -150,4 +302,63 @@ fn the_text_of_a_line_is_as_sent_and_a_set_ttl_item_is_rendered() {
     assert_eq!(edit.text(line(EditList::Remove, 0)), None);
     let each: Vec<EditLine> = edit.each().collect();
     assert_eq!(each, [line(EditList::Add, 0), line(EditList::SetTtl, 0)]);
+}
+
+#[test]
+/// The rules of one line run in their order, and of two lines that break one rule, the line of the
+/// lower rank answers: here the line of the earlier list.
+fn the_rules_of_one_line_run_in_their_order() {
+    let two_lists = Lists {
+        set_ttl: vec![set_ttl("example.com", RecordType::SOA, 60)],
+        turn_off: vec![sent_item(soa_item(), "soa")],
+        ..Lists::default()
+    };
+    assert_eq!(
+        Edit::new(two_lists),
+        Err(RequestError::Soa {
+            line: line(EditList::TurnOff, 0)
+        })
+    );
+    // Of two lines of one list, the lower octets answer, though they were sent second.
+    let sent_late = Lists {
+        set_ttl: vec![
+            set_ttl("z.example.com", RecordType::SOA, 60),
+            set_ttl("a.example.com", RecordType::SOA, 60),
+        ],
+        ..Lists::default()
+    };
+    assert_eq!(
+        Edit::new(sent_late),
+        Err(RequestError::Soa {
+            line: line(EditList::SetTtl, 1)
+        })
+    );
+    // A type of no zone runs before a SOA, and a SOA before a type of a signer.
+    let three = Lists {
+        set_ttl: vec![
+            set_ttl("a.example.com", RecordType::RRSIG, 60),
+            set_ttl("example.com", RecordType::SOA, 60),
+            set_ttl("b.example.com", RecordType::OPT, 60),
+        ],
+        ..Lists::default()
+    };
+    assert_eq!(
+        Edit::new(three),
+        Err(RequestError::NotZoneData {
+            line: line(EditList::SetTtl, 2)
+        })
+    );
+    let two = Lists {
+        set_ttl: vec![
+            set_ttl("a.example.com", RecordType::RRSIG, 60),
+            set_ttl("example.com", RecordType::SOA, 60),
+        ],
+        ..Lists::default()
+    };
+    assert_eq!(
+        Edit::new(two),
+        Err(RequestError::Soa {
+            line: line(EditList::SetTtl, 1)
+        })
+    );
 }
