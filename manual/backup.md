@@ -160,6 +160,18 @@ restore follows no link that is in the state root, and no link put in place of a
 it opened. It does not guard against another writer in the state root or its parent while it
 runs. A restore as the user of the server, with the server stopped, has no such writer.
 
+Before its mark, a restore holds `control.sqlite`, `control.sqlite-wal` and `control.sqlite-shm`
+of the state root each to a regular file with one name, or to no file, for three reasons:
+
+- A link sends each open and each write of the ledger to the file it names, outside the state
+  root.
+- A file with a second name is one file under both names, so a write here changes the file under
+  the other name too.
+- A directory, a pipe or a device at that name is no ledger, so a restore can neither keep it nor
+  replace it.
+
+`manual/troubleshooting.md` has the message of each.
+
 After it writes, the restored configuration becomes a revision of its own, which is also
 what writes your config root.
 
