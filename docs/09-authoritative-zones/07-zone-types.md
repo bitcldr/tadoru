@@ -881,6 +881,30 @@ triggers hold the rules of ADR-095 Decision 6 in the database:
   recovery of the next start, which settles or repairs them. The era of a row in either walk is
   held to an integer. The prune returns its count, so a caller calls it again while a batch is
   full. Task 9 adds the calls.
+- The audit of record changes is the commands whose id starts with `records:`. Migration 12 keeps
+  that prefix for them: an insert of such a command of another origin than `api`, with a revision
+  or a generation, or over a command that is there, is refused, and so is a change of its id or
+  its origin. The other writers of commands refuse the prefix before that. Triggers keep the count
+  of the audit exact in `record_audit`, so a start reads it in one row. A ledger that holds a
+  command with the prefix that is no command of a record change stops migration 12, which names
+  up to 20 of them, and the server does not start until an operator moves them.
+- The prune of the audit deletes a command of origin `api`, past `received`, with no row in
+  `record_changes` and no pinned place, where it came more than `audit_seconds` ago, or the audit
+  holds more than `audit_rows`: the oldest first, then by id, in batches of 1,000 at most. The walk
+  reads 1,000 commands and places at most together, those that stay included, so commands that
+  stay ahead of one that can go hold it back until a checkpoint folds their places or the prune of
+  the window takes their rows. A command whose places run past the reads counts as pinned. The
+  walk stops at the first command that is neither old enough nor past the bound. A command goes
+  alone, and the cascades take its zone and its places. The highest sequence of each journal
+  stays.
+- A place is pinned where the running revision reads it, as Decision 10 has it. Config gives the
+  `JournalBases` under the lock of the applier, and holds them to the commit: for each journal
+  that the running revision reads, its zone, the base of the zone, and for a journal that a cut
+  replaced its cut point. A cut keeps the sequences, so such a journal is read from the base of
+  the chain through its cut point, and the next from there on. A journal that no revision that
+  runs reads, one that a remake replaced, one of a deleted zone, or one of an archive after a
+  restore, is not named, and its places pin nothing. A place that does not read pins its
+  command.
 - The ledger keeps no watermark of the clock. A clock that steps back makes a row answer longer,
   and one that steps forward makes it expire sooner. A change is a desired-state edit, so a repeat
   that applies again lands the same state.
@@ -1171,11 +1195,24 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       what goes and what stays, of the order, of the window at its edges, of the query plans, of
       the work of a batch and of the rows it keeps, of the cap and the one budget, of the bounds,
       of a prune beside a start and a settlement of one key, and of a start behind a prune.
-- [ ] The record change of ADR-095, task 2c3: `state`: the bound of the audit, 90 days or 200,000
-      rows, and the pinned rows from a snapshot of the floors that config takes under the lock.
-      The start prunes one room or answers `AuditFull`, and holds the bounds of pinned rows of a
-      zone and of the server in its transaction. Tests at each bound, of pinning at and below the
-      base, and of two stores.
+- [x] The record change of ADR-095, task 2c3a: `state`: migration 12, which stops on a command of
+      the prefix `records:` that is no record change, then keeps that prefix for record changes,
+      the count of the audit by triggers, and an index of the places that do not read.
+      `JournalBases`, what the running revision reads of each journal: its zone, the base of the
+      zone and, after a cut, the cut point, which config takes under the lock. The prune of the
+      audit: a command of origin `api`, past `received`, with no row in `record_changes` and no
+      pinned place, older than `audit_seconds` or past `audit_rows`, the oldest first, then by id,
+      in batches of `MAX_PRUNE_ROWS` at most, reading 1,000 commands and places at most, alone
+      with the cascades of its zone and its places. Tests of the age, the bound and the order, of
+      pinning, of cuts, a remake, a deleted zone and a restore, of the prefix and of migration 12
+      on a ledger that breaks it, of the count, of the cap and the reads, of the query plans, and
+      of a prune beside a settlement.
+- [ ] The record change of ADR-095, task 2c3b: `state`: the start holds the bounds of pinned rows
+      of a zone and of the server for a journal start, with `PinnedZone` and `PinnedServer`, and
+      the bound of the audit for every start, where it prunes room or answers `AuditFull`, after
+      the quotas, as Decision 5 orders them, in its transaction, from the `FloorSnapshot` that it
+      is given. A pending row counts as one pinned place. Tests at each bound, of the order of
+      `OverQuota`, the pinned bounds and `AuditFull` together, and of two stores.
 - [ ] The record change of ADR-095, task 2c4: `state` and `tadoru`: the era that a restore moves
       up after its files are in place and before its mark clears, refused before the replace of
       the files where it would overflow, the lines of `manual/backup.md`, and the writer rule of `control.sqlite` in

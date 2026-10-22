@@ -1399,6 +1399,27 @@ sqlite3 /path/to/state/control.sqlite \
   "DELETE FROM journal_places WHERE command NOT IN (SELECT id FROM commands)"
 ```
 
+`migration to version 12 failed` with this message means that the ledger holds a command that is
+not a change of records, with an id that starts with `records:`:
+
+```text
+the prefix records: is for record changes, and these commands of the ledger have it: <ids>.
+Move them out of control.sqlite, then start again
+```
+
+From version 12 on, the prefix `records:` is for the changes of records through the API alone, and
+the server counts and prunes those commands as their audit. The message names up to 20 of the
+commands. Until they go, `control.sqlite` stays at version 11, and the server does not start. Stop
+the server, copy `control.sqlite` aside, and move those commands out of it. This lists them:
+
+```bash
+sqlite3 /path/to/state/control.sqlite \
+  "SELECT id, origin, state FROM commands WHERE id GLOB 'records:*'
+     AND NOT (origin IS 'api' AND revision IS NULL AND generation IS NULL)"
+```
+
+Then start the new build again.
+
 ## The API refuses
 
 | Answer | Means                                                                                                                                                                                                                                                                                                                                                                                                             | Do                                                                                                                                                                                                                                                                                       |

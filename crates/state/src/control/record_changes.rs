@@ -5,6 +5,7 @@
 //! outcomes, the rules and the body belongs to `config` and `api`. This store holds them, and
 //! holds each column to the result that needs it.
 
+mod audit;
 #[cfg(test)]
 mod era;
 mod insert;
@@ -15,6 +16,7 @@ mod quotas;
 mod settle;
 mod stored;
 
+pub use audit::JournalBases;
 pub use insert::{
     RecordClass, RecordLimits, RecordOverQuota, RecordQuota, RecordRequest, RecordStart,
     RecordStarted,
@@ -353,6 +355,87 @@ pub(super) const MIGRATION_11: &str = "
     BEGIN
       SELECT RAISE(ABORT, 'the era of record changes moves up alone');
     END;
+";
+
+/// Migration 12: the audit of record changes, kept whole by the ledger (ADR-095 Decision 10).
+///
+/// - A ledger that holds a command with the prefix `records:` that is not a command of a record
+///   change, of origin `api` with no revision and no generation, stops the migration, which names
+///   up to 20 of them. The server does not start until an operator moves them, because the audit
+///   would take them for its own, and the prefix rule below would hold them still.
+/// - The prefix `records:` is for the commands of record changes alone: an insert of a command
+///   with it is refused where it is of another origin than `api`, has a revision or a generation,
+///   or takes the id of a command that is there, as `INSERT OR REPLACE` would. An update refuses a
+///   change of the id or the origin of such a command, either way, and a revision or a generation.
+/// - `record_audit` holds the count of the commands of the audit, in one row, which triggers on
+///   `commands` keep exact, so a start reads it at once. No insert and no delete take the row.
+/// - `journal_places_damaged` holds each place that does not read, a journal id that is not 16
+///   octets or a sequence below 0, so the count of pinned commands finds them, though no seek of
+///   a journal reaches them.
+pub(super) const MIGRATION_12: &str = "
+    CREATE TEMP TABLE record_audit_check (found TEXT);
+    CREATE TEMP TRIGGER record_audit_check_refuses
+      BEFORE INSERT ON record_audit_check
+    BEGIN
+      SELECT RAISE(ABORT, 'the prefix records: is for record changes, and these commands of the '
+                          || 'ledger have it: ' || NEW.found
+                          || '. Move them out of control.sqlite, then start again');
+    END;
+    INSERT INTO record_audit_check
+      SELECT group_concat(id, ', ') FROM (
+        SELECT id FROM commands
+         WHERE id GLOB 'records:*'
+           AND NOT (origin IS 'api' AND revision IS NULL AND generation IS NULL)
+         ORDER BY id LIMIT 20)
+      HAVING count(*) > 0;
+    DROP TRIGGER temp.record_audit_check_refuses;
+    DROP TABLE temp.record_audit_check;
+    CREATE TRIGGER record_command_is_a_record_change
+      BEFORE INSERT ON commands
+      WHEN NEW.id GLOB 'records:*'
+       AND (NEW.origin IS NOT 'api' OR NEW.revision IS NOT NULL OR NEW.generation IS NOT NULL
+            OR EXISTS (SELECT 1 FROM commands WHERE id = NEW.id))
+    BEGIN
+      SELECT RAISE(ABORT, 'the prefix records: is for the commands of record changes');
+    END;
+    CREATE TRIGGER record_command_keeps_its_id
+      BEFORE UPDATE ON commands
+      WHEN (OLD.id GLOB 'records:*' OR NEW.id GLOB 'records:*')
+       AND (NEW.id IS NOT OLD.id OR NEW.origin IS NOT OLD.origin
+            OR NEW.revision IS NOT NULL OR NEW.generation IS NOT NULL)
+    BEGIN
+      SELECT RAISE(ABORT, 'the prefix records: is for the commands of record changes');
+    END;
+    CREATE TABLE record_audit (
+        id        INTEGER PRIMARY KEY CHECK (id = 1),
+        commands  INTEGER NOT NULL CHECK (commands >= 0)
+    ) STRICT;
+    INSERT INTO record_audit (id, commands)
+      SELECT 1, count(*) FROM commands WHERE id GLOB 'records:*';
+    CREATE TRIGGER record_audit_starts_once
+      BEFORE INSERT ON record_audit
+    BEGIN
+      SELECT RAISE(ABORT, 'the triggers of commands keep the count of the audit');
+    END;
+    CREATE TRIGGER record_audit_stays
+      BEFORE DELETE ON record_audit
+    BEGIN
+      SELECT RAISE(ABORT, 'the triggers of commands keep the count of the audit');
+    END;
+    CREATE TRIGGER record_audit_on_insert
+      AFTER INSERT ON commands
+      WHEN NEW.id GLOB 'records:*'
+    BEGIN
+      UPDATE record_audit SET commands = commands + 1 WHERE id = 1;
+    END;
+    CREATE TRIGGER record_audit_on_delete
+      AFTER DELETE ON commands
+      WHEN OLD.id GLOB 'records:*'
+    BEGIN
+      UPDATE record_audit SET commands = commands - 1 WHERE id = 1;
+    END;
+    CREATE INDEX journal_places_damaged ON journal_places (command)
+      WHERE length(journal) <> 16 OR sequence < 0;
 ";
 
 #[cfg(test)]
@@ -709,6 +792,18 @@ pub(super) mod tests {
         }
     }
 
+    /// Drop the triggers of migration 12 that keep the prefix `records:` for record changes, so a
+    /// test of the rules of migration 10 writes a command that breaks one of those alone.
+    pub(super) fn without_the_prefix_rule(store: &ControlStore) {
+        store
+            .lock_for_tests()
+            .execute_batch(
+                "DROP TRIGGER record_command_is_a_record_change;
+                 DROP TRIGGER record_command_keeps_its_id;",
+            )
+            .unwrap();
+    }
+
     pub(super) fn insert_command(
         store: &ControlStore,
         id: &str,
@@ -766,6 +861,8 @@ pub(super) mod tests {
     fn a_record_change_starts_unsettled_after_its_command() {
         let dir = tempfile::tempdir().unwrap();
         let store = ControlStore::open(dir.path()).unwrap();
+        // The rules of migration 10 alone: the prefix rule of migration 12 comes first otherwise.
+        without_the_prefix_rule(&store);
         let insert = |octet: u8, result: &str| {
             store
                 .lock_for_tests()
@@ -874,6 +971,8 @@ pub(super) mod tests {
     fn a_record_change_moves_with_its_result_alone() {
         let dir = tempfile::tempdir().unwrap();
         let store = ControlStore::open(dir.path()).unwrap();
+        // The rules of migration 10 alone: the prefix rule of migration 12 comes first otherwise.
+        without_the_prefix_rule(&store);
         let pending = command_of(key(1));
         insert_command(&store, &pending, "received", None);
         store
@@ -1081,6 +1180,10 @@ pub(super) mod tests {
         };
         let expected = [
             "acme_removal_settles",
+            "record_audit_on_delete",
+            "record_audit_on_insert",
+            "record_audit_starts_once",
+            "record_audit_stays",
             "record_change_era_moves_up",
             "record_change_era_starts_once",
             "record_change_era_stays",
@@ -1096,6 +1199,8 @@ pub(super) mod tests {
             "record_change_zone_stays_on_delete",
             "record_change_zone_stays_on_insert",
             "record_change_zone_stays_on_update",
+            "record_command_is_a_record_change",
+            "record_command_keeps_its_id",
         ];
         let fresh = tempfile::tempdir().unwrap();
         let store = ControlStore::open(fresh.path()).unwrap();

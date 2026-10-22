@@ -25,6 +25,10 @@ const WIDE: RecordLimits = RecordLimits {
     caller_quiet: NonZeroU64::MAX,
     zone_journal: NonZeroU64::MAX,
     server_journal: NonZeroU64::MAX,
+    audit_rows: NonZeroU64::MAX,
+    audit_seconds: NonZeroU64::MAX,
+    zone_pinned: NonZeroU64::MAX,
+    server_pinned: NonZeroU64::MAX,
 };
 
 fn limit(count: u64) -> NonZeroU64 {
@@ -212,6 +216,7 @@ fn each_row_counts_against_its_own_quotas() {
         zone_journal: limit(1),
         server_journal: limit(1),
         caller_quiet: limit(1),
+        ..WIDE
     };
     quiet_row(&store, &request(1, "alice", "a-test", true), 100);
     let journal =
@@ -759,8 +764,9 @@ fn the_indexes_of_migration_11_stand() {
         let path = dir.path().join(FILE);
         indexes(&open(&path, Durability::Flush, &MIGRATIONS[..10]).unwrap())
     };
-    let (_dir, store) = fresh();
-    let connection = store.lock_for_tests();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE);
+    let connection = open(&path, Durability::Flush, &MIGRATIONS[..11]).unwrap();
     let added: Vec<String> = indexes(&connection)
         .into_iter()
         .filter(|name| !before.contains(name))

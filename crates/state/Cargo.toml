@@ -35,7 +35,7 @@ rustix.workspace = true
 tempfile.workspace = true
 # A test lowers the longest value of a connection, so it shows that the read of a record change
 # never takes a value of a row past its window.
-rusqlite = { workspace = true, features = ["limits"] }
+rusqlite = { workspace = true, features = ["limits", "hooks"] }
 
 [lints]
 workspace = true
