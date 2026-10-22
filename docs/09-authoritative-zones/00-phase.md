@@ -18,8 +18,9 @@ authoritative engine.
 
 Two goals of the phase need the real internet, so no test of this repository can hold them. They
 are no exit criteria, so they do not hold the end of the phase. The maintainer chose this on
-2026-10-19. The maintainer runs both by hand, on a machine with a public address, and ticks them
-here after:
+2026-10-19. Both are parked until Tadoru starts to serve the homelab, after phase 09 and the
+console of phase 10. Then the maintainer runs them by hand, on a machine with a public address,
+and ticks them here. The maintainer chose this on 2026-10-22:
 
 - [ ] A real public domain is served by Tadoru with correct SOA/NS/glue (check 1 below).
 - [ ] ACME DNS-01 self-solve issues a certificate using our own hosted zone (check 2 below).

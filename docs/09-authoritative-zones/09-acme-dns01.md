@@ -398,7 +398,8 @@ memory, as the backoff does, so a restart forgets both.
 - [ ] The live check: a certificate for a name and its wildcard from the staging directory of Let's
       Encrypt, through a public zone that this server hosts
       (a manual test of the maintainer, on a machine with a public address; the steps are in
-      "Live checks" of `00-phase.md`. It does not hold the end of the phase).
+      "Live checks" of `00-phase.md`. It does not hold the end of the phase. Parked until Tadoru
+      serves the homelab, 2026-10-22).
 
 ## Testing
 
