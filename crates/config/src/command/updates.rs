@@ -1384,6 +1384,62 @@ impl ConfigManager {
         outcome
     }
 
+    /// The set of `published` with `zone` in place of its zone, checked across zones and across
+    /// files, with the held zones of `held`. A change of records makes no generation, so nothing
+    /// else runs these checks for it. A refusal of any of them is [`UpdateFailed::Refused`].
+    pub(super) fn set_with(
+        &self,
+        published: &crate::live::Snapshot,
+        held: Held,
+        zone: zone::Zone,
+    ) -> Result<zone::Zones, UpdateFailed> {
+        // Every check across the zones of a set, and every check across the files that a
+        // generation runs, on the set with the new zone in it: an update makes no generation, so
+        // nothing else runs them. A change that breaks one is refused. Review found an update that
+        // deleted the cut under a `[[forward]]` passing.
+        //
+        // A held zone whose journal replays counts with its replay too, as the check of the next
+        // generation reads it. The set published keeps the copy it serves. A refusal that the
+        // replays give without this update is none of the update's, and the set published
+        // decides then, as before. Review found an update that named a host of such a zone
+        // passing, and every later generation refused.
+        let refused =
+            |error: zone::ZoneError| UpdateFailed::refused(Rcode::REFUSED, error.to_string());
+        let check = |zones: &zone::Zones| {
+            crate::cross_file::check(
+                &self.roots.config.path,
+                &published.blocking,
+                &published.clients,
+                Some(&published.node),
+                &published.server,
+                zones,
+                &published.stubs,
+            )
+            .map_err(|error| UpdateFailed::refused(Rcode::REFUSED, error.to_string()))
+        };
+        let Held { replays, stops } = held;
+        let mut replayed: Vec<zone::ZoneId> =
+            replays.iter().map(|zone| zone.id().clone()).collect();
+        replayed.extend(stops.iter().map(|(id, _)| id.clone()));
+        // Each set comes from the one before and shares its zones: the replays and the stops, the
+        // update in it, then the zones served put back by their `Arc`. No zone is copied.
+        let base = (!replayed.is_empty())
+            .then(|| published.zones.with_stopped(&stops).with_zones(replays))
+            .and_then(Result::ok)
+            .filter(|base| check(base).is_ok());
+        let zones = match base {
+            Some(base) => {
+                let with = base.with_zone(zone).map_err(refused)?;
+                check(&with)?;
+                with.with_zones_from(&published.zones, &replayed)
+                    .map_err(refused)?
+            }
+            None => published.zones.with_zone(zone).map_err(refused)?,
+        };
+        check(&zones)?;
+        Ok(zones)
+    }
+
     /// Steps 3 to 5 of the design, with the command already recorded. `held` is what
     /// [`ConfigManager::held_replays`] read before the row.
     fn apply_update(
@@ -1572,50 +1628,7 @@ impl ConfigManager {
             }
         }
 
-        // Every check across the zones of a set, and every check across the files that a
-        // generation runs, on the set with the new zone in it: an update makes no generation, so
-        // nothing else runs them. A change that breaks one is refused. Review found an update that
-        // deleted the cut under a `[[forward]]` passing.
-        //
-        // A held zone whose journal replays counts with its replay too, as the check of the next
-        // generation reads it. The set published keeps the copy it serves. A refusal that the
-        // replays give without this update is none of the update's, and the set published
-        // decides then, as before. Review found an update that named a host of such a zone
-        // passing, and every later generation refused.
-        let refused =
-            |error: zone::ZoneError| UpdateFailed::refused(Rcode::REFUSED, error.to_string());
-        let check = |zones: &zone::Zones| {
-            crate::cross_file::check(
-                &self.roots.config.path,
-                &published.blocking,
-                &published.clients,
-                Some(&published.node),
-                &published.server,
-                zones,
-                &published.stubs,
-            )
-            .map_err(|error| UpdateFailed::refused(Rcode::REFUSED, error.to_string()))
-        };
-        let Held { replays, stops } = held;
-        let mut replayed: Vec<zone::ZoneId> =
-            replays.iter().map(|zone| zone.id().clone()).collect();
-        replayed.extend(stops.iter().map(|(id, _)| id.clone()));
-        // Each set comes from the one before and shares its zones: the replays and the stops, the
-        // update in it, then the zones served put back by their `Arc`. No zone is copied.
-        let base = (!replayed.is_empty())
-            .then(|| published.zones.with_stopped(&stops).with_zones(replays))
-            .and_then(Result::ok)
-            .filter(|base| check(base).is_ok());
-        let zones = match base {
-            Some(base) => {
-                let with = base.with_zone(applied.zone).map_err(refused)?;
-                check(&with)?;
-                with.with_zones_from(&published.zones, &replayed)
-                    .map_err(refused)?
-            }
-            None => published.zones.with_zone(applied.zone).map_err(refused)?,
-        };
-        check(&zones)?;
+        let zones = self.set_with(&published, held, applied.zone)?;
 
         let mut journal = match bound {
             Bound::Journal(journal) => journal,
@@ -19946,7 +19959,7 @@ pub(super) mod tests {
     /// A manager that serves `example.test` and `other.test`, where an update of `other.test`
     /// made `alias.other.test` an alias and its publish panicked. The journal holds the alias,
     /// the zone served lacks it, and the head of `other.test` is `Unsettled`.
-    fn unsettled_alias() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
+    pub(in crate::command) fn unsettled_alias() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
         let (dir, manager) = manager();
         let live = Arc::new(Live::starting());
         let (armed, hook) = armed_hook();

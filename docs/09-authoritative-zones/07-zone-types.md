@@ -1448,9 +1448,13 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       answers each bound of the audit. Outcomes that no row keeps are a `500`. Tests: a change in
       effect and its repeat, the zone out of `at_files`, and a change in effect on a zone that is
       not at its files, which builds no view.
-- [ ] The record change of ADR-095, task 6a2: `config`: the room of ADR-094 and the checks across
-      files of step 10, the set of an update shared by both writers. Tests: a zone past one
-      master file, a set past the room, and a check across files.
+- [x] The record change of ADR-095, task 6a2: `config`: the room of ADR-094 and the checks across
+      files of step 10, the set of an update shared by both writers. The reasons of the room say
+      "this change", for every writer. Tests: a zone past one master file and a check across
+      files, each stored with its repeat; a set past the room, which notes the zones with updates
+      due and goes on after a checkpoint; a bound that drifted, a `503` that goes on once counted
+      again; and an alias that only the replay of a held zone shows. A change that passes them
+      answers `500` until 6b lands.
 - [ ] The record change of ADR-095, task 6b: `config`: a check before `made_journal` of the quotas,
       the pinned bounds of the zone and of the server and the bound of the audit, the pending row,
       the append, the publish, the head, the notes, one settlement helper with the owed result in

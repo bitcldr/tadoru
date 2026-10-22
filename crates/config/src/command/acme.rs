@@ -844,7 +844,7 @@ mod tests {
         };
         // The zone, the reason and the way out.
         for words in [
-            "This update of zone example-test needs that room",
+            "This change of zone example-test needs that room",
             "a whole configuration holds",
             "Remove records, or make the configuration smaller",
             "These zones are noted due, and each checkpoint gives back the room past its file: \

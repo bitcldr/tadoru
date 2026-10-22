@@ -1,9 +1,8 @@
-//! The way of a change of records through the API into the applier, up to step 8 of ADR-095
-//! Decision 5: the repeat of a key, the gates of the zone, the plan of the change, and the answers
-//! that the key keeps.
+//! The way of a change of records through the API into the applier, up to step 10 of ADR-095
+//! Decision 5: the repeat of a key, the gates of the zone, the plan of the change, its room and
+//! its checks across files, and the answers that the key keeps.
 //!
-//! The room of the change and its checks across files come with task 6a2 of `07-zone-types.md`,
-//! and its append with task 6b. The try of an owed result (step 1) comes with task 7a: no record
+//! The rows of the change, its journal and its append come with task 6b of `07-zone-types.md`. The try of an owed result (step 1) comes with task 7a: no record
 //! change appends yet, so none is owed. The pinned bound of the audit (`audit-full`, Decision 10)
 //! comes with lane A's task 2c3.
 
@@ -105,6 +104,9 @@ fn span(
         }
     })
 }
+/// How long a change waits where the set past the room waits for checkpoints, in seconds: one tick
+/// of the checkpoints.
+pub const ROOM_RETRY: u64 = 60;
 
 /// What a change of records came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -364,14 +366,16 @@ impl ConfigManager {
         Ok(bases)
     }
 
-    /// The one entry point of [`super::Payload::RecordChange`] (ADR-095 Decision 1), up to step 8
+    /// The one entry point of [`super::Payload::RecordChange`] (ADR-095 Decision 1), up to step 10
     /// of Decision 5 in this build. A repeat of a settled row answers before the lock. Under the
     /// lock: the check that the request is still wanted, the repeat by the key id, the published
     /// snapshot, the zone and its kind, the gates of the zone in their order, and `Zone::edit` with
     /// the scheme and the default lifetime of the zone at the time of `serial_now`, read once.
     /// Each refusal is stored under the key with its command row, and a change in which every line
     /// is in effect is the row `unchanged`, each counted against the caller's quota of rows that
-    /// wrote nothing. A change that acts answers `500` until the room of task 6a2 lands.
+    /// wrote nothing. A change that acts then passes the room of ADR-094 and the checks across
+    /// files, where a zone past one master file and a refusal across files are stored, and answers
+    /// `500` until the append of task 6b lands.
     pub fn submit_record_change(
         &self,
         submission: &RecordSubmission,
@@ -633,13 +637,50 @@ impl ConfigManager {
                 };
             }
         };
-        // The room of ADR-094 and the checks across files of step 10 come with task 6a2, and the
-        // rows of the change and the append with task 6b.
-        let _ = (applied, outcomes, held);
+        // Step 10: the room of ADR-094, then the checks across files.
+        match self.room_after(id, (zone, &applied.zone), &applied.change, &published) {
+            Err(failure) => return answered(RecordChangeAnswer::again(failure.to_string())),
+            Ok((_, Some(super::room::NoRoom::File(reason)))) => {
+                return store(Refusal {
+                    rule: "too-large",
+                    status: 422,
+                    detail: reason,
+                    line: None,
+                });
+            }
+            Ok((_, Some(super::room::NoRoom::Set { reason, due }))) => {
+                let now = std::time::Instant::now();
+                for (zone, place) in due {
+                    self.note_room(&zone, place, now);
+                }
+                return answered(RecordChangeAnswer::Again {
+                    status: 503,
+                    rule: None,
+                    detail: reason,
+                    retry_after: Some(ROOM_RETRY),
+                    command: None,
+                });
+            }
+            Ok((_, None)) => {}
+        }
+        match self.set_with(&published, held, applied.zone.clone()) {
+            Ok(_) => {}
+            Err(super::updates::UpdateFailed::Refused { reason, .. }) => {
+                return store(Refusal {
+                    rule: "cross-file",
+                    status: 422,
+                    detail: reason,
+                    line: None,
+                });
+            }
+            Err(failure) => return answered(RecordChangeAnswer::again(failure.to_string())),
+        }
+        // The rows of the change, the journal and the append come with task 6b.
+        let _ = outcomes;
         answered(RecordChangeAnswer::Internal {
             rule: "internal",
             detail: String::from(
-                "this build plans a change of records and does not check its room yet (task 6a2)",
+                "this build checks a change of records and does not append one yet (task 6b)",
             ),
         })
     }
@@ -2849,8 +2890,8 @@ mod tests {
         }
     }
 
-    /// A change that lands is planned, and meets the end of this build. A clock before 1970 is a
-    /// `503` that stores nothing.
+    /// A change that lands goes through the room and the checks across files, and meets the end
+    /// of this build. A clock before 1970 is a `503` that stores nothing.
     #[test]
     fn a_change_that_lands_reaches_the_append() {
         let (_dir, manager, _live) = serving();
@@ -2878,8 +2919,258 @@ mod tests {
         );
         let lands = answer(&manager, &landing, 110);
         assert!(
-            matches!(&lands, RecordChangeAnswer::Internal { detail, .. } if detail.contains("6a2")),
+            matches!(&lands, RecordChangeAnswer::Internal { detail, .. } if detail.contains("6b")),
             "{lands:?}"
+        );
+    }
+
+    /// A change that grows the zone past one master file is a stored `too-large`, and one that
+    /// grows the set past the room waits for the checkpoints: a `503` with `Retry-After`, which
+    /// stores nothing (ADR-094 point 4, ADR-095 Decision 5, step 10).
+    #[test]
+    fn the_room_of_a_change_is_held() {
+        let (_dir, manager, _live) = serving();
+        let growing = |key: &str| {
+            submission_of(
+                "example-test",
+                key,
+                None,
+                "op",
+                one(zone::EditList::Add, "new.example.test.", 9),
+            )
+        };
+        manager.set_room_for_tests(1, u64::MAX);
+        let file = stored(answer(&manager, &growing("k1"), 100));
+        assert_eq!(
+            (file.status, rule_of(&file)),
+            (422, String::from("too-large"))
+        );
+        let value: serde_json::Value = serde_json::from_slice(&file.body).unwrap();
+        let detail = value["detail"].as_str().unwrap();
+        assert!(
+            detail.contains("after this change") && !detail.contains("update"),
+            "{detail}"
+        );
+        assert_eq!(
+            stored(answer(&manager, &growing("k1"), 105)),
+            file,
+            "a repeat"
+        );
+        manager.set_room_for_tests(u64::MAX, 1);
+        let set = answer(&manager, &growing("k2"), 110);
+        assert!(
+            matches!(
+                set,
+                RecordChangeAnswer::Again {
+                    status: 503,
+                    retry_after: Some(60),
+                    ..
+                }
+            ),
+            "{set:?}"
+        );
+        assert!(
+            manager
+                .control
+                .stored_record_change(&growing("k2").key(), 110)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    /// A change that breaks a rule across files is a stored `cross-file`: the removal of the cut
+    /// under a `[[forward]]` leaves the forward at a name of the zone.
+    #[test]
+    fn a_check_across_files_is_stored() {
+        let (_dir, manager, _live) = serving();
+        let ns = b"\x00\x02\x00\x01\x00\x00\x01\x2c\x00\x11\x02ns\x07example\x04test\x00";
+        manager
+            .submit_update(
+                update(
+                    "cut",
+                    crate::command::updates::tests::update(ns, b"\x03sub"),
+                ),
+                100,
+            )
+            .unwrap();
+        generation(
+            &manager,
+            "forward",
+            crate::command::tests::replace(
+                "server.toml",
+                "[[forward]]\nsuffix = \"sub.example.test\"\nto = [\"192.0.2.53\"]\n",
+            ),
+            110,
+        );
+        let cut = zone::Lists {
+            remove: vec![zone::Sent {
+                item: zone::Item::new(
+                    Name::from_text("sub.example.test.").unwrap(),
+                    RData::Ns(Name::from_text("ns.example.test.").unwrap()),
+                ),
+                text: String::from("sub.example.test. IN NS ns.example.test."),
+            }],
+            ..zone::Lists::default()
+        };
+        let before = manager.zone_view().unwrap();
+        let sent = submission_of("example-test", "k1", None, "op", cut);
+        let refused = stored(answer(&manager, &sent, 120));
+        assert_eq!(
+            (refused.status, rule_of(&refused)),
+            (422, String::from("cross-file"))
+        );
+        assert!(
+            std::sync::Arc::ptr_eq(&before, &manager.zone_view().unwrap()),
+            "a change that writes nothing builds no view"
+        );
+        assert_eq!(stored(answer(&manager, &sent, 130)), refused, "a repeat");
+    }
+
+    /// A set past the room notes the zones with updates due, stores nothing, and the same key
+    /// goes on once a checkpoint of one frees its room (ADR-094).
+    #[test]
+    fn a_set_past_the_room_notes_the_zones_with_updates_due() {
+        use crate::command::updates::tests::{add_room_zone, other_command};
+        let (_dir, manager, live) = serving();
+        add_room_zone(&manager);
+        manager.submit_update(other_command("o1", 7), 150).unwrap();
+        let other = zone::ZoneId::new("other-test").unwrap();
+        let snapshot = live.load();
+        let record = manager
+            .recorded_generation(snapshot.revision)
+            .unwrap()
+            .unwrap();
+        let total: u64 = record.manifest.iter().map(|entry| entry.bytes).sum();
+        let bound = |id: &str| {
+            let served = snapshot.zones.iter().find(|zone| zone.id().as_str() == id);
+            served.unwrap().text_bound()
+        };
+        let size = |id: &str| {
+            let path = std::path::PathBuf::from(format!("zones/{id}/records.zone"));
+            let entry = record.manifest.iter().find(|entry| entry.path == path);
+            entry.unwrap().bytes
+        };
+        // Room for the change with the other zone checkpointed, and none while it waits.
+        let set = total - size("example-test") + bound("example-test") + 200;
+        assert!(bound("other-test") - size("other-test") > 400);
+        manager.set_room_for_tests(u64::MAX, set);
+        let sent = submission_of(
+            "example-test",
+            "k1",
+            None,
+            "op",
+            one(zone::EditList::Add, "new.example.test.", 9),
+        );
+        let waits = answer(&manager, &sent, 200);
+        assert!(
+            matches!(
+                &waits,
+                RecordChangeAnswer::Again { status: 503, retry_after: Some(60), detail, .. }
+                    if detail.contains("This change of zone example-test needs that room")
+            ),
+            "{waits:?}"
+        );
+        assert!(
+            manager.checkpoints.lock().unwrap().due.contains_key(&other),
+            "the other zone is due"
+        );
+        assert!(
+            manager
+                .control
+                .stored_record_change(&sent.key(), 200)
+                .unwrap()
+                .is_none()
+        );
+        manager
+            .checkpoint(&other, crate::command::tests::by_hand(), 210)
+            .unwrap();
+        let goes = answer(&manager, &sent, 220);
+        assert!(
+            matches!(&goes, RecordChangeAnswer::Internal { detail, .. } if detail.contains("6b")),
+            "{goes:?}"
+        );
+    }
+
+    /// A bound of the text that drifted below the records that a change removes is a `503` that
+    /// stores nothing, and the same key goes on once it is counted again (ADR-094).
+    #[test]
+    fn a_bound_that_drifted_is_counted_again() {
+        let (_dir, manager, _live) = serving();
+        manager
+            .submit_update(update("u1", add("h1", 1)), 100)
+            .unwrap();
+        let id = zone::ZoneId::new("example-test").unwrap();
+        manager.set_text_bound_for_tests(&id, 1);
+        let sent = submission_of(
+            "example-test",
+            "k1",
+            None,
+            "op",
+            one(zone::EditList::Remove, "h1.example.test.", 1),
+        );
+        let drifted = answer(&manager, &sent, 110);
+        assert!(
+            matches!(
+                &drifted,
+                RecordChangeAnswer::Again { status: 503, detail, .. }
+                    if detail.contains("counted again at the next change")
+            ),
+            "{drifted:?}"
+        );
+        assert!(
+            manager
+                .control
+                .stored_record_change(&sent.key(), 110)
+                .unwrap()
+                .is_none()
+        );
+        let goes = answer(&manager, &sent, 120);
+        assert!(
+            matches!(&goes, RecordChangeAnswer::Internal { detail, .. } if detail.contains("6b")),
+            "{goes:?}"
+        );
+    }
+
+    /// The checks across files read a held zone with its replay, as for an update: an MX at a name
+    /// that only the replay of the unsettled `other.test` makes an alias is a stored `cross-file`,
+    /// and an MX at its server goes on.
+    #[test]
+    fn a_change_reads_an_unsettled_zone_with_its_replay() {
+        let (_dir, manager, _live) = crate::command::updates::tests::unsettled_alias();
+        let mx = |key: &str, exchange: &str| {
+            let item = zone::Item::new(
+                Name::from_text("mx.example.test.").unwrap(),
+                RData::Mx {
+                    preference: 10,
+                    exchange: Name::from_text(exchange).unwrap(),
+                },
+            );
+            let lists = zone::Lists {
+                add: vec![zone::Sent {
+                    item: zone::Add {
+                        item,
+                        lifetime: None,
+                    },
+                    text: format!("mx.example.test. IN MX 10 {exchange}"),
+                }],
+                ..zone::Lists::default()
+            };
+            submission_of("example-test", key, None, "op", lists)
+        };
+        let refused = stored(answer(&manager, &mx("k1", "alias.other.test."), 300));
+        let value: serde_json::Value = serde_json::from_slice(&refused.body).unwrap();
+        assert_eq!(
+            (refused.status, rule_of(&refused)),
+            (422, String::from("cross-file"))
+        );
+        assert!(
+            value["detail"].as_str().unwrap().contains("is an alias"),
+            "{value}"
+        );
+        let goes = answer(&manager, &mx("k2", "ns.other.test."), 310);
+        assert!(
+            matches!(&goes, RecordChangeAnswer::Internal { detail, .. } if detail.contains("6b")),
+            "{goes:?}"
         );
     }
 }
