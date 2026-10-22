@@ -369,9 +369,9 @@ impl ConfigManager {
     /// lock: the check that the request is still wanted, the repeat by the key id, the published
     /// snapshot, the zone and its kind, the gates of the zone in their order, and `Zone::edit` with
     /// the scheme and the default lifetime of the zone at the time of `serial_now`, read once.
-    /// Each refusal is stored under the key with its command row, counted against the caller's
-    /// quota of rows that wrote nothing. A change in effect answers `500` until task 6a1b lands,
-    /// and a change that acts until the room of task 6a2 lands.
+    /// Each refusal is stored under the key with its command row, and a change in which every line
+    /// is in effect is the row `unchanged`, each counted against the caller's quota of rows that
+    /// wrote nothing. A change that acts answers `500` until the room of task 6a2 lands.
     pub fn submit_record_change(
         &self,
         submission: &RecordSubmission,
@@ -603,15 +603,23 @@ impl ConfigManager {
         };
         let edit = change.edit();
         let (applied, outcomes) = match zone.edit(edit, scheme, default_ttl, at) {
-            // The row of a change in effect comes with task 6a1b.
-            Ok(zone::Edited::Unchanged { .. }) => {
-                return answered(RecordChangeAnswer::Internal {
-                    rule: "internal",
-                    detail: String::from(
-                        "this build plans a change of records and does not store one in effect \
-                         yet (task 6a1b)",
-                    ),
-                });
+            Ok(zone::Edited::Unchanged { outcomes, serial }) => {
+                let outcomes = match record_outcomes(outcomes.lines(), serial) {
+                    Ok(outcomes) => outcomes,
+                    Err(answer) => return answered(answer),
+                };
+                let Some(version) = self.zone_view().and_then(|view| view.records_version(id))
+                else {
+                    return answered(RecordChangeAnswer::again(format!(
+                        "the version of the records of zone {id} is not known now"
+                    )));
+                };
+                return answered(self.store_unchanged(
+                    submission,
+                    (published.revision, limits),
+                    (outcomes, &version),
+                    now,
+                ));
             }
             Ok(zone::Edited::Applied { applied, outcomes }) => {
                 #[cfg(test)]
@@ -643,9 +651,101 @@ impl ConfigManager {
     fn store_refusal(
         &self,
         submission: &RecordSubmission,
-        (revision, limits): (u64, &state::RecordLimits),
+        within: (u64, &state::RecordLimits),
         refusal: Refusal,
         now: i64,
+    ) -> RecordChangeAnswer {
+        let Some(status) = state::ProblemStatus::new(refusal.status) else {
+            return RecordChangeAnswer::Internal {
+                rule: "internal",
+                detail: format!("{} is no status of a stored problem", refusal.status),
+            };
+        };
+        let Some(stored) = state::RecordRefusal::new(refusal.rule, refusal.line) else {
+            return RecordChangeAnswer::Internal {
+                rule: "internal",
+                detail: format!("{} is no rule that a row keeps", refusal.rule),
+            };
+        };
+        // The body quotes the line of the row, so the two say one thing.
+        let line = stored.line().cloned();
+        let body_for = |command: &CommandId| {
+            record_answer::problem_body(
+                refusal.rule,
+                refusal.status,
+                &refusal.detail,
+                command,
+                line.as_ref(),
+            )
+        };
+        let problem = refusal.detail.clone();
+        self.start_settled(
+            submission,
+            within,
+            now,
+            (refusal.status, None),
+            &body_for,
+            |body| match refusal.rule {
+                "not-held" => state::RecordStart::NotHeld { problem, body },
+                _ => state::RecordStart::Refused {
+                    refusal: stored,
+                    status,
+                    problem,
+                    body,
+                },
+            },
+        )
+    }
+
+    /// Store the row of a change in which every line was in effect already: `unchanged`, with its
+    /// outcomes, its serial and the version of the zone, which the entity tag names (Decision 5,
+    /// step 8). It counts against the caller's quota of rows that wrote nothing.
+    fn store_unchanged(
+        &self,
+        submission: &RecordSubmission,
+        within: (u64, &state::RecordLimits),
+        (outcomes, version): (state::RecordOutcomes, &str),
+        now: i64,
+    ) -> RecordChangeAnswer {
+        let Some(octets) = version_octets(version) else {
+            return RecordChangeAnswer::Internal {
+                rule: "internal",
+                detail: format!("{version} is no version of the records"),
+            };
+        };
+        let body_for = |command: &CommandId| {
+            Some(record_answer::change_body(
+                command,
+                record_answer::ChangeResult::Unchanged { version },
+                &outcomes,
+            ))
+        };
+        self.start_settled(
+            submission,
+            within,
+            now,
+            (200, Some(format!("\"{version}\""))),
+            &body_for,
+            |body| state::RecordStart::Unchanged {
+                outcomes: outcomes.clone(),
+                version: state::RecordsVersion::new(octets),
+                body,
+            },
+        )
+    }
+
+    /// Start the row of `submission` with the start that `make` gives for the body of `body_for`,
+    /// and give the answer of `status` and `etag` with that body. The body names its own command,
+    /// which the start draws. A command id of the key has one length, so a body that fits with a
+    /// stand-in fits with the id drawn.
+    fn start_settled(
+        &self,
+        submission: &RecordSubmission,
+        (revision, limits): (u64, &state::RecordLimits),
+        now: i64,
+        (status, etag): (u16, Option<String>),
+        body_for: &dyn Fn(&CommandId) -> Option<Vec<u8>>,
+        make: impl FnOnce(state::AnswerBody) -> state::RecordStart,
     ) -> RecordChangeAnswer {
         let change = submission.change();
         let summary = change.summary();
@@ -660,38 +760,15 @@ impl ConfigManager {
             counts_shared_quotas: matches!(submission.scope(), QuotaScope::Shared),
             summary: &summary,
         };
-        let Some(stored) = state::RecordRefusal::new(refusal.rule, refusal.line) else {
-            return RecordChangeAnswer::Internal {
-                rule: "internal",
-                detail: format!("{} is no rule that a row keeps", refusal.rule),
-            };
-        };
-        let body_for = |command: &CommandId| {
-            record_answer::problem_body(
-                refusal.rule,
-                refusal.status,
-                &refusal.detail,
-                command,
-                stored.line(),
-            )
-            .and_then(state::AnswerBody::new)
-        };
-        // The body names its own command, which the start draws. A command id of the key has one
-        // length, so a body that fits with a stand-in fits with the id drawn.
+        let body = |command: &CommandId| body_for(command).and_then(state::AnswerBody::new);
         let Some(stand_in) = submission
             .key()
             .command([0; 16])
-            .and_then(|command| body_for(&command))
+            .and_then(|command| body(&command))
         else {
             return RecordChangeAnswer::Internal {
                 rule: "internal",
-                detail: format!("the answer of {} does not build", refusal.rule),
-            };
-        };
-        let Some(status) = state::ProblemStatus::new(refusal.status) else {
-            return RecordChangeAnswer::Internal {
-                rule: "internal",
-                detail: format!("{} is no status of a stored problem", refusal.status),
+                detail: String::from("the answer does not build"),
             };
         };
         let kept = std::cell::RefCell::new(None);
@@ -702,27 +779,16 @@ impl ConfigManager {
         let started = self
             .control
             .start_record_change(&request, limits, &bases, now, |command| {
-                let body = body_for(command).unwrap_or_else(|| stand_in.clone());
+                let body = body(command).unwrap_or_else(|| stand_in.clone());
                 kept.replace(Some(body.clone()));
-                match refusal.rule {
-                    "not-held" => state::RecordStart::NotHeld {
-                        problem: refusal.detail.clone(),
-                        body,
-                    },
-                    _ => state::RecordStart::Refused {
-                        refusal: stored.clone(),
-                        status,
-                        problem: refusal.detail.clone(),
-                        body,
-                    },
-                }
+                make(body)
             });
         match started {
             Err(error) => ledger(&error),
             Ok(state::RecordStarted::New(_)) => match kept.into_inner() {
                 Some(body) => RecordChangeAnswer::Stored(Stored {
-                    status: refusal.status,
-                    etag: None,
+                    status,
+                    etag,
                     body: body.as_bytes().to_vec(),
                 }),
                 None => RecordChangeAnswer::Internal {
@@ -753,6 +819,18 @@ impl ConfigManager {
             }
         }
     }
+}
+
+/// The 16 octets of a version of the records, from its 32 hex digits.
+fn version_octets(version: &str) -> Option<[u8; 16]> {
+    let mut octets = [0; 16];
+    if version.len() != 32 {
+        return None;
+    }
+    for (at, octet) in octets.iter_mut().enumerate() {
+        *octet = u8::from_str_radix(version.get(at * 2..at * 2 + 2)?, 16).ok()?;
+    }
+    Some(octets)
 }
 
 /// The scheme of the serial and the default lifetime of a change of `zone`: each from its
@@ -860,6 +938,27 @@ fn record_list(list: zone::EditList) -> state::RecordList {
         zone::EditList::TurnOn => state::RecordList::TurnOn,
         zone::EditList::SetTtl => state::RecordList::SetTtl,
     }
+}
+
+/// The outcomes of the lines `lines` of a change for its row, with the serial after it. A change
+/// of no line or of more than a row keeps is a defect, because the request alone holds 1 to 1,000
+/// lines, so it is a `500`.
+fn record_outcomes(
+    lines: &[(zone::EditList, zone::Outcome)],
+    serial: u32,
+) -> Result<state::RecordOutcomes, RecordChangeAnswer> {
+    let count = lines.len();
+    let lines = lines
+        .iter()
+        .map(|(list, outcome)| state::RecordOutcome {
+            list: record_list(*list),
+            acted: *outcome == zone::Outcome::Acted,
+        })
+        .collect();
+    state::RecordOutcomes::new(lines, serial).ok_or_else(|| RecordChangeAnswer::Internal {
+        rule: "internal",
+        detail: format!("the change has outcomes of {count} lines, which no row keeps"),
+    })
 }
 
 /// [`record_answer::repeat_of`], for the rows of the store.
@@ -2431,6 +2530,37 @@ mod tests {
         }
     }
 
+    /// A change whose every line is in effect is the row `unchanged` with its outcomes, its
+    /// serial and the version of the zone as its entity tag, and a repeat gets the same bytes. It
+    /// ends a reason of the zone to stay at its files, as an update does.
+    #[test]
+    fn a_change_in_effect_is_stored_unchanged() {
+        let (_dir, manager, _live) = serving();
+        let id = zone::ZoneId::new("example-test").unwrap();
+        manager.set_at_files(&id, String::from("a reason of the start"));
+        let version = manager.zone_view().unwrap().records_version(&id).unwrap();
+        let held = submission_of(
+            "example-test",
+            "k1",
+            None,
+            "op",
+            one(zone::EditList::Add, "ns.example.test.", 1),
+        );
+        let first = stored(answer(&manager, &held, 100));
+        assert_eq!(first.status, 200);
+        assert_eq!(first.etag, Some(format!("\"{version}\"")));
+        let value: serde_json::Value = serde_json::from_slice(&first.body).unwrap();
+        assert_eq!(value["result"], "unchanged");
+        assert_eq!(value["version"], version.as_str());
+        assert_eq!(value["serial"], 1);
+        assert_eq!(value["outcomes"]["add"], serde_json::json!(["in_effect"]));
+        assert_eq!(stored(answer(&manager, &held, 110)), first, "a repeat");
+        assert!(
+            !manager.at_files.lock().unwrap().contains_key(&id),
+            "the zone serves its journal now"
+        );
+    }
+
     /// A refusal of the zone is stored with its rule, and with the list, the index and the
     /// excerpt of its line where one line caused it. The last NS record of the apex names none.
     #[test]
@@ -2522,6 +2652,21 @@ mod tests {
         assert_eq!(stored(answer(&manager, &sent, 110)), first, "a repeat");
     }
 
+    /// A change in effect on a zone that is not at its files builds no view, as a refused update
+    /// builds none: the reader finds the same view after its row `unchanged`.
+    #[test]
+    fn a_change_in_effect_builds_no_view() {
+        let (_dir, manager, _live) = serving();
+        let before = manager.zone_view().unwrap();
+        let lists = one(zone::EditList::Add, "ns.example.test.", 1);
+        let sent = submission_of("example-test", "k1", None, "op", lists);
+        assert_eq!(stored(answer(&manager, &sent, 100)).status, 200);
+        assert!(std::sync::Arc::ptr_eq(
+            &before,
+            &manager.zone_view().unwrap()
+        ));
+    }
+
     /// A change that does not replay is a stored `500` `unreplayable`, whose repeat gets the same
     /// bytes. A zone that this build does not edit is a `500` that stores nothing.
     #[test]
@@ -2576,7 +2721,7 @@ mod tests {
     }
 
     /// The scheme of the serial and the default lifetime come from `zone.toml` first, else from
-    /// `[zones]`, else from their defaults.
+    /// `[zones]`, else from their defaults. Outcomes that no row keeps are a `500`.
     #[test]
     fn the_settings_of_a_change_come_from_its_zone_first() {
         let (_dir, manager, live) = serving();
@@ -2610,6 +2755,13 @@ mod tests {
             110,
         );
         assert_eq!(settings(&live), (zone::SerialScheme::Date, 600));
+        assert!(matches!(
+            record_outcomes(&[], 1),
+            Err(RecordChangeAnswer::Internal {
+                rule: "internal",
+                ..
+            })
+        ));
     }
 
     /// A change that acts takes the scheme of the serial and the default lifetime of its zone, for
