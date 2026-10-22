@@ -16,7 +16,8 @@
 //!
 //! What this target holds `Zone::replay_all` to, against the replay one by one:
 //!
-//! - Where both give a zone, it is the same zone.
+//! - Where both give a zone, it is the same zone, and each time of it is the time of a record that
+//!   it serves (ADR-156).
 //! - Where both refuse, it is the same error, at the same transaction.
 //! - Where the replay one by one refuses a zone that breaks a rule and the fold gives a zone, the
 //!   fold built that zone with every rule of a zone. That is the one difference of the fold: a
@@ -106,7 +107,14 @@ fuzz_target!(|input: &[u8]| {
         .iter()
         .try_fold(zone.clone(), |zone, transaction| zone.replay(transaction));
     match (&fold, &each) {
-        (Ok(fold), Ok(each)) => assert_eq!(fold, each, "the fold gave another zone"),
+        (Ok(fold), Ok(each)) => {
+            assert_eq!(fold, each, "the fold gave another zone");
+            // Every time of the zone is the time of a record that it serves (ADR-156).
+            assert!(
+                fold.times_are_held(),
+                "a time of a record that the zone lacks"
+            );
+        }
         (Err(fold), Err(each)) => assert_eq!(fold, each, "the fold gave another error"),
         (Ok(_), Err(ReplayError::Broken { sequence, .. })) => {
             let at = transactions

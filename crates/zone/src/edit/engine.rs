@@ -177,7 +177,10 @@ impl Zone {
                 change,
             });
         }
-        let zone = self.replayed(&change, working.into_replaying())?;
+        let zone = self.replayed(
+            &change,
+            working.into_replaying().with_times(self.times.clone()),
+        )?;
         Ok(Applied { zone, change })
     }
 
@@ -215,8 +218,9 @@ impl Zone {
         Zone::alone(&transaction, serial_before).map_err(unreplayable)?;
         let mut listed = Off::of(self.turned_off());
         Zone::onto(&transaction, &mut replaying, &mut listed).map_err(unreplayable)?;
+        let (records, times) = replaying.into_parts();
         let zone = self
-            .with_records_and_off(replaying.into_records(), listed.into_records())
+            .with_records_and_off(records, listed.into_records(), times)
             .map_err(|error| EditError::Refused(EditRefusal::Broken(error)))?;
         if zone.soa().serial != serial_after {
             return Err(unmoved);

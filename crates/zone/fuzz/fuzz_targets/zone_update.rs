@@ -1169,6 +1169,11 @@ fuzz_target!(|data: &[u8]| {
     };
     let after = &applied.zone;
     let change = &applied.change;
+    // Every time of the zone after is the time of a record that it serves (ADR-156).
+    assert!(
+        after.times_are_held(),
+        "a time of a record that the zone lacks"
+    );
     assert_eq!(
         first_refusal(&zone, &update),
         None,

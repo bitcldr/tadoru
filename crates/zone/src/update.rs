@@ -6,6 +6,7 @@
 //! failed update gives no zone at all, so a caller cannot serve half of one.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::num::NonZeroU64;
 use std::time::SystemTime;
 
 use dns_proto::{
@@ -13,7 +14,9 @@ use dns_proto::{
 };
 
 use crate::serial::is_ahead;
-use crate::{Aname, Origin, SerialScheme, Zone, ZoneError, ZoneWarning, key_of};
+use crate::{
+    Aname, Origin, RecordKey, SerialScheme, Zone, ZoneError, ZoneWarning, key_of, record_key,
+};
 
 /// WKS, which `dns-proto` names by number alone. An add of it replaces the record of the same
 /// address and protocol (RFC 2136 section 3.4.2.2).
@@ -360,7 +363,7 @@ impl Zone {
         // a large zone is not copied twice. The `Change` is the difference of each of those owners
         // before and after, so it fits. Where it does not, the update fails with `Unreplayable` and
         // nothing is journaled, because the start could not replay it.
-        let mut replaying = working.into_replaying();
+        let mut replaying = working.into_replaying().with_times(self.times.clone());
         for record in &change.removed {
             if !replaying.remove_as_written(record) {
                 return Err(unreplayable(record));
@@ -371,8 +374,10 @@ impl Zone {
                 return Err(unreplayable(record));
             }
         }
-        let records = replaying.into_records();
-        let zone = self.with_records(records).map_err(UpdateError::Broken)?;
+        let (records, times) = replaying.into_parts();
+        let zone = self
+            .with_records(records, times)
+            .map_err(UpdateError::Broken)?;
         Ok(Applied { zone, change })
     }
 
@@ -404,8 +409,15 @@ impl Zone {
     /// its files, policy and stop, and the checks of a zone. An update and a replay of the journal
     /// both change records and nothing else. A stopped zone never holds records again, so it stays
     /// as it is.
-    pub(crate) fn with_records(&self, records: Vec<Record<'static>>) -> Result<Zone, ZoneError> {
-        self.with_records_and_off(records, self.off.clone())
+    ///
+    /// `times` are the times of the records after the change, which [`Replaying`] kept: the times
+    /// before, less the time of each record that the change removed or turned off (ADR-156).
+    pub(crate) fn with_records(
+        &self,
+        records: Vec<Record<'static>>,
+        times: HashMap<RecordKey, NonZeroU64>,
+    ) -> Result<Zone, ZoneError> {
+        self.with_records_and_off(records, self.off.clone(), times)
     }
 
     /// The same, with `off` as its records turned off ([`Zone::with_off`]), for a replay that
@@ -414,6 +426,7 @@ impl Zone {
         &self,
         records: Vec<Record<'static>>,
         off: Vec<Record<'static>>,
+        times: HashMap<RecordKey, NonZeroU64>,
     ) -> Result<Zone, ZoneError> {
         if self.stopped.is_some() {
             return Ok(self.clone());
@@ -440,6 +453,19 @@ impl Zone {
             .cloned();
         zone.warnings.extend(about_files);
         zone.check_targets()?;
+        // Only the times of records that the zone after serves, as a guard: a time of a record
+        // that left the zone would otherwise come back with a record of its identity. Review found
+        // no such guard (A1C-001).
+        zone.times = match times.is_empty() {
+            true => times,
+            false => {
+                let held: HashSet<RecordKey> = zone.holds().map(record_key).collect();
+                times
+                    .into_iter()
+                    .filter(|(key, _)| held.contains(key))
+                    .collect()
+            }
+        };
         zone.policy = self.policy.clone();
         zone.stopped = self.stopped.clone();
         zone.frozen = self.frozen;
@@ -996,7 +1022,10 @@ impl Working {
             }
             owners.insert(key, sets);
         }
-        Replaying { owners }
+        Replaying {
+            owners,
+            times: HashMap::new(),
+        }
     }
 }
 
@@ -1007,14 +1036,23 @@ impl Working {
 /// its owners only through [`Working::owner_mut`].
 pub(crate) struct Replaying {
     owners: BTreeMap<Vec<u8>, BTreeMap<u16, Set>>,
+    /// The time of each record that has one, by its [`RecordKey`] (ADR-156). A removal drops the
+    /// time of its record, and so does a turn off, which removes the record from its set.
+    times: HashMap<RecordKey, NonZeroU64>,
 }
 
 impl Replaying {
-    /// The sets of the records of `zone`, for a replay of its journal.
+    /// The sets of the records of `zone`, and their times, for a replay of its journal.
     pub(crate) fn of_zone(zone: &Zone) -> Self {
         Self {
             owners: sets_of(zone.holds()),
+            times: zone.times.clone(),
         }
+    }
+
+    /// These sets with `times`, the times of the zone that they were taken from.
+    pub(crate) fn with_times(self, times: HashMap<RecordKey, NonZeroU64>) -> Self {
+        Self { times, ..self }
     }
 
     /// Remove `record` where the zone holds it as written: its owner in its case, its type, its
@@ -1050,6 +1088,8 @@ impl Replaying {
         if sets.is_empty() {
             self.owners.remove(&owner);
         }
+        // A record that leaves its set loses its time (ADR-156 point 1).
+        self.times.remove(&record_key(record));
         true
     }
 
@@ -1094,13 +1134,16 @@ impl Replaying {
         }
     }
 
-    /// The records after the replay: owner by owner, type by type, each set in its order.
-    pub(crate) fn into_records(self) -> Vec<Record<'static>> {
-        self.owners
+    /// The records after the replay, owner by owner, type by type, each set in its order, and
+    /// their times.
+    pub(crate) fn into_parts(self) -> (Vec<Record<'static>>, HashMap<RecordKey, NonZeroU64>) {
+        let records = self
+            .owners
             .into_values()
             .flat_map(BTreeMap::into_values)
             .flat_map(Set::into_records)
-            .collect()
+            .collect();
+        (records, self.times)
     }
 }
 
@@ -1215,6 +1258,8 @@ mod tests {
     use crate::{Files, Found, Served, ZoneId, Zones};
     use dns_proto::Soa;
     use std::net::Ipv4Addr;
+
+    mod times;
 
     const ZONE: &str = "$TTL 300
 @        SOA   ns admin 1 3600 600 604800 300
