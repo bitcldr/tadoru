@@ -13,3 +13,7 @@ cannot come back quietly between fuzz runs.
   change, and the update moved it to the end of its set, so the replay of the change gave another
   order. The update now builds the zone after by replaying its own change, and the set is
   `.10, .11`.
+- `a-loop-named-by-either-name`: an update that adds `nas CNAME ns` to a zone where `ns CNAME nas`.
+  The zone after loops, and each mode of the update named the loop by the first of its two names
+  that a walk of a map met. So strict mode and the mode of RFC 2136 named it apart in most runs. The
+  chain checks walk the names in the order of their keys now, and both modes name `ns`.

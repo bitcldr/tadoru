@@ -314,6 +314,34 @@ fn a_record_deleted_and_added_back_keeps_its_place() {
     assert_eq!(addresses, ["192.0.2.10", "192.0.2.11"]);
 }
 
+/// An update that adds `nas CNAME ns` to a zone where `ns CNAME nas`, so the zone after loops. Each
+/// mode of the update compiled the zone after and named the loop by the first of its two names that
+/// a walk of a map met, so strict mode and the mode of RFC 2136 named it apart in most runs. The
+/// check walks the names in the order of their keys now, and both modes name `ns` on every run.
+#[test]
+fn a_loop_that_an_update_makes_is_named_the_same_in_both_modes() {
+    let input = inputs("zone_update")
+        .into_iter()
+        .find(|(found, _)| found == "a-loop-named-by-either-name")
+        .map(|(_, bytes)| bytes)
+        .expect("the input");
+    let (zone, message) = as_the_update_target_reads(&input).expect("an input with counts");
+    let zone = zone.expect("the zone reads");
+    let update = Update::parse(&message).expect("an update that reads");
+    let ns = Name::from_text("ns.home.arpa").expect("a name this test writes");
+    for _ in 0..16 {
+        let rfc = zone.update(&update, SerialScheme::Increment, SystemTime::UNIX_EPOCH);
+        let strict = zone.update_strict(&update, SerialScheme::Increment, SystemTime::UNIX_EPOCH);
+        for (mode, refused) in [("RFC 2136", rfc), ("strict", strict)] {
+            let Err(zone::UpdateError::Broken(ZoneError::ChainLoops { name, .. })) = &refused
+            else {
+                panic!("{mode}: {refused:?}");
+            };
+            assert_eq!(name, &ns, "{mode}");
+        }
+    }
+}
+
 /// Mirrors the cheap checks of `zone_update`: every input reads, parses and updates without a panic,
 /// a refusal carries a code of RFC 2136, and the export of the zone after an update reads back to the
 /// same records.
