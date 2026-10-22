@@ -243,7 +243,11 @@ the design of each stays in `05-dynamic-updates.md`.
 - [ ] The series of `dns_journal_transactions` of a deleted zone removed, rather than set to 0: an
       idle timeout of the exporter for gauges, with every gauge set again at each sample, because the
       timeout is by kind of metric and would drop the gauges that are set only when they change, such
-      as `dns_config_running_revision` (option (b) of the audit).
+      as `dns_config_running_revision` (option (b) of the audit). (Parked on 2026-10-21, at the
+      maintainer's call: the idle timeout of the exporter is set for each kind of metric, so every
+      gauge must be set again at each sample. That is about 30 gauges in five crates, and four
+      gauges that count up and down must move onto counters. Until then, the series of a deleted
+      zone reads 0 until the server restarts.)
 - [ ] The backup copies `control.sqlite`, then the generation, then the journals, and a start sends a
       journal that ends short of its marks to the path of a lost journal. A note in
       `03-config-store-and-api/14-backup-restore.md`. The backup already holds `prune.lock`
