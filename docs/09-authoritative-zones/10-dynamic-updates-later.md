@@ -192,7 +192,7 @@ the design of each stays in `05-dynamic-updates.md`.
       and the replay onto the sets refuses one with `TimeRange` on its own. Tests of the pair, a
       clear included, of the rules that carry a time, of rule 3 at the end of the text, of the
       setter at the edge of the range, of the last step of an update, and of the replay.
-- [ ] Aging, A2b-2: the fuzz of rule 5: `zone_rewrite` with a format of its own for steps of time,
+- [x] Aging, A2b-2: the fuzz of rule 5: `zone_rewrite` with a format of its own for steps of time,
       an add alone that sets or clears the time of a record, a model of the times of its own that
       the replayed zone and the text both give, a branch of times that no line can hold, and new
       seeds. The text keeps the time of the file where rule 6 keeps its mark. A `Canonical` for a

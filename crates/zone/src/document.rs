@@ -185,13 +185,15 @@ fn times_of(change: &Change) -> Result<HashMap<Identity, NonZeroU64>, Rewrite> {
     Ok(times)
 }
 
-/// What the reader finds of the `;refreshed=` marks of a zone, for the fuzz target `zone_read`
-/// alone (ADR-156).
+/// What the reader finds of the `;refreshed=` marks of a zone, for the fuzz targets `zone_read`
+/// and `zone_rewrite` alone (ADR-156).
 #[cfg(fuzzing)]
 #[derive(Debug)]
 pub struct MarksSeen {
     /// The place and the time of each mark, as the records of the zone carry them.
     pub refreshed: Vec<(usize, u64)>,
+    /// The served records, in the order of the text: the places of `refreshed` and `entries`.
+    pub records: Vec<Record<'static>>,
     /// For each entry of `records.zone` that holds a served record: its place among the records,
     /// the bytes of its comment, and the bytes and the time of its mark.
     pub entries: Vec<(usize, Option<Range<usize>>, Option<(Range<usize>, u64)>)>,
@@ -225,7 +227,11 @@ pub fn marks_for_fuzzing(files: &crate::Files<'_>, apex: &Name<'_>) -> Option<Ma
         .iter()
         .map(|(at, time)| (*at, time.get()))
         .collect();
-    Some(MarksSeen { refreshed, entries })
+    Some(MarksSeen {
+        refreshed,
+        records: file.records,
+        entries,
+    })
 }
 
 /// An owner as a set compares it, in any case.
@@ -2200,8 +2206,10 @@ mod tests {
     /// ends in a backslash that escapes nothing, and then the steps of a change after a NUL byte,
     /// three bytes to a step. Here a removal, an add with a lifetime of 60, a new lifetime of a
     /// set, a new serial, a record turned off and then on, a record added off, a record turned
-    /// off and deleted while off, and two replays with a flag rewritten. Written with
-    /// `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds`, and held to that writer here.
+    /// off and deleted while off, and two replays with a flag rewritten. Then the seeds of the
+    /// steps of time (A2b-2), whose change part starts with the byte 0xA2, four bytes to a step.
+    /// Written with `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds`, and held to that writer
+    /// here.
     #[test]
     fn seeds_for_the_zone_rewrite_target() {
         let steps = [
@@ -2233,8 +2241,71 @@ mod tests {
                     .step_by(10)
                     .map(|(at, text)| (format!("layout-{at}"), text)),
             );
-        for (label, text) in chosen {
-            let bytes = [text.as_bytes(), &[0], &steps].concat();
+        // The steps of time (A2b-2): after the byte 0xA2, four bytes to a step, and a step of time
+        // where the first byte has its high bit set. Here a set, a new lifetime of a set, a clear, a
+        // set at the last moment of a mark, a set past it, a record turned off and on, a record
+        // added, and a set on it. They go on the hand texts, with marks and without.
+        let timed = [
+            0xA2u8, 0x80, 3, 0x12, 0x34, 0x02, 2, 76, 0, 0xC0, 3, 0, 0, 0x80, 1, 0xFF, 0xFE, 0x80,
+            4, 0xFF, 0xFF, 0x04, 2, 0, 0, 0x05, 0, 0, 0, 0x01, 5, 60, 0, 0x80, 5, 1, 2, 0x80, 0, 7,
+            7,
+        ];
+        // And the text that the target found refused: a comment with no mark and a later word of a
+        // mark, which takes no mark.
+        let later = format!(
+            "{HEAD}www IN A 192.0.2.1 ;refresh AAAA 2001:db8::25 ;refreshed=1979-03-19T23:10:01Z\n\
+             nas IN A 192.0.2.5 ;refreshed=1980-12-13T22:53:21Z\n"
+        );
+        // Such words beside clean records, which take their marks: in a comment that a CR cuts,
+        // inside quoted text, which is no comment, and inside a word of a comment, which takes a
+        // mark (reviews B2N-001 and B2C-001).
+        let beside = [
+            (
+                "times-later-inside-a-word",
+                format!(
+                    "{HEAD}www IN A 192.0.2.1 ; see;refreshed=x\n\
+                     nas IN A 192.0.2.5 ;a;refreshed=y\nmail IN A 192.0.2.25\n"
+                ),
+            ),
+            (
+                "times-later-beside-cr",
+                format!(
+                    "{HEAD}nas IN A 192.0.2.5 ; a\r;refreshed=x\nwww IN A 192.0.2.1\n\
+                     mail IN A 192.0.2.25 ;\r;refreshed=x\n"
+                ),
+            ),
+            (
+                "times-later-quoted",
+                format!(
+                    "{HEAD}nas IN TXT \"a ;refreshed=x\" \"a;b;refreshed=x\"\n\
+                     www IN A 192.0.2.1 ; note\nmail IN A 192.0.2.25\n"
+                ),
+            ),
+        ];
+        let timed_texts: Vec<(String, &String)> = hand
+            .iter()
+            .enumerate()
+            .map(|(at, text)| (format!("times-text-{at}"), text))
+            .chain(
+                with_marks
+                    .iter()
+                    .enumerate()
+                    .map(|(at, text)| (format!("times-marked-{at}"), text)),
+            )
+            .chain([(String::from("times-later-mark"), &later)])
+            .chain(
+                beside
+                    .iter()
+                    .map(|(label, text)| (String::from(*label), text)),
+            )
+            .collect();
+        let all = chosen.map(|(label, text)| (label, text, &steps[..])).chain(
+            timed_texts
+                .iter()
+                .map(|(label, text)| (label.clone(), *text, &timed[..])),
+        );
+        for (label, text, steps) in all {
+            let bytes = [text.as_bytes(), &[0], steps].concat();
             if std::env::var_os("TADORU_WRITE_FUZZ_SEEDS").is_some() {
                 std::fs::create_dir_all(&dir).unwrap();
                 std::fs::write(dir.join(&label), &bytes).unwrap();
