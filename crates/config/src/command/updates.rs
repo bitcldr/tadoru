@@ -1241,6 +1241,21 @@ impl ConfigManager {
         if !wanted() {
             return Err(UpdateFailed::Abandoned);
         }
+        // A zone that owes the result of a change of records takes no change of its journal,
+        // before any read and any row: only the recovery of a start decides that result (ADR-095
+        // Decision 6).
+        let owed = match &command.payload {
+            Payload::ZoneUpdate { zone, .. } => self
+                .owed_barrier(zone)
+                .map(|(_, reason)| UpdateFailed::failed(reason)),
+            Payload::AcmeRecord(record) => self
+                .owed_barrier(record.zone())
+                .map(|(_, reason)| UpdateFailed::Waits { reason }),
+            _ => None,
+        };
+        if let Some(refusal) = owed {
+            return Err(refusal);
+        }
         let (id, writer) = match &command.payload {
             Payload::ZoneUpdate {
                 zone,
@@ -2280,6 +2295,8 @@ impl ConfigManager {
                 self.set_head(id, Head::Unsettled { known: place });
             }
         }
+        // A zone that owes the result of a change of records stays held through the generation.
+        self.hold_owed_heads();
     }
 
     /// Keep the stop of each zone in `snapshot` that this process stopped, for a generation of this
@@ -2445,10 +2462,23 @@ impl ConfigManager {
             .filter(|zone| zone.origin() == Origin::Operator)
             .map(zone::Zone::id)
             .collect();
+        // The result of a change of records that each zone owes, with the command and the way
+        // out (ADR-095 Decision 6). A zone that is off, stopped or at its files keeps that state,
+        // and its reason says what it owes too. Any other zone that owes is `unsettled` for it.
+        let owed: std::collections::BTreeMap<&zone::ZoneId, String> = held
+            .iter()
+            .filter_map(|id| Some((*id, self.owed_barrier(id)?.1)))
+            .collect();
         let mut named: std::collections::BTreeMap<zone::ZoneId, (ZoneState, Arc<str>)> =
             std::collections::BTreeMap::new();
         let mut name = |id: &zone::ZoneId, state: ZoneState, reason: Arc<str>| {
             if held.contains(id) && !named.contains_key(id) {
+                let reason = match owed.get(id) {
+                    Some(owes) if reason.as_ref() != owes.as_str() => {
+                        Arc::from(format!("{reason}, and {owes}"))
+                    }
+                    _ => reason,
+                };
                 named.insert(id.clone(), (state, reason));
             }
         };
@@ -2477,6 +2507,9 @@ impl ConfigManager {
             .iter()
         {
             name(id, ZoneState::AtFiles, Arc::clone(reason));
+        }
+        for (id, owes) in &owed {
+            name(id, ZoneState::Unsettled, Arc::from(owes.as_str()));
         }
         let heads: Vec<(zone::ZoneId, bool)> = self
             .heads
@@ -2578,6 +2611,10 @@ impl ConfigManager {
                 self.set_head(id, Head::Unsettled { known: place });
             }
         }
+        // A zone that owes the result of a change of records is held at what it serves: a
+        // generation holds it, the health report names it, and it has no version (ADR-095
+        // Decision 6).
+        self.hold_owed_heads();
     }
 
     /// The start's replay of the journals, in the one order the binary and the tests share: the
@@ -7852,6 +7889,95 @@ pub(super) mod tests {
             crate::command::tests::by_hand(),
             now,
         )
+    }
+
+    /// A checkpoint with the server stopped asks the barrier of a change of records before any
+    /// read: a zone that owes a result is refused with the barrier, though an unfinished command
+    /// would refuse it too.
+    #[test]
+    fn a_checkpoint_with_the_server_stopped_asks_the_barrier_first() {
+        let (dir, manager, _live) = serving();
+        manager
+            .control
+            .lock_for_tests()
+            .execute(
+                "INSERT INTO commands (id, revision, origin, actor, summary, state, problem, \
+                 generation, received_at, finished_at) \
+                 VALUES ('u9', NULL, 'api', 'op', 'waits', 'received', NULL, NULL, 50, NULL)",
+                [],
+            )
+            .unwrap();
+        drop(manager);
+        let (manager, _live) = stopped_manager(&dir);
+        let unfinished = stopped_checkpoint(&manager, 300).expect_err("a command waits");
+        assert!(
+            unfinished.to_string().contains("Start the server once"),
+            "{unfinished}"
+        );
+        manager.owed.lock().unwrap().insert(
+            Some(example_test()),
+            crate::command::Owed::Started {
+                command: id("rc-1"),
+            },
+        );
+        let owed = stopped_checkpoint(&manager, 310).expect_err("the zone owes a result");
+        assert!(owed.to_string().contains("owes the result"), "{owed}");
+    }
+
+    /// The tick takes a due zone that owes the result of a change of records from the queue alone
+    /// and refuses it with the barrier, though the pointer of the running revision does not read.
+    /// Its failure is kept, and it stays failed while it owes the result.
+    #[test]
+    fn the_tick_refuses_an_owed_zone_before_it_reads_the_revision() {
+        let (dir, manager, _live) = serving();
+        manager
+            .submit_update(command("u1", add("a", 1)), 100)
+            .unwrap();
+        manager.note_due_for_tests(&example_test());
+        manager.owed.lock().unwrap().insert(
+            Some(example_test()),
+            crate::command::Owed::Started {
+                command: id("rc-1"),
+            },
+        );
+        let pointer = dir.path().join("state").join("generations").join("current");
+        let kept = std::fs::read(&pointer).unwrap();
+        std::fs::write(&pointer, b"not a revision").unwrap();
+        assert!(manager.generations.current().is_err());
+        let ticked = manager.run_one_due_checkpoint(300, std::time::Instant::now(), false);
+        assert!(
+            matches!(&ticked, Some((zone, Err(error))) if zone == &example_test()
+                && error.to_string().contains("owes the result")),
+            "{ticked:?}"
+        );
+        std::fs::write(&pointer, kept).unwrap();
+        let later = std::time::Instant::now() + std::time::Duration::from_secs(3600);
+        assert!(manager.run_one_due_checkpoint(400, later, false).is_none());
+        let checkpoints = manager.checkpoints.lock().unwrap();
+        assert!(checkpoints.failed.contains_key(&example_test()));
+        assert!(!checkpoints.due.contains_key(&example_test()));
+    }
+
+    /// Where every zone owes the result of a change of records, the prune reads nothing, not even
+    /// the list of the zones: a list that does not read changes nothing.
+    #[test]
+    fn a_prune_where_every_zone_owes_reads_nothing() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (dir, manager, _live, _) = due_for_a_prune();
+        manager
+            .owed
+            .lock()
+            .unwrap()
+            .insert(None, crate::command::Owed::Undecided { command: id("u9") });
+        let zones = dir.path().join("state").join(crate::zones::DIR);
+        let mode = |mode| {
+            std::fs::set_permissions(&zones, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o000);
+        let ran = prune_now(&manager);
+        mode(0o755);
+        assert_eq!(ran, None);
+        assert_eq!(journal_frames(&dir), (0, vec![1, 2, 3, 4, 5, 6]));
     }
 
     /// A checkpoint with the server stopped keeps the layout of the zone, because it serves the
@@ -14777,7 +14903,7 @@ pub(super) mod tests {
     /// recovery, then `before`, as the reconcile of the start. That can publish a generation with
     /// its journals replayed. Last `replay_and_publish`, the method the binary calls, with a
     /// publish to `live`.
-    fn restarted_with(
+    pub(in crate::command) fn restarted_with(
         dir: &tempfile::TempDir,
         before: impl FnOnce(&ConfigManager),
     ) -> (ConfigManager, Arc<Live>, Replayed) {
@@ -24447,6 +24573,33 @@ pub(super) mod tests {
         }
     }
 
+    /// An append whose write fails and one whose sync fails each say which failed, and each
+    /// leaves the zone unsettled with SERVFAIL, as before.
+    #[test]
+    fn an_append_names_its_write_or_its_sync() {
+        for (hook, words) in [
+            (
+                &crate::journal::FAIL_NEXT_APPEND,
+                "could not write a transaction",
+            ),
+            (
+                &crate::journal::FAIL_NEXT_SYNC,
+                "could not sync a transaction",
+            ),
+        ] {
+            let (_dir, manager, _live) = serving();
+            hook.with(|fail| fail.set(true));
+            let error = manager
+                .submit_update(command("u1", add("a", 1)), 200)
+                .expect_err("the append fails");
+            assert!(
+                matches!(&error, UpdateFailed::Unsettled { reason } if reason.contains(words)),
+                "{words}: {error}"
+            );
+            assert_eq!(error.rcode(), Rcode::SERVFAIL);
+        }
+    }
+
     /// An update whose transaction the last run appended and whose outcome it never wrote is
     /// finished `activated` with its place by the recovery, not discarded.
     #[test]
@@ -27014,6 +27167,40 @@ pub(super) mod tests {
         });
         assert_eq!(prune_now(&manager), Some(super::super::Pruned::Changed));
         assert!(!copy_of(&dir).exists());
+    }
+
+    /// A zone that owes the result of a change of records takes no prune, though its head is at
+    /// its journal: neither at the planning nor under the lock again after the copy (ADR-095
+    /// Decision 6). The journal keeps every frame.
+    #[test]
+    fn a_zone_that_owes_a_result_takes_no_prune() {
+        let (dir, manager, _live, _) = due_for_a_prune();
+        assert!(matches!(
+            manager.head(&example_test()),
+            Some(Head::At { .. })
+        ));
+        let owe = |manager: &ConfigManager| {
+            manager.owed.lock().unwrap().insert(
+                Some(example_test()),
+                crate::command::Owed::Started {
+                    command: id("rc-1"),
+                },
+            );
+        };
+        owe(&manager);
+        assert_eq!(prune_now(&manager), None);
+        assert_eq!(journal_frames(&dir), (0, vec![1, 2, 3, 4, 5, 6]));
+        manager.owed.lock().unwrap().clear();
+        super::super::journal_prune::AFTER_COPY.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(owe));
+        });
+        assert_eq!(prune_now(&manager), Some(super::super::Pruned::Changed));
+        assert_eq!(journal_frames(&dir), (0, vec![1, 2, 3, 4, 5, 6]));
+        manager.owed.lock().unwrap().clear();
+        assert!(matches!(
+            prune_now(&manager),
+            Some(super::super::Pruned::Done { base: 5, .. })
+        ));
     }
 
     /// A failed sync of the directory after the rename leaves the zone unsettled at the place of

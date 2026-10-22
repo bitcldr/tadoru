@@ -1482,4 +1482,50 @@ mod tests {
             assert_eq!(serial(), removed, "{scheme}: the removal");
         }
     }
+
+    /// A zone that owes the result of a change of records takes no record of a challenge: the
+    /// order is tried again, and nothing is written.
+    #[test]
+    fn a_zone_that_owes_a_result_takes_no_challenge() {
+        let (_dir, manager, live) = serving();
+        let owed =
+            CommandId::new(format!("records:{}:{}", "ab".repeat(16), "cd".repeat(16))).unwrap();
+        manager.owed.lock().unwrap().insert(
+            Some(example_test()),
+            crate::command::Owed::Started { command: owed },
+        );
+        let waiting = acme_id();
+        let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
+        let outcome = manager.submit_acme_record(record, waiting.clone(), 200);
+        let AcmeOutcome::RefusedRetry(reason) = outcome else {
+            panic!("a zone that owes a result: {outcome:?}");
+        };
+        assert!(reason.contains("owes the result"), "{reason}");
+        assert!(manager.control.get(&waiting).unwrap().is_none(), "no row");
+        // The barrier comes before the lookups of the rows: an id that the ledger holds for
+        // another command, which a lookup refuses for good, meets the barrier first.
+        manager
+            .control
+            .lock_for_tests()
+            .execute(
+                "INSERT INTO commands (id, revision, origin, actor, summary, state, problem, \
+                 generation, received_at, finished_at) \
+                 VALUES (?1, NULL, 'api', 'op', 'other', 'activated', NULL, NULL, 50, 50)",
+                [waiting.as_str()],
+            )
+            .unwrap();
+        let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
+        let outcome = manager.submit_acme_record(record, waiting.clone(), 210);
+        assert!(
+            matches!(&outcome, AcmeOutcome::RefusedRetry(reason) if reason.contains("owes the result")),
+            "{outcome:?}"
+        );
+        manager.owed.lock().unwrap().clear();
+        let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
+        let outcome = manager.submit_acme_record(record, waiting, 220);
+        assert!(
+            matches!(&outcome, AcmeOutcome::RefusedFinal(reason) if reason.contains("another command")),
+            "{outcome:?}"
+        );
+    }
 }
