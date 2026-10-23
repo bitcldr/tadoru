@@ -103,9 +103,41 @@ the design of each stays in `05-dynamic-updates.md`.
       writes the file, and `ConfigManager::run_one_due_prune` holds the order, after the
       checkpoint of each tick. The start deletes a stray `updates.jnl.prune`. The copy reads the
       journal whole, which `05-dynamic-updates.md` notes against the ADR.
-- [ ] The copy of a prune reads the journal a frame at a time, as ADR-151 point 4 says, rather
-      than whole, as every reader of a journal does today. (Needs a reader of frames from an
-      offset in `zone::journal`.)
+- [x] The frames, 1 of 9: the largest frame of the writer, `zone::journal::MAX_FRAME` of 512 MiB
+      with its length and check (ADR-168). The writer refuses a longer transaction as it encodes
+      it. The reader takes any length, as before. `journal::read` reads each frame with the two
+      steps that the reader of a source shares. Tests of the writer at the cap and one octet past
+      it, of a length past the cap that reads as before, of the ratio of wire to text of each type,
+      and of a frame of sequence 0 behind a header base of `u64::MAX`.
+- [ ] The frames, 2 of 9: `zone::journal::Frames`, which reads the frames of a source from an offset
+      after a sequence, one frame in memory, with a ceiling that it reads no octet past.
+      `Header::read_from` reads a header from a source, with the errors of `Header::read`. Tests of
+      a cut at every octet, reads of one or three octets, interrupted reads, a ceiling, damage and a
+      source that fails. Its buffer grows to the frame and no further.
+- [ ] The frames, 3 of 9: the fuzz target `journal_read` drives `Frames` over reads of sizes that
+      the input picks, with interrupted reads, from any whole frame, with a ceiling or a failure of
+      the source at any offset, against its own second reading of the layout.
+- [ ] The frames, 4 of 9: the copy of a prune reads the journal with `Frames` and writes each frame
+      as the file holds it. It keeps the history of the new journal as it writes, and no list of
+      its frames, so the head moves to that history. A damaged frame is
+      `JournalFileError::Damaged`. The steps of the history move to `config::journal`.
+- [ ] The frames, 5 of 9: the copy stops at the end that the zone served at the plan: the place of
+      its head and the history up to it, which the first hold takes. A file that ends before it, or
+      holds another history there, changed. A zone whose head is not at the journal of its plan is
+      left alone as unsettled.
+- [ ] The frames, 6 of 9: a delta measures the length of the file first and reads the frames up to
+      it alone, so a frame that lands meanwhile is the next round's. Its append reads that range
+      again, and the range must end at the same frame. The delta keeps no octets and no list.
+- [ ] The frames, 7 of 9: a damaged journal is `Pruned::Damaged`. The zone goes behind every due
+      zone with no damage, its journal is read again after an hour or once the file shrinks or is
+      replaced, and each read that finds the damage warns (`manual/troubleshooting.md`). The count
+      of the octets of a plan reads a frame at a time too.
+- [ ] The frames, 8 of 9: a journal of the same id that ends before the served end, or holds another
+      history there, lasts as damage does (`Lasting`), and so does not starve the other zones.
+- [ ] The frames, 9 of 9: the prune reads its copy again before the head moves: whole outside the
+      lock, and the frames of the last append under it. After the rename it checks that
+      `updates.jnl` is that file, with its length and its header, and only then moves the head
+      (ADR-151 point 4 step 6).
 - [x] The prune, 4 of 4: the restore takes `prune.lock` exclusive after the lock of the state root,
       and holds it until `mark_finished`. Where a backup holds it, the restore says so and waits.
       The restore keeps the file in place, and puts back nothing over it. `tadoru restore --yes`

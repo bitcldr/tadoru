@@ -5783,3 +5783,58 @@ maintainer reads it again.
   - `ClockHold` and `PruneFailure::Clock` of config go.
   - The task lines L2d1 to L2d5 of `10-dynamic-updates-later.md` build it, before L2b2 turns the
     arm on.
+
+## ADR-168: The writer of a journal writes no frame past 512 MiB, and the reader takes any length (adds to ADR-070)
+
+Decided 2026-10-23 by the main agent, while the maintainer is away. It takes the recommended options
+of the plan pass of the frame reader (JFP-003) and of its review (decision 74: JFR-001, JFRN-004,
+JFRN-008 and JFRN-009) and of the short check of its fixes (JFF-002), with "The frames, 1 of 9" of
+`09-authoritative-zones/10-dynamic-updates-later.md`. When the maintainer is back, the maintainer
+reads it again, with ADR-161 to ADR-167.
+
+- **Context:**
+  - The length of a frame of `updates.jnl` (ADR-070) is four octets, so a frame can say up to
+    4 GiB. Every build before this one wrote and read any such length.
+  - The copy of a prune reads a frame at a time (ADR-151 point 4), so one frame is the memory that
+    it needs. A writer with no bound can build a frame that no machine of a homelab holds.
+  - A bound of the reader turns a frame that an older build wrote into damage, and the start then
+    stops its zone. Review found such a frame possible: a zone that an older journal let grow past
+    its room shrinks by one update whose removed records pass the bound (JFR-001).
+- **Decision:**
+  1. The writer writes no frame past `zone::journal::MAX_FRAME`, 512 MiB, its length and the check
+     of the length included. `Transaction::write` checks the frame after each record that it
+     encodes, and refuses at the first record past the bound with `JournalError::TooLong`. It
+     leaves nothing of the frame in its buffer.
+  2. Every writer of a frame already answers that error: an update gets SERVFAIL, an edit of
+     records holds 1 MiB at most (ADR-095), and a mark holds no record.
+  3. The reader takes any length that four octets say, past the bound too, as every build did. A
+     length below the smallest transaction is damage of its size, as before. So no journal on a disk
+     stops reading, and the format needs no new version.
+- **Why 512 MiB:** the bound is above the largest transaction that a writer of today makes, by an
+  argument and not a measure. The comment of `MAX_FRAME` holds it:
+  - A change removes records of the zone before and adds records of the zone after.
+  - The room holds the zone after a change to a text bound of 16 MiB, with every name in full
+    (ADR-094). A zone that the start reads from its files holds at most 32 MiB of text and 100,000
+    records, turned off ones counted.
+  - A record in wire form takes at most 16/3 octets for each octet of its text, and 832 more. A
+    list of `::` in an `ipv6hint` gives the ratio: 16 octets for the 3 characters of `::,`. A record
+    has three names at most, and its text can leave each out or write it relative, for 256 octets
+    each. Its fixed fields take the rest of the 832. A test holds the ratio over the widest text of
+    each type that the build reads.
+  - So a frame holds at most about 16/3 x 16 MiB + 16/3 x 32 MiB + 100,000 x 832 octets, which is
+    335 MiB. The bound leaves room above that.
+- **Why the writer alone:** the reader keeps every journal readable. The writer refuses before
+  anything is written, so a refusal never loses data.
+- **Consequences:**
+  - A legal change past the bound is refused with SERVFAIL, and nothing is written. The zone that
+    an older build let grow past its room is the known case: its operator shrinks it in smaller
+    updates. `manual/troubleshooting.md` names the refusal.
+  - A damaged length that passes its check still costs a reader as many octets as the file holds
+    after it, up to 4 GiB. The buffer of the reader of frames grows to the largest frame that it
+    read, and no further. At its peak the reader of a frame holds the octets of the frame, the
+    records that it decodes from them, and the frame written again for the check of its form. Many
+    short records decode to several times their octets, so the peak is not a fixed multiple of the
+    frame. The reader before this one decoded the whole journal, so that cost is older than the
+    reader of frames. A bound on the decoded size of a frame, or a check of the form that streams,
+    is a task of its own in `10-dynamic-updates-later.md` (review JFF-002).
+  - A new record type with a wider wire form needs the argument again.

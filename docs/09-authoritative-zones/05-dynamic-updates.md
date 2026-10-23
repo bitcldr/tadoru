@@ -701,9 +701,17 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   has, a checksum that fails, fields that do not read, and a sequence number that is not one more
   than the one before are each damage. A frame is short only where its length and check are
   incomplete, or where its length passes its check, says a possible size, and asks for more octets
-  than the file holds. A transaction reads only where writing it again gives the same octets, so a
-  name compressed into a record reads as damage. Whether a short frame is a torn append is the
-  command applier's to decide, from the ledger.
+  than the file holds. The writer writes no frame past `MAX_FRAME`, 512 MiB with its length and
+  check (ADR-168). It refuses a longer transaction as `TooLong` as soon as its encoding passes the
+  bound, with nothing written, so an update that large gets SERVFAIL. The bound follows from the
+  largest transaction that a writer of today makes: the records of the zone before and of the zone
+  after, about 335 MiB in wire form at the most (the comment of `MAX_FRAME` adds it up, and a test
+  holds its ratio of wire to text). The reader takes any length that four octets say, as every
+  build did, so the frame of an older build reads as it did. No sequence follows `u64::MAX`, so
+  behind a header base of `u64::MAX` every frame is damage of its sequence. A transaction reads
+  only where writing it again gives the same octets, so a name compressed into a record reads as
+  damage. Whether a short frame is a torn append is the command applier's to decide, from the
+  ledger.
 - The random journal id is the caller's to make, because `zone` takes no randomness.
 - Each generation records `ZoneMarks` per zone whose journal it can mark: the zone id, the base and
   the head, each a `JournalMark` of the journal id, the sequence and the checksum. It also lists in
