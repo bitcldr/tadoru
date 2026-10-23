@@ -517,7 +517,7 @@ the design of each stays in `05-dynamic-updates.md`.
       batch, a batch that still asks the gate, a ledger batch that never says more, a failed batch
       with marks, more by the deletes alone, the instant read before the store, and a poisoned
       frame that panics.
-- [ ] The prune of the ledger, L2d4c: the gate and the step rule go, which nothing reads since
+- [x] The prune of the ledger, L2d4c: the gate and the step rule go, which nothing reads since
       L2d4b: `ClockHold`, `LedgerAnchor`, `LEDGER_STEP_SECONDS`, `PruneFailure::Clock`, the anchor
       field and its tests.
 - [ ] The prune of the ledger, L2d4d: the tests of L1b move to `ledger_batch`: the rows of ACME,

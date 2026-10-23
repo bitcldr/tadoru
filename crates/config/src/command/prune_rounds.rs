@@ -64,10 +64,6 @@ pub enum PruneFailure {
     /// The batch panicked; the lock of the applier went as it unwound.
     #[error("the batch stopped: {0}")]
     Panicked(String),
-    /// The ledger of the step rule waited for a clock that it trusted ([`super::ClockHold`]). Read
-    /// by nothing since ADR-166; L2d4c deletes it.
-    #[error("the prune of the ledger waits for a trusted clock: {0}")]
-    Clock(super::ClockHold),
 }
 
 /// The rows that a batch of the ledger stamped and capped, beside the rows it deleted

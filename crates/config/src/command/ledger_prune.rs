@@ -17,61 +17,6 @@ use std::time::Instant;
 use super::ConfigManager;
 use super::prune_rounds::{Batch, Marked, PruneFailure};
 
-/// How far the wall clock could run ahead of the anchor of the arm before it held the arm, in
-/// seconds: the step rule that ADR-166 replaced. Read by nothing; L2d4c deletes it.
-pub const LEDGER_STEP_SECONDS: i64 = 300;
-
-/// Why the ledger arm of the step rule deleted nothing at a batch. Read by nothing since ADR-166;
-/// L2d4c deletes it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum ClockHold {
-    /// The manager has no clock gate, as in a test or a command line that hands in none.
-    #[error("the server has no clock gate")]
-    NoGate,
-    /// The clock gate does not say `Synchronized`.
-    #[error("the clock is {}", .0.as_str())]
-    Gate(tadoru_core::Clock),
-    /// The wall clock stepped this many seconds ahead of the anchor of the arm. The arm stays held
-    /// until the server restarts.
-    #[error("the wall clock stepped {ahead} seconds ahead")]
-    Stepped { ahead: i64 },
-}
-
-/// The anchor of the ledger arm, under the lock of the applier: the wall time and the instant of
-/// its first batch that the gate let through, and the step that holds it, once one is seen.
-#[derive(Debug, Default)]
-#[allow(dead_code, reason = "L2d4c of 10-dynamic-updates-later.md deletes it")]
-pub(super) struct LedgerAnchor {
-    at: Option<(i64, Instant)>,
-    stepped: Option<i64>,
-}
-
-#[allow(dead_code, reason = "L2d4c of 10-dynamic-updates-later.md deletes it")]
-impl LedgerAnchor {
-    /// The time that the prune can take at `wall` and `now`: the wall time where no anchor is set
-    /// yet, which becomes the anchor, and otherwise the earlier of the wall time and the anchor
-    /// plus the whole seconds since it. A wall time more than [`LEDGER_STEP_SECONDS`] ahead holds
-    /// the arm for the life of the anchor.
-    pub(super) fn trusted(&mut self, wall: i64, now: Instant) -> Result<i64, ClockHold> {
-        if let Some(ahead) = self.stepped {
-            return Err(ClockHold::Stepped { ahead });
-        }
-        let Some((anchor_wall, anchor_at)) = self.at else {
-            self.at = Some((wall, now));
-            return Ok(wall);
-        };
-        let passed =
-            i64::try_from(now.saturating_duration_since(anchor_at).as_secs()).unwrap_or(i64::MAX);
-        let trusted = anchor_wall.saturating_add(passed);
-        let ahead = wall.saturating_sub(trusted);
-        if ahead > LEDGER_STEP_SECONDS {
-            self.stepped = Some(ahead);
-            return Err(ClockHold::Stepped { ahead });
-        }
-        Ok(wall.min(trusted))
-    }
-}
-
 /// A point of the batch where a test looks at the lock, or panics.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,8 +96,6 @@ impl ConfigManager {
     }
 }
 
-#[cfg(test)]
-mod anchor;
 #[cfg(test)]
 mod journals;
 #[cfg(test)]
