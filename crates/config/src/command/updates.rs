@@ -4562,7 +4562,6 @@ impl Before {
     }
 
     /// The place of the next append: the sequence after, in the same journal.
-    #[cfg_attr(not(test), expect(dead_code, reason = "task 6b3d2 refuses it"))]
     pub(in crate::command) fn intended(self) -> Option<JournalPlace> {
         let sequence = self.0.place.sequence.checked_add(1)?;
         Some(JournalPlace {
@@ -4572,7 +4571,6 @@ impl Before {
     }
 
     /// The revision that the change runs under.
-    #[expect(dead_code, reason = "task 6b3d2 refuses it")]
     pub(in crate::command) fn revision(self) -> u64 {
         self.0.revision
     }
@@ -4590,7 +4588,6 @@ impl Served {
     }
 
     /// The revision that the change ran under.
-    #[expect(dead_code, reason = "task 6b3d2 refuses it")]
     pub(in crate::command) fn revision(self) -> u64 {
         self.0.revision
     }
@@ -4602,7 +4599,6 @@ impl Served {
 
     /// A change served at `head`, which no publish made, for a test that a settlement refuses it.
     #[cfg(test)]
-    #[expect(dead_code, reason = "task 6b3d2 refuses it")]
     pub(in crate::command) fn forged(head: Head) -> Served {
         let Head::At {
             place,

@@ -1553,7 +1553,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       an error after the commit and a first settlement that does not reach the ledger; a
       settlement that does not land, witnessed, unwitnessed and refused; and a refused append whose
       reason names a file.
-- [ ] The record change of ADR-095, task 6b3d2: `config`: a settlement that disagrees. An
+- [x] The record change of ADR-095, task 6b3d2: `config`: a settlement that disagrees. An
       `applied` names the change as the zone serves it, which must be the change of its row: at
       the place after the journal before it, under its revision, at the head that the zone serves
       now, and at the place and the revision that the pending row names. A row settled otherwise, a
@@ -1570,31 +1570,35 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       with the bases that the admission read, the append at that place, the publish, the head and
       the notes (`serve_append`, as for an update), the version from a view of the new head that
       is built and not stored (the view is stored as the lock goes), and the settlement `applied`.
-      Tests: a change that lands on a zone with no journal, with its answer, its serial, its
-      witness, its repeat and a start that serves it with the same version; and the tests that met
-      the end of 6b2, now landed.
+      Each result that does not settle: a write or a sync that failed owes the result; a refusal
+      that no check foresaw settles `failed` with the stored `500` `append-refused`, or owes it
+      where the ledger does not take it; a settlement that the ledger does not take owes it; and a
+      version that is not known owes the result with nothing settled. Tests: a change that lands on
+      a zone with no journal, with its answer, its serial, its witness, its repeat and a start that
+      serves it with the same version; the tests that met the end of 6b2, now landed; a write and a
+      sync that fail; a refusal after the row, settled and owed, with its problem and a restart; a
+      settlement that does not land; a version that is not known; a reader between the version and
+      the settlement, who sees the version before; and the barrier against a client update and
+      another change after each owed result.
 - [ ] The record change of ADR-095, task 6b4b: `config`: the serial of each scheme on a change
       that lands, and the quiet note of the checkpoints for a zone with no update policy (Decision
       1, point 5). Tests: a change that lands and a start under `increment`, `unixtime` and `date`,
       with the answer, the SOA served, the frame, the repeat and the version; and the quiet note
       of a zone with no policy and none for a zone with one.
-- [ ] The record change of ADR-095, task 6b4c: `config`: each result that the landing owes, and a
-      pending row of another writer. A write or a sync that failed owes the result; a refusal that
-      no check foresaw settles `failed` with the stored `500` `append-refused`, or owes it where the
-      ledger does not take it; a settlement that the ledger does not take owes it; and a version
-      that is not known owes the result with nothing settled. A pending row of the same request
-      that another writer started, found at the repeat lookup, at the admission or at the start,
-      holds its zone as owing its result (`Owed::Started`) before the `503`. A start that refuses
-      after `made_journal`, which only a writer outside the lock of the applier can cause, leaves
-      that journal empty: a valid state that serves nothing new, which fails safe, as the main
-      agent decided. `manual/troubleshooting.md` gains the results that a running server owes, a
-      version that stays where the witness landed, a frame that the last run did not publish,
-      and the stop of a zone whose row and journal disagree. Tests: a write and a sync that fail;
-      a refusal after the row, settled and owed, with a restart; a settlement that does not land;
-      a version that is not known; a pending row of another writer before the admission and
-      before the start, with every writer of the zone at the barrier and another zone going on;
-      a quota that another writer fills before the start; and the barrier against a client update
-      and another change after each owed result.
+- [ ] The record change of ADR-095, task 6b4c: `config`: a pending row of another writer. A
+      pending row under the key of a request, of the same request or of another, which another
+      writer started, found at the repeat lookup, at the admission or at the start, holds the zone
+      of that row as owing its result (`Owed::Started`) before the answer. The zone is the one that
+      the ledger gives for the command of the row, where its journal is of it, and else every zone.
+      A start that refuses after `made_journal`, which only a writer outside the lock of the
+      applier can cause, leaves that journal empty: a valid state that serves nothing new, which
+      fails safe, as the main agent decided. `manual/troubleshooting.md` gains the results that a
+      running server owes, a version that stays where the witness landed, a frame that the last run
+      did not publish, and the stop of a zone whose row and journal disagree. Tests: a pending row
+      of the same request before the admission and before the start; a pending row of another
+      request at the repeat lookup, the admission and the start; each with every writer of the zone
+      at the barrier and another zone going on; and a quota that another writer fills before the
+      start.
 - [ ] The record change of ADR-095, task 6b5: `config`: each crash point that the matrix of the
       design names, after a restart, and the as-built text of 6b. Tests: an empty journal with no
       row, a pending row with no frame, a torn frame, a whole frame, a whole frame with its highest
