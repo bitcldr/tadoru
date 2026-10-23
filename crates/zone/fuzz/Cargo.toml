@@ -71,3 +71,10 @@ path = "fuzz_targets/zone_edit.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "zone_expire"
+path = "fuzz_targets/zone_expire.rs"
+test = false
+doc = false
+bench = false

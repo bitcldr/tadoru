@@ -264,7 +264,7 @@ the design of each stays in `05-dynamic-updates.md`.
       records, a group past 1 MiB, the order where the bound takes part of the list, groups of one
       age that a protected member orders, a frame of 1 MiB exactly and one octet more, the limit of
       the format, and two zones read apart from one text past the bound.
-- [ ] Aging, A4c1: the fuzz target `zone_expire`, with a model of its own for the exact selection
+- [x] Aging, A4c1: the fuzz target `zone_expire`, with a model of its own for the exact selection
       and the kept counts, the change, its frame, its replay and the bound of its text. A refusal is
       right only where the replay of the change of the model breaks a rule, with the same error.
       Its seeds.

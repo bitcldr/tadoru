@@ -2003,7 +2003,7 @@ undo. `03-config-store-and-api/14-backup-restore.md` gets a note in the same com
 
 ADR-156 decides the design, and the aging tasks of `10-dynamic-updates-later.md` build it.
 
-As built so far (A1a2 to A4b2):
+As built so far (A1a2 to A4c1):
 
 - `Zone` keeps `times`, a map from the identity of each served record (`RecordKey`) to its time. The
   marks of the files give the times, each turned into the identity of its record before the compile
@@ -2075,6 +2075,10 @@ As built so far (A1a2 to A4b2):
   (`SweepOutcome::Refused`). A removal that does not take is `NotSwept::Unreplayable`. `Kept`
   counts the protected stale records too. The clock, the graces and the writer are A6a to A6c, so
   nothing an operator sees changes yet.
+- The fuzz target `zone_expire` (A4c1) holds one sweep to a model of its own of ADR-156 point 8
+  and ADR-164: the protected records, the stale groups, the order, both bounds and the kept
+  counts, with the change, its frame, its octets, its replay and the bound of its text. A refusal
+  is right only where the replay of the change of the model breaks a rule, with the same error.
 - A change of times alone passes the room of ADR-094 where it does not grow the bound, a new time
   or a clear, and its export after is no longer than the export before and still fits one master
   file and the set (A1b6, ADR-156 point 3). So a zone past a cap by its bound takes a refresh, and
