@@ -20,8 +20,10 @@ use tadoru_core::{ChangeOrigin, CommandId, CommandState};
 use crate::error::StoreError;
 use crate::open::{Durability, Migration, open};
 
+mod ledger_prune;
 mod record_changes;
 
+pub use ledger_prune::{LEDGER_BATCH, LEDGER_KEEP_SECONDS};
 pub use record_changes::{
     AnswerBody, Excerpt, JournalBases, JournalSpan, MAX_ANSWER, MAX_EXCERPT, MAX_PRUNE_ROWS,
     MAX_RECORD_LINES, ProblemStatus, RECORD_CHANGE_WINDOW, RecordAdmission, RecordBound,
@@ -318,6 +320,11 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 12,
         statements: record_changes::MIGRATION_12,
+    },
+    // The index of the prune of the ledger (ADR-157).
+    Migration {
+        version: 13,
+        statements: ledger_prune::MIGRATION_13,
     },
 ];
 

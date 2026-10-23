@@ -401,6 +401,13 @@ impl ConfigManager {
     /// its removal in place of the update policy. An id of another form is refused before anything
     /// is read, and an id that the ledger holds for another record or another command is refused
     /// under the lock, before anything is written.
+    ///
+    /// The row stays at least 7 days after it finishes, and an add stays while it is held. Then
+    /// the prune of the ledger can delete it, so the same id is a new command after that
+    /// (ADR-157). [`acme_id`] draws 128 random bits for each new record, so no other command takes
+    /// its id. The task retries an add with the same id (`DNS01_TRIES` of the `acme` crate), and
+    /// the 7 days cover those repeats. A caller that passes an id of its own is outside that
+    /// guarantee.
     pub fn submit_acme_record(&self, record: AcmeRecord, id: CommandId, now: i64) -> AcmeOutcome {
         if !is_acme_id(&id) {
             return AcmeOutcome::RefusedFinal(format!(

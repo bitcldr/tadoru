@@ -34,8 +34,8 @@ pub use auth::{
 };
 pub use control::{
     AcmeAction, AcmeEntry, AcmeTxt, ControlStore, HeldAdd, JournalCommand, JournalPlace,
-    JournalRow, MAX_AUDIT_ROWS, MAX_GENERATION_BYTES, MAX_TEXT, Outcome, Recorded, Replacement,
-    ZoneJournal,
+    JournalRow, LEDGER_BATCH, LEDGER_KEEP_SECONDS, MAX_AUDIT_ROWS, MAX_GENERATION_BYTES, MAX_TEXT,
+    Outcome, Recorded, Replacement, ZoneJournal,
 };
 pub use control::{
     AnswerBody, Excerpt, JournalBases, JournalSpan, MAX_ANSWER, MAX_EXCERPT, MAX_PRUNE_ROWS,
