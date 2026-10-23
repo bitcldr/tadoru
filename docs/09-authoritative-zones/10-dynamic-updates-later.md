@@ -175,7 +175,7 @@ the design of each stays in `05-dynamic-updates.md`.
       `Change::text_bound_after` from the zone before, which judges the adds after the removals and
       counts a time change by its mark alone. Tests: a zone whose bound is counted by hand, and the
       delta of each kind of change written out. `manual/troubleshooting.md` says what a mark counts.
-- [ ] Aging, A1b3: the bound after a change equals the bound of the zone after, in the fuzz targets
+- [x] Aging, A1b3: the bound after a change equals the bound of the zone after, in the fuzz targets
       `zone_update`, `zone_edit` and `replay_fold`, and in the edit property test.
 - [ ] Aging, A1b4: `Change.times` as `zone::Times`, sorted in canonical DNS order (the order of
       `Zone::times`), with one entry per record, and checked against the records that the change
