@@ -175,4 +175,6 @@ impl ConfigManager {
 #[cfg(test)]
 mod anchor;
 #[cfg(test)]
+mod journals;
+#[cfg(test)]
 mod tests;

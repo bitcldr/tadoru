@@ -1,0 +1,249 @@
+//! The ledger arm against real journals and ACME records (ADR-079, ADR-082, ADR-157; task L2a2
+//! of `10-dynamic-updates-later.md`): what the prune of the ledger leaves for the lost rule, the
+//! recovery and a repeat of an id.
+
+#![allow(clippy::unwrap_used)]
+
+use std::sync::Arc;
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+use tadoru_core::{ChangeOrigin, ClockGate, CommandId};
+
+use super::super::acme::{AcmeOutcome, AcmeRecord, acme_id};
+use super::super::tests::{id, manager};
+use super::super::updates::tests::{add, command, journal, restarted, serving_with};
+use super::super::{Command, ConfigManager, Payload};
+use super::*;
+
+const DAY: i64 = 24 * 60 * 60;
+
+/// A gate that says `Synchronized`.
+fn synchronized() -> Arc<ClockGate> {
+    let gate = ClockGate::new(UNIX_EPOCH, Instant::now(), Duration::ZERO);
+    gate.witness();
+    Arc::new(gate)
+}
+
+fn batch(manager: &ConfigManager, wall: i64, at: Instant) -> Result<usize, PruneFailure> {
+    manager
+        .one_batch_at(ConfigManager::ledger_batch, &|| wall, &|| at)
+        .unwrap()
+        .outcome
+}
+
+/// Two updates of `example.test` at 200 and 201, pruned 8 days later: the manager, the length of
+/// the journal after the first, and the place of the second.
+fn pruned() -> (tempfile::TempDir, ConfigManager, u64, state::JournalPlace) {
+    let (dir, manager, _live) = serving_with(|manager| manager.with_clock(synchronized()));
+    manager
+        .submit_update(command("u1", add("a", 1)), 200)
+        .unwrap();
+    let short = std::fs::metadata(journal(&dir)).unwrap().len();
+    manager
+        .submit_update(command("u2", add("b", 2)), 201)
+        .unwrap();
+    let place = manager.control.places_of(&id("u2")).unwrap()[0];
+    assert_eq!(batch(&manager, 201 + 8 * DAY, Instant::now()), Ok(2));
+    (dir, manager, short, place)
+}
+
+/// After a prune of two updates, their rows and places are gone and `journal_highest` keeps the
+/// sequence of the second (review LPP-002). A new update takes the next sequence, not a freed
+/// one. A restart with the journal whole replays it, claims no command and makes none. Break: a
+/// prune that deletes `journal_highest` with the places.
+#[test]
+fn a_pruned_update_leaves_the_highest_sequence_and_the_journal_replays() {
+    let (dir, manager, _, place) = pruned();
+    for gone in ["u1", "u2"] {
+        assert_eq!(manager.control.get(&id(gone)).unwrap(), None, "{gone}");
+        assert!(manager.control.places_of(&id(gone)).unwrap().is_empty());
+    }
+    let highest = manager.control.highest_sequence(place.journal).unwrap();
+    assert_eq!(highest, Some(place.sequence));
+    manager
+        .submit_update(command("u3", add("c", 3)), 300)
+        .unwrap();
+    let next = manager.control.places_of(&id("u3")).unwrap();
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0].journal, place.journal);
+    assert_eq!(next[0].sequence, place.sequence + 1, "no freed place");
+    let commands = manager.control.audit(0, 1_000).unwrap().len();
+    drop(manager);
+
+    let (manager, _live, replayed) = restarted(&dir);
+    assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+    assert!(manager.control.unfinished().unwrap().is_empty());
+    assert_eq!(manager.control.audit(0, 1_000).unwrap().len(), commands);
+}
+
+/// After the prune, a journal cut short below the highest sequence that the ledger keeps reads as
+/// lost at the next start, though the place of its last transaction is gone with its command
+/// (review LPP-002, ADR-079). Break: the same prune that deletes `journal_highest`.
+#[test]
+fn a_journal_cut_short_after_a_prune_reads_as_lost() {
+    let (dir, manager, short, _) = pruned();
+    drop(manager);
+    let path = journal(&dir);
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes.truncate(usize::try_from(short).unwrap());
+    std::fs::write(&path, &bytes).unwrap();
+    let (_manager, _live, replayed) = restarted(&dir);
+    assert_eq!(replayed.stopped.len(), 1, "{:?}", replayed.stopped);
+    assert!(
+        replayed.stopped[0].1.contains("does not reach sequence 2"),
+        "{}",
+        replayed.stopped[0].1
+    );
+}
+
+const VALUE: &str = "JeUeUdF39EZk2D5NExf0aKLwhnjoNk6Pl4QuOeofDQk";
+const OWNER: &str = "_acme-challenge.example.test.";
+
+/// A manager that serves `example.test` and orders a certificate of it with dns-01, with a gate
+/// that says `Synchronized`.
+fn acme_serving() -> (tempfile::TempDir, ConfigManager, Arc<crate::live::Live>) {
+    let (dir, manager) = manager();
+    let live = Arc::new(crate::live::Live::starting());
+    let manager = manager
+        .with_live(Arc::clone(&live))
+        .with_clock(synchronized());
+    let file = |path: &str, content: &str| Payload::CreateFile {
+        path: std::path::PathBuf::from(path),
+        content: content.into(),
+    };
+    let change = |name: &str, payload: Payload| {
+        let command = Command {
+            id: id(name),
+            origin: ChangeOrigin::Filesystem,
+            revision: None,
+            payload,
+        };
+        manager.submit(command, 150).unwrap();
+    };
+    change(
+        "add-zone",
+        Payload::Batch(vec![
+            file(
+                "zones/example-test/zone.toml",
+                "name = \"example.test\"\nkind = \"primary\"\n",
+            ),
+            file(
+                "zones/example-test/records.zone",
+                super::super::tests::ZONE_RECORDS,
+            ),
+        ]),
+    );
+    change(
+        "acme-node",
+        Payload::ReplaceFile {
+            path: std::path::PathBuf::from(crate::node::FILE),
+            content: "tls_listen = [\"127.0.0.1:8853\"]\nacme_terms_agreed = true\n\
+                      acme_challenge = \"dns-01\"\nacme_names = [\"example.test\"]\n"
+                .into(),
+        },
+    );
+    (dir, manager, live)
+}
+
+fn try_add(
+    manager: &ConfigManager,
+    live: &crate::live::Live,
+    add: &CommandId,
+    now: i64,
+) -> AcmeOutcome {
+    let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
+    manager.submit_acme_record(record, add.clone(), now)
+}
+
+fn repeat(manager: &ConfigManager, add: &CommandId) -> Option<AcmeOutcome> {
+    manager.answer_acme_repeat(add, "example-test", OWNER, VALUE)
+}
+
+/// An ACME add that the task retries with its id answers from its row across a prune and a
+/// recovery (review LPP-001): a held add, 8 days of real time later; an add refused before its
+/// append, which let itself go, 6 days later; and the same add after a step of the wall clock of
+/// 8 days in a minute, which holds the arm. Breaks: a prune that takes a held add, and an arm
+/// that trusts a wall clock that stepped.
+#[test]
+fn an_acme_add_retried_with_its_id_answers_from_its_row() {
+    let start = Instant::now();
+    let (dir, manager, live) = acme_serving();
+    let held = acme_id();
+    assert_eq!(try_add(&manager, &live, &held, 200), AcmeOutcome::Applied);
+    let later = start + Duration::from_secs((8 * DAY).unsigned_abs());
+    assert_eq!(batch(&manager, 200, start), Ok(0));
+    assert_eq!(batch(&manager, 200 + 8 * DAY, later), Ok(0));
+    drop(manager);
+    let (manager, _live, _) = restarted(&dir);
+    assert_eq!(repeat(&manager, &held), Some(AcmeOutcome::Applied));
+    drop(manager);
+
+    for (label, wall, real) in [
+        (
+            "6 days",
+            6 * DAY,
+            Duration::from_secs((6 * DAY).unsigned_abs()),
+        ),
+        ("a step of 8 days", 8 * DAY, Duration::from_secs(60)),
+    ] {
+        let (dir, manager, live) = acme_serving();
+        assert_eq!(batch(&manager, 200, start), Ok(0), "{label}");
+        let freeze = manager.freeze(
+            &zone::ZoneId::new("example-test").unwrap(),
+            id("freeze-1"),
+            ChangeOrigin::Api {
+                user: String::from("operator"),
+            },
+            200,
+        );
+        assert!(freeze.is_ok(), "{label}: {freeze:?}");
+        let refused = acme_id();
+        let first = try_add(&manager, &live, &refused, 200);
+        assert!(
+            matches!(first, AcmeOutcome::RefusedRetry(_)),
+            "{label}: {first:?}"
+        );
+        assert!(!manager.control.acme_entry(&refused).unwrap().unwrap().1);
+        let outcome = batch(&manager, 200 + wall, start + real);
+        match label {
+            "6 days" => assert_eq!(outcome, Ok(0)),
+            _ => assert!(
+                matches!(outcome, Err(PruneFailure::Clock(ClockHold::Stepped { .. }))),
+                "{outcome:?}"
+            ),
+        }
+        drop(manager);
+        let (manager, _live, _) = restarted(&dir);
+        assert_eq!(repeat(&manager, &refused), Some(first), "{label}");
+    }
+}
+
+/// A removal that finished after its add, whose add the prune took, answers its repeat from its
+/// row, and the TXT set stays as the removal left it (review LPP-003). Break: a repeat that
+/// follows `removes` to the add that went.
+#[test]
+fn a_finished_removal_whose_add_went_answers_its_repeat() {
+    let start = Instant::now();
+    let (_dir, manager, live) = acme_serving();
+    let add = acme_id();
+    assert_eq!(try_add(&manager, &live, &add, 200), AcmeOutcome::Applied);
+    let owner = dns_proto::Name::from_text(OWNER).unwrap();
+    let zone = zone::ZoneId::new("example-test").unwrap();
+    let removal = || AcmeRecord::remove(zone.clone(), owner.clone(), VALUE, add.clone()).unwrap();
+    let removed = acme_id();
+    let at = 200 + 3 * DAY;
+    assert_eq!(
+        manager.submit_acme_record(removal(), removed.clone(), at),
+        AcmeOutcome::Applied
+    );
+    let served = live.load().revision;
+    let later = start + Duration::from_secs((8 * DAY).unsigned_abs());
+    assert_eq!(batch(&manager, 200, start), Ok(0));
+    assert_eq!(batch(&manager, 200 + 8 * DAY, later), Ok(1));
+    assert_eq!(manager.control.get(&add).unwrap(), None);
+    assert_eq!(
+        manager.submit_acme_record(removal(), removed, 200 + 8 * DAY),
+        AcmeOutcome::Applied
+    );
+    assert_eq!(live.load().revision, served);
+}
