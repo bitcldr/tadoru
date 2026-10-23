@@ -470,19 +470,21 @@ pub struct ConfigManager {
     /// The zones due for the prune of their journal, with the moment each became due
     /// (`command/journal_prune.rs`, ADR-151).
     prunes: Mutex<journal_prune::Prunes>,
-    /// The clock gate of the process, for the write-path refusal of a negative trust anchor, and
-    /// for the prune of the ledger, which runs only where it says `Synchronized`.
+    /// The clock gate of the process, for the write-path refusal of a negative trust anchor.
     ///
-    /// `None` where nobody handed one in, and then the refusal reads the bounds of `until` alone,
-    /// and the ledger keeps every row. The binary hands in the gate the query path reads, so both
-    /// agree on the clock.
+    /// `None` where nobody handed one in, and then the refusal reads the bounds of `until` alone.
+    /// The binary hands in the gate the query path reads, so both agree on the clock.
     clock: Option<Arc<tadoru_core::ClockGate>>,
-    /// The anchor of the ledger arm of the prunes (`command/ledger_prune.rs`), under the lock of
-    /// the applier.
+    /// The frame of the ledger arm of the prunes for this process (ADR-166 point 2,
+    /// `command/ledger_prune.rs`), set at its first batch, under the lock of the applier.
     #[allow(
         dead_code,
-        reason = "L2b of 10-dynamic-updates-later.md gives the batch of the ledger to the rounds"
+        reason = "L2b2 of 10-dynamic-updates-later.md gives the batch of the ledger to the rounds"
     )]
+    ledger_frame: Mutex<Option<state::LedgerFrame>>,
+    /// The anchor of the step rule that ADR-166 replaced, read by nothing. L2d4c of
+    /// `10-dynamic-updates-later.md` deletes it.
+    #[allow(dead_code, reason = "L2d4c of 10-dynamic-updates-later.md deletes it")]
     ledger_anchor: Mutex<ledger_prune::LedgerAnchor>,
 }
 
@@ -608,6 +610,7 @@ impl ConfigManager {
             checkpoints: Mutex::default(),
             prunes: Mutex::default(),
             clock: None,
+            ledger_frame: Mutex::default(),
             ledger_anchor: Mutex::default(),
         }
     }
