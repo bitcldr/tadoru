@@ -268,6 +268,7 @@ pub const ROUTES: &[Route] = &[
     // The open routes.
     read("/api/health", Needs::Open, false),
     read("/api/openapi.json", Needs::Open, false),
+    read("/api/setup", Needs::Open, false),
     change(Method::POST, "/api/setup", Needs::Open, false, SMALL_BODY),
     change(Method::POST, "/api/session", Needs::Open, false, SMALL_BODY),
     // The reads.

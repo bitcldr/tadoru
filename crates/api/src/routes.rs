@@ -50,7 +50,7 @@ pub fn router() -> Router<ApiState> {
             axum::routing::put(set_password),
         )
         .route("/accounts/history", get(account_history))
-        .route("/setup", post(setup))
+        .route("/setup", get(setup_state).post(setup))
         .route("/session", post(log_in).delete(log_out))
         .route("/tokens", get(list_tokens).post(create_token))
         .route("/tokens/{token}", axum::routing::delete(revoke_token))
@@ -3016,6 +3016,53 @@ async fn setup(
     }
 }
 
+/// Whether this server still needs its first administrator, and whether the setup token in the
+/// state root still works. A token that expired is not usable, and a restart of the server writes
+/// a new one.
+///
+/// Open: it needs no credential, and it ignores one that the request carries. The answer names
+/// no token and no path.
+#[utoipa::path(
+    get,
+    path = "/api/setup",
+    tag = "session",
+    security(),
+    responses(
+        (status = 200, body = setup_token::SetupState, description = "Where setup stands. `token_usable` is there while `needed` is true", examples(
+            ("needed" = (summary = "Nobody can administer this server yet, and the token in the state root expired", value = json!({"needed": true, "token_usable": false}))),
+            ("set_up" = (summary = "An administrator can log in", value = json!({"needed": false}))),
+        )),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the store failed"),
+    ),
+)]
+async fn setup_state(State(state): State<ApiState>) -> axum::response::Response {
+    let root = state.config.roots().state.path.clone();
+    let auth = std::sync::Arc::clone(&state.auth);
+    let now = now_seconds();
+    match tokio::task::spawn_blocking(move || setup_token::status(&root, &auth, now)).await {
+        Ok(Ok(answer)) => Json(answer).into_response(),
+        // A stranger reads this answer, so the cause goes to the log and not to the detail.
+        Ok(Err(error)) => {
+            tracing::error!(%error, "the state of setup could not be read");
+            unreadable_setup().into_response()
+        }
+        Err(error) => {
+            tracing::error!(%error, "the state of setup could not be read");
+            unreadable_setup().into_response()
+        }
+    }
+}
+
+/// The 500 of `GET /api/setup`, with no cause in it.
+fn unreadable_setup() -> Problem {
+    Problem::new(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "storage",
+        "The state of setup could not be read",
+        "the store could not be read. The log of the server says why",
+    )
+}
+
 /// The longest label a token can carry.
 ///
 /// Long enough for a sentence about what the token is for, and far short of what the
@@ -5502,6 +5549,7 @@ pub(crate) fn now_seconds() -> i64 {
         account_history,
         revisions,
         rollback,
+        setup_state,
         setup,
         log_in,
         log_out,
@@ -5550,6 +5598,7 @@ pub(crate) fn now_seconds() -> i64 {
         Revision,
         Applied,
         Problem,
+        setup_token::SetupState,
         Setup,
         Identity,
         Login,
@@ -8467,6 +8516,90 @@ mod tests {
         let bob = store.account_named("bob").unwrap().expect("bob");
         assert_eq!(bob.role, Role::Admin);
         assert!(bob.can_log_in());
+    }
+
+    /// `GET /api/setup` on every door, through the real router: a usable token, a missing one,
+    /// and an administrator. It needs no credential, a wrong one changes nothing and counts no
+    /// failure, and the answer is not kept by a cache.
+    #[tokio::test]
+    async fn the_setup_state_is_open_on_every_door() {
+        for door in [crate::Door::Socket, crate::Door::Api, crate::Door::Console] {
+            let (dir, state, _manager, token) = crate::testing::fresh();
+            let attempts = std::sync::Arc::clone(&state.attempts);
+            let router = crate::testing::router(state, door);
+            let read = |credential: Option<(&str, String)>| {
+                let mut request = Request::builder().uri("/api/setup");
+                if let Some((name, value)) = credential {
+                    request = request.header(name, value);
+                }
+                request.body(Body::empty()).unwrap()
+            };
+            let answer = |request: Request<Body>| {
+                let router = router.clone();
+                async move {
+                    let answer = router.oneshot(request).await.unwrap();
+                    let cache = answer.headers().get(header::CACHE_CONTROL).cloned();
+                    let bytes = axum::body::to_bytes(answer.into_body(), 1 << 20);
+                    let body = String::from_utf8(bytes.await.unwrap().to_vec()).unwrap();
+                    (body, cache)
+                }
+            };
+            let usable = String::from(r#"{"needed":true,"token_usable":true}"#);
+            let no_store = Some(axum::http::HeaderValue::from_static("no-store"));
+            assert_eq!(answer(read(None)).await, (usable.clone(), no_store.clone()));
+            let bearer = format!("Bearer {}", crate::testing::TOKEN);
+            let wrong = [
+                ("authorization", bearer),
+                ("cookie", String::from("tadoru_session=gone.not-a-secret")),
+            ];
+            for credential in wrong {
+                let (body, _) = answer(read(Some(credential.clone()))).await;
+                assert_eq!(body, usable, "{door:?} {credential:?}");
+            }
+            assert_eq!(attempts.count("id testtoken"), (0, 0), "{door:?}");
+            assert_eq!(attempts.count("cred 192.0.2.9"), (0, 0), "{door:?}");
+
+            // A missing token is not usable, and the answer names no path.
+            let file = crate::setup::path(&dir.path().join("state"));
+            let kept = std::fs::read(&file).unwrap();
+            std::fs::remove_file(&file).unwrap();
+            let (body, _) = answer(read(None)).await;
+            assert_eq!(body, r#"{"needed":true,"token_usable":false}"#, "{door:?}");
+            // Back as the store writes it, at mode 0600, so the token is usable again.
+            let mut restore = std::fs::OpenOptions::new();
+            restore.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut restore, crate::setup::FILE_MODE);
+            std::io::Write::write_all(&mut restore.open(&file).unwrap(), &kept).unwrap();
+            let (body, _) = answer(read(None)).await;
+            assert_eq!(body, usable, "{door:?}");
+
+            let (status, body) = call(&router, redeem_as(&token, "alice")).await;
+            assert_eq!(status, StatusCode::OK, "{door:?} {body}");
+            let (body, cache) = answer(read(None)).await;
+            assert_eq!((body.as_str(), cache), (r#"{"needed":false}"#, no_store));
+        }
+    }
+
+    /// `token_usable` is the question of the next start, not of a redemption. A token whose file
+    /// somebody widened is one the next start replaces, and until then it still redeems.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_widened_token_is_not_usable_and_still_redeems() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, state, _manager, token) = crate::testing::fresh();
+        let auth = std::sync::Arc::clone(&state.auth);
+        let root = dir.path().join("state");
+        let router = crate::testing::router(state, crate::Door::Socket);
+        let widened = std::fs::Permissions::from_mode(0o644);
+        std::fs::set_permissions(crate::setup::path(&root), widened).unwrap();
+        let answer = crate::setup::status(&root, &auth, now_seconds()).unwrap();
+        assert_eq!(
+            serde_json::to_value(answer).unwrap(),
+            serde_json::json!({"needed": true, "token_usable": false})
+        );
+        let (status, body) = call(&router, redeem_as(&token, "alice")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
     }
 
     /// Wrong setup tokens whose identifier reads like the key of a login count under a key of

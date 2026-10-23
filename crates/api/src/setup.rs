@@ -72,54 +72,102 @@ pub enum Setup {
 /// Found by review. Both halves are one row now (ADR-021), so the store answers it
 /// in one query rather than this walking two sources.
 pub fn ensure(state_root: &Path, auth: &AuthStore, now: i64) -> Result<Setup, SetupError> {
-    let file = path(state_root);
-
     if auth.administrator_can_log_in()? {
         forget(state_root, auth)?;
         return Ok(Setup::NotNeeded);
     }
-
-    // A token is only usable when both halves are there and they agree: the row
-    // that proves it, and the file that carries the secret the row was made from. A
-    // file without a row cannot be redeemed, a row without a file is a secret
-    // nobody has, and a file somebody replaced proves nothing. Found by review.
-    if file.exists()
-        && let Some(presented) = read(&file).and_then(|text| Presented::parse(text.expose()))
-        && auth.token(&presented.id)?.is_some_and(|token| {
-            token.kind == TokenKind::Setup
-                && token.usable_at(now)
-                && tadoru_core::token_matches(&presented.secret, &token.verifier)
-        })
-    {
-        // The mode as well. A file that somebody widened is a secret anybody on the
-        // machine could already have read, so the token goes and a new one is
-        // written. Narrowing the mode and keeping the secret was the first version
-        // of this, and it treated a disclosure as though it could be taken back.
-        // Nothing can un-read a file. A new token costs one row and one write, and
-        // it is written through the atomic path, which sets the mode before the name
-        // exists. Found by review.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&file)
-                .map(|metadata| metadata.permissions().mode() & 0o777)
-                .unwrap_or(FILE_MODE);
-            if mode != FILE_MODE {
-                tracing::warn!(
-                    path = %file.display(),
-                    found = format!("{mode:o}"),
-                    "the setup token file was readable by more than its owner, so it \
-                     is replaced"
-                );
-                forget(state_root, auth)?;
-                return write_new(state_root, auth, now).map(Setup::Written);
-            }
-        }
+    if usable(state_root, auth, now)? {
         return Ok(Setup::Kept);
     }
-
+    // A widened file is said out loud, because it means the secret may have been read.
+    let file = path(state_root);
+    if let Some(mode) = widened(&file) {
+        tracing::warn!(
+            path = %file.display(),
+            found = format!("{mode:o}"),
+            "the setup token file was readable by more than its owner, so it is replaced"
+        );
+    }
     forget(state_root, auth)?;
     write_new(state_root, auth, now).map(Setup::Written)
+}
+
+/// Whether the setup token in `state_root` works at `now`.
+///
+/// The one test of a token: `ensure` keeps a token where this says true and writes a new one
+/// where it says false, and `GET /api/setup` answers with it. So the two never disagree. It reads
+/// and writes nothing else.
+///
+/// A token is only usable when both halves are there and they agree: the row that proves it, and
+/// the file that carries the secret the row was made from. A file without a row cannot be
+/// redeemed, a row without a file is a secret nobody has, and a file somebody replaced proves
+/// nothing. Found by review.
+pub fn usable(state_root: &Path, auth: &AuthStore, now: i64) -> Result<bool, StoreError> {
+    let file = path(state_root);
+    let Some(presented) = read(&file).and_then(|text| Presented::parse(text.expose())) else {
+        return Ok(false);
+    };
+    let matches = auth.token(&presented.id)?.is_some_and(|token| {
+        token.kind == TokenKind::Setup
+            && token.usable_at(now)
+            && tadoru_core::token_matches(&presented.secret, &token.verifier)
+    });
+    // The mode as well. A file that somebody widened is a secret anybody on the machine could
+    // already have read, so it is not usable, and `ensure` writes a new one. Narrowing the mode
+    // and keeping the secret was the first version of this, and it treated a disclosure as though
+    // it could be taken back. Found by review.
+    Ok(matches && widened(&file).is_none())
+}
+
+/// The mode of the file, where somebody other than its owner can read it. A mode that cannot be
+/// read counts as narrow, as it did before `usable` was a function of its own.
+fn widened(file: &Path) -> Option<u32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(file)
+            .map(|metadata| metadata.permissions().mode() & 0o777)
+            .ok()
+            .filter(|mode| *mode != FILE_MODE)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = file;
+        None
+    }
+}
+
+/// Whether this server still needs its first administrator, and whether its setup token works.
+///
+/// The answer of `GET /api/setup`. Only `setup::status` builds one, so `token_usable` is there
+/// exactly while `needed` is true. It names no token and no path, because a stranger calls this
+/// route.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+pub struct SetupState {
+    /// True while no account with the role `admin` can log in. That is when a start writes a
+    /// setup token.
+    needed: bool,
+    /// Whether a start would keep the setup token in the state root. There while `needed` is
+    /// true. False means that the next start writes a new token: the file is missing, does not
+    /// read, or no longer matches its row, its row expired, or, on Unix, its mode is wider than
+    /// 0600. Until that start, a token copied before can still redeem.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    token_usable: Option<bool>,
+}
+
+/// Where setup stands, at `now`. It writes nothing: no file, no row and no mode. An open route
+/// calls it for a stranger, and a stranger must not make the server write a secret.
+pub fn status(state_root: &Path, auth: &AuthStore, now: i64) -> Result<SetupState, StoreError> {
+    if auth.administrator_can_log_in()? {
+        return Ok(SetupState {
+            needed: false,
+            token_usable: None,
+        });
+    }
+    Ok(SetupState {
+        needed: true,
+        token_usable: Some(usable(state_root, auth, now)?),
+    })
 }
 
 /// A new token: the row that proves it, and the file that carries it.
@@ -473,6 +521,151 @@ mod tests {
                 "the widened token's row stayed, so it is still a way in"
             );
         }
+    }
+
+    /// Each part of the test of a token counts, and `ensure` agrees with `usable` on each one: a
+    /// new token where it says false, and the same token where it says true.
+    #[test]
+    fn each_part_of_the_test_of_a_token_counts() {
+        type Break = fn(&Path, &AuthStore, &Secret) -> i64;
+        let cases: &[(&str, Break)] = &[
+            ("a token 24 hours old", |_, _, _| 1000 + LIFETIME),
+            ("a missing file", |root, _, _| {
+                std::fs::remove_file(path(root)).unwrap();
+                1000
+            }),
+            ("a file that does not parse", |root, _, _| {
+                std::fs::write(path(root), "not a token\n").unwrap();
+                1000
+            }),
+            ("an id with no row", |root, _, _| {
+                let (_, whole) = Presented::generate();
+                std::fs::write(path(root), format!("{}\n", whole.expose())).unwrap();
+                1000
+            }),
+            ("a row of the kind api", |root, auth, _| {
+                let by = state::Actor::nobody("test");
+                let viewer = tadoru_core::Role::Viewer;
+                let bob = auth.create_account("bob", viewer, None, None, &by, 1000);
+                let (presented, whole) = Presented::generate();
+                let row = Token {
+                    id: presented.id,
+                    verifier: hash_token(&presented.secret),
+                    kind: TokenKind::Api,
+                    label: None,
+                    account: Some(bob.unwrap().id),
+                    created_at: 1000,
+                    expires_at: None,
+                    spent_at: None,
+                };
+                auth.put_token(&row, None, 1000).unwrap();
+                std::fs::write(path(root), format!("{}\n", whole.expose())).unwrap();
+                1000
+            }),
+            (
+                "the id of the row and another secret",
+                |root, _, written| {
+                    let (id, _) = written.expose().split_once('.').expect("a token");
+                    std::fs::write(path(root), format!("{id}.0011223344556677\n")).unwrap();
+                    1000
+                },
+            ),
+            #[cfg(unix)]
+            ("a file at mode 0644", |root, _, _| {
+                use std::os::unix::fs::PermissionsExt;
+                let widened = std::fs::Permissions::from_mode(0o644);
+                std::fs::set_permissions(path(root), widened).unwrap();
+                1000
+            }),
+        ];
+        for (case, broken) in cases {
+            let (dir, auth) = store();
+            let Setup::Written(written) = ensure(dir.path(), &auth, 1000).unwrap() else {
+                panic!("a first boot needs a token");
+            };
+            // The control: the token as a start wrote it.
+            assert!(usable(dir.path(), &auth, 1000).unwrap(), "{case}");
+            let now = broken(dir.path(), &auth, &written);
+            assert!(!usable(dir.path(), &auth, now).unwrap(), "{case}");
+            let Setup::Written(new) = ensure(dir.path(), &auth, now).unwrap() else {
+                panic!("{case}: ensure kept a token that usable refused");
+            };
+            assert_ne!(new, written, "{case}");
+            assert!(usable(dir.path(), &auth, now).unwrap(), "{case}");
+            assert!(matches!(
+                ensure(dir.path(), &auth, now).unwrap(),
+                Setup::Kept
+            ));
+        }
+    }
+
+    /// Setup is needed while no administrator can log in. An operator who can is no
+    /// administrator. Once one can, the answer holds `needed` alone.
+    #[test]
+    fn the_status_follows_the_administrator() {
+        let (dir, auth) = store();
+        let answer = |now| serde_json::to_value(status(dir.path(), &auth, now).unwrap()).unwrap();
+        assert_eq!(
+            answer(1000),
+            serde_json::json!({"needed": true, "token_usable": false})
+        );
+        ensure(dir.path(), &auth, 1000).unwrap();
+        assert_eq!(
+            answer(1000),
+            serde_json::json!({"needed": true, "token_usable": true})
+        );
+        let by = state::Actor::nobody("test");
+        let verifier = Some(crate::testing::verifier());
+        auth.create_account("op", tadoru_core::Role::Operator, None, verifier, &by, 1000)
+            .unwrap();
+        assert_eq!(
+            answer(1000),
+            serde_json::json!({"needed": true, "token_usable": true})
+        );
+        auth.create_account("alice", tadoru_core::Role::Admin, None, verifier, &by, 1000)
+            .unwrap();
+        assert_eq!(answer(1000), serde_json::json!({"needed": false}));
+    }
+
+    /// Every file under `root`, with its bytes and, on Unix, its mode. Not `auth.sqlite-shm`: it is
+    /// the shared memory of SQLite, where every reader marks what it reads. The database and its
+    /// write-ahead log are in.
+    fn every_file(root: &Path) -> Vec<(PathBuf, Vec<u8>, u32)> {
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(root).unwrap() {
+            let entry = entry.unwrap().path();
+            if entry.to_string_lossy().ends_with("-shm") {
+                continue;
+            }
+            #[cfg(unix)]
+            let mode = {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::metadata(&entry).unwrap().permissions().mode()
+            };
+            #[cfg(not(unix))]
+            let mode = 0;
+            files.push((entry.clone(), std::fs::read(&entry).unwrap(), mode));
+        }
+        files.sort();
+        files
+    }
+
+    /// The status writes nothing, not even for a token that `ensure` would replace.
+    #[test]
+    fn the_status_writes_nothing() {
+        let (dir, auth) = store();
+        ensure(dir.path(), &auth, 1000).unwrap();
+        let before = every_file(dir.path());
+        let expired = 1000 + LIFETIME;
+        let answer = status(dir.path(), &auth, expired).unwrap();
+        assert_eq!(answer.token_usable, Some(false));
+        assert_eq!(every_file(dir.path()), before);
+        // The control: a start on the same root writes a new file.
+        assert!(matches!(
+            ensure(dir.path(), &auth, expired).unwrap(),
+            Setup::Written(_)
+        ));
+        assert_ne!(every_file(dir.path()), before);
     }
 
     /// A server left with no administrator who can log in gets a setup token,

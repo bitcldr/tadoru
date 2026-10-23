@@ -345,6 +345,7 @@ The open routes:
 | ------------------- | --------- | ------------- | -------------------------------------------- |
 | `/api/health`       | GET, HEAD | none          | Liveness with no credential, see below       |
 | `/api/openapi.json` | GET, HEAD | none          | The schema document                          |
+| `/api/setup`        | GET, HEAD | none          | Whether setup is still needed                |
 | `/api/setup`        | POST      | 16 KiB        | The body carries the setup token             |
 | `/api/session`      | POST      | 16 KiB        | The body carries the name and the password   |
 | Outside `/api`      | GET, HEAD | none          | The console files, on `console_listen` alone |
@@ -421,7 +422,7 @@ and it regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_RE
 | 503    | `busy`                                    | The budget of bodies stayed full for 5 s                                               | With a body    |
 
 (a) and `/api/health`, for a credential that proves no caller. (b) and `/api/health`,
-`/api/setup` and `POST /api/session`.
+`POST /api/setup` and `POST /api/session`.
 
 An open route reads no credential that the request carries, with one exception: `/api/health`
 reads it to choose between `Liveness` and the whole report. `/api/openapi.json`, `/api/setup`,
