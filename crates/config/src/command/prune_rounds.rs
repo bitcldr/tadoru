@@ -271,8 +271,8 @@ impl ConfigManager {
         }
         match kind {
             PruneKind::Window => Some(Self::window_batch),
-            // The audit comes with task 9a3, and the ledger with L2.
-            PruneKind::Audit | PruneKind::Ledger => None,
+            PruneKind::Audit => Some(Self::audit_batch),
+            PruneKind::Ledger => None,
         }
     }
 }
@@ -618,17 +618,18 @@ mod tests {
         assert_eq!(before, [0; 3]);
     }
 
-    /// An arm takes part only where its batch is built: the window runs, and the ledger cannot be
-    /// on before L2 builds its batch (review R9N-010).
+    /// An arm takes part only where its batch is built: the window and the audit run, and the
+    /// ledger cannot be on before L2 builds its batch (review R9N-010).
     #[test]
     fn an_arm_with_no_batch_takes_no_part() {
         let (_dir, manager) = super::super::tests::manager();
         assert!(manager.batch_of(PruneKind::Window).is_some());
+        assert!(manager.batch_of(PruneKind::Audit).is_some());
         assert!(manager.batch_of(PruneKind::Ledger).is_none());
         let start = Instant::now();
         let rounds = manager.prune_rounds(&|| 0, &|| false, &|| start, 0);
         let kinds: Vec<PruneKind> = rounds.events.iter().map(|event| event.kind).collect();
-        assert_eq!(kinds, [PruneKind::Window]);
+        assert_eq!(kinds, [PruneKind::Window, PruneKind::Audit]);
     }
 
     /// The start runs one batch of each arm that is built, with no budget and no wait.
