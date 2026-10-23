@@ -2174,11 +2174,15 @@ impl ConfigManager {
                     if let Some(frozen) = one.frozen {
                         out.frozen.push((id.clone(), frozen));
                     }
-                    if let Some((zone, head)) = one.replayed {
-                        if !held_stopped.contains(id) {
-                            out.heads.push((id.clone(), head));
+                    match one.replayed {
+                        Some((zone, head)) => {
+                            if !held_stopped.contains(id) {
+                                out.heads.push((id.clone(), head));
+                            }
+                            zones.push(zone);
                         }
-                        zones.push(zone);
+                        None if !held_stopped.contains(id) => out.at_files.push(id.clone()),
+                        None => {}
                     }
                 }
                 // A read that says nothing of the journal refuses the generation, whatever it
@@ -2279,7 +2283,10 @@ impl ConfigManager {
                 self.set_head(id, Head::Unsettled { known: place });
             }
         }
-        // A zone that owes the result of a change of records stays held through the generation.
+        // A zone that owes the result of a change of records stays held through the generation. One
+        // that the generation serves at its files no longer holds the journal of the result, so
+        // its head goes (task 7a2a).
+        self.detach_owed_at_files(&replay.at_files);
         self.hold_owed_heads();
     }
 
@@ -4223,6 +4230,9 @@ pub(super) struct GenerationReplay {
     stopped: Vec<(zone::ZoneId, Arc<str>)>,
     /// The zones whose journal ends in a freeze that stands, with the freeze, published frozen.
     frozen: Vec<(zone::ZoneId, zone::journal::Frozen)>,
+    /// The zones that the generation serves at their files: the reading replayed no journal of
+    /// them, and this process holds none of them stopped (task 7a2a).
+    at_files: Vec<zone::ZoneId>,
 }
 
 impl GenerationReplay {
