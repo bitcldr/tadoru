@@ -2003,7 +2003,7 @@ undo. `03-config-store-and-api/14-backup-restore.md` gets a note in the same com
 
 ADR-156 decides the design, and the aging tasks of `10-dynamic-updates-later.md` build it.
 
-As built so far (A1a2 to A1b5):
+As built so far (A1a2 to A1b6):
 
 - `Zone` keeps `times`, a map from the identity of each served record (`RecordKey`) to its time. The
   marks of the files give the times, each turned into the identity of its record before the compile
@@ -2045,6 +2045,13 @@ As built so far (A1a2 to A1b5):
   the same records, times and serial. The replay compiles the zone again, so the case of the name
   that a name keeps, where its records spell it in two cases, and the order of the glue of one
   owner, can differ. A3 writes it for a refresh.
+- A change of times alone passes the room of ADR-094 where it does not grow the bound, a new time
+  or a clear, and its export after is no longer than the export before and still fits one master
+  file and the set (A1b6, ADR-156 point 3). So a zone past a cap by its bound takes a refresh, and
+  a zone past a cap by its export takes none, because its checkpoint would not fit. A set on a
+  static record grows the bound by 32 octets and meets the caps as any change does.
+  `Change::changes_times_alone` says whether a change is one, with each record of class IN, as the
+  replay takes it. No writer sends one before A3, so nothing an operator sees changes yet.
 - The replay and the fold read the times of a frame. An `Addition::New` of a record that the zone
   serves as written after the removals sets or clears its time, and one of any other record adds it,
   with its time or none. The SOA is never a time change. A time on `TurnedOn`, on `AddedOff`, on a

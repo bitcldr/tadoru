@@ -183,7 +183,7 @@ the design of each stays in `05-dynamic-updates.md`.
 - [x] Aging, A1b5: `Zone::time_change`, the change of times alone and the zone after it, built with
       no replay of records, and its frame at an equal serial. Tests: two orders of one change that
       write the same bytes, and the replay of the frame as the oracle.
-- [ ] Aging, A1b6: a transaction of time changes alone passes the room of ADR-094 where it does not
+- [x] Aging, A1b6: a transaction of time changes alone passes the room of ADR-094 where it does not
       grow the export, and its export after still fits. Tests: a zone at the bound.
 - [x] Aging, A2a1: the parser and the writer of a moment in `civil.rs`, which the learned stub
       shares. Tests: every date of a span of years reads where it exists, and reads back as its one

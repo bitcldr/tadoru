@@ -241,6 +241,22 @@ impl Change {
         self.times = Times::new(entries).unwrap_or_default();
     }
 
+    /// Whether this change changes the times of records of `zone` and nothing else (ADR-156 point
+    /// 3): it removes nothing, turns nothing off or on, and adds only records of class IN that the
+    /// zone serves as written, none of them the SOA. Each add is then a set or a clear of a time.
+    /// Review found another class read as one (B3C-001).
+    pub fn changes_times_alone(&self, zone: &Zone) -> bool {
+        self.removed.is_empty()
+            && self.off_removed.is_empty()
+            && self.off_added.is_empty()
+            && !self.added.is_empty()
+            && self.added.iter().all(|record| {
+                record.class == Class::IN
+                    && record.record_type() != RecordType::SOA
+                    && zone.serves_as_written(record)
+            })
+    }
+
     /// Whether the change changes nothing.
     pub fn is_empty(&self) -> bool {
         self.removed.is_empty()
