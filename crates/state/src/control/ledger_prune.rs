@@ -63,6 +63,87 @@ pub(super) const MIGRATION_14: &str = "
     END;
 ";
 
+/// The margin of frame time that the cutoff and the start hold add to the 7 days, in seconds
+/// (ADR-166 point 5): it covers a monotonic clock up to 500 ppm faster than real time.
+pub const LEDGER_MARGIN_SECONDS: i64 = 3_600;
+
+/// The start hold of a process (ADR-166 point 4): no row goes before this much of the monotonic
+/// clock passed since its frame began, 7 days and the margin.
+pub const LEDGER_HOLD: std::time::Duration = std::time::Duration::from_secs(
+    LEDGER_KEEP_SECONDS.unsigned_abs() + LEDGER_MARGIN_SECONDS.unsigned_abs(),
+);
+
+/// The most rows that the delete of one ledger batch takes, inside the allowance of
+/// [`LEDGER_BATCH`] (ADR-166 point 3). A delete updates eight indexes of `commands` and those of its
+/// zones and places, so 1,000 of them held the lock of the applier for about a second on a ledger of
+/// 1,000,000 commands; the cap and the stamp keep the whole allowance.
+pub const LEDGER_DELETES: usize = 100;
+
+/// The clock of one process of the server for its ledger batches (ADR-166 point 2): the wall time
+/// and the monotonic instant of its first batch. The frame time at an instant is `wall` plus the
+/// whole seconds since `at`. Config keeps it; the store reads the instant inside each batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LedgerFrame {
+    pub wall: i64,
+    pub at: std::time::Instant,
+}
+
+impl LedgerFrame {
+    /// The frame time at `now`, with saturating arithmetic: a time past `i64::MAX` reads as
+    /// `i64::MAX`, which keeps rows.
+    pub fn time_at(&self, now: std::time::Instant) -> i64 {
+        let seconds = now.saturating_duration_since(self.at).as_secs();
+        self.wall
+            .saturating_add(i64::try_from(seconds).unwrap_or(i64::MAX))
+    }
+}
+
+/// What one ledger batch did (ADR-166 point 3): the rows whose stamp it capped, the rows it
+/// stamped, and the rows it deleted, out of one allowance of [`LEDGER_BATCH`]. `full` says that
+/// the allowance is spent, or that the delete reached [`LEDGER_DELETES`], so more rows may wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LedgerCounts {
+    pub capped: usize,
+    pub stamped: usize,
+    pub deleted: usize,
+    pub full: bool,
+}
+
+/// The ids whose stamp is past the frame time `?1`, at most `?2`: stamps of an earlier process.
+/// Rows at `?1` are not taken.
+pub(super) const LEDGER_CAP_IDS: &str = "
+    SELECT c.id FROM commands AS c INDEXED BY commands_ledger_kept
+     WHERE c.kept_from IS NOT NULL
+       AND c.revision IS NULL
+       AND c.origin IN ('dynamic-update', 'acme', 'aging')
+       AND c.state IN ('activated', 'failed')
+       AND c.kept_from > ?1
+     ORDER BY c.kept_from, c.id
+     LIMIT ?2";
+
+/// The ids of terminal rows of the prune with no stamp, at most `?1`, by id.
+pub(super) const LEDGER_UNSTAMPED_IDS: &str = "
+    SELECT c.id FROM commands AS c INDEXED BY commands_ledger_unstamped
+     WHERE c.kept_from IS NULL
+       AND c.revision IS NULL
+       AND c.origin IN ('dynamic-update', 'acme', 'aging')
+       AND c.state IN ('activated', 'failed')
+     ORDER BY c.id
+     LIMIT ?1";
+
+/// The ids that the prune deletes: a stamp before the cutoff `?1`, no held ACME add, at most `?2`,
+/// the oldest stamp first, then by id.
+pub(super) const LEDGER_KEPT_IDS: &str = "
+    SELECT c.id FROM commands AS c INDEXED BY commands_ledger_kept
+     WHERE c.kept_from IS NOT NULL
+       AND c.revision IS NULL
+       AND c.origin IN ('dynamic-update', 'acme', 'aging')
+       AND c.state IN ('activated', 'failed')
+       AND c.kept_from < ?1
+       AND NOT EXISTS (SELECT 1 FROM acme_records AS a WHERE a.command = c.id AND a.held = 1)
+     ORDER BY c.kept_from, c.id
+     LIMIT ?2";
+
 /// The ids of one batch, the oldest first and then by id: `?1` is the cutoff, `?2` the limit.
 /// `INDEXED BY` makes a plan without the index an error rather than a scan of the ledger. A held
 /// ACME add is passed over and does not count against the limit.
@@ -115,10 +196,94 @@ impl ControlStore {
         transaction.commit().map_err(failed)?;
         Ok(ids.len())
     }
+
+    /// One ledger batch of ADR-166 point 3, in one IMMEDIATE transaction. `now` is read once the
+    /// writer lock of SQLite is held, so a row that another connection committed before the lock
+    /// was granted is stamped with a frame time after its commit. At the frame time F:
+    /// 1. a stamp past F becomes F;
+    /// 2. a terminal row of the prune with no stamp gets F;
+    /// 3. past the start hold ([`LEDGER_HOLD`] of the monotonic clock since `frame.at`), a row
+    ///    whose stamp is earlier than F less 7 days and the margin goes, with its row of
+    ///    `acme_records` first and its zones and places by the cascades, and no held ACME add.
+    ///
+    /// The three share one allowance of [`LEDGER_BATCH`] command rows, in that order, and the
+    /// delete takes at most [`LEDGER_DELETES`] of them. A cutoff that does not fit deletes nothing.
+    /// A failure anywhere rolls the whole batch back.
+    pub fn ledger_batch(
+        &self,
+        frame: LedgerFrame,
+        now: &dyn Fn() -> std::time::Instant,
+    ) -> Result<LedgerCounts, StoreError> {
+        let failed = |error: rusqlite::Error| StoreError::failed("a batch of the ledger", &error);
+        let mut connection = self.lock();
+        let transaction = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(failed)?;
+        let at = now();
+        let time = frame.time_at(at);
+        let held = at.saturating_duration_since(frame.at) < LEDGER_HOLD;
+        let ids =
+            |sql: &str, parameters: &[&dyn rusqlite::ToSql]| -> rusqlite::Result<Vec<String>> {
+                let mut statement = transaction.prepare(sql)?;
+                let rows = statement.query_map(parameters, |row| row.get(0))?;
+                rows.collect()
+            };
+        let room = |used: usize| i64::try_from(LEDGER_BATCH - used).unwrap_or(0);
+        let capped = ids(LEDGER_CAP_IDS, &[&time, &room(0)]).map_err(failed)?;
+        for id in &capped {
+            transaction
+                .execute(
+                    "UPDATE commands SET kept_from = ?2 WHERE id = ?1",
+                    params![id, time],
+                )
+                .map_err(failed)?;
+        }
+        let stamped = ids(LEDGER_UNSTAMPED_IDS, &[&room(capped.len())]).map_err(failed)?;
+        for id in &stamped {
+            transaction
+                .execute(
+                    "UPDATE commands SET kept_from = ?2 WHERE id = ?1",
+                    params![id, time],
+                )
+                .map_err(failed)?;
+        }
+        // None comes only inside the hold: past it, F is at least i64::MIN plus the hold.
+        let cutoff = time.checked_sub(LEDGER_KEEP_SECONDS + LEDGER_MARGIN_SECONDS);
+        let deleted = match (held, cutoff) {
+            (false, Some(cutoff)) => ids(
+                LEDGER_KEPT_IDS,
+                &[
+                    &cutoff,
+                    &room(capped.len() + stamped.len())
+                        .min(i64::try_from(LEDGER_DELETES).unwrap_or(0)),
+                ],
+            )
+            .map_err(failed)?,
+            _ => Vec::new(),
+        };
+        for id in &deleted {
+            transaction
+                .execute("DELETE FROM acme_records WHERE command = ?1", [id])
+                .map_err(failed)?;
+            transaction
+                .execute("DELETE FROM commands WHERE id = ?1", [id])
+                .map_err(failed)?;
+        }
+        transaction.commit().map_err(failed)?;
+        let (capped, stamped, deleted) = (capped.len(), stamped.len(), deleted.len());
+        Ok(LedgerCounts {
+            capped,
+            stamped,
+            deleted,
+            full: capped + stamped + deleted == LEDGER_BATCH || deleted == LEDGER_DELETES,
+        })
+    }
 }
 
 #[cfg(test)]
 mod acme;
+#[cfg(test)]
+mod batch;
 #[cfg(test)]
 mod failures;
 #[cfg(test)]

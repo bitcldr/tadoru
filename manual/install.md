@@ -193,7 +193,8 @@ sudo cat /var/lib/tadoru/setup-token   # the systemd unit
 The first start of a new build can bring each database under the state root up to the schema of
 that build. The log shows a `migrating` line before each step and a `migrated` line after it. On
 a large ledger, this start takes longer. On the test machine, a `control.sqlite` of 1,000,000
-commands took about 4 s with the file already in memory. A first start reads the whole file from
+commands took about 5 s with the file already in memory, and about 7 s where it came from a
+build before the prune of the ledger. A first start reads the whole file from
 disk, so on slow storage, such as an SD card, it can take many times longer. Wait for the
 `migrated` line, and do not stop the server. While the steps run, the server can use up to about
 256 MiB more memory for each database, for the cache and the sort of SQLite. A step is one

@@ -23,7 +23,10 @@ use crate::open::{Durability, Migration, open};
 mod ledger_prune;
 mod record_changes;
 
-pub use ledger_prune::{LEDGER_BATCH, LEDGER_KEEP_SECONDS};
+pub use ledger_prune::{
+    LEDGER_BATCH, LEDGER_DELETES, LEDGER_HOLD, LEDGER_KEEP_SECONDS, LEDGER_MARGIN_SECONDS,
+    LedgerCounts, LedgerFrame,
+};
 pub use record_changes::{
     AnswerBody, Excerpt, JournalBases, JournalSpan, MAX_ANSWER, MAX_EXCERPT, MAX_PRUNE_ROWS,
     MAX_RECORD_LINES, ProblemStatus, RECORD_CHANGE_WINDOW, RecordAdmission, RecordBound,
