@@ -67,18 +67,34 @@ pub(crate) async fn checkpoints(
     manager: Arc<ConfigManager>,
     queue: UpdateQueue,
     stop: tokio::sync::watch::Receiver<bool>,
+    warnings: crate::record_prune::Warnings,
 ) {
-    checkpoints_every(manager, move || !queue.is_empty(), stop, CHECKPOINT_TICK).await;
+    checkpoints_every(
+        manager,
+        move || !queue.is_empty(),
+        stop,
+        (CHECKPOINT_TICK, warnings),
+    )
+    .await;
 }
 
 /// [`checkpoints`], with `busy` for whether an update holds a place in the queue, and a tick of
 /// `every`, which a test makes short.
+///
+/// After the checkpoint and the prune of a journal, each tick runs the rounds of the prunes of the
+/// record changes ([`ConfigManager::prune_rounds`], task 9b of `07-zone-types.md`) on a blocking
+/// thread of their own. They read `busy` before every batch, and a batch reads the clock under
+/// the lock of the applier. Their events go to the counters and the warning of
+/// [`crate::record_prune`]. A panic of the rounds is logged, and the next tick tries again.
 async fn checkpoints_every(
     manager: Arc<ConfigManager>,
-    busy: impl Fn() -> bool,
+    busy: impl Fn() -> bool + Send + Sync + 'static,
     mut stop: tokio::sync::watch::Receiver<bool>,
-    every: std::time::Duration,
+    (every, mut warnings): (std::time::Duration, crate::record_prune::Warnings),
 ) {
+    let busy = Arc::new(busy);
+    // The count of the ticks, which turns the order of the rounds, so each prune leads in its turn.
+    let mut turn: usize = 0;
     let mut ticks = tokio::time::interval(every);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -93,13 +109,17 @@ async fn checkpoints_every(
         if *stop.borrow() {
             return;
         }
-        let busy = busy();
-        let manager = Arc::clone(&manager);
+        let busy_now = busy();
+        let checkpointing = Arc::clone(&manager);
         let ran = tokio::task::spawn_blocking(move || {
-            manager.run_one_due_checkpoint(crate::unix_time(), std::time::Instant::now(), busy);
+            checkpointing.run_one_due_checkpoint(
+                crate::unix_time(),
+                std::time::Instant::now(),
+                busy_now,
+            );
             // The prune of a journal comes after the checkpoint of the tick, at most one, and
             // logs what it did (ADR-151, point 3).
-            manager.run_one_due_prune(std::time::Instant::now(), busy);
+            checkpointing.run_one_due_prune(std::time::Instant::now(), busy_now);
         })
         .await;
         if let Err(error) = ran {
@@ -108,6 +128,39 @@ async fn checkpoints_every(
                 "a checkpoint stopped, and its zone is due again at the next tick"
             );
         }
+        let pruning = Arc::clone(&manager);
+        let waits = Arc::clone(&busy);
+        let this_turn = turn;
+        turn = turn.wrapping_add(1);
+        let pruned = tokio::task::spawn_blocking(move || {
+            pruning.prune_rounds(
+                &crate::unix_time,
+                &|| waits(),
+                &std::time::Instant::now,
+                this_turn,
+            )
+        })
+        .await;
+        if let Some(stopped) = pruned_tick(pruned, &mut warnings) {
+            tracing::error!("{stopped}");
+        }
+    }
+}
+
+/// The events of the rounds of one tick, to the counters and the warnings, or the line to log
+/// where the rounds panicked.
+fn pruned_tick(
+    pruned: Result<config::command::Rounds, tokio::task::JoinError>,
+    warnings: &mut crate::record_prune::Warnings,
+) -> Option<String> {
+    match pruned {
+        Ok(rounds) => {
+            warnings.log(&rounds, std::time::Instant::now());
+            None
+        }
+        Err(error) => Some(format!(
+            "the prune of the record changes stopped, and the next tick tries again: {error}"
+        )),
     }
 }
 
@@ -748,7 +801,7 @@ mod tests {
             Arc::clone(&manager),
             busy,
             stopping,
-            tick,
+            (tick, crate::record_prune::Warnings::default()),
         ));
         tokio::time::sleep(tick * 5).await;
         let answering = tokio::spawn(answer(Arc::clone(&manager), receiver));
@@ -775,6 +828,28 @@ mod tests {
             .unwrap();
         drop(channel);
         answering.await.unwrap();
+    }
+
+    /// A panic of the rounds of a tick gives its own log line, and the next tick goes on.
+    #[tokio::test]
+    async fn a_panic_of_the_rounds_is_logged_and_the_next_tick_goes_on() {
+        let pruned = tokio::task::spawn_blocking(|| -> config::command::Rounds {
+            panic!("the rounds of a test")
+        })
+        .await;
+        let mut warnings = crate::record_prune::Warnings::default();
+        let line = pruned_tick(pruned, &mut warnings).unwrap();
+        assert!(
+            line.starts_with(
+                "the prune of the record changes stopped, and the next tick tries again: "
+            ),
+            "{line}"
+        );
+        let done = config::command::Rounds {
+            events: Vec::new(),
+            end: config::command::RoundsEnd::Done,
+        };
+        assert_eq!(pruned_tick(Ok(done), &mut warnings), None);
     }
 
     /// A manager whose zone `home.arpa` took one update and is due for a checkpoint, with the
@@ -831,7 +906,10 @@ mod tests {
             Arc::clone(manager),
             busy,
             stopping,
-            std::time::Duration::from_millis(10),
+            (
+                std::time::Duration::from_millis(10),
+                crate::record_prune::Warnings::default(),
+            ),
         ));
         (timer, stop, seen)
     }

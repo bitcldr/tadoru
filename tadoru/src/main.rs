@@ -17,6 +17,7 @@ mod learned;
 mod listeners;
 mod logging;
 mod negative;
+mod record_prune;
 mod renewal;
 mod snapshots;
 mod socket;
@@ -270,6 +271,13 @@ impl Args {
 /// Before 1970 is not a time this server runs at, so a clock that says so gets
 /// zero rather than a panic: a wrong timestamp in an audit row is better than a
 /// server that will not start.
+/// A line at debug of target `tadoru::start` that names a step of the start, so a test reads
+/// their order from the log: the revision published, the prunes of the start run, the updates
+/// answered, the timer of the checkpoints started (task 9b of `07-zone-types.md`).
+fn start_step(step: &'static str) {
+    tracing::debug!(target: "tadoru::start", step, "the start reached a step");
+}
+
 fn unix_time() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -922,6 +930,13 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     for (zone, transactions) in &replayed.replayed {
         tracing::info!(%zone, transactions, "replayed the journal of the zone");
     }
+    // One batch of each prune of the record changes, after the recovery settled the rows that the
+    // last run left and the replay published the revision whose journals the audit pins, and
+    // before the updates and the timer of the checkpoints start below (task 9b of
+    // `07-zone-types.md`).
+    start_step("published");
+    let prune_warnings = record_prune::at_start(&manager);
+    start_step("pruned");
     // The refresh of the stub zones that learn their servers, once the start published its
     // revision. Each commit of the start loaded what the stubs kept in `stub.zone`, so a restart
     // does not wait for a primary, and the task follows from the last of them. It gets the client
@@ -1067,14 +1082,17 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // update applies before the zones it reads hold their journals. Updates that arrived since the
     // listeners started wait in the channel with their deadlines, and one whose deadline passed is
     // dropped unanswered.
+    start_step("updates");
     runtime.spawn(updates::answer(Arc::clone(&manager), update_requests));
     // The timer of the checkpoints beside it. It gives way while the queue of the query path holds
     // an update, and it stops before the runtime does.
     let (stop_checkpoints, checkpoints_stop) = tokio::sync::watch::channel(false);
+    start_step("timer");
     let checkpoints = runtime.spawn(updates::checkpoints(
         Arc::clone(&manager),
         service.update_queue().unwrap_or_default(),
         checkpoints_stop,
+        prune_warnings,
     ));
 
     // The two cache routes, answered on the query path. The flush has the snapshot task delete the

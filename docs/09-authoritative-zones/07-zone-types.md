@@ -1574,7 +1574,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       that deletes nothing where they do not read. Tests of the lock before and after the delete,
       of one build of the bases a tick, of a zone that a rollback lists, of a zone that an
       adoption lists after its journal is lost, of bases that do not read, and of a panic.
-- [ ] The record change of ADR-095, task 9b (needs 9a3): `tadoru`: the rounds at the tick, in a
+- [x] The record change of ADR-095, task 9b (needs 9a3): `tadoru`: the rounds at the tick, in a
       blocking task of their own after the checkpoint, with the turn of the order counted by the
       tick, and one batch of each arm at the start, right after `replay_and_publish`.
       `dns_record_changes_pruned_total{kind}` for rows pruned and
