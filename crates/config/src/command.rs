@@ -362,7 +362,7 @@ pub(crate) use freeze::{Held, Waiting};
 pub use journal_prune::Pruned;
 pub use ledger_prune::{ClockHold, LEDGER_STEP_SECONDS};
 pub use prune_rounds::{
-    PruneEvent, PruneFailure, PruneKind, ROUND_BATCHES, ROUND_TIME, Rounds, RoundsEnd,
+    Marked, PruneEvent, PruneFailure, PruneKind, ROUND_BATCHES, ROUND_TIME, Rounds, RoundsEnd,
 };
 pub use record_prune::WINDOW_BATCH;
 pub use remake::{Gone, JournalCommandError, Remake, RemakeDecision};

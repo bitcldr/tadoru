@@ -32,9 +32,11 @@ impl ConfigManager {
             .control
             .prune_record_changes(now, WINDOW_BATCH)
             .map_err(|error| PruneFailure::Store(error.to_string()));
+        let more = matches!(outcome, Ok(rows) if rows >= WINDOW_BATCH);
         *done = Some(Batch {
             outcome,
-            size: WINDOW_BATCH,
+            marked: super::prune_rounds::Marked::default(),
+            more,
         });
         drop(applying);
     }
@@ -187,7 +189,8 @@ pub(super) mod tests {
             of_kind(&rounds.events, PruneKind::Window),
             [PruneEvent {
                 kind: PruneKind::Window,
-                outcome: Ok(1)
+                outcome: Ok(1),
+                marked: Default::default()
             }]
         );
         assert!(stored(&manager, 2, now));

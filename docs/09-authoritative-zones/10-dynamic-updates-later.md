@@ -493,12 +493,53 @@ the design of each stays in `05-dynamic-updates.md`.
       stamps in 0.09 s, 100 deletes in 0.04 to 0.06 s, and 1,000 deletes, before the cap, in about
       a second. Breaks: each writer that keeps the stamp, each trigger left out, each origin check
       left out, a commit between the steps, and B4 of plan 3.
-- [ ] The prune of the ledger, L2d4: config: the frame, the batch through the store, `Batch.more`
-      and the marks, the gate and the step rule removed (`ClockHold`, `PruneFailure::Clock`), the
-      tests of L2a1a to L2b1 rewritten for stamps and the hold, and the regressions of the reviews.
-      Migration 15 drops `commands_ledger_prune`, and `prune_journal_commands`,
-      `LEDGER_PRUNE_IDS` and their tests of L1a1 and L1b go; a test that a ledger at 15 has no
-      `commands_ledger_prune`.
+- [x] The prune of the ledger, L2d4a: the rounds of the prunes take `Batch.more` in place of the
+      size of a batch, so an arm stays in a tick while its batch says that more rows may wait, and
+      `PruneEvent` carries the marks of the ledger (`Marked`, stamped and capped), zero for the
+      window and the audit. The window and the audit say more where a batch is full, as before.
+      Tests: an arm that deletes nothing stays while its batch says more, with its marks in each
+      event. Breaks: the window that never says more, an arm kept by its deleted rows, and the
+      marks dropped.
+- [ ] The prune of the ledger, L2d4b: config: the frame of the process, set at its first ledger
+      batch from the wall clock and the instant, whatever the clock gate says; the batch through
+      `ControlStore::ledger_batch`, which reads the instant again after the writer lock, with its
+      deletes, its marks and `full` as `more`. The gate stays in the code, read by nothing, until
+      L2d4c. The tests of L2a1b to L2b1 rewritten for stamps and the hold: the first batch sets
+      the frame and stamps, the hold keeps every row to the second, the gate plays no part, a
+      failure of the store has no marks, the share of a tick with deletes of 100, the start stamps
+      and deletes nothing, and the cutoff by the stamp. Tests of review r4: the timer handed to the
+      store and read once there (L2SN-002); a panic in the wall clock, the instant or the timer of
+      the store, after which one frame stands (L2S-003); several batches of the ledger in one tick
+      over 2,500 rows with no stamp and 2,500 stamps ahead (L2S-001). Breaks: a frame set at each
+      batch, a batch that still asks the gate, a ledger batch that never says more, a failed batch
+      with marks, more by the deletes alone, the instant read before the store, and a poisoned
+      frame that panics.
+- [ ] The prune of the ledger, L2d4c: the gate and the step rule go, which nothing reads since
+      L2d4b: `ClockHold`, `LedgerAnchor`, `LEDGER_STEP_SECONDS`, `PruneFailure::Clock`, the anchor
+      field and its tests.
+- [ ] The prune of the ledger, L2d4d: the tests of L1b move to `ledger_batch`: the rows of ACME,
+      an abort at each delete, two stores of one file, and the batch without each index of 14. The
+      cases of the matrix of L1a1 that the batch had not taken: `staged`, the origins
+      `filesystem` and `cluster`, a held add that failed, a removal that goes with its zone and
+      place, and `journal_highest` and the count of the audit as they were. 100 held adds with
+      the oldest stamps hold back no delete, and the delete takes the rows by stamp and then by
+      id, past 100 (reviews L2S-002, L2SN-003). The batch trusts the owner lock of the state root:
+      one process runs batches (L2SN-007). Breaks: the held check after the limit, the order by
+      id alone, and a held add of `failed` taken.
+- [ ] The prune of the ledger, L2d4e: `prune_journal_commands`, `LEDGER_PRUNE_IDS` and the rest of
+      their tests of L1a1 and L1b go.
+- [ ] The prune of the ledger, L2d4f: migration 15 drops `commands_ledger_prune`. Tests:
+      migration 15 drops that index alone, with every table as it was, and a build that knows 13
+      refuses a ledger at 15. The open on 1,000,000 commands from 14, 13 and 12 in
+      `docs/99-reference/benchmarks.md`, `manual/install.md` and `manual/troubleshooting.md`.
+- [ ] The prune of the ledger, L2d4g: the regressions of the reviews, each for rows of the three
+      origins: L2-001 (a wall clock 8 days behind, a failed ACME add, the wall clock back a minute
+      later), L2N-001 (a clock of 1970 and one 10 days behind, then a sync), L2D-001 (a recovery of
+      hours with a wall clock that does not move), a restart with a clock 30 days ahead, and a
+      frame ahead and then a restart with a right clock, which caps. The ACME add of L2-001 is
+      refused under the clock that is behind and answers its repeat past the start hold, a minute
+      before 7 days, and goes after them (L2S-004, L2SN-001). Breaks: B5 and B7 of plan 3, the
+      cutoff by the time of finish, the cutoff by the wall clock, and the cap left out.
 - [ ] The prune of the ledger, L2d5: the property suites (safety, progress, convergence, eventual
       deletion) against the real store and the real batch, and the cases of a restore.
 - [ ] The prune of the ledger, L2b2: `batch_of` gives the ledger batch, so the arm takes part in

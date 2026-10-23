@@ -147,6 +147,7 @@ mod tests {
         PruneEvent {
             kind,
             outcome: outcome.map_err(|text| config::command::PruneFailure::Store(text.to_owned())),
+            marked: Default::default(),
         }
     }
 

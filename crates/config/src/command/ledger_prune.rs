@@ -20,7 +20,7 @@
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use super::ConfigManager;
-use super::prune_rounds::{Batch, PruneFailure};
+use super::prune_rounds::{Batch, Marked, PruneFailure};
 
 /// How far the wall clock can run ahead of the anchor of the arm before it holds the arm, in
 /// seconds: 5 minutes, as ADR-156 measures a step of the clock of aging.
@@ -134,9 +134,11 @@ impl ConfigManager {
         #[cfg(test)]
         at_point(self, LedgerPoint::Clock);
         let outcome = self.ledger_held(wall, now);
+        let more = matches!(outcome, Ok(rows) if rows >= state::LEDGER_BATCH);
         *done = Some(Batch {
             outcome,
-            size: state::LEDGER_BATCH,
+            marked: Marked::default(),
+            more,
         });
         #[cfg(test)]
         at_point(self, LedgerPoint::AfterStore);
