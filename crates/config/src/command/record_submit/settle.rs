@@ -1,6 +1,7 @@
-//! The results of a change of records that this process owes, the stop of a zone whose row and
-//! journal disagree, and the one settlement helper (ADR-095 Decision 6, tasks 6b3b to 6b3d of
-//! `07-zone-types.md`). The change that lands calls them from task 6b4 on.
+//! The change of records that lands (ADR-095 Decision 5, steps 13 to 17, task 6b4 of
+//! `07-zone-types.md`), the results of a change of records that this process owes, the stop of a
+//! zone whose row and journal disagree, and the one settlement helper (Decision 6, tasks 6b3b to
+//! 6b3d).
 
 use std::sync::Arc;
 
@@ -8,10 +9,10 @@ use tadoru_core::CommandId;
 
 use super::super::record_answer;
 use super::super::record_change::RecordSubmission;
-use super::super::updates::{AppendStage, Before, Head, Served};
+use super::super::updates::{Append, AppendStage, Before, Bound, Head, Served};
 use super::ConfigManager;
 use super::RecordChangeAnswer;
-use super::{answer_of, repeat_of};
+use super::{answer_of, ledger, repeat_of, request_of};
 
 /// A result of a change of records of this process that the ledger does not hold yet: the key
 /// and the command of its row, and what is owed. Only the steps of the change make one, from the
@@ -54,7 +55,6 @@ enum OwedKind {
 impl OwedResult {
     /// An append of the row of `key` and `command`, at the place after `before`, that failed at
     /// `stage`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "task 6b4 owes it"))]
     pub(super) fn append(
         key: state::RecordKey,
         command: CommandId,
@@ -69,7 +69,6 @@ impl OwedResult {
     }
 
     /// The change `served` of the row of `key` and `command`, whose version is not known.
-    #[cfg_attr(not(test), expect(dead_code, reason = "task 6b4 owes it"))]
     pub(super) fn landed(key: state::RecordKey, command: CommandId, served: Served) -> Self {
         Self {
             key,
@@ -117,7 +116,6 @@ impl OwedResult {
 }
 
 /// The answer of a result that is owed: `503` `unsettled` with its command.
-#[cfg_attr(not(test), expect(dead_code, reason = "task 6b4 calls it"))]
 pub(super) fn owed_answer(command: &CommandId) -> RecordChangeAnswer {
     RecordChangeAnswer::Again {
         status: 503,
@@ -136,7 +134,6 @@ impl ConfigManager {
     /// zone, and every writer of its journal meets the barrier. A zone has one entry at most,
     /// because every path that writes one passed the barrier first. Where one is there all the
     /// same, the first entry and the head stay, and the second is logged.
-    #[cfg_attr(not(test), expect(dead_code, reason = "task 6b4 calls it"))]
     pub(super) fn owe(&self, id: &zone::ZoneId, owed: OwedResult) {
         let mut held = self
             .owed
@@ -157,7 +154,6 @@ impl ConfigManager {
     /// not read: it answers SERVFAIL, takes no change, and the health report names it, until the
     /// process ends. The zone goes to the query path stopped, through its hook. The other zones go
     /// on. Called under the lock of the applier, which holds every other publish back.
-    #[cfg_attr(not(test), expect(dead_code, reason = "task 6b4 calls it"))]
     pub(super) fn stop_zone(&self, id: &zone::ZoneId, reason: &str) {
         let reason: Arc<str> = Arc::from(reason);
         tracing::error!(zone = %id, %reason, "the zone is stopped");
@@ -209,7 +205,6 @@ pub(super) struct Settling<'a> {
 }
 
 impl<'a> Settling<'a> {
-    #[cfg_attr(not(test), expect(dead_code, reason = "task 6b4 calls it"))]
     pub(super) fn new(
         key: state::RecordKey,
         command: &'a CommandId,
@@ -229,7 +224,6 @@ impl<'a> Settling<'a> {
 /// that the journal refused, which wrote nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Settlement {
-    #[cfg_attr(not(test), expect(dead_code, reason = "task 6b4 lands it"))]
     Applied {
         served: Served,
         version: state::RecordsVersion,
@@ -277,6 +271,15 @@ pub(super) enum Fault {
 
 #[cfg(test)]
 thread_local! {
+    /// Set by a test to move the next append of a change one place past its row, which the
+    /// journal refuses as no check before the row foresaw.
+    pub(super) static APPEND_ASTRAY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set by a test to make the next version after a change not known.
+    pub(super) static NO_VERSION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// What a test runs once after the version of a landing is read and before its settlement,
+    /// under the lock, as a reader of the view would see the zone then.
+    pub(super) static AFTER_VERSION: std::cell::RefCell<Option<super::BeforeAdmission>> =
+        const { std::cell::RefCell::new(None) };
     pub(super) static FAULT: std::cell::Cell<Option<Fault>> = const { std::cell::Cell::new(None) };
     /// Set by a test to make the next witness of an owed `applied` fail.
     pub(super) static FAULT_WITNESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -295,7 +298,6 @@ fn fault_error() -> state::StoreError {
 /// `reason`: `failed`, with the stored `500` `append-refused`, "The journal took no change" (the
 /// maintainer's decision on ADR-095 Decision 5, step 15). The detail of the answer is fixed. The
 /// reason is the problem of the command.
-#[cfg_attr(not(test), expect(dead_code, reason = "task 6b4 calls it"))]
 pub(super) fn append_refused(
     command: &CommandId,
     reason: &str,
@@ -319,7 +321,6 @@ pub(super) fn append_refused(
 /// The answer of a settlement of the row of `submission` and of `command`: the answer that the row
 /// keeps, `503` `unsettled` with the command where the result is owed, and `500` `internal` where
 /// the ledger and this process disagree.
-#[cfg_attr(not(test), expect(dead_code, reason = "task 6b4 calls it"))]
 pub(super) fn settled_answer(
     settled: Settled,
     submission: &RecordSubmission,
@@ -398,7 +399,176 @@ fn row_place(row: &state::RecordChange) -> Option<state::JournalPlace> {
     }
 }
 
+/// What a change that acts takes into its landing, once every check before its rows passed:
+/// the submission, the revision and the limits, the bases of the journals read for the request,
+/// the time of the steps under the lock, the bound of its journal, its outcomes, its serials
+/// before and after, the change itself, the zones to publish, the carried bound of the room, and
+/// the live pointer.
+pub(super) struct Landing<'a> {
+    pub(super) submission: &'a RecordSubmission,
+    pub(super) within: (u64, &'a state::RecordLimits),
+    pub(super) bases: &'a state::JournalBases,
+    pub(super) now: i64,
+    pub(super) bound: Bound,
+    pub(super) outcomes: state::RecordOutcomes,
+    pub(super) serials: (u32, u32),
+    pub(super) change: &'a zone::Change,
+    pub(super) zones: zone::Zones,
+    pub(super) carried: super::super::room::Carried,
+    pub(super) live: &'a crate::live::Live,
+}
+
 impl ConfigManager {
+    /// Land the change of `landing` (ADR-095 Decision 5, steps 13 to 17), under the lock of the
+    /// applier:
+    /// - step 13: the journal, made where the zone has none (ADR-079). The start of step 14 can
+    ///   refuse after it only where a writer outside the lock of the applier changed the ledger
+    ///   since the admission, which no writer of the rows of record changes does. The journal then
+    ///   stays, empty: a valid state that serves nothing new, which the zone reads with no frame,
+    ///   and the next change appends to it.
+    /// - step 14: the pending row at the next place of the journal, with the bases of the
+    ///   admission. A start that makes no row answers as the admission does.
+    /// - step 15: the append at that place. A write or a sync that failed owes the result, with
+    ///   the journal before it. A refusal that no check foresaw settles `failed` with the stored
+    ///   `500` `append-refused`.
+    /// - step 16: the publish, the head and the notes, as for an update.
+    /// - step 17: the version after the change, from the view of the new head, and the settlement
+    ///   `applied`. A version that is not known owes the result, and nothing is settled.
+    pub(super) fn land(&self, landing: Landing<'_>) -> RecordChangeAnswer {
+        let Landing {
+            submission,
+            within: (revision, limits),
+            bases,
+            now,
+            bound,
+            outcomes,
+            serials,
+            change,
+            zones,
+            carried,
+            live,
+        } = landing;
+        let id = submission.change().zone();
+        let internal = |detail: &str| RecordChangeAnswer::Internal {
+            rule: "internal",
+            detail: detail.to_owned(),
+        };
+        // Step 13.
+        let mut journal = match bound {
+            Bound::Journal(open) => open,
+            Bound::None => match self.made_journal(id, revision) {
+                Ok(open) => open,
+                Err(failure) => return RecordChangeAnswer::again(failure.to_string()),
+            },
+        };
+        let before = journal.before(revision);
+        let Some(intended) = before.intended() else {
+            return internal("the journal is at the highest sequence there is");
+        };
+        let Some(place) = state::RecordPlace::new(intended) else {
+            return internal("the journal is at the highest sequence that the ledger keeps");
+        };
+        // Step 14.
+        let summary = submission.change().summary();
+        let request = request_of(submission, revision, &summary);
+        let started = self
+            .control
+            .start_record_change(&request, limits, bases, now, |_| {
+                state::RecordStart::Pending {
+                    place,
+                    outcomes: outcomes.clone(),
+                }
+            });
+        let command = match started {
+            Ok(state::RecordStarted::New(command)) => command,
+            Ok(started) => return self.start_answer(started, submission),
+            Err(error) => return ledger(&error),
+        };
+        let of = Settling::new(submission.key(), &command, id, before);
+        // Step 15.
+        #[allow(unused_mut)]
+        let mut aimed = intended;
+        #[cfg(test)]
+        if APPEND_ASTRAY.with(|astray| astray.replace(false)) {
+            aimed.sequence += 1;
+        }
+        let digest = super::super::updates::command_digest(&command);
+        let (landed, history) = match journal.append_change_at(aimed, digest, serials, now, change)
+        {
+            Ok(appended) => appended,
+            Err(Append::Io { stage, reason }) => {
+                tracing::error!(%command, zone = %id, ?stage, %reason, "the append of a change of records did not settle");
+                let owed = OwedResult::append(submission.key(), command.clone(), before, stage);
+                self.owe(id, owed);
+                return owed_answer(&command);
+            }
+            Err(Append::Refused(reason)) => {
+                tracing::error!(%command, zone = %id, %reason, "the journal refused a change of records after its row");
+                let settlement = match append_refused(&command, &reason) {
+                    Ok(settlement) => settlement,
+                    Err(answer) => {
+                        // No answer of the refusal builds, so the row cannot settle: the zone
+                        // stops, and a start reads it again.
+                        self.stop_zone(
+                            id,
+                            &format!(
+                                "the journal refused the change of records {command}, and its \
+                                 answer does not build: {reason}. The next start reads the zone \
+                                 again"
+                            ),
+                        );
+                        return answer;
+                    }
+                };
+                let settled = self.settle(&of, settlement, now);
+                return settled_answer(settled, submission, &command);
+            }
+        };
+        // Step 16.
+        let served = self.serve_append(
+            live,
+            id,
+            zones,
+            (&journal, revision),
+            (landed, history),
+            carried,
+        );
+        // Step 17: the view of the new head names the version after the change.
+        // The view is built and not stored: the view that readers see is stored as the lock goes,
+        // whole, so no reader sees a version that the end of this change does not show.
+        let version = self.built_view().and_then(|view| view.records_version(id));
+        #[cfg(test)]
+        let version = version.filter(|_| !NO_VERSION.with(|none| none.replace(false)));
+        #[cfg(test)]
+        if let Some(after_version) = AFTER_VERSION.with(|hook| hook.borrow_mut().take()) {
+            after_version(self);
+        }
+        let built = version.as_deref().and_then(|version| {
+            let octets = super::version_octets(version)?;
+            let body = record_answer::change_body(
+                &command,
+                record_answer::ChangeResult::Applied {
+                    version: Some(version),
+                },
+                &outcomes,
+            );
+            Some(Settlement::Applied {
+                served,
+                version: state::RecordsVersion::new(octets),
+                body: state::AnswerBody::new(body)?,
+            })
+        });
+        let Some(settlement) = built else {
+            self.owe(
+                id,
+                OwedResult::landed(submission.key(), command.clone(), served),
+            );
+            return owed_answer(&command);
+        };
+        let settled = self.settle(&of, settlement, now);
+        settled_answer(settled, submission, &command)
+    }
+
     /// Settle the row of `of` as `settlement`, the one way every result of this process settles.
     /// An `applied` names the change as it is served, which must be the change of the row: at the
     /// place after the journal before it, under its revision, and the head that the zone serves
@@ -410,7 +580,6 @@ impl ConfigManager {
     /// settlement, a disagreement where it holds another. A second error owes the result. For
     /// `applied`, the highest sequence of the journal is then written as its witness, as for an
     /// update. Called under the lock of the applier.
-    #[cfg_attr(not(test), expect(dead_code, reason = "task 6b4 calls it"))]
     pub(super) fn settle(&self, of: &Settling<'_>, settlement: Settlement, now: i64) -> Settled {
         if let Settlement::Applied { served, .. } = &settlement
             && (served.revision() != of.before.revision()
@@ -1317,5 +1486,326 @@ mod tests {
             "{text}"
         );
         assert_eq!(problem, reason);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod landing {
+    use super::super::RecordChangeOutcome;
+    use super::super::tests::{landed, stored, submission};
+    use super::*;
+    use crate::command::updates::AppendStage;
+    use crate::command::updates::tests::{add, command as update, restarted, serving};
+
+    fn answer(manager: &ConfigManager, sent: &RecordSubmission, now: i64) -> RecordChangeAnswer {
+        match manager.submit_record_change(sent, &|| now, &|| true, &|| now) {
+            RecordChangeOutcome::Answered(answer) => answer,
+            RecordChangeOutcome::Abandoned => panic!("abandoned"),
+        }
+    }
+
+    fn id() -> zone::ZoneId {
+        zone::ZoneId::new("example-test").unwrap()
+    }
+
+    fn serves(live: &crate::live::Live, owner: &str) -> bool {
+        let name = dns_proto::Name::from_text(owner).unwrap();
+        live.load()
+            .zones
+            .iter()
+            .any(|zone| zone.holds().any(|record| record.name == name))
+    }
+
+    /// The command of the row of `sent`.
+    fn command_of(manager: &ConfigManager, sent: &RecordSubmission) -> CommandId {
+        manager
+            .control
+            .stored_record_change(&sent.key(), 1_000)
+            .unwrap()
+            .unwrap()
+            .command()
+            .clone()
+    }
+
+    /// A change that lands on a zone with no journal makes the journal, appends its frame at the
+    /// place of its row, serves it, and settles `applied`: `200` with the version of the records
+    /// after it as its entity tag, its serial and its outcomes. Its place is witnessed, its command
+    /// is activated, the head is at the journal, and a repeat gets the same bytes. A start serves
+    /// the change from the journal, with the same version.
+    #[test]
+    fn a_change_lands() {
+        let (dir, manager, live) = serving();
+        assert!(!crate::command::updates::tests::journal(&dir).exists());
+        let sent = submission("example-test", "k1", None, "op");
+        let first = answer(&manager, &sent, 100);
+        assert!(landed(&first), "{first:?}");
+        let first = stored(first);
+        let version = manager.zone_view().unwrap().records_version(&id()).unwrap();
+        assert_eq!(first.etag, Some(format!("\"{version}\"")));
+        let body: serde_json::Value = serde_json::from_slice(&first.body).unwrap();
+        assert_eq!(body["version"], version.as_str());
+        assert_eq!(body["serial"], 2);
+        assert_eq!(body["outcomes"]["add"], serde_json::json!(["applied"]));
+        assert!(serves(&live, "h0.example.test."));
+        let snapshot = live.snapshot();
+        let served = snapshot
+            .zones
+            .iter()
+            .find(|zone| zone.id() == &id())
+            .unwrap();
+        assert_eq!(served.soa().serial, 2);
+        let command = command_of(&manager, &sent);
+        let row = manager.control.get(&command).unwrap().unwrap();
+        assert_eq!(row.state, tadoru_core::CommandState::Activated);
+        let places = manager.control.places_of(&command).unwrap();
+        assert_eq!(places.len(), 1);
+        assert_eq!(places[0].sequence, 1);
+        assert!(matches!(
+            manager.head(&id()),
+            Some(Head::At { place, .. }) if place == places[0]
+        ));
+        assert_eq!(stored(answer(&manager, &sent, 110)), first, "a repeat");
+        drop(manager);
+        let (manager, live, _) = restarted(&dir);
+        assert!(serves(&live, "h0.example.test."));
+        assert_eq!(
+            manager.zone_view().unwrap().records_version(&id()),
+            Some(version)
+        );
+    }
+
+    /// The next writers of the zone meet the barrier: a client update and another change of
+    /// records, each with no row.
+    fn barred(manager: &ConfigManager, command: &CommandId) {
+        let refused = manager
+            .submit_update(update("u9", add("z", 9)), 900)
+            .expect_err("the zone owes a result");
+        assert!(refused.to_string().contains("owes the result"), "{refused}");
+        let u9 = CommandId::new("u9").unwrap();
+        assert!(manager.control.get(&u9).unwrap().is_none(), "no row");
+        let next = answer(manager, &submission("example-test", "k9", None, "op"), 900);
+        assert!(
+            matches!(&next, RecordChangeAnswer::Again {
+                status: 503,
+                rule: Some("unsettled"),
+                command: Some(held),
+                ..
+            } if held == command),
+            "{next:?}"
+        );
+    }
+
+    /// An append whose write or sync fails owes its result: `503` `unsettled` with the command,
+    /// the row pending, the stage kept, and the head `Unsettled` at the journal before the append.
+    /// The next writers meet the barrier.
+    #[test]
+    fn an_append_that_fails_owes_its_result() {
+        for (hook, stage) in [
+            (&crate::journal::FAIL_NEXT_APPEND, AppendStage::Write),
+            (&crate::journal::FAIL_NEXT_SYNC, AppendStage::Sync),
+        ] {
+            let (_dir, manager, _live) = serving();
+            manager
+                .submit_update(update("u1", add("a", 1)), 100)
+                .unwrap();
+            let Some(Head::At { place: before, .. }) = manager.head(&id()) else {
+                panic!("a head at the journal");
+            };
+            let sent = submission("example-test", "k1", None, "op");
+            hook.with(|fail| fail.set(true));
+            let answered = answer(&manager, &sent, 200);
+            let command = command_of(&manager, &sent);
+            assert_eq!(answered, owed_answer(&command), "{stage:?}");
+            assert!(matches!(
+                manager
+                    .control
+                    .stored_record_change(&sent.key(), 210)
+                    .unwrap()
+                    .unwrap()
+                    .result(),
+                state::RecordResult::Pending { .. }
+            ));
+            let owed = manager.owed.lock().unwrap().get(&Some(id())).cloned();
+            assert!(
+                matches!(&owed, Some(super::super::super::Owed::Result(result))
+                    if matches!(result.kind, OwedKind::Append { before: was, stage: kept }
+                        if kept == stage && was.place() == before)),
+                "{owed:?}"
+            );
+            assert_eq!(manager.head(&id()), Some(Head::Unsettled { known: before }));
+            barred(&manager, &command);
+        }
+    }
+
+    /// An append that the journal refuses after the row settles `failed`, with the stored `500`
+    /// `append-refused`, which a repeat gets again. Nothing is written to the journal, nothing is
+    /// owed, and the next update goes on.
+    #[test]
+    fn an_unexpected_refusal_is_stored() {
+        let (dir, manager, _live) = serving();
+        manager
+            .submit_update(update("u1", add("a", 1)), 100)
+            .unwrap();
+        let bytes = std::fs::read(crate::command::updates::tests::journal(&dir)).unwrap();
+        let head = manager.head(&id());
+        let sent = submission("example-test", "k1", None, "op");
+        APPEND_ASTRAY.with(|astray| astray.set(true));
+        let refused = stored(answer(&manager, &sent, 200));
+        assert_eq!(refused.status, 500);
+        let body = String::from_utf8(refused.body.clone()).unwrap();
+        assert!(
+            body.contains("\"rule\":\"append-refused\"") && body.contains(APPEND_REFUSED),
+            "{body}"
+        );
+        assert_eq!(stored(answer(&manager, &sent, 210)), refused, "a repeat");
+        let command = command_of(&manager, &sent);
+        let row = manager.control.get(&command).unwrap().unwrap();
+        assert_eq!(row.state, tadoru_core::CommandState::Failed);
+        assert_eq!(
+            std::fs::read(crate::command::updates::tests::journal(&dir)).unwrap(),
+            bytes
+        );
+        assert_eq!(manager.head(&id()), head);
+        assert!(manager.owed_barrier(&id()).is_none());
+        manager
+            .submit_update(update("u2", add("b", 2)), 300)
+            .unwrap();
+    }
+
+    /// A change that landed and is served, whose settlement the ledger does not take, owes it:
+    /// `503` `unsettled`, the row pending, the place witnessed, and the head at the journal. A
+    /// change whose version is not known owes its result too, with the head `Unsettled` at its
+    /// place. Each is served, and the next writers meet the barrier.
+    #[test]
+    fn a_landed_change_that_does_not_settle_owes_its_result() {
+        for case in ["settlement", "version"] {
+            let (_dir, manager, live) = serving();
+            let sent = submission("example-test", "k1", None, "op");
+            match case {
+                "settlement" => FAULT.with(|fault| fault.set(Some(Fault::BothFail))),
+                _ => NO_VERSION.with(|none| none.set(true)),
+            }
+            let answered = answer(&manager, &sent, 200);
+            let command = command_of(&manager, &sent);
+            assert_eq!(answered, owed_answer(&command), "{case}");
+            assert!(serves(&live, "h0.example.test."), "{case}");
+            assert!(matches!(
+                manager
+                    .control
+                    .stored_record_change(&sent.key(), 210)
+                    .unwrap()
+                    .unwrap()
+                    .result(),
+                state::RecordResult::Pending { .. }
+            ));
+            let owed = manager.owed.lock().unwrap().get(&Some(id())).cloned();
+            let Some(super::super::super::Owed::Result(result)) = owed else {
+                panic!("{case}: {owed:?}");
+            };
+            match (case, &result.kind) {
+                (
+                    "settlement",
+                    OwedKind::Applied {
+                        served,
+                        witnessed: true,
+                        ..
+                    },
+                ) => {
+                    assert_eq!(served.place().sequence, 1, "the place of the change");
+                    assert_eq!(manager.head(&id()), Some(served.head()));
+                    assert_eq!(served.revision(), live.snapshot().revision);
+                    assert_eq!(
+                        manager
+                            .control
+                            .highest_sequence(served.place().journal)
+                            .unwrap(),
+                        Some(1)
+                    );
+                }
+                ("version", OwedKind::Landed { served }) => {
+                    assert_eq!(served.place().sequence, 1, "the place of the change");
+                    assert_eq!(
+                        manager.head(&id()),
+                        Some(Head::Unsettled {
+                            known: served.place()
+                        })
+                    );
+                }
+                (case, kind) => panic!("{case}: {kind:?}"),
+            }
+            barred(&manager, &command);
+        }
+    }
+
+    /// An append that the journal refuses after the row, whose settlement the ledger does not take
+    /// twice, owes the refused result: the row pending, the head as it was, the barrier for the
+    /// next writers. A start then holds the zone as owing the pending row.
+    #[test]
+    fn a_refusal_that_does_not_settle_owes_its_result() {
+        let (dir, manager, _live) = serving();
+        manager
+            .submit_update(update("u1", add("a", 1)), 100)
+            .unwrap();
+        let head = manager.head(&id());
+        let sent = submission("example-test", "k1", None, "op");
+        APPEND_ASTRAY.with(|astray| astray.set(true));
+        FAULT.with(|fault| fault.set(Some(Fault::BothFail)));
+        let answered = answer(&manager, &sent, 200);
+        let command = command_of(&manager, &sent);
+        assert_eq!(answered, owed_answer(&command));
+        assert!(matches!(
+            manager
+                .control
+                .stored_record_change(&sent.key(), 210)
+                .unwrap()
+                .unwrap()
+                .result(),
+            state::RecordResult::Pending { .. }
+        ));
+        let owed = manager.owed.lock().unwrap().get(&Some(id())).cloned();
+        assert!(
+            matches!(&owed, Some(super::super::super::Owed::Result(result))
+                if matches!(&result.kind, OwedKind::Refused { problem, .. }
+                    if problem.contains("another place than the one that the change names"))),
+            "{owed:?}"
+        );
+        assert_eq!(manager.head(&id()), head);
+        barred(&manager, &command);
+        drop(manager);
+        let (manager, _live, _) = restarted(&dir);
+        assert!(matches!(
+            manager.owed.lock().unwrap().get(&Some(id())),
+            Some(super::super::super::Owed::Started { command: held }) if *held == command
+        ));
+        barred(&manager, &command);
+    }
+
+    /// The version of a change that lands is read from a view that is not stored: a reader under the
+    /// lock, between the version and the settlement, still sees the version before the change. A
+    /// settlement that does not land, with no witness, then leaves the zone with no version.
+    #[test]
+    fn the_version_of_a_landing_is_not_seen_before_its_end() {
+        let (_dir, manager, _live) = serving();
+        let before = manager.zone_view().unwrap().records_version(&id());
+        assert!(before.is_some());
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let kept = std::rc::Rc::clone(&seen);
+        AFTER_VERSION.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |manager: &ConfigManager| {
+                kept.replace(Some(
+                    manager
+                        .zone_view()
+                        .and_then(|view| view.records_version(&id())),
+                ));
+            }));
+        });
+        FAULT.with(|fault| fault.set(Some(Fault::BothFail)));
+        FAULT_WITNESS.with(|fault| fault.set(true));
+        let sent = submission("example-test", "k1", None, "op");
+        let answered = answer(&manager, &sent, 200);
+        assert_eq!(answered, owed_answer(&command_of(&manager, &sent)));
+        assert_eq!(seen.borrow_mut().take(), Some(before), "the version before");
+        assert_eq!(manager.zone_view().unwrap().records_version(&id()), None);
     }
 }

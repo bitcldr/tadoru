@@ -1565,7 +1565,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       a row of the same body and another problem, each with its reason word for word; an `applied`
       of another place, another revision, another digest or no publish; and a row that names
       another place or another revision.
-- [ ] The record change of ADR-095, task 6b4a: `config`: the change that lands
+- [x] The record change of ADR-095, task 6b4a: `config`: the change that lands
       (`ConfigManager::land`): `made_journal`, the pending row at the next place of the journal,
       with the bases that the admission read, the append at that place, the publish, the head and
       the notes (`serve_append`, as for an update), the version from a view of the new head that

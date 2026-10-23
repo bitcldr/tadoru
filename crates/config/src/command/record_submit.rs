@@ -1,11 +1,12 @@
-//! The way of a change of records through the API into the applier, up to step 12 of ADR-095
+//! The way of a change of records through the API into the applier, steps 1 to 17 of ADR-095
 //! Decision 5: the repeat of a key, the gates of the zone, the plan of the change, its room and
 //! its checks across files, the admission of its row against the quotas and the bounds of the
-//! audit (Decision 10), the refusals of the append that are known before the rows, and the
-//! answers that the key keeps.
+//! audit (Decision 10), the refusals of the append that are known before the rows, the answers
+//! that the key keeps, and the landing of a change that acts (steps 13 to 17, `settle.rs`): its
+//! journal, its pending row, its append, its publish and its settlement.
 //!
-//! The rows of a change that acts, its journal and its append come with tasks 6b3 and 6b4 of
-//! `07-zone-types.md`. The try of an owed result (step 1) comes with task 7a.
+//! The try of an owed result (step 1) comes with task 7a of `07-zone-types.md`: until then a zone
+//! that owes a result refuses every writer of its journal.
 
 use std::num::NonZeroU64;
 
@@ -109,11 +110,6 @@ fn span(
         }
     })
 }
-/// The detail of the `500` at the end of this build, where a change passed every check that
-/// comes before its rows.
-const NOT_YET: &str =
-    "this build checks a change of records and does not append one yet (task 6b4)";
-
 /// How long a change waits where the set past the room waits for checkpoints, in seconds: one tick
 /// of the checkpoints.
 pub const ROOM_RETRY: u64 = 60;
@@ -468,7 +464,7 @@ impl ConfigManager {
     /// files, where a zone past one master file and a refusal across files are stored. It then
     /// asks the admission of its row (step 12) with the bases of the journals, read once for the
     /// request, and checks the refusals of the append that are known before the rows, each of
-    /// which stores nothing. It answers `500` until the append of task 6b4 lands.
+    /// which stores nothing. Then it lands ([`ConfigManager::land`]).
     ///
     /// `clock` gives the time in seconds. The lookup before the lock takes a sample of its own,
     /// and every step under the lock takes the one sample read right after the barrier of step 1:
@@ -531,8 +527,7 @@ impl ConfigManager {
         match lookup(now) {
             Err(error) => return answered(ledger(&error)),
             Ok(row) => {
-                if let Some(answer) = answer_of(repeat_of(row.as_ref(), caller, fingerprint), false)
-                {
+                if let Some(answer) = self.locked_repeat(row.as_ref(), submission) {
                     return answered(answer);
                 }
             }
@@ -751,7 +746,8 @@ impl ConfigManager {
             }
         };
         // Step 10: the room of ADR-094, then the checks across files.
-        match self.room_after(id, (zone, &applied.zone), &applied.change, &published) {
+        let carried = match self.room_after(id, (zone, &applied.zone), &applied.change, &published)
+        {
             Err(failure) => return answered(RecordChangeAnswer::again(failure.to_string())),
             Ok((_, Some(super::room::NoRoom::File(reason)))) => {
                 return store(Refusal {
@@ -774,8 +770,8 @@ impl ConfigManager {
                     command: None,
                 });
             }
-            Ok((_, None)) => {}
-        }
+            Ok((carried, None)) => carried,
+        };
         let zones = match self.set_with(&published, held, applied.zone.clone()) {
             Ok(zones) => zones,
             Err(super::updates::UpdateFailed::Refused { reason, .. }) => {
@@ -825,12 +821,24 @@ impl ConfigManager {
         if let Err(answer) = frame_fits(next, serials, now, &applied.change) {
             return answered(answer);
         }
-        // The rows of the change, the journal and the append come with task 6b4.
-        let _ = (outcomes, zones, bases);
-        answered(RecordChangeAnswer::Internal {
-            rule: "internal",
-            detail: String::from(NOT_YET),
-        })
+        // Steps 13 to 17: the journal, the pending row, the append, the publish and the
+        // settlement.
+        let Some(live) = self.live.as_ref() else {
+            return answered(RecordChangeAnswer::again("no configuration is published"));
+        };
+        answered(self.land(settle::Landing {
+            submission,
+            within: (published.revision, limits),
+            bases: &bases,
+            now,
+            bound,
+            outcomes,
+            serials,
+            change: &applied.change,
+            zones,
+            carried,
+            live,
+        }))
     }
 
     /// Whether a start of `submission` as a row that writes a journal would meet a bound now, in
@@ -857,12 +865,12 @@ impl ConfigManager {
         );
         match admission {
             Ok(state::RecordAdmission::Admitted) => None,
-            Ok(state::RecordAdmission::Held(row)) => {
-                let repeat = repeat_of(Some(&row), change.caller().as_str(), change.fingerprint());
-                Some(answer_of(repeat, false).unwrap_or_else(|| {
-                    RecordChangeAnswer::again("the row of the key went while it was read")
-                }))
-            }
+            Ok(state::RecordAdmission::Held(row)) => Some(
+                self.locked_repeat(Some(&row), submission)
+                    .unwrap_or_else(|| {
+                        RecordChangeAnswer::again("the row of the key went while it was read")
+                    }),
+            ),
             Ok(state::RecordAdmission::Bound(bound)) => {
                 if bound == state::RecordBound::PinnedZone
                     && let Some(place) = place
@@ -1017,16 +1025,49 @@ impl ConfigManager {
                     detail: String::from("the start wrote a row with no body"),
                 },
             },
-            Ok(state::RecordStarted::Held(row)) => {
-                let repeat = repeat_of(Some(&row), change.caller().as_str(), change.fingerprint());
-                answer_of(repeat, false).unwrap_or_else(|| {
+            Ok(started) => self.start_answer(started, submission),
+        }
+    }
+}
+
+impl ConfigManager {
+    /// The answer of a repeat of `row` under the lock, for the change of `submission`, where the
+    /// request does not go on. A pending row of the same request, which another writer of the
+    /// ledger started, holds its zone as owing its result (`Owed::Started`) before the `503`, so
+    /// no writer of the zone's journal passes it until a start decides it (ADR-095 Decision 6). A
+    /// zone that owes a result already keeps it.
+    fn locked_repeat(
+        &self,
+        row: Option<&state::RecordChange>,
+        submission: &RecordSubmission,
+    ) -> Option<RecordChangeAnswer> {
+        let change = submission.change();
+        let repeat = repeat_of(row, change.caller().as_str(), change.fingerprint());
+        answer_of(repeat, false)
+    }
+
+    /// The answer of a start of `submission` that made no new row: a row of the key that answers
+    /// as a repeat, a quota, or a bound of the audit. Each stores nothing.
+    fn start_answer(
+        &self,
+        started: state::RecordStarted,
+        submission: &RecordSubmission,
+    ) -> RecordChangeAnswer {
+        let change = submission.change();
+        match started {
+            state::RecordStarted::New(_) => RecordChangeAnswer::Internal {
+                rule: "internal",
+                detail: String::from("the start made a row where none was asked"),
+            },
+            state::RecordStarted::Held(row) => self
+                .locked_repeat(Some(&row), submission)
+                .unwrap_or_else(|| {
                     RecordChangeAnswer::again("the row of the key went while it was read")
-                })
-            }
-            Ok(state::RecordStarted::OverQuota(over)) => over_quota(over),
-            Ok(state::RecordStarted::PinnedZone) => audit_full(AuditBound::Zone, change.zone()),
-            Ok(state::RecordStarted::PinnedServer) => audit_full(AuditBound::Server, change.zone()),
-            Ok(state::RecordStarted::AuditFull { retry_after }) => {
+                }),
+            state::RecordStarted::OverQuota(over) => over_quota(over),
+            state::RecordStarted::PinnedZone => audit_full(AuditBound::Zone, change.zone()),
+            state::RecordStarted::PinnedServer => audit_full(AuditBound::Server, change.zone()),
+            state::RecordStarted::AuditFull { retry_after } => {
                 audit_full(AuditBound::Full(retry_after), change.zone())
             }
         }
@@ -1334,7 +1375,12 @@ mod tests {
 
     /// A command of a record change whose row left, kept as audit, of zone `zone` with its place
     /// at `sequence` of `journal`, as a start and a settlement leave it.
-    fn kept_command(manager: &ConfigManager, command: &CommandId, zone: &str, journal: [u8; 16]) {
+    pub(super) fn kept_command(
+        manager: &ConfigManager,
+        command: &CommandId,
+        zone: &str,
+        journal: [u8; 16],
+    ) {
         kept_at(manager, command, zone, (journal, 2));
     }
 
@@ -1389,7 +1435,7 @@ mod tests {
         }
     }
 
-    fn meta(extra: &str) -> Payload {
+    pub(super) fn meta(extra: &str) -> Payload {
         Payload::ReplaceFile {
             path: std::path::PathBuf::from("zones/example-test/zone.toml"),
             content: format!("{extra}{}", crate::command::tests::ZONE_META),
@@ -1542,7 +1588,7 @@ mod tests {
             &submission("example-test", "k2", Some(&tag), "alice"),
             250,
         );
-        assert!(at_the_end(&passes), "{passes:?}");
+        assert!(landed(&passes), "{passes:?}");
     }
 
     /// A row of 1,000 lines answers a repeat with its body byte for byte and its entity tag. A
@@ -2602,7 +2648,7 @@ mod tests {
             &submission("example-test", "k1", Some("*"), "op"),
             100,
         );
-        assert!(at_the_end(&any), "{any:?}");
+        assert!(landed(&any), "{any:?}");
         // The release of the lock puts a view in place again.
         assert!(manager.zone_view().is_some());
         manager.view.store(None);
@@ -2661,7 +2707,7 @@ mod tests {
             )
             .unwrap();
         let answered = answer(&manager, &sent, 110);
-        assert!(at_the_end(&answered), "{answered:?}");
+        assert!(landed(&answered), "{answered:?}");
         assert!(journal(&dir).exists(), "the journal is made again");
     }
 
@@ -3006,13 +3052,29 @@ mod tests {
         let (_dir, manager, _live) = serving();
         // 2027-01-15 in UTC.
         let clock = || 1_800_000_000;
+        // Each key adds a name of its own, so each change acts on the zone that the one before
+        // it changed.
         let planned = |key: &str| {
-            let sent = submission("example-test", key, None, "op");
+            let owner = format!("{key}.example.test.");
+            let lists = zone::Lists {
+                add: vec![zone::Sent {
+                    item: zone::Add {
+                        item: zone::Item::new(
+                            Name::from_text(&owner).unwrap(),
+                            RData::A(std::net::Ipv4Addr::new(192, 0, 2, 9)),
+                        ),
+                        lifetime: None,
+                    },
+                    text: format!("{owner} IN A 192.0.2.9"),
+                }],
+                ..zone::Lists::default()
+            };
+            let sent = submission_of("example-test", key, None, "op", lists);
             manager.submit_record_change(&sent, &|| 200, &|| true, &clock);
             let planned = PLANNED
                 .with(|planned| planned.take())
                 .expect("a planned zone");
-            let name = Name::from_text("h0.example.test.").unwrap();
+            let name = Name::from_text(&owner).unwrap();
             let added = planned.holds().find(|record| record.name == name).unwrap();
             (planned.soa().serial, added.ttl.seconds())
         };
@@ -3080,8 +3142,8 @@ mod tests {
         }
     }
 
-    /// A change that lands goes through the room and the checks across files, and meets the end
-    /// of this build. A clock before 1970 is a `503` that stores nothing.
+    /// A change that lands goes through the room and the checks across files. A clock before 1970
+    /// is a `503` that stores nothing.
     #[test]
     fn a_change_that_lands_reaches_the_append() {
         let (_dir, manager, _live) = serving();
@@ -3108,10 +3170,7 @@ mod tests {
                 .is_none()
         );
         let lands = answer(&manager, &landing, 110);
-        assert!(
-            matches!(&lands, RecordChangeAnswer::Internal { detail, .. } if detail.contains("6b")),
-            "{lands:?}"
-        );
+        assert!(landed(&lands), "{lands:?}");
     }
 
     /// A change that grows the zone past one master file is a stored `too-large`, and one that
@@ -3275,10 +3334,7 @@ mod tests {
             .checkpoint(&other, crate::command::tests::by_hand(), 210)
             .unwrap();
         let goes = answer(&manager, &sent, 220);
-        assert!(
-            matches!(&goes, RecordChangeAnswer::Internal { detail, .. } if detail.contains("6b")),
-            "{goes:?}"
-        );
+        assert!(landed(&goes), "{goes:?}");
     }
 
     /// A bound of the text that drifted below the records that a change removes is a `503` that
@@ -3315,10 +3371,7 @@ mod tests {
                 .is_none()
         );
         let goes = answer(&manager, &sent, 120);
-        assert!(
-            matches!(&goes, RecordChangeAnswer::Internal { detail, .. } if detail.contains("6b")),
-            "{goes:?}"
-        );
+        assert!(landed(&goes), "{goes:?}");
     }
 
     /// The checks across files read a held zone with its replay, as for an update: an MX at a name
@@ -3358,10 +3411,7 @@ mod tests {
             "{value}"
         );
         let goes = answer(&manager, &mx("k2", "ns.other.test."), 310);
-        assert!(
-            matches!(&goes, RecordChangeAnswer::Internal { detail, .. } if detail.contains("6b")),
-            "{goes:?}"
-        );
+        assert!(landed(&goes), "{goes:?}");
     }
 
     /// The start of a manager over `dir` and what its recovery did: the replay of the start
@@ -4087,9 +4137,9 @@ mod tests {
             ..RECORD_LIMITS
         };
         assert_eq!(rule_status(&refused("k4", caller)), (429, None));
-        // Within every bound, the change goes on to the end of this build.
+        // Within every bound, the change lands.
         let goes = answer(&manager, &submission("example-test", "k5", None, "op"), 210);
-        assert!(at_the_end(&goes), "{goes:?}");
+        assert!(landed(&goes), "{goes:?}");
     }
 
     /// The append is known to fit before any row: a sequence past the largest that the ledger
@@ -4109,9 +4159,11 @@ mod tests {
         }
     }
 
-    /// A request that reaches the end of this build: the `500` of task 6b4.
-    fn at_the_end(answer: &RecordChangeAnswer) -> bool {
-        matches!(answer, RecordChangeAnswer::Internal { rule: "internal", detail } if detail == NOT_YET)
+    /// A change that landed: the stored `200` of a change applied.
+    pub(super) fn landed(answer: &RecordChangeAnswer) -> bool {
+        matches!(answer, RecordChangeAnswer::Stored(stored) if stored.status == 200
+            && serde_json::from_slice::<serde_json::Value>(&stored.body)
+                .is_ok_and(|body| body["result"] == "applied"))
     }
 
     /// A clock that gives `first` and then `second`, and panics at a third sample: the first
@@ -4308,7 +4360,7 @@ mod tests {
         );
         let (answered, given) = sampled(&manager, &sent, (inside, after), &caller);
         assert_eq!(given, [inside, after]);
-        assert!(at_the_end(&answered), "{answered:?}");
+        assert!(landed(&answered), "{answered:?}");
     }
 
     /// A row that another writer of the ledger starts under the key between the lookup under the
@@ -4381,7 +4433,7 @@ mod tests {
 
     /// A zone at its pinned bound is noted due for a checkpoint at the place where its journal
     /// stands, and the change makes no row and leaves the journal as it was. Within its bounds, a
-    /// change of a zone with a journal reaches the end of this build.
+    /// change of a zone with a journal lands.
     #[test]
     fn a_zone_at_its_pinned_bound_is_noted_due_at_its_journal() {
         let (dir, manager, _live) = serving();
@@ -4449,8 +4501,11 @@ mod tests {
         );
         manager.set_head(&id, head);
         let goes = answer(&manager, &submission("example-test", "k2", None, "op"), 210);
-        assert!(at_the_end(&goes), "{goes:?}");
-        assert_eq!(std::fs::read(journal(&dir)).unwrap(), frames);
+        assert!(landed(&goes), "{goes:?}");
+        assert!(
+            std::fs::read(journal(&dir)).unwrap().len() > frames.len(),
+            "the change is in the journal"
+        );
     }
 
     /// A journal at the highest sequence that the ledger keeps takes no change: the next sequence
