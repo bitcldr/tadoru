@@ -125,7 +125,7 @@ the design of each stays in `05-dynamic-updates.md`.
       its head and the history up to it, which the first hold takes. A file that ends before it, or
       holds another history there, changed. A zone whose head is not at the journal of its plan is
       left alone as unsettled.
-- [ ] The frames, 6 of 9: a delta measures the length of the file first and reads the frames up to
+- [x] The frames, 6 of 9: a delta measures the length of the file first and reads the frames up to
       it alone, so a frame that lands meanwhile is the next round's. Its append reads that range
       again, and the range must end at the same frame. The delta keeps no octets and no list.
 - [ ] The frames, 7 of 9: a damaged journal is `Pruned::Damaged`. The zone goes behind every due

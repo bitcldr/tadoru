@@ -1979,8 +1979,11 @@ the copy. Review found a first version that read every journal whole under the l
 The copy reads the journal a frame at a time, as ADR-151 says, with `zone::journal::Frames`, which
 holds one frame in memory. The copy writes each frame as the file holds it, stops at the end that
 the zone served at the plan, and syncs once. A file that ends before that end, or that holds another
-history there, changed, and the prune gives the copy up. The copy keeps the history of the new
-journal as it writes, so the head moves to it with no list of frames.
+history there, changed, and the prune gives the copy up. A delta measures the length of the file
+first, and reads the frames up to that length alone, so a frame that lands during its read is the
+next round's. The append of a delta reads the same range again, and the range must end at the same
+frame. The copy keeps the history of the new journal as it writes, so the head moves to it with no
+list of frames.
 
 A damaged frame where the copy reads is no change under it, and the copy gives
 `JournalFileError::Damaged`. A copy that a failure or a crash left is deleted by the copy itself, or
