@@ -1,14 +1,21 @@
 //! Fuzz one sweep of aging: any zone, any intervals, any time of the clock of aging, any serial
 //! scheme and any time of the serial in, and `Zone::expire` gives the sweep that a model of
-//! ADR-156 point 8 of its own gives (A4c1 of `09-authoritative-zones/10-dynamic-updates-later.md`).
+//! ADR-156 point 8 of its own gives (A4c1 and A4c2 of
+//! `09-authoritative-zones/10-dynamic-updates-later.md`).
 //!
-//! The input is eleven bytes and then the text of `records.zone` in the zone `home.arpa`:
+//! The input is thirteen bytes and then the text of `records.zone` in the zone `home.arpa`:
 //!
 //! - byte 0 chooses the serial scheme, of three;
 //! - bytes 1 and 2 choose the no-refresh and the refresh interval, from 1 hour to 361 days;
 //! - bytes 3 to 6 choose the time of the clock of aging: where the low bit is set, a time within
 //!   400 days of 2026-09-01, where most marks of the seeds are; else any time of a mark;
-//! - bytes 7 to 10 are the time of the serial, in seconds since 1970.
+//! - bytes 7 to 10 are the time of the serial, in seconds since 1970;
+//! - byte 11 is the count of generated lines, eight to a step, and byte 12 their pattern. The
+//!   generated lines follow the text: A records and TXT records at a few owners `gen0` and on,
+//!   most with a mark in the autumn of 2026. So a sweep can pass its bound of 1,000 records,
+//!   which a text of 64 KiB seldom does. Where bit 7 of the pattern is set, every mark is one
+//!   time, so groups of one age go by their least record. Where bit 6 is set, each TXT record
+//!   holds up to 230 strings of 255 octets, so a sweep can pass its bound of 1 MiB.
 //!
 //! A text that is not UTF-8, that passes 64 KiB, or that does not read into a zone tests nothing.
 //!
@@ -35,7 +42,10 @@
 //! - The frame of a sweep has the octets that the model counts, the zone after keeps the times of
 //!   every other record, and the bound of the text that the change carries is the bound of the
 //!   zone after (A4N-005).
-//! - Two zones read from one input give one sweep.
+//! - A second sweep of the zone after at the same time keeps the same protected records, and takes
+//!   something where the first left records, and nothing where it left none.
+//! - Two zones read from one input give one sweep, and the zone of the generated lines in the other
+//!   order gives the same outcome, change, error and frame where it holds the same records.
 
 #![no_main]
 
@@ -248,6 +258,42 @@ fn model(zone: &Zone, aging: (u64, u64), now: u64, soa: &Record<'_>, after: &Rec
     }
 }
 
+/// The generated lines of an input: `count` lines with the pattern `pattern`.
+fn generated(count: usize, pattern: u8) -> Vec<String> {
+    let owners = 1 + usize::from(pattern % 32);
+    let (one_age, big) = (pattern & 0x80 != 0, pattern & 0x40 != 0);
+    let pattern = usize::from(pattern);
+    (0..count)
+        .map(|at| {
+            let owner = at % owners;
+            let data = if (at + pattern) % 5 == 0 && big {
+                let strings = 1 + (at * 37 + pattern) % 230;
+                format!(
+                    "TXT \"t{at}\" {}",
+                    format!("\"{}\" ", "x".repeat(255)).repeat(strings)
+                )
+            } else if (at + pattern) % 5 == 0 {
+                format!("TXT \"t{at}\"")
+            } else {
+                format!("A 10.{}.{}.{}", at / 256 % 256, at % 256, pattern)
+            };
+            let mark = if (at * 3 + pattern) % 11 == 0 {
+                String::new()
+            } else if one_age {
+                String::from(" ;refreshed=2026-09-15T00:00:00Z")
+            } else {
+                format!(
+                    " ;refreshed=2026-{:02}-{:02}T{:02}:00:00Z",
+                    9 + (at * 7 + pattern) % 3,
+                    1 + (at * 13 + pattern) % 28,
+                    (at * 5 + pattern) % 24
+                )
+            };
+            format!("gen{owner} {data}{mark}\n")
+        })
+        .collect()
+}
+
 fn read(text: &str) -> Option<Zone> {
     let id = ZoneId::new("fuzzed").ok()?;
     let apex = Name::from_text("home.arpa")?;
@@ -275,8 +321,14 @@ fn times_of(zone: &Zone) -> Vec<(Identity, u64)> {
     all
 }
 
+fn holds_of(zone: &Zone) -> Vec<Identity> {
+    let mut all: Vec<Identity> = zone.holds().map(identity).collect();
+    all.sort();
+    all
+}
+
 fuzz_target!(|data: &[u8]| {
-    let Some((head, text)) = data.split_first_chunk::<11>() else {
+    let Some((head, text)) = data.split_first_chunk::<13>() else {
         return;
     };
     if text.len() > MAX_TEXT {
@@ -311,7 +363,9 @@ fuzz_target!(|data: &[u8]| {
         + Duration::from_secs(u64::from(u32::from_be_bytes([
             head[7], head[8], head[9], head[10],
         ])));
-    let Some(zone) = read(text) else {
+    let lines = generated(usize::from(head[11]) * 8, head[12]);
+    let forward = format!("{text}\n{}", lines.concat());
+    let Some(zone) = read(&forward) else {
         return;
     };
 
@@ -399,6 +453,15 @@ fuzz_target!(|data: &[u8]| {
                 .filter(|(record, _)| !gone.contains(record))
                 .collect();
             assert_eq!(times_of(after), kept_times, "the times after");
+
+            let again = sweep(after);
+            assert_eq!(again.kept.ns_address, swept.kept.ns_address);
+            assert_eq!(again.kept.glue, swept.kept.glue);
+            if swept.kept.left == 0 {
+                assert_eq!(again.outcome, SweepOutcome::Nothing, "a second sweep");
+            } else {
+                assert_ne!(again.outcome, SweepOutcome::Nothing, "a second sweep");
+            }
         }
         (outcome, _, replayed) => panic!(
             "the sweep is {:?} where the model takes {} records and its change replays as {:?}",
@@ -408,6 +471,53 @@ fuzz_target!(|data: &[u8]| {
         ),
     }
 
-    let twice = read(text).expect("one text reads twice");
+    let twice = read(&forward).expect("one text reads twice");
     assert_eq!(sweep(&twice), swept, "two zones of one text");
+
+    let backward = format!(
+        "{text}\n{}",
+        lines.iter().rev().cloned().collect::<String>()
+    );
+    if let Some(other) = read(&backward)
+        && holds_of(&other) == holds_of(&zone)
+        && times_of(&other) == times_of(&zone)
+    {
+        let turned = sweep(&other);
+        assert_eq!(
+            turned.kept, swept.kept,
+            "the kept records of the other order"
+        );
+        match (&turned.outcome, &swept.outcome) {
+            (
+                SweepOutcome::Removes { change: one, .. },
+                SweepOutcome::Removes { change: other, .. },
+            ) => {
+                assert_eq!(one, other, "the change of the other order");
+                assert_eq!(
+                    frame(one, (serial, next)).1,
+                    frame(other, (serial, next)).1,
+                    "the frame of the other order"
+                );
+            }
+            (
+                SweepOutcome::Refused {
+                    error: one_error,
+                    change: one,
+                },
+                SweepOutcome::Refused {
+                    error: other_error,
+                    change: other,
+                },
+            ) => {
+                assert_eq!(one, other, "the change of a refusal of the other order");
+                assert_eq!(one_error, other_error, "the error of the other order");
+            }
+            (SweepOutcome::Nothing, SweepOutcome::Nothing) => {}
+            (one, other) => panic!(
+                "the outcome {:?} of the other order, and {:?}",
+                std::mem::discriminant(one),
+                std::mem::discriminant(other)
+            ),
+        }
+    }
 });
