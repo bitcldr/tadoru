@@ -967,6 +967,11 @@ Off covers the names of that suffix and no others. A name outside the suffix, in
 answer from the same destination, is still refused. So a destination cannot answer one query
 with a private address for a name you never forwarded.
 
+An alias from a name outside the suffix into it is refused as well, and `dnssec = "validate"` on the
+forward does not change that. A signature proves who wrote the alias, not that it is safe to follow.
+`rebind_allow` names each question that may follow such an alias, and
+[When something is refused](troubleshooting.md) has the refusal.
+
 Leave it on for a forward to a resolver you do not control. The names below a public suffix
 are records somebody else publishes, which is the case the check is for.
 

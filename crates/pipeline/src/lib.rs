@@ -38061,14 +38061,31 @@ mod tests {
             /// alias of the outside into a forward with the check off is the attack, and is
             /// refused.
             async fn forward_over(root: &Signed, public: &Served, dc: &Served) -> DnsService {
+                forward_over_checking(root, public, dc, true, Vec::new()).await
+            }
+
+            /// `forward_over` with the check of rebinding of the forward set by the caller, and
+            /// with `allowed` as the `rebind_allow` list where it is not empty.
+            async fn forward_over_checking(
+                root: &Signed,
+                public: &Served,
+                dc: &Served,
+                rebind_protection: bool,
+                allowed: Vec<Name<'static>>,
+            ) -> DnsService {
                 let at = dc.serve().await;
-                let settings = signed_settings(root, public, &[], Vec::new(), Arc::default()).await;
+                let mut settings =
+                    signed_settings(root, public, &[], Vec::new(), Arc::default()).await;
+                if !allowed.is_empty() {
+                    settings.rebinding =
+                        tadoru_core::Rebinding::new(true, allowed, Vec::new(), Vec::new());
+                }
                 let forward = tadoru_core::Forward::new(
                     name("corp.test"),
                     tadoru_core::Forwarder::Plain(at),
                     Vec::new(),
                     tadoru_core::Dnssec::Validate,
-                    true,
+                    rebind_protection,
                 );
                 DnsService::new().built_with(Settings {
                     forwards: tadoru_core::Forwards::of(vec![forward]),
@@ -38121,6 +38138,47 @@ mod tests {
                     [RData::A(GOOD)]
                 );
                 assert_eq!(dc.heard("www.corp.test", RecordType::A), 1);
+            }
+
+            /// An alias of the ordinary route into a validating forward with the check of rebinding
+            /// off answers SERVFAIL, and the forward is not asked for the target. With the check
+            /// on, the same chain answers the alias and the address, and reads Secure, so the
+            /// setting is the only cause. A signature proves who wrote a name, not that the name is
+            /// safe to follow. `rebind_allow` with the question lets the alias through.
+            #[tokio::test]
+            async fn an_alias_into_a_validating_forward_without_rebinding_checks_is_refused() {
+                let full = [RData::Cname(name("www.corp.test")), RData::A(BAD)];
+                for (rebind_protection, allowed, want) in [
+                    (true, Vec::new(), Rcode::NOERROR),
+                    (false, Vec::new(), Rcode::SERVFAIL),
+                    (false, vec![name("alias.example")], Rcode::NOERROR),
+                ] {
+                    let label =
+                        format!("rebind_protection {rebind_protection}, allowed {allowed:?}");
+                    let root = Signed::around_now(".");
+                    let (public, dc) = (Served::at(60), Served::at(61));
+                    let corp = delegated(&root, &public, "corp.test", &[&dc]);
+                    let example = delegated(&root, &public, "example", &[&public]);
+                    let mut chain = example.sign(vec![record(
+                        "alias.example",
+                        RData::Cname(name("www.corp.test")),
+                    )]);
+                    chain.extend(corp.sign(vec![record("www.corp.test", RData::A(BAD))]));
+                    public.put(chain);
+                    let service =
+                        forward_over_checking(&root, &public, &dc, rebind_protection, allowed)
+                            .await;
+                    let alias = query_with_dnssec_ok(b"\x05alias\x07example\x00", RecordType::A);
+                    let answer = answer_from(&service, &alias).await;
+                    assert_eq!(answer.rcode(), want, "{label}");
+                    if want == Rcode::NOERROR {
+                        assert_eq!(data_of(&answer), full, "{label}");
+                        assert!(answer.flags.authentic_data(), "{label}: not Secure");
+                    } else {
+                        assert!(data_of(&answer).is_empty(), "{label}");
+                    }
+                    assert_eq!(dc.heard("www.corp.test", RecordType::A), 0, "{label}");
+                }
             }
 
             /// The browse reads a name of a validating forward in the part of the forward at its
