@@ -1544,7 +1544,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       (`stop_zone`), dormant until 6b4a: it publishes the zone stopped through the hook of the
       query path, so it answers SERVFAIL while the other zones go on, and the health report gives
       its reason. Tests: a stop with two zones, through the hook, and an update of each.
-- [ ] The record change of ADR-095, task 6b3d1: `config`: one settlement helper (`settle`),
+- [x] The record change of ADR-095, task 6b3d1: `config`: one settlement helper (`settle`),
       dormant until 6b4a. A row settled now or before is done; any other error settles once more,
       which the store compares as it compares the first, so an error after the commit answers the
       stored row; and a second error owes the result, with the witness of `applied` alone. The
