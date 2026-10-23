@@ -101,6 +101,8 @@ mod clocks;
 #[cfg(test)]
 mod journals;
 #[cfg(test)]
+mod properties;
+#[cfg(test)]
 mod reads;
 #[cfg(test)]
 mod rounds;

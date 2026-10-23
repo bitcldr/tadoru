@@ -546,8 +546,28 @@ the design of each stays in `05-dynamic-updates.md`.
       refused under the clock that is behind and answers its repeat past the start hold, a minute
       before 7 days, and goes after them (L2S-004, L2SN-001). Breaks: B5 and B7 of plan 3, the
       cutoff by the time of finish, the cutoff by the wall clock, and the cap left out.
-- [ ] The prune of the ledger, L2d5: the property suites (safety, progress, convergence, eventual
-      deletion) against the real store and the real batch, and the cases of a restore.
+- [x] The prune of the ledger, L2d5a: the property suites against the real store and the real
+      batch of config, with a real time of the test as the oracle: a monotonic clock within 500
+      ppm of it that stops for suspends, processes that stop or crash and hosts that boot again,
+      wall clocks of each error of the reviews with steps, rows of the three origins that commit
+      through another connection, written again, and held adds let go. After each batch: safety
+      (no row goes before 7 days after its last terminal commit, nor while held), progress (a
+      batch that says no more leaves no row with no stamp), convergence (and no stamp past its
+      frame time), eventual deletion (and, past the hold, no row that can go), and at the end
+      every row goes within a bounded count of batches. A batch that says more spent its
+      allowance or its 100 deletes. Over the 8 runs each hard case comes up a least number of
+      times: batches past the hold, held adds below the cutoff, rows written again and adds let go
+      after a stamp, reboots, and batches that say more (review L2T-003). Two runs at 1.0005 hold
+      the margin of the cutoff and the margin of the start hold (L2T-002). Breaks: B6 and B9 (the
+      cap left out), B8 (the stamp left out), the start hold left out, the margin left out of the
+      cutoff, and the hold of 7 days alone.
+- [ ] The prune of the ledger, L2d5b: the cases of a restore of section 3 of plan 3, with the
+      batch of the store: an archive before 14, one with stamps of another frame far past and far
+      ahead, one with no ledger, and a restore that stops before and after `put_in_place`.
+- [ ] The migration runner skips the check of every foreign key after a migration that changes no
+      table, as a choice of each store (decision 75): migration 15 of `control.sqlite` drops an
+      index alone, and its check takes about 2.2 s of the 10.45 s of an open from 12 on 1,000,000
+      commands.
 - [ ] The prune of the ledger, L2b2: `batch_of` gives the ledger batch, so the arm takes part in
       the rounds of the prunes and shares the budget of a tick, 10 batches and 50 ms, with the
       window and the audit of the record changes (ADR-163, which supersedes ADR-157 point 6). The
