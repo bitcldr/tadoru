@@ -1792,7 +1792,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       generated.
 - [ ] `docs/99-reference/admin-portal-gaps.md`: C2 is designed and built (needs the record change;
       the row says what is built of the zone routes since 2026-10-19).
-- [ ] Decide what an alias of the ordinary route into a validating `[[forward]]` with
+- [x] Decide what an alias of the ordinary route into a validating `[[forward]]` with
       `rebind_protection` off answers. Today it is SERVFAIL, and the forward is never asked,
       though its own answer for the target would read Secure: the rule that refuses an alias of
       the outside into a forward that does not check rebinding reads it as the attack
@@ -1801,6 +1801,17 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       www.corp.test.` with its target, and a validating forward for `corp.test` with
       `rebind_protection` off, answer SERVFAIL for `alias.example` A. Found while the test of a
       shared alias into a forward of the trust epoch was written.
+      Decided on 2026-10-23, while the maintainer was away, for the maintainer to confirm: the
+      answer stays SERVFAIL. `an_alias_into_a_validating_forward_without_rebinding_checks_is_refused`
+      pins it. The same chain answers in full and reads Secure where the forward checks rebinding,
+      and also where `rebind_allow` names the question. The forward is asked for its keys, never
+      for the target. A signature proves who wrote a name, not that the name is safe to follow, so
+      the owner of a signed zone outside can still point an alias into the network.
+      `manual/troubleshooting.md` already states the rule: an alias from a name outside the suffix
+      of such a forward into it is refused. There are two ways out. `rebind_allow` names each
+      question that may follow such an alias, the `question` of the log line. A `[[forward]]` of
+      the outside zone to the same destination, with the check off, exempts the aliases that it
+      answers.
 
 ## Testing
 
