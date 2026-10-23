@@ -381,6 +381,7 @@ The RFC index lists these rows as `partial`, and this section is their owner for
       serial by the scheme (needs task 6 of the record change of `07-zone-types.md`, ADR-095).
 - [ ] An aging sweep moves the serial by the scheme, and a transaction of time changes alone keeps
       it (aging A4 and A6b of `10-dynamic-updates-later.md`, ADR-156).
+      (Parked with aging A6a, because it needs the sweep of A6b.)
 - [x] A rollback moves the serial forward from the serials that the zone serves now, by the scheme
       of the zone, for each zone that the running revision holds (case A). A serial never refuses
       it: a text that `$INCLUDE` splits is written whole, and a serial that no step can order, or

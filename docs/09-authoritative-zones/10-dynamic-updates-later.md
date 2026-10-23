@@ -397,6 +397,11 @@ the design of each stays in `05-dynamic-updates.md`.
       no fallback before A6a. Outages and graces end only on the durable transitions of ADR-156
       point 11, which A6a writes under the lock of the applier before any sweep. A frame of a
       refresh changes no state of the clock.
+      (Parked on 2026-10-23 at the maintainer's call, until after the console work of phase 10. No
+      exit criterion of phase 09 needs it. Plan 3 and its two plan checks are in the notes of the
+      swarm. Its two open choices are an ADR that counts the time of a zone turned off as an outage,
+      and a file of the activation in each directory of a generation. Until the sweep exists, a
+      record that a client added stays until somebody deletes it.)
 - [ ] Aging, A3b (needs A6a): `apply_update` reads `AgingClock::now` for a client update of a zone
       with `[update.aging]`, and calls `Zone::update_aged`. ACME and the API never age a record.
       `manual/configuration.md` and `manual/zones.md` together say what a client update does with
@@ -407,13 +412,18 @@ the design of each stays in `05-dynamic-updates.md`.
       an ACME add and a record change of the API are not. Also a refresh alone that a restart
       replays, a crash after its append, a held clock, `Unavailable`, and a zone at its cap that
       takes a refresh.
+      (Parked with A6a.)
 - [ ] Aging, A6b: the sweep as a writer of the journal, of origin `aging`, its change computed
       before its row, no row for an empty sweep, all or nothing with the checks across files, and an
       id of 128 random bits. Tests: each crash point and each injected failure.
+      (Parked with A6a. Open for the maintainer when it comes back: a timed wildcard A that answers
+      for the NS target of the apex, where the target has no records of its own, is not protected
+      from the sweep, because ADR-156 point 8 protects only the records at the owner of a target.)
 - [ ] Aging, A6c: the scheduler of the sweeps: the sweep, then the checkpoint, then the prune, one
       sweep a tick in fair order, each zone hourly and an hour after a pass or a failure, staggered
       at a start, and giving way to updates. `dns_aging_removed_total`, `dns_aging_kept`,
       `dns_aging_clock_held` and `manual/zones.md`.
+      (Parked with A6a.)
 - [x] The prune of the ledger, L1a1 of ADR-157: `ControlStore::prune_journal_commands` deletes
       the rows of origin `dynamic-update`, `acme` and `aging` with no revision, `activated` or
       `failed`, that finished before now less 7 days and are no held ACME add, at most 1,000 a
