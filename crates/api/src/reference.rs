@@ -328,6 +328,9 @@ fn answers(operation: &Value) -> String {
 fn example(method: &str, path: &str, operation: &Value) -> String {
     let credential = if open(operation) {
         String::new()
+    } else if cookie_only(operation) && method == "get" {
+        // A read needs no forgery token, and the read of the session is how a page gets it back.
+        String::from(" -H \"cookie: $JAR\"")
     } else if cookie_only(operation) {
         String::from(" -H \"cookie: $JAR\" -H \"x-csrf-token: $CSRF\"")
     } else {
