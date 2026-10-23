@@ -1609,7 +1609,8 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       settlement whose row the prune of the audit took (task 9) finds the key with no row, which
       is no disagreement there, and the try reads the row with no window. Tests: a second change
       waits, a rollback runs while one zone owes a result, and a try past the window and after a
-      prune.
+      prune. The read of one row by its key with no window and no era,
+      `ControlStore::record_change_of` (L-A3), landed before 7a with no caller, for its part 7a2.
 - [ ] The record change of ADR-095, task 7b: `config`: the decision in this process of an append
       that did not settle, with `Append::Io` naming the write or the sync, and its rules of sync.
       Tests: each outcome with no restart, and a sync that failed reads `unknown`.

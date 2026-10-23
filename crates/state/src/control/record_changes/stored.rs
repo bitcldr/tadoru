@@ -46,6 +46,20 @@ impl ControlStore {
             .map_err(|error| StoreError::failed("reading a record change", &error))?;
         stored_between(&transaction, key, now, between)
     }
+
+    /// The row of the key `key` as the ledger holds it, whatever its window and of any era the
+    /// ledger has had, with every other rule of [`ControlStore::stored_record_change`]: for the
+    /// try of a result that a change still owes, which compares the row and builds its answer from
+    /// it (task 7a of `09-authoritative-zones/07-zone-types.md`). A repeat of a request never reads
+    /// a row this way, because a row past its window or of an earlier era answers no repeat.
+    /// `None` where no row has the key. A row that does not read is [`StoreError::Unreadable`].
+    pub fn record_change_of(&self, key: &RecordKey) -> Result<Option<RecordChange>, StoreError> {
+        let mut connection = self.lock();
+        let transaction = connection
+            .transaction()
+            .map_err(|error| StoreError::failed("reading a record change", &error))?;
+        raw_record_change(&transaction, key)
+    }
 }
 
 /// The octets that each column of a row can hold at most, by the bounds of migration 9. Each is
@@ -175,7 +189,8 @@ pub(super) fn stored_between(
 
 /// The row of `key` whatever its window, read through `connection` in the transaction that the
 /// caller holds, with every rule of the read but the window: for the settlement and the repair,
-/// which reach a row that no longer answers. `None` where the key has no row.
+/// which reach a row that no longer answers. The current era of the ledger is held to a whole
+/// number of 1 or more first, and a row past it is unreadable. `None` where the key has no row.
 pub(super) fn raw_record_change(
     connection: &Connection,
     key: &RecordKey,
@@ -200,14 +215,34 @@ pub(super) fn raw_record_change(
     if !bounded {
         return Err(broken("a column past its bound"));
     }
+    // The current era, held to its type in this transaction before a row is compared with it:
+    // SQLite counts an integer between 1 and a TEXT, a REAL or a BLOB that reads as a number, so a
+    // damaged era would let a row of any era through (review B4C-001).
+    let era: Option<i64> = connection
+        .query_row(
+            "SELECT CASE WHEN typeof(era) = 'integer' AND era >= 1 THEN era END
+             FROM record_change_era WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(failed)?
+        .flatten();
+    let Some(era) = era else {
+        return Err(StoreError::unreadable(
+            "record_change_era",
+            String::from("1"),
+            "a current era that is not a whole number of 1 or more",
+        ));
+    };
     let kept = connection
         .query_row(
             "SELECT typeof(r.era) = 'integer'
-                    AND r.era BETWEEN 1 AND (SELECT era FROM record_change_era WHERE id = 1)
+                    AND r.era BETWEEN 1 AND ?2
                     AND typeof(r.counts_shared_quotas) = 'integer'
                     AND r.counts_shared_quotas IN (0, 1)
              FROM record_changes r WHERE r.key_id = ?1",
-            [id.as_slice()],
+            rusqlite::params![id.as_slice(), era],
             |row| row.get::<_, bool>(0),
         )
         .map_err(failed)?;
@@ -1007,6 +1042,69 @@ mod tests {
         assert!(bounded, "{inside:?}");
     }
 
+    /// The read of one row by its key takes a row past its window and a row of an earlier era,
+    /// which answer no repeat, and keeps every other rule of the read: a key with no row is none,
+    /// and a row that breaks a bound is unreadable (task 7a, L-A3). Breaks: the window or the era
+    /// of the repeat lookup in this read.
+    #[test]
+    fn the_read_by_key_takes_any_window_and_any_era() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::open(dir.path()).unwrap();
+        written(&store, 1, "unchanged", &[]);
+        let past = 100 + RECORD_CHANGE_WINDOW;
+        assert_eq!(
+            store.stored_record_change(&record_key(1), past).unwrap(),
+            None
+        );
+        let row = store.record_change_of(&record_key(1)).unwrap().unwrap();
+        assert_eq!(row.key(), record_key(1));
+        assert!(
+            matches!(
+                row.result(),
+                RecordResult::Settled {
+                    settled: RecordSettled::Unchanged { .. },
+                    ..
+                }
+            ),
+            "{row:?}"
+        );
+        store.advance_record_change_era().unwrap();
+        assert_eq!(
+            store.stored_record_change(&record_key(1), 100).unwrap(),
+            None
+        );
+        assert_eq!(store.record_change_of(&record_key(1)).unwrap(), Some(row));
+        assert_eq!(store.record_change_of(&record_key(2)).unwrap(), None);
+
+        // A row past a bound, in a ledger of its own, whose era is the current one.
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::open(dir.path()).unwrap();
+        let id = command_of(key(3));
+        insert_command(&store, &id, "activated", None);
+        let mut columns = whole("unchanged");
+        columns.push(("caller", format!("'{}'", "c".repeat(5000))));
+        {
+            let connection = store.lock_for_tests();
+            connection
+                .execute_batch(
+                    "PRAGMA ignore_check_constraints = ON;
+                     DROP TRIGGER record_change_starts_unsettled;",
+                )
+                .unwrap();
+            connection
+                .execute(&row_sql(3, "unchanged", &columns), [])
+                .unwrap();
+        }
+        let broken = store.record_change_of(&record_key(3));
+        assert!(
+            matches!(
+                &broken,
+                Err(StoreError::Unreadable { problem, .. }) if problem == "a column past its bound"
+            ),
+            "{broken:?}"
+        );
+    }
+
     /// The probes and the read share one snapshot: a pending row that another connection settles
     /// between them, with a time past the window, reads as the pending row that the first probe
     /// saw, and a read after it finds none.
@@ -1091,5 +1189,74 @@ mod tests {
             })
         );
         assert!(applied, "{read:?}");
+    }
+
+    /// A row whose era is past the current one of the ledger is unreadable to the read by key, as
+    /// a row past the era that the ledger has had (review B4C-002). Break: a probe of the era that
+    /// takes `era >= 1` alone.
+    #[test]
+    fn the_read_by_key_refuses_a_row_of_an_era_to_come() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::open(dir.path()).unwrap();
+        let id = command_of(key(4));
+        insert_command(&store, &id, "activated", None);
+        let mut columns = whole("unchanged");
+        columns.push(("era", String::from("2")));
+        {
+            let connection = store.lock_for_tests();
+            connection
+                .execute_batch(
+                    "DROP TRIGGER record_change_starts_in_its_era;
+                     DROP TRIGGER record_change_starts_unsettled;",
+                )
+                .unwrap();
+            connection
+                .execute(&row_sql(4, "unchanged", &columns), [])
+                .unwrap();
+        }
+        let read = store.record_change_of(&record_key(4));
+        assert!(
+            matches!(&read, Err(StoreError::Unreadable { problem, .. }) if problem.contains("era")),
+            "{read:?}"
+        );
+    }
+
+    /// A current era stored as TEXT, as REAL or as a BLOB is no era: SQLite would count an integer
+    /// era of a row between 1 and it, so the read by key refuses the ledger, and the read of a
+    /// repeat gives no row either (review B4C-001). Break: the era compared with no check of its
+    /// type.
+    #[test]
+    fn a_current_era_of_another_type_gives_no_row() {
+        for (label, value) in [("TEXT", "'1'"), ("REAL", "1.0"), ("BLOB", "x'01'")] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = ControlStore::open(dir.path()).unwrap();
+            written(&store, 1, "unchanged", &[]);
+            {
+                let connection = store.lock_for_tests();
+                connection
+                    .execute_batch(&format!(
+                        "DROP TRIGGER record_change_era_starts_once;
+                         DROP TRIGGER record_change_era_moves_up;
+                         DROP TRIGGER record_change_era_stays;
+                         DROP TABLE record_change_era;
+                         CREATE TABLE record_change_era (id INTEGER PRIMARY KEY, era);
+                         INSERT INTO record_change_era (id, era) VALUES (1, {value});"
+                    ))
+                    .unwrap();
+            }
+            let read = store.record_change_of(&record_key(1));
+            assert!(
+                matches!(
+                    &read,
+                    Err(StoreError::Unreadable {
+                        table: "record_change_era",
+                        ..
+                    })
+                ),
+                "{label}: {read:?}"
+            );
+            let repeat = store.stored_record_change(&record_key(1), 100);
+            assert!(!matches!(repeat, Ok(Some(_))), "{label}: {repeat:?}");
+        }
     }
 }
