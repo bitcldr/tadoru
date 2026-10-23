@@ -452,3 +452,179 @@ fn a_stop_at_the_try_is_answered_as_a_stop() {
         assert!(again.to_string().contains("stopped"), "{key}: {again}");
     }
 }
+
+/// A run of each way to a generation (task 7a4): `submit`, `submit_on` on the revision that runs,
+/// `submit_if_changed` and `apply_all`, with a note at `path`.
+const GENERATIONS: [&str; 4] = ["submit", "submit_on", "submit_if_changed", "apply_all"];
+
+/// Run a note at `path` through generation `way`, of [`GENERATIONS`].
+fn generation(manager: &ConfigManager, way: &str, path: &str) {
+    let note = || {
+        crate::command::tests::command(
+            &format!("note-{way}"),
+            crate::Payload::CreateFile {
+                path: std::path::PathBuf::from(path),
+                content: "x\n".into(),
+            },
+        )
+    };
+    match way {
+        "submit" => drop(manager.submit(note(), 130).unwrap()),
+        "submit_on" => {
+            let base = manager.generations.current().unwrap().unwrap();
+            drop(manager.submit_on(note(), base, false, 130).unwrap());
+        }
+        "submit_if_changed" => drop(manager.submit_if_changed(note(), 130).unwrap()),
+        "apply_all" => {
+            let (outcomes, ()) = manager.apply_all(|_| Ok((vec![note()], ())), 130).unwrap();
+            assert!(
+                matches!(
+                    outcomes.as_slice(),
+                    [crate::command::CommandOutcome::Applied(_)]
+                ),
+                "{outcomes:?}"
+            );
+        }
+        other => unreachable!("{other}"),
+    }
+}
+
+/// Each way to a generation tries every owed result with its lock (task 7a4). One that the ledger
+/// takes settles at the wall clock before the generation reads anything, with the head back, as
+/// the revision is still the one of the row.
+#[test]
+fn each_generation_settles_what_a_zone_owes() {
+    for way in GENERATIONS {
+        let owing = owing(false);
+        generation(&owing.manager, way, "notes/a.md");
+        assert!(!owing.owed(), "{way}");
+        assert_eq!(owing.settled_at(), Some(WALL), "{way}");
+        assert!(
+            matches!(
+                owing.manager.head(&example()),
+                Some(crate::command::updates::Head::At { .. })
+            ),
+            "{way}: {:?}",
+            owing.manager.head(&example())
+        );
+    }
+}
+
+/// A generation whose try finds a ledger that fails goes on and does not wait: a note and a
+/// rollback run, and the zone stays held by its result.
+#[test]
+fn a_generation_goes_on_while_a_zone_still_owes() {
+    let owing = owing(false);
+    for (name, payload) in [
+        ("note", crate::command::updates::tests::note()),
+        ("back", crate::Payload::Rollback { to: 2 }),
+    ] {
+        LEDGER_FAILS.with(|fails| fails.set(2));
+        owing
+            .manager
+            .submit(crate::command::tests::command(name, payload), 130)
+            .unwrap();
+        LEDGER_FAILS.with(|fails| fails.set(0));
+        assert!(owing.owed(), "{name}");
+        assert_eq!(owing.settled_at(), None, "{name}");
+        assert!(owing.manager.owed_barrier(&example()).is_some(), "{name}");
+    }
+}
+
+/// `apply_all` tries every owed result before its decision reads anything.
+#[test]
+fn apply_all_decides_after_the_try() {
+    let owing = owing(false);
+    let decided = std::cell::Cell::new(false);
+    owing
+        .manager
+        .apply_all(
+            |_| {
+                decided.set(true);
+                assert!(!owing.owed(), "the try came first");
+                Ok((Vec::new(), ()))
+            },
+            130,
+        )
+        .unwrap();
+    assert!(decided.get());
+    assert_eq!(owing.settled_at(), Some(WALL));
+}
+
+/// A crash right after the try of a generation settled the ledger, with the entry still there:
+/// the generation goes on with the zone held, and the next start owes nothing for it.
+#[test]
+fn a_generation_whose_try_crashes_after_the_ledger() {
+    let owing = owing(false);
+    super::CRASH_AFTER.with(|crash| crash.set(Some(super::TryStep::Ledger)));
+    crate::command::updates::tests::generation(
+        &owing.manager,
+        "note",
+        crate::command::updates::tests::note(),
+        130,
+    );
+    assert_eq!(owing.settled_at(), Some(WALL));
+    assert!(owing.owed(), "the entry stays");
+    let Owing {
+        _dir: dir, manager, ..
+    } = owing;
+    drop(manager);
+    let (manager, _live, _) = crate::command::updates::tests::restarted(&dir);
+    assert!(manager.recover(195).unwrap().owed_records.is_empty());
+    assert!(manager.owed_barrier(&example()).is_none());
+    assert!(
+        matches!(
+            manager.head(&example()),
+            Some(crate::command::updates::Head::At { .. })
+        ),
+        "{:?}",
+        manager.head(&example())
+    );
+}
+
+/// Note zone `id` due for the room of the set, which a tick checkpoints whatever its limits say.
+fn due_for_room(manager: &ConfigManager, id: &zone::ZoneId) {
+    manager.note_due_for_tests(id);
+    manager
+        .checkpoints
+        .lock()
+        .unwrap()
+        .due
+        .get_mut(id)
+        .unwrap()
+        .why = crate::command::checkpoint::Why::Room;
+}
+
+/// The checkpoint of the tick is a generation, so it tries every owed result first (task 7a4): a
+/// zone that the tick checkpoints owes nothing, and the result that another zone owes settles at
+/// the wall clock before the checkpoint.
+#[test]
+fn the_checkpoint_of_the_tick_tries_every_owed_result() {
+    let (_dir, manager, _live) = crate::command::updates::tests::serving();
+    manager.set_wall_clock_for_tests(|| WALL);
+    crate::command::updates::tests::add_room_zone(&manager);
+    manager
+        .submit_update(update("u0", add("z", 9)), 100)
+        .unwrap();
+    manager
+        .submit_update(crate::command::updates::tests::other_command("o0", 6), 101)
+        .unwrap();
+    let other = zone::ZoneId::new("other-test").unwrap();
+    let key = manager.owe_refused_change_for_tests(&other, "k1");
+    due_for_room(&manager, &example());
+    let ticked = manager.run_one_due_checkpoint(130, std::time::Instant::now(), false);
+    assert!(
+        matches!(&ticked, Some((zone, Ok(crate::command::checkpoint::Checkpointed::Made(_)))) if *zone == example()),
+        "{ticked:?}"
+    );
+    assert!(manager.owed_barrier(&other).is_none());
+    let row = manager
+        .control
+        .stored_record_change(&key, 9_999)
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(row.result(), state::RecordResult::Settled { at: WALL, .. }),
+        "{row:?}"
+    );
+}

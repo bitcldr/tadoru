@@ -242,6 +242,15 @@ impl ConfigManager {
         }
     }
 
+    /// Try the result that each zone owes, at the wall clock of the checkpoints, for a generation
+    /// right after the lock ([`ConfigManager::hold_applying_tried`]). A result that stays owed
+    /// holds its zone, and the generation goes on.
+    pub(in crate::command) fn try_every_owed(&self) {
+        for id in self.owed_zones() {
+            let _ = self.try_owed(&id, &|| self.wall_now());
+        }
+    }
+
     /// What the try of `result` of zone `id` comes to where the ledger said `found`: the steps
     /// after the ledger, in their order. `gone` says that the zone no longer holds the journal of
     /// the result.
@@ -656,6 +665,27 @@ mod tests {
         (row, served)
     }
 
+    /// Run `payload` as a generation while the zone still owes its result: the try of the
+    /// generation (task 7a4) finds a ledger that fails, so the generation goes on with the zone
+    /// held.
+    pub(super) fn held_generation(
+        manager: &ConfigManager,
+        name: &str,
+        payload: crate::Payload,
+        now: i64,
+    ) {
+        LEDGER_FAILS.with(|fails| fails.set(2));
+        manager
+            .submit(crate::command::tests::command(name, payload), now)
+            .unwrap();
+        LEDGER_FAILS.with(|fails| fails.set(0));
+        // The warning of that try is one for the entry, and a test of a later warning counts from
+        // none.
+        if let Some(Owed::Result(result)) = manager.owed.lock().unwrap().values_mut().next() {
+            result.warned = false;
+        }
+    }
+
     pub(super) fn owing(kind: Kind) -> (Pending, Option<Served>) {
         owing_with(kind, "the journal refused it")
     }
@@ -771,7 +801,7 @@ mod tests {
         for kind in [Kind::Unwitnessed, Kind::Witnessed, Kind::Refused] {
             let (row, served) = owing(kind);
             let place = served.map_or(row.before.place(), Served::place);
-            crate::command::updates::tests::generation(
+            held_generation(
                 &row.manager,
                 "note",
                 crate::command::updates::tests::note(),
@@ -847,9 +877,7 @@ mod tests {
                     content: content.into(),
                 };
                 let generation = |name: &str, payload: Payload, now: i64| {
-                    row.manager
-                        .submit(crate::command::tests::command(name, payload), now)
-                        .unwrap();
+                    held_generation(&row.manager, name, payload, now);
                 };
                 match case {
                     "rollback" => {
@@ -908,7 +936,7 @@ mod tests {
             row.manager.stop_zone(&row.id, "a test stops the zone");
             let head = row.manager.head(&row.id);
             assert!(head.is_some(), "{kind:?}");
-            crate::command::updates::tests::generation(
+            held_generation(
                 &row.manager,
                 "note",
                 crate::command::updates::tests::note(),
@@ -929,7 +957,8 @@ mod tests {
     #[test]
     fn a_try_of_a_zone_that_a_generation_deleted() {
         use crate::Payload;
-        use crate::command::updates::tests::{add, command as update, generation};
+        use crate::command::updates::tests::{add, command as update};
+        let generation = held_generation;
         for case in ["deleted", "kept journal", "another journal"] {
             let (row, _) = owing(Kind::Unwitnessed);
             let at = |name: &str| std::path::PathBuf::from(format!("zones/example-test/{name}"));
@@ -1014,7 +1043,7 @@ mod tests {
         let (row, _) = owing(Kind::Witnessed);
         settled_otherwise(&row);
         let at = |name: &str| std::path::PathBuf::from(format!("zones/example-test/{name}"));
-        crate::command::updates::tests::generation(
+        held_generation(
             &row.manager,
             "delete",
             Payload::Batch(vec![
@@ -1546,7 +1575,7 @@ mod tests {
             });
             match case {
                 "stopped" => row.manager.stop_zone(&row.id, "a test stops the zone"),
-                "generation" => crate::command::updates::tests::generation(
+                "generation" => held_generation(
                     &row.manager,
                     "note",
                     crate::command::updates::tests::note(),
@@ -1593,7 +1622,7 @@ mod tests {
     fn a_change_with_no_version_known_of_a_zone_held_stopped_stays_owed() {
         let (row, served, _) = landing(|served| served);
         row.manager.stop_zone(&row.id, "a test stops the zone");
-        crate::command::updates::tests::generation(
+        held_generation(
             &row.manager,
             "note",
             crate::command::updates::tests::note(),
@@ -1801,9 +1830,7 @@ mod tests {
             let (row, _, outcomes) = landing(|served| served);
             let at = |name: &str| std::path::PathBuf::from(format!("zones/example-test/{name}"));
             let generation = |name: &str, payload: Payload, now: i64| {
-                row.manager
-                    .submit(crate::command::tests::command(name, payload), now)
-                    .unwrap();
+                held_generation(&row.manager, name, payload, now);
             };
             match case {
                 "deleted" => generation(
