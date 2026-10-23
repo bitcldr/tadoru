@@ -1731,13 +1731,20 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       files after a rollback, settles `applied` with no version, byte for byte. A try after the
       prune of the window in the rounds of the prunes (task 9) settles, with the audit keeping the
       command at its pinned place.
-- [ ] The record change of ADR-095, task 7a3: `config`: the try in every writer of a journal, right
-      after each lock and before any read, in place of the refusal of 6b1: a client update and an
-      ACME record before `wanted`, a change of records at step 1, a checkpoint by hand, the tick
-      (which then goes on with its normal choice), a freeze, a thaw, and the prune at both of its
-      locks. The checkpoint with the server stopped keeps its refusal. Tests: each writer with a
-      result that settles and one that stays owed, a second change that waits, and no settlement
-      at the stopped checkpoint.
+- [x] The record change of ADR-095, task 7a3a: `config`: the try in the writers of a journal through
+      the API and the query path, right after the lock and before any read, in place of the refusal
+      of 6b1. `tried_barrier` answers what the writer does (`Barrier`): it goes on where the zone
+      owes nothing or the try settled it; it refuses as the barrier did where the zone still owes;
+      and where the try stopped the zone, it answers as it answers for a stopped zone. A client
+      update and an ACME record try before `wanted`, at the wall clock of the checkpoints
+      (`wall_now`), and a change of records tries at step 1, at the clock of its request. A settled
+      repeat of a key answers before the lock and needs no try (ADR-095, "Before the lock"). Tests:
+      each of the three writers with a result that settles at its clock and with the lock held, and
+      then does its work; one that stays owed; one whose try stops the zone; a second change that
+      waits with `503` `unsettled`; and a client update whose `wanted` runs after the try.
+- [ ] The record change of ADR-095, task 7a3b: `config`: the try in a checkpoint by hand, a
+      freeze, a thaw and the prune.
+- [ ] The record change of ADR-095, task 7a3c: `config`: the try in the tick of the checkpoints.
 - [ ] The record change of ADR-095, task 7a4: `config`: the try in every generation, through a token
       that only a try makes and that `apply_locked` takes, and the generation that goes on with the
       zone held. Tests: a rollback while one zone owes a result, a generation whose try settles,

@@ -16,6 +16,8 @@ use tadoru_core::CommandId;
 mod crashes;
 mod settle;
 
+pub(in crate::command) use settle::Barrier;
+
 pub(in crate::command) use settle::OwedResult;
 
 use super::ConfigManager;
@@ -468,10 +470,12 @@ impl ConfigManager {
     /// request, and checks the refusals of the append that are known before the rows, each of
     /// which stores nothing. Then it lands ([`ConfigManager::land`]).
     ///
-    /// `clock` gives the time in seconds. The lookup before the lock takes a sample of its own,
-    /// and every step under the lock takes the one sample read right after the barrier of step 1:
-    /// the second lookup, the admission, the bounds of the audit, the start and the settlement. So a request
-    /// that waited for the lock across the end of a window reads the window as it is when it acts.
+    /// `clock` gives the time in seconds. The lookup before the lock takes a sample of its own.
+    /// The try of what the zone owes, at step 1, takes one more where it tries a settlement (task
+    /// 7a3), as the time of that settlement. Every step under the lock after the barrier takes the
+    /// one sample read right after it: the second lookup, the admission, the bounds of the audit,
+    /// the start and the settlement. So a request that waited for the lock across the end of a
+    /// window reads the window as it is when it acts.
     pub fn submit_record_change(
         &self,
         submission: &RecordSubmission,
@@ -519,17 +523,27 @@ impl ConfigManager {
         let Ok(applying) = self.hold_applying() else {
             return answered(RecordChangeAnswer::again("the applier is closed"));
         };
-        // Step 1, first under the lock: a zone that owes the result of a change of records takes
-        // no change. Task 7a tries the owed result here, and a pending row that a start left waits
-        // for a start.
-        if let Some((command, reason)) = self.owed_barrier(change.zone()) {
-            return answered(RecordChangeAnswer::Again {
-                status: 503,
-                rule: Some("unsettled"),
-                detail: reason,
-                retry_after: None,
-                command,
-            });
+        // Step 1, first under the lock: a zone that owes the result of a change of records tries
+        // it, at the clock of the request (task 7a3), and takes no change where it stays owed. A
+        // pending row that a start left waits for a start.
+        match self.tried_barrier(change.zone(), clock) {
+            Barrier::Open => {}
+            Barrier::Owed { command, reason } => {
+                return answered(RecordChangeAnswer::Again {
+                    status: 503,
+                    rule: Some("unsettled"),
+                    detail: reason,
+                    retry_after: None,
+                    command,
+                });
+            }
+            // A zone that the try stopped answers as a stopped zone answers below.
+            Barrier::Stopped { reason } => {
+                return answered(RecordChangeAnswer::again(format!(
+                    "zone {} is stopped in this process: {reason}",
+                    change.zone()
+                )));
+            }
         }
         // The one time of every step under the lock after the barrier.
         let now = clock();
@@ -4268,8 +4282,9 @@ mod tests {
         (answered, given.into_inner().unwrap())
     }
 
-    /// A request takes two samples of the clock: one for the lookup before the lock, and one
-    /// right after the lock for every step under it. Its row settles at the second.
+    /// A request of a zone that owes nothing takes two samples of the clock: one for the lookup
+    /// before the lock, and one right after the barrier for every step under the lock. Its row
+    /// settles at the second. A try that settles at step 1 takes one more, before them.
     #[test]
     fn the_steps_under_the_lock_take_the_time_after_it() {
         let (_dir, manager, _live) = serving();

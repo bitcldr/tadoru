@@ -1337,6 +1337,13 @@ impl ConfigManager {
         (wall(), Instant::now())
     }
 
+    /// The wall clock of the checkpoints, in seconds since 1970, which a test can set. The try of
+    /// an owed result reads it under the lock of a writer (task 7a3), so it is never read while
+    /// the state of the checkpoints is held.
+    pub(in crate::command) fn wall_now(&self) -> i64 {
+        self.clocks().0
+    }
+
     /// Make the wall clock of the quiet triggers `wall`, for a test.
     #[cfg(test)]
     pub(super) fn set_wall_clock_for_tests(&self, wall: fn() -> i64) {
