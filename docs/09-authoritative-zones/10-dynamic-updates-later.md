@@ -357,7 +357,7 @@ the design of each stays in `05-dynamic-updates.md`.
       is never past the wall clock or past real time, and a hold stays; 300 s ahead is no step
       and 301 s is one. Breaks: `max` in place of `min`, a hold that clears, `>=` in place of
       `>`, and a bound of another size.
-- [ ] The prune of the ledger, L2a1b: the batch of the ledger arm in config,
+- [x] The prune of the ledger, L2a1b: the batch of the ledger arm in config,
       `ConfigManager::ledger_batch`, which takes the lock of the applier, reads the clock and the
       instant of the rounds right after it, and prunes only where the clock gate says
       `Synchronized`. At `Wrong`, `Unconfirmed` and `Assumed`, and with no gate, it deletes
@@ -370,6 +370,12 @@ the design of each stays in `05-dynamic-updates.md`.
       a panic after the commit keeps the count. Breaks: `Assumed` let through, the cutoff of the
       wall clock alone or of the anchor alone, the anchor read before the gate, a lock dropped
       before the store, and the slot filled after the hook.
+- [ ] The prune of the ledger, L2a2: the ledger arm against the journals and ACME, with real
+      updates: the lost rule after a prune (the command and its place go and `journal_highest`
+      stays, a journal cut short below it reads as lost, a new update takes no freed place, and
+      with the journal whole the recovery claims nothing); an ACME add retried with its id across
+      a prune and a recovery (a held add, an add that failed unwritten, and the same after a step
+      of 8 days); and the repeat of a finished removal whose add went.
 - [ ] The prune of the ledger, L2b: `batch_of` gives the ledger batch, so the arm takes part in the
       rounds of the prunes and shares the budget of a tick, 10 batches and 50 ms, with the window
       and the audit of the record changes (ADR-163, which supersedes ADR-157 point 6). The binary

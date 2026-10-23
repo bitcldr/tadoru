@@ -32,7 +32,12 @@ impl ConfigManager {
     /// running revision to the commit, at the time that `clock` gives right after the lock is
     /// held. The batch goes into `done` before the lock goes, so a panic after the commit loses no
     /// count. `done` stays empty where the applier is closed.
-    pub(super) fn audit_batch(&self, clock: &dyn Fn() -> i64, done: &mut Option<Batch>) {
+    pub(super) fn audit_batch(
+        &self,
+        clock: &dyn Fn() -> i64,
+        _timer: &dyn Fn() -> std::time::Instant,
+        done: &mut Option<Batch>,
+    ) {
         let Ok(applying) = self.hold_applying() else {
             return;
         };

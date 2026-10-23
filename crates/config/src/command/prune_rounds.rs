@@ -10,7 +10,7 @@
 //! is spent, an update waits, the applier is closed, or a batch panics.
 //!
 //! An arm takes part only where its batch is built ([`ConfigManager::batch_of`]), so the ledger
-//! cannot be turned on before L2 of `10-dynamic-updates-later.md` builds its batch.
+//! cannot be turned on before L2b of `10-dynamic-updates-later.md` gives its batch.
 
 use std::time::{Duration, Instant};
 
@@ -64,6 +64,10 @@ pub enum PruneFailure {
     /// The batch panicked; the lock of the applier went as it unwound.
     #[error("the batch stopped: {0}")]
     Panicked(String),
+    /// The ledger waits for a clock that it trusts, and its batch deleted nothing
+    /// ([`super::ClockHold`]). Not a failure of the store.
+    #[error("the prune of the ledger waits for a trusted clock: {0}")]
+    Clock(super::ClockHold),
 }
 
 /// What one batch did: the rows that it deleted, after its commit, or why it deleted nothing.
@@ -108,8 +112,10 @@ pub(super) struct Batch {
 /// One batch of an arm. It takes the lock of the applier, reads the clock right after it, and puts
 /// its batch into the slot right after the store answers, before the lock goes and the view is
 /// published, so a panic after the commit loses no count. The slot stays empty where the applier
-/// is closed.
-pub(super) type BatchFn = fn(&ConfigManager, &dyn Fn() -> i64, &mut Option<Batch>);
+/// is closed. The second clock is the instant of the rounds, which the ledger reads for a step of
+/// the wall clock.
+pub(super) type BatchFn =
+    fn(&ConfigManager, &dyn Fn() -> i64, &dyn Fn() -> Instant, &mut Option<Batch>);
 
 /// The budget of one tick: a count of batches, and a time after which no batch starts.
 #[derive(Debug, Clone, Copy)]
@@ -182,7 +188,7 @@ impl ConfigManager {
                         end: RoundsEnd::Budget,
                     };
                 }
-                let (event, end) = self.run_batch(kind, batch, clock);
+                let (event, end) = self.run_batch(kind, batch, clock, timer);
                 let full = event.as_ref().is_some_and(|(event, size)| {
                     event.outcome.as_ref().is_ok_and(|rows| rows >= size)
                 });
@@ -212,7 +218,7 @@ impl ConfigManager {
             let Some(batch) = self.batch_of(kind) else {
                 continue;
             };
-            let (event, end) = self.run_batch(kind, batch, clock);
+            let (event, end) = self.run_batch(kind, batch, clock, &Instant::now);
             if let Some((event, _)) = event {
                 events.push(event);
             }
@@ -235,10 +241,11 @@ impl ConfigManager {
         kind: PruneKind,
         batch: BatchFn,
         clock: &dyn Fn() -> i64,
+        timer: &dyn Fn() -> Instant,
     ) -> (Option<(PruneEvent, usize)>, Option<RoundsEnd>) {
         let mut done = None;
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            batch(self, clock, &mut done)
+            batch(self, clock, timer, &mut done)
         }));
         let event = done.map(|Batch { outcome, size }| (PruneEvent { kind, outcome }, size));
         match (ran, event) {
@@ -258,8 +265,19 @@ impl ConfigManager {
     /// One batch of `batch` alone, outside the rounds, for a test.
     #[cfg(test)]
     pub(super) fn one_batch(&self, batch: BatchFn, clock: &dyn Fn() -> i64) -> Option<Batch> {
+        self.one_batch_at(batch, clock, &Instant::now)
+    }
+
+    /// [`ConfigManager::one_batch`] at the instants that `timer` gives.
+    #[cfg(test)]
+    pub(super) fn one_batch_at(
+        &self,
+        batch: BatchFn,
+        clock: &dyn Fn() -> i64,
+        timer: &dyn Fn() -> Instant,
+    ) -> Option<Batch> {
         let mut done = None;
-        batch(self, clock, &mut done);
+        batch(self, clock, timer, &mut done);
         done
     }
 
@@ -279,12 +297,12 @@ impl ConfigManager {
 
 /// The arms of a test: for each kind, the batch that it runs, or none for an arm that is off.
 #[cfg(test)]
-type FakeArms = fn(PruneKind) -> Option<BatchFn>;
+pub(super) type FakeArms = fn(PruneKind) -> Option<BatchFn>;
 
 #[cfg(test)]
 thread_local! {
     /// Set by a test to run the rounds with arms of its own.
-    static FAKE_ARMS: std::cell::Cell<Option<FakeArms>> = const { std::cell::Cell::new(None) };
+    pub(super) static FAKE_ARMS: std::cell::Cell<Option<FakeArms>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
@@ -337,20 +355,35 @@ mod tests {
         })
     }
 
-    fn window(_: &ConfigManager, _: &dyn Fn() -> i64, done: &mut Option<Batch>) {
+    fn window(
+        _: &ConfigManager,
+        _: &dyn Fn() -> i64,
+        _: &dyn Fn() -> Instant,
+        done: &mut Option<Batch>,
+    ) {
         *done = fake(PruneKind::Window);
     }
 
     /// The audit of a test, which panics after its batch is in the slot where PANICS_AFTER says
     /// so, as a panic after the commit of the store does.
-    fn audit(_: &ConfigManager, _: &dyn Fn() -> i64, done: &mut Option<Batch>) {
+    fn audit(
+        _: &ConfigManager,
+        _: &dyn Fn() -> i64,
+        _: &dyn Fn() -> Instant,
+        done: &mut Option<Batch>,
+    ) {
         *done = fake(PruneKind::Audit);
         if PANICS_AFTER.with(|after| after.replace(false)) {
             panic!("after the commit of a test");
         }
     }
 
-    fn ledger(_: &ConfigManager, _: &dyn Fn() -> i64, done: &mut Option<Batch>) {
+    fn ledger(
+        _: &ConfigManager,
+        _: &dyn Fn() -> i64,
+        _: &dyn Fn() -> Instant,
+        done: &mut Option<Batch>,
+    ) {
         *done = fake(PruneKind::Ledger);
     }
 
@@ -619,7 +652,7 @@ mod tests {
     }
 
     /// An arm takes part only where its batch is built: the window and the audit run, and the
-    /// ledger cannot be on before L2 builds its batch (review R9N-010).
+    /// ledger cannot be on before L2b gives its batch (review R9N-010).
     #[test]
     fn an_arm_with_no_batch_takes_no_part() {
         let (_dir, manager) = super::super::tests::manager();
