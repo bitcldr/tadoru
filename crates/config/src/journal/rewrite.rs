@@ -7,18 +7,18 @@
 //! [`zone::journal::Frames`], with one frame in memory, and writes each frame as the file holds it:
 //! a frame holds the checksum of its own octets, so the frames past the new base read under the new
 //! header, whose base checksum is the checksum of the frame at the new base. The copy stops at the
-//! end that the zone served when the prune planned it, and syncs once. A catch-up reads the
-//! header, the checksum of the last frame copied and the octets past it, and no more. The copy
-//! keeps the history of the new journal as it writes, and no list of its frames. The ledger and
-//! the head of the zone are the caller's. A copy that is dropped before its rename deletes its
-//! file.
+//! end that the zone served when the prune planned it, and syncs once. A catch-up measures the
+//! file first and reads the frames up to that measure alone, so a frame that lands meanwhile is the
+//! next round's. Its append reads that range again, and no more. The copy keeps the history of the
+//! new journal as it writes, and no list of its frames. The ledger and the head of the zone are the
+//! caller's. A copy that is dropped before its rename deletes its file.
 
 use std::fs::{File, OpenOptions};
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use zone::ZoneId;
-use zone::journal::{End, Frames, Header, HeaderReadError, Stop};
+use zone::journal::{Frames, Header, HeaderReadError, Stop};
 
 use super::{
     FILE, JournalFileError, file_mode, history_start, history_step, io, offset, sync_directory,
@@ -70,17 +70,18 @@ pub struct Copy {
     renamed: bool,
 }
 
-/// The frames of the journal past the end of a copy, as its file holds them now.
+/// The frames of the journal past the end of a copy, up to the length that its file had when they
+/// were read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Delta {
     /// How many whole frames follow the end of the copy.
     pub frames: u64,
     /// Their octets.
     pub octets: u64,
-    /// The octets themselves.
-    bytes: Vec<u8>,
-    /// The sequence and the checksum of each of them.
-    pairs: Vec<(u64, [u8; 32])>,
+    /// The sequence and the checksum of the last of them, or the end of the copy where none.
+    end: (u64, [u8; 32]),
+    /// The octets of the old file up to the end of the last of them.
+    end_offset: u64,
 }
 
 impl Delta {
@@ -141,6 +142,9 @@ thread_local! {
     /// Set by a test to run once in the middle of the next copy of this thread, after it read the
     /// journal, as a copy that takes long.
     pub(crate) static DURING_COPY: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// Set by a test to run once in the next delta of this thread, after it measured the file.
+    pub(crate) static DURING_DELTA: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -317,21 +321,31 @@ impl Copy {
         self.history
     }
 
-    /// The frames that the journal holds past the end of the copy now. It reads the header of the
-    /// journal, the checksum of the last frame copied and the octets past it, and no more. The
-    /// journal must still be `journal`, and hold that frame with its checksum, or it changed, which
-    /// is [`JournalFileError::Changed`]. A short frame after the new frames is no part of them,
-    /// and a damaged one is a change too.
+    /// The frames that the journal holds past the end of the copy now, up to the length that the
+    /// file has when it is measured. It reads the header of the journal, the checksum of the last
+    /// frame copied and the frames past it, and no more. The journal must still be `journal` of
+    /// its zone, and hold that frame with its checksum, or it changed, which is
+    /// [`JournalFileError::Changed`]. A short frame after the new frames is no part of them, and a
+    /// damaged one is [`JournalFileError::Damaged`].
     pub fn delta(&self) -> Result<Delta, JournalFileError> {
         let old = &self.old;
         let mut file = File::open(old).map_err(|source| io(old, "open the journal", source))?;
+        let ceiling = file
+            .metadata()
+            .map_err(|source| io(old, "measure the journal", source))?
+            .len();
+        #[cfg(test)]
+        if let Some(during) = DURING_DELTA.with(|hook| hook.borrow_mut().take()) {
+            during();
+        }
         match Header::read_from(&mut file) {
-            Ok(header) if header.id.octets() == self.journal => {}
+            Ok(header) if header.id.octets() == self.journal && header.zone == self.zone => {}
             Ok(_) => return Err(changed(old, "holds another journal")),
             Err(_) => return Err(changed(old, "has a header that changed under the prune")),
         }
         let mut last = [0; CHECKSUM as usize];
         let holds_end = self.end_offset >= offset(Header::OCTETS) + CHECKSUM
+            && self.end_offset <= ceiling
             && file
                 .seek(SeekFrom::Start(self.end_offset - CHECKSUM))
                 .and_then(|_| file.read_exact(&mut last))
@@ -340,62 +354,63 @@ impl Copy {
         if !holds_end {
             return Err(changed(old, "no longer holds the end of the copy"));
         }
-        let mut rest = Vec::new();
-        file.read_to_end(&mut rest)
-            .map_err(|source| read(old, source))?;
-        // The frames past the end read under a header whose base is the end.
-        let at_end = Header {
-            base: self.end.0,
-            base_checksum: self.end.1,
-            ..self.header.clone()
-        };
-        let mut framed = Vec::new();
-        at_end.write(&mut framed);
-        let length = framed.len();
-        framed.extend_from_slice(&rest);
-        let reading = zone::journal::read(&framed)
-            .map_err(|_| changed(old, "does not read past the end of the copy"))?;
-        let whole = match reading.end {
-            End::Whole => framed.len(),
-            End::Short { offset } => offset,
-            End::Damaged { .. } => {
-                return Err(changed(old, "holds a damaged frame past the copy"));
-            }
-        };
+        let mut frames =
+            Frames::new(BufReader::new(file), self.end_offset, self.end.0).with_ceiling(ceiling);
+        let (mut count, mut end) = (0, self.end);
+        while let Some(frame) = frames.next_frame().map_err(|source| read(old, source))? {
+            count += 1;
+            end = (frame.transaction.sequence, frame.checksum);
+        }
+        if let Some(Stop::Damaged(why)) = frames.stopped() {
+            return Err(damaged(old, frames.offset(), why));
+        }
         Ok(Delta {
-            frames: offset(reading.transactions.len()),
-            octets: offset(whole - length),
-            bytes: framed[length..whole].to_vec(),
-            pairs: reading
-                .transactions
-                .iter()
-                .map(|(transaction, checksum)| (transaction.sequence, *checksum))
-                .collect(),
+            frames: count,
+            octets: frames.offset() - self.end_offset,
+            end,
+            end_offset: frames.offset(),
         })
     }
 
     /// Append `delta` to the copy, with no sync: the copy then ends where the journal ended when
-    /// `delta` was read. For a round outside the lock, and for the last step under it.
+    /// `delta` was measured. For a round outside the lock, and for the last step under it. It reads
+    /// the range of `delta` again, and that range must hold the frames that `delta` counted, or
+    /// the journal changed. After an error the copy is of no use, and its drop deletes it.
     pub fn append(&mut self, delta: &Delta) -> Result<(), JournalFileError> {
-        let Some(last) = delta.pairs.last().copied() else {
+        if delta.frames == 0 {
             return Ok(());
-        };
+        }
         #[cfg(test)]
         if fails(Fail::Append) {
             return Err(test_failure(&self.path, "append to the copy of a prune"));
         }
-        self.file
-            .seek(SeekFrom::End(0))
-            .and_then(|_| self.file.write_all(&delta.bytes))
-            .map_err(|source| io(&self.path, "append to the copy of a prune", source))?;
-        self.end = last;
-        self.end_offset += delta.octets;
-        self.history = delta
-            .pairs
-            .iter()
-            .fold(self.history, |history, (sequence, checksum)| {
-                history_step(history, *sequence, checksum)
-            });
+        let old = &self.old;
+        let mut file = File::open(old).map_err(|source| io(old, "open the journal", source))?;
+        file.seek(SeekFrom::Start(self.end_offset))
+            .map_err(|source| read(old, source))?;
+        let mut frames = Frames::new(BufReader::new(file), self.end_offset, self.end.0)
+            .with_ceiling(delta.end_offset);
+        let written = |source| io(&self.path, "append to the copy of a prune", source);
+        (&self.file).seek(SeekFrom::End(0)).map_err(written)?;
+        let mut out = BufWriter::new(&self.file);
+        let (mut end, mut history) = (self.end, self.history);
+        while let Some(frame) = frames.next_frame().map_err(|source| read(old, source))? {
+            out.write_all(frame.octets).map_err(written)?;
+            history = history_step(history, frame.transaction.sequence, &frame.checksum);
+            end = (frame.transaction.sequence, frame.checksum);
+        }
+        if let Some(Stop::Damaged(why)) = frames.stopped() {
+            return Err(damaged(old, frames.offset(), why));
+        }
+        if (end, frames.offset()) != (delta.end, delta.end_offset) {
+            return Err(changed(
+                old,
+                "changed between the measure of a delta and its append",
+            ));
+        }
+        out.flush().map_err(written)?;
+        drop(out);
+        (self.end, self.end_offset, self.history) = (end, delta.end_offset, history);
         Ok(())
     }
 
@@ -489,7 +504,7 @@ fn damaged(path: &Path, offset: u64, why: zone::journal::Damage) -> JournalFileE
 mod tests {
     use super::*;
     use crate::journal::Journal;
-    use zone::journal::{Damage, JournalId, Kind, Transaction};
+    use zone::journal::{Damage, End, JournalId, Kind, Transaction};
 
     fn zone() -> ZoneId {
         ZoneId::new("example-test").unwrap()
@@ -675,9 +690,52 @@ mod tests {
         );
     }
 
-    /// A short frame after the end is no part of the delta. A damaged one, another journal in
-    /// place, or a file cut below the end is a change under the copy, and so is a make whose
-    /// journal is another or lacks the base. Each keeps the journal.
+    /// A delta reads to the length of the file when it measured it: a frame that lands while it
+    /// reads is the next one's. An append reads the range of its delta again and no more, so a
+    /// frame that lands between them stays out of the copy. A range that changed between them is
+    /// refused.
+    #[test]
+    fn a_delta_and_its_append_hold_to_the_measure() {
+        let dir = tempfile::tempdir().unwrap();
+        let zones = dir.path().join("zones");
+        let (id, journal) = journal_of(&zones, 3);
+        let journal = std::rc::Rc::new(std::cell::RefCell::new(journal));
+        let mut copy = Copy::make(&zones, &zone(), id, 1, served(&zones, 3)).unwrap();
+        journal.borrow_mut().append(&transaction(4)).unwrap();
+        let landing = journal.clone();
+        DURING_DELTA.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                landing.borrow_mut().append(&transaction(5)).unwrap();
+            }));
+        });
+        let delta = copy.delta().unwrap();
+        assert_eq!(delta.frames, 1);
+        journal.borrow_mut().append(&transaction(6)).unwrap();
+        copy.append(&delta).unwrap();
+        assert_eq!(copy.end(), 4);
+        let delta = copy.delta().unwrap();
+        assert_eq!(delta.frames, 2);
+
+        // Frame 5 and 6 again, of other commands, at the same octets.
+        let whole = std::fs::read(path(&zones)).unwrap();
+        let mut other = whole.clone();
+        let (mut five, mut six) = (transaction(5), transaction(6));
+        (five.command, six.command) = ([9; 16], [9; 16]);
+        other.truncate(usize::try_from(copy.end_offset).unwrap());
+        five.write(&mut other).unwrap();
+        six.write(&mut other).unwrap();
+        assert_eq!(other.len(), whole.len());
+        std::fs::write(path(&zones), &other).unwrap();
+        let refused = copy.append(&delta).unwrap_err();
+        assert!(
+            matches!(refused, JournalFileError::Changed { .. }),
+            "{refused}"
+        );
+    }
+
+    /// A short frame after the end is no part of the delta, and a damaged one is damage. Another
+    /// journal in place, or a file cut below the end, is a change under the copy, and so is a make
+    /// whose journal is another or lacks the base. Each keeps the journal.
     #[test]
     fn a_journal_that_changed_under_the_copy_refuses_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -698,7 +756,11 @@ mod tests {
         let mut damaged = whole.clone();
         damaged.extend_from_slice(&[0xff; 64]);
         std::fs::write(&path, &damaged).unwrap();
-        changed(copy.delta());
+        let at = u64::try_from(whole.len()).unwrap();
+        assert!(matches!(
+            copy.delta(),
+            Err(JournalFileError::Damaged { offset, why: Damage::Length, .. }) if offset == at
+        ));
         std::fs::write(&path, &whole[..whole.len() - 10]).unwrap();
         changed(copy.delta());
         std::fs::write(&path, &whole).unwrap();
