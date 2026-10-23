@@ -121,6 +121,8 @@ mod properties;
 #[cfg(test)]
 mod reads;
 #[cfg(test)]
+mod renewals;
+#[cfg(test)]
 mod rounds;
 #[cfg(test)]
 mod tests;

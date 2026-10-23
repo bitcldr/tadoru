@@ -91,11 +91,11 @@ fn a_journal_cut_short_after_a_prune_reads_as_lost() {
     );
 }
 
-const VALUE: &str = "JeUeUdF39EZk2D5NExf0aKLwhnjoNk6Pl4QuOeofDQk";
-const OWNER: &str = "_acme-challenge.example.test.";
+pub(super) const VALUE: &str = "JeUeUdF39EZk2D5NExf0aKLwhnjoNk6Pl4QuOeofDQk";
+pub(super) const OWNER: &str = "_acme-challenge.example.test.";
 
 /// A manager that serves `example.test` and orders a certificate of it with dns-01.
-fn acme_serving() -> (
+pub(super) fn acme_serving() -> (
     tempfile::TempDir,
     ConfigManager,
     std::sync::Arc<crate::live::Live>,
@@ -141,7 +141,7 @@ fn acme_serving() -> (
     (dir, manager, live)
 }
 
-fn try_add(
+pub(super) fn try_add(
     manager: &ConfigManager,
     live: &crate::live::Live,
     add: &CommandId,

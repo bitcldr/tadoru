@@ -272,8 +272,9 @@ impl Args {
 /// zero rather than a panic: a wrong timestamp in an audit row is better than a
 /// server that will not start.
 /// A line at debug of target `tadoru::start` that names a step of the start, so a test reads
-/// their order from the log: the revision published, the prunes of the start run, the updates
-/// answered, the timer of the checkpoints started (task 9b of `07-zone-types.md`).
+/// their order from the log: the recovery done, the revision published, the prunes of the start
+/// run, the updates answered, the timer of the checkpoints started (task 9b of `07-zone-types.md`,
+/// task L2c of `10-dynamic-updates-later.md`).
 fn start_step(step: &'static str) {
     tracing::debug!(target: "tadoru::start", step, "the start reached a step");
 }
@@ -802,6 +803,15 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let recovered = manager.recover(unix_time())?;
+    // The recovery settled what the last run left, so the batch of the prune of the ledger below
+    // stamps a command that it finished (task L2c of `10-dynamic-updates-later.md`). The line of
+    // the step names what the recovery gave, so it cannot move above the recovery.
+    tracing::debug!(
+        target: "tadoru::start",
+        step = "recovered",
+        finished = recovered.finished.len(),
+        "the start reached a step"
+    );
     if !recovered.is_empty() {
         tracing::warn!(
             finished = recovered.finished.len(),

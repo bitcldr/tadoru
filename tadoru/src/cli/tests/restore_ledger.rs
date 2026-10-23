@@ -97,11 +97,18 @@ fn version_of(state_root: &Path) -> u32 {
 
 /// An archive of the generations of `roots` whose ledger an older build wrote, with its first
 /// `version` migrations: the commands of the ledger here, and one finished row of each origin of
-/// the prune, tagged `old`, with the stamp `stamp` where the version has the column. A backup by
+/// the prune, tagged `old`, with the stamp `stamp` where the version has the column, then the SQL
+/// `more` on that ledger. A backup by
 /// this build would migrate the ledger, so the test writes the archive from a copy, as the test of
 /// migrations 11 and 12 in `restore_era.rs` does, and checks it at `version` once staged (review
 /// L2T-001).
-fn archive_at(dir: &Path, roots: &Roots, version: usize, stamp: Option<i64>) -> PathBuf {
+fn archive_at(
+    dir: &Path,
+    roots: &Roots,
+    version: usize,
+    stamp: Option<i64>,
+    more: &str,
+) -> PathBuf {
     let root = &roots.state.path;
     let carried = root.join("carried");
     std::fs::create_dir_all(&carried).unwrap();
@@ -135,6 +142,7 @@ fn archive_at(dir: &Path, roots: &Roots, version: usize, stamp: Option<i64>) -> 
         ))
         .unwrap();
     }
+    old.execute_batch(more).unwrap();
     drop(old);
     let archive = dir.join(format!("at-{version}.tar.gz"));
     let what = state::backup::What {
@@ -157,8 +165,8 @@ fn archive_at(dir: &Path, roots: &Roots, version: usize, stamp: Option<i64>) -> 
     archive
 }
 
-/// Archives whose ledger an older build wrote, at 13 with no stamps and at 14 with stamps 100
-/// days ahead: the restore migrates each to 15 before it puts it in place, its rows come in as the
+/// Archives whose ledger an older build wrote, at 12 and 13 with no stamps and at 14 with stamps
+/// 100 days ahead (12 by review L2c r1): the restore migrates each to 15 before it puts it in place, its rows come in as the
 /// archive holds them, and the first process stamps or caps them at its frame time and keeps them
 /// through its hold (review L2T-001). A stop right after `control.sqlite` is in place, before the
 /// restore opens it, shows the file that the restore installed, read by a store that migrates
@@ -167,10 +175,10 @@ fn archive_at(dir: &Path, roots: &Roots, version: usize, stamp: Option<i64>) -> 
 #[test]
 fn archives_before_15_come_in_as_they_were() {
     use state::backup::stops::{Side, stop_at};
-    for (version, stamp) in [(13, None), (14, Some(WALL + 100 * 86_400))] {
+    for (version, stamp) in [(12, None), (13, None), (14, Some(WALL + 100 * 86_400))] {
         let (dir, roots) = adopted();
         let root = &roots.state.path;
-        let archive = archive_at(dir.path(), &roots, version, stamp);
+        let archive = archive_at(dir.path(), &roots, version, stamp, "");
         stop_at(Some((PathBuf::from(state::control::FILE), Side::After)));
         let stopped = restore(&roots, &archive, None, true, "0.1.0");
         stop_at(None);
@@ -252,4 +260,120 @@ fn a_restore_that_stops_at_the_ledger_leaves_stamps_the_next_process_holds() {
         let first = first_process(root, &["archived"]);
         assert_eq!(first.capped, 3, "{side:?}");
     }
+}
+
+/// The rows of an old ledger, in the SQL of migration 12: 1,500 updates that finished, an ACME add
+/// that no removal let go, an add that its removal let go, with that removal, and a sweep of aging
+/// that made a revision, which the prune never takes.
+const AT_12: &str = "
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1500)
+    INSERT INTO commands (id, origin, summary, state, received_at, finished_at)
+      SELECT printf('dynamic-update:u%04d', i), 'dynamic-update', 'an update', 'activated', 1, 1
+        FROM n;
+    INSERT INTO commands (id, origin, summary, state, received_at, finished_at) VALUES
+      ('acme:held', 'acme', 'an add', 'activated', 1, 1),
+      ('acme:let-go', 'acme', 'an add', 'activated', 1, 1),
+      ('acme:removal', 'acme', 'a removal', 'activated', 2, 2);
+    INSERT INTO commands (id, revision, origin, summary, state, received_at, finished_at) VALUES
+      ('aging:revised', 900, 'aging', 'a sweep with a revision', 'activated', 1, 1);
+    INSERT INTO acme_records (command, action, digest, removes, held, zone, owner, value) VALUES
+      ('acme:held', 'add', zeroblob(32), NULL, 1, 'example-test',
+       '_acme-challenge.example.test.', 'held'),
+      ('acme:let-go', 'add', x'0101010101010101010101010101010101010101010101010101010101010101', NULL, 0, 'example-test',
+       '_acme-challenge.example.test.', 'gone'),
+      ('acme:removal', 'remove', x'0101010101010101010101010101010101010101010101010101010101010101', 'acme:let-go', 0, 'example-test',
+       '_acme-challenge.example.test.', 'gone');
+";
+
+/// A count of the ledger under `root` by the condition `condition`.
+fn count(root: &Path, condition: &str) -> i64 {
+    let control = state::ControlStore::open(root).unwrap();
+    let connection = control.lock_for_tests();
+    connection
+        .query_row(
+            &format!("SELECT count(*) FROM commands WHERE {condition}"),
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+/// The rows that the ledger batches of `rounds` deleted and stamped, summed over its events, and
+/// the phase of the start hold of each of those events (review L2CA-004).
+fn ledger_of(
+    rounds: &config::command::Rounds,
+) -> (usize, usize, Vec<Option<config::command::HoldPhase>>) {
+    rounds
+        .events
+        .iter()
+        .filter(|event| event.kind == config::command::PruneKind::Ledger)
+        .fold(
+            (0, 0, Vec::new()),
+            |(deleted, stamped, mut phases), event| {
+                phases.push(event.marked.hold);
+                (
+                    deleted + event.outcome.clone().unwrap(),
+                    stamped + event.marked.stamped,
+                    phases,
+                )
+            },
+        )
+}
+
+/// An archive whose ledger a build of migration 12 wrote, with old updates, a held add, an add
+/// that its removal let go with that removal, a sweep of aging with a revision, and the commands
+/// of the adoption (task L2c). The restore migrates it to 15. The start recovers, then runs one
+/// batch, which stamps 1,000 rows and deletes none. The next tick stamps the rest. Each batch is
+/// in the start hold until it ends, and past it each is open (review L2CA-001). Then the ticks
+/// take the old rows, and the held add and the commands with a revision stay, the sweep of aging
+/// among them (review L2CA-002). Breaks: the cap of 1,000 rows of a batch, a held add taken, a
+/// hold that is never in force, and a prune that takes a command with a revision.
+#[test]
+fn an_archive_at_12_comes_in_and_the_ticks_take_its_old_rows_after_the_hold() {
+    let (dir, roots) = adopted();
+    let root = &roots.state.path;
+    let archive = archive_at(dir.path(), &roots, 12, None, AT_12);
+    restore(&roots, &archive, None, true, "0.1.0").unwrap();
+    assert_eq!(version_of(root), 15);
+    let revisions = count(root, "revision IS NOT NULL");
+    assert!(revisions > 1, "the adoption and the sweep with a revision");
+    let prune = "revision IS NULL AND origin IN ('dynamic-update', 'acme', 'aging')";
+    assert_eq!(
+        count(root, prune),
+        1_506,
+        "1,500 updates, 3 of ACME and 3 old"
+    );
+
+    let manager = ConfigManager::open(&roots).unwrap();
+    manager.recover(WALL).unwrap();
+    let start = Instant::now();
+    let at = |seconds: u64| start + Duration::from_secs(seconds);
+    let tick = |seconds: u64| {
+        let wall = WALL + i64::try_from(seconds).unwrap();
+        manager.prune_rounds(&|| wall, &|| false, &|| at(seconds), 0)
+    };
+    use config::command::HoldPhase::{Held, Open};
+    assert_eq!(
+        ledger_of(&manager.prune_at_start(&|| WALL)),
+        (0, 1_000, vec![Some(Held)])
+    );
+    assert_eq!(ledger_of(&tick(60)), (0, 506, vec![Some(Held)]));
+    assert_eq!(count(root, &format!("{prune} AND kept_from IS NULL")), 0);
+    assert_eq!(ledger_of(&tick(HOLD - 60)), (0, 0, vec![Some(Held)]));
+    assert_eq!(count(root, prune), 1_506, "nothing goes in the hold");
+    let mut deleted = 0;
+    for turn in 0..10 {
+        let (rows, _, phases) = ledger_of(&tick(HOLD + 7_200 + turn));
+        assert!(!phases.is_empty() && phases.iter().all(|phase| *phase == Some(Open)));
+        deleted += rows;
+    }
+    assert_eq!(deleted, 1_505);
+    assert_eq!(count(root, prune), 1);
+    assert_eq!(count(root, "id = 'acme:held'"), 1, "the held add stays");
+    assert_eq!(count(root, "revision IS NOT NULL"), revisions);
+    assert_eq!(
+        count(root, "id = 'aging:revised'"),
+        1,
+        "a sweep with a revision stays"
+    );
 }
