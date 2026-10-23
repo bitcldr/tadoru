@@ -370,12 +370,17 @@ the design of each stays in `05-dynamic-updates.md`.
       a panic after the commit keeps the count. Breaks: `Assumed` let through, the cutoff of the
       wall clock alone or of the anchor alone, the anchor read before the gate, a lock dropped
       before the store, and the slot filled after the hook.
-- [ ] The prune of the ledger, L2a2: the ledger arm against the journals and ACME, with real
-      updates: the lost rule after a prune (the command and its place go and `journal_highest`
-      stays, a journal cut short below it reads as lost, a new update takes no freed place, and
-      with the journal whole the recovery claims nothing); an ACME add retried with its id across
-      a prune and a recovery (a held add, an add that failed unwritten, and the same after a step
-      of 8 days); and the repeat of a finished removal whose add went.
+- [x] The prune of the ledger, L2a2: the ledger arm against the journals and ACME, with real
+      updates and real ACME records, through `ConfigManager::ledger_batch`. The lost rule after a
+      prune of two updates: the commands and their places go and `journal_highest` keeps the
+      second sequence, a new update takes the next sequence and no freed one, a restart with the
+      journal whole claims no command and makes none, and a journal cut short below the highest
+      sequence reads as lost ("does not reach sequence 2"). An ACME add retried with its id
+      answers from its row across a prune and a restart: a held add 8 days later, an add refused
+      while the zone was frozen 6 days later, and the same after a step of the wall clock of 8
+      days in a minute, which holds the arm. A removal that finished 3 days after its add answers
+      its repeat from its row after the prune took the add. Breaks: a prune that deletes
+      `journal_highest`, a held add taken, and an arm that trusts a step.
 - [ ] The prune of the ledger, L2b: `batch_of` gives the ledger batch, so the arm takes part in the
       rounds of the prunes and shares the budget of a tick, 10 batches and 50 ms, with the window
       and the audit of the record changes (ADR-163, which supersedes ADR-157 point 6). The binary

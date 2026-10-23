@@ -1243,7 +1243,10 @@ lookup on another page. With the default cache, the open of 1,000,000 commands t
 its steps run, and the size it had after them. SQLite takes the memory of the sort of the index
 from the same size, which the peak memory shows. The plan of the prune set a bound for 1,000,000
 commands: under 10 s, and about 15 percent of the file in temporary disk. The part of the peak that goes
-again, the WAL, was 53.8 MB, the peak less the files after: 11.6 percent of the file.
+again, the WAL, was 53.8 MB, the peak less the files after: 11.6 percent of the file. So the
+migration of 1,000,000 commands takes two amounts of disk. The index stays: 53.3 MB, 11.5 percent
+of the file. The WAL is temporary: 53.8 MB more while the step runs, 11.6 percent of the file. The
+bound counts the temporary part, which is under it.
 
 The file was written just before the open, so the operating system held it in memory. A first
 start after an upgrade on a cold disk reads the file first and can take much longer, on slow
