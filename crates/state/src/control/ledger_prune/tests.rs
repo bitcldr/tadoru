@@ -1,8 +1,8 @@
 #![allow(clippy::unwrap_used)]
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
-use super::super::ControlStore;
+use super::super::{ControlStore, FILE};
 use super::LEDGER_PRUNE_IDS;
 use crate::error::StoreError;
 
@@ -537,4 +537,184 @@ fn migration_13_adds_the_index_alone() {
         .map(Result::unwrap)
         .collect();
     assert_eq!(versions, (1..=13).collect::<Vec<i64>>());
+}
+
+/// The time of migration 13 on a large ledger, and the disk and the memory it takes for a while
+/// (reviews LPP-004, L1C-002, L1N-005). A measurement, run by hand in a release build, whose
+/// numbers go to `docs/99-reference/benchmarks.md`:
+///
+/// `TADORU_LEDGER_ROWS=1000000 SQLITE_TMPDIR=<an empty directory> cargo test --release -p state
+/// migration_13_on_a_large_ledger -- --ignored --nocapture`
+///
+/// The ledger holds that many finished updates, each with a zone and a place. The test prints
+/// the time of each step of the runner, the index, the check of the keys and the commit, with the
+/// default page cache and with the cache of the runner, on a copy of the file. Then it times the
+/// open that migrates the file itself, which has no free pages, and prints the size of the file
+/// before and after the close. A thread reads every 2 ms, through the open and the close and its
+/// checkpoint, the sum of the file, its WAL, its shared memory and the temporary files of SQLite.
+/// SQLite unlinks a temporary file once it opens it, so the thread finds them among the open
+/// descriptors of the process. The test prints the peak of that sum, its peak of temporary files
+/// alone, the peak memory of the process during the open (`VmHWM`, reset before it), and the
+/// device of each directory.
+#[test]
+#[ignore = "a measurement, run by hand"]
+fn migration_13_on_a_large_ledger() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    let rows: u64 = std::env::var("TADORU_LEDGER_ROWS")
+        .ok()
+        .and_then(|rows| rows.parse().ok())
+        .unwrap_or(100_000);
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let store = ControlStore::open(dir.path()).unwrap();
+        let connection = store.lock_for_tests();
+        connection
+            .execute_batch(
+                "DROP INDEX commands_ledger_prune;
+                 DELETE FROM schema_version WHERE version = 13;
+                 PRAGMA synchronous = OFF;
+                 BEGIN;",
+            )
+            .unwrap();
+        let journal = [7_u8; 16];
+        for index in 0..rows {
+            let id = format!(
+                "update:{:032x}",
+                u128::from(index).wrapping_mul(0x9e37_79b9_7f4a_7c15_f39c_c060_5ced_c835)
+            );
+            let at = 1_790_000_000 + i64::try_from(index).unwrap();
+            connection
+                .prepare_cached(
+                    "INSERT INTO commands (id, origin, summary, state, received_at, finished_at)
+                     VALUES (?1, 'dynamic-update', 'an update of example.test', 'activated',
+                             ?2, ?2)",
+                )
+                .unwrap()
+                .execute(params![id, at])
+                .unwrap();
+            connection
+                .prepare_cached("INSERT INTO command_zones VALUES (?1, 'example-test')")
+                .unwrap()
+                .execute([&id])
+                .unwrap();
+            connection
+                .prepare_cached("INSERT INTO journal_places VALUES (?1, ?2, ?3)")
+                .unwrap()
+                .execute(params![id, journal.as_slice(), at])
+                .unwrap();
+        }
+        connection
+            .execute_batch("COMMIT; PRAGMA wal_checkpoint(TRUNCATE);")
+            .unwrap();
+    }
+    let path = dir.path().join(FILE);
+    for cache in [-2_000, crate::open::MIGRATION_CACHE_KIB] {
+        let copy = tempfile::tempdir_in(dir.path()).unwrap();
+        std::fs::copy(&path, copy.path().join(FILE)).unwrap();
+        let connection = rusqlite::Connection::open(copy.path().join(FILE)).unwrap();
+        connection
+            .execute_batch(&format!(
+                "PRAGMA synchronous = FULL; PRAGMA cache_size = {cache}; BEGIN IMMEDIATE;"
+            ))
+            .unwrap();
+        let started = std::time::Instant::now();
+        connection.execute_batch(super::MIGRATION_13).unwrap();
+        let index = started.elapsed();
+        let broken: Option<String> = connection
+            .query_row(
+                r#"SELECT "table" FROM pragma_foreign_key_check LIMIT 1"#,
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap();
+        assert_eq!(broken, None);
+        let check = started.elapsed();
+        connection.execute_batch("COMMIT").unwrap();
+        let commit = started.elapsed();
+        println!(
+            "cache={cache}KiB index={:.2}s key_check={:.2}s commit={:.2}s",
+            index.as_secs_f64(),
+            (check - index).as_secs_f64(),
+            (commit - check).as_secs_f64()
+        );
+    }
+    let temp = std::env::var_os("SQLITE_TMPDIR").map(std::path::PathBuf::from);
+    let files = {
+        let dir = dir.path().to_path_buf();
+        move || -> (u64, u64) {
+            let size =
+                |name: &str| std::fs::metadata(dir.join(name)).map_or(0, |found| found.len());
+            let ledger = size(FILE) + size(&format!("{FILE}-wal")) + size(&format!("{FILE}-shm"));
+            let mut temporary = 0;
+            for entry in std::fs::read_dir("/proc/self/fd")
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                let Ok(link) = std::fs::read_link(entry.path()) else {
+                    continue;
+                };
+                let text = link.to_string_lossy();
+                let ours = match &temp {
+                    Some(temp) => link.starts_with(temp),
+                    None => text.contains("etilqs_"),
+                };
+                if ours {
+                    temporary += std::fs::metadata(entry.path()).map_or(0, |found| found.len());
+                }
+            }
+            (ledger + temporary, temporary)
+        }
+    };
+    let (before, _) = files();
+    let stop = Arc::new(AtomicBool::new(false));
+    let peaks = Arc::new((AtomicU64::new(0), AtomicU64::new(0)));
+    let poll = {
+        let (stop, peaks) = (Arc::clone(&stop), Arc::clone(&peaks));
+        let files = files.clone();
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                let (total, temporary) = files();
+                peaks.0.fetch_max(total, Ordering::SeqCst);
+                peaks.1.fetch_max(temporary, Ordering::SeqCst);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        })
+    };
+    // A reset of the peak of the memory of the process, where the kernel takes one.
+    std::fs::write("/proc/self/clear_refs", "5").ok();
+    let started = std::time::Instant::now();
+    let store = ControlStore::open(dir.path()).unwrap();
+    let took = started.elapsed();
+    let memory = std::fs::read_to_string("/proc/self/status")
+        .unwrap_or_default()
+        .lines()
+        .find(|line| line.starts_with("VmHWM:"))
+        .map(|line| line.trim_start_matches("VmHWM:").trim().to_owned())
+        .unwrap_or_default();
+    drop(store);
+    stop.store(true, Ordering::SeqCst);
+    poll.join().unwrap();
+    let (after, _) = files();
+    let device = |path: &std::path::Path| {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path).map_or(0, |found| found.dev())
+    };
+    let temp_device = std::env::var_os("SQLITE_TMPDIR").map(|temp| device(temp.as_ref()));
+    let mb = |bytes: u64| bytes as f64 / 1e6;
+    println!(
+        "rows={rows} open={:.2}s files_before={:.1}MB files_after={:.1}MB peak_files={:.1}MB \
+         peak_growth={:.1}MB peak_temporary={:.1}MB peak_memory={memory} \
+         device={} temp_device={temp_device:?}",
+        took.as_secs_f64(),
+        mb(before),
+        mb(after),
+        mb(peaks.0.load(Ordering::SeqCst)),
+        mb(peaks.0.load(Ordering::SeqCst).saturating_sub(before)),
+        mb(peaks.1.load(Ordering::SeqCst)),
+        device(dir.path()),
+    );
 }

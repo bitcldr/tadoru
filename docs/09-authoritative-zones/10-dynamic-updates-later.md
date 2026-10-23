@@ -325,15 +325,20 @@ the design of each stays in `05-dynamic-updates.md`.
       the plan of the query; the prune with its index dropped; the migration, with every table
       equal after it. Breaks: the cutoff taken as closed, a held add taken, a row at `received`
       taken, the `aging` origin left out, the order by id alone, and no cap.
-- [ ] The prune of the ledger, L1a2: the time of migration 13 on a large ledger. The runner of
-      migrations gives the connection a page cache of 128 MiB while its steps run and gives the
-      old size back after them, because the check of every foreign key after a step took about
-      10 s on 1,000,000 commands with the default cache. It logs `migrating` before each step. An
-      ignored test measures the open on 100,000 and 1,000,000 commands, with the numbers in
-      `docs/99-reference/benchmarks.md`. `manual/install.md` (the slow first start) and
-      `manual/troubleshooting.md` (`migration to version 13 failed`). Tests: the cache during a
-      step, and the size it had after steps that ran, that failed and that were not due. Breaks:
-      no larger cache, and a cache left large.
+- [x] The prune of the ledger, L1a2: the time of migration 13 on a large ledger. The runner of
+      migrations gives the connection a page cache of 128 MiB and a wait of 10 minutes for the
+      lock while its steps run, and gives the old size and wait back after them. The check of
+      every foreign key after a step took about 10 s on 1,000,000 commands with the default
+      cache, and a second opener waits for the step of the first rather than fail. It logs
+      `migrating` before each step. An ignored test measures the open on 100,000 and 1,000,000
+      commands, with the time, the peak of the files with the temporary files that SQLite
+      unlinks, and the peak memory, in `docs/99-reference/benchmarks.md`: 3.41 s to 4.47 s for
+      1,000,000, against 12.76 s with the default cache. `manual/install.md` (the slow first
+      start, slow storage, the memory) and `manual/troubleshooting.md` (`migration to version 13
+      failed`, and about twice the index in free disk). `08-state-stores.md` says what the runner
+      does. Tests: the cache and the wait during a step, and the ones the connection had after
+      steps that ran, that failed and that were not due; a second opener that waits for the lock
+      and then migrates. Breaks: no larger cache or wait, and a cache or a wait left as it was.
 - [ ] The prune of the ledger, L1b: the ACME matrix and the readers of `removes` at the store (a
       held add, an add that a removal released, a removal while its add is held, a removal whose
       add went, an add of `fail_releasing` and of `fail_unwritten`); `acme_records` deleted

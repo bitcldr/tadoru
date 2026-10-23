@@ -1558,6 +1558,15 @@ sqlite3 /path/to/state/control.sqlite \
 
 Then start the new build again.
 
+`migration to version 13 failed` means that the step that adds the index of the prune of the
+ledger stopped. The step changes no row. It reads every command, writes the index, and checks
+every foreign key, so on a large ledger it needs time and free disk. The free disk it needs is
+about twice the size of the index: once in the file, and once in the write-ahead log. A ledger of
+1,000,000 commands needs about 110 MB. The rest of the
+message gives the cause, such as `database or disk is full`. Free disk in the state root and in
+the temporary directory of the server, and start the new build again. Until the step ends,
+`control.sqlite` stays at version 12.
+
 ## The API refuses
 
 | Answer | Means                                                                                                                                                                                                                                                                                                                                                                                                             | Do                                                                                                                                                                                                                                                                                       |

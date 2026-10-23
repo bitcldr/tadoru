@@ -1193,3 +1193,59 @@ update took a median of 6.84 s over its 3 checkpoints, the slowest 7.08 s, again
 update after a checkpoint took 1.90 s, against 1.85 s. The commits since `ee76a22` changed the
 checkpoint too, such as ADR-094, and this one run does not show the cause of the change after one
 update.
+
+## Migration 13 of `control.sqlite` on a large ledger
+
+Measured 2026-10-23 in release mode, on commit `15bff0f0` (the code of the commit that records
+it, before this section was added). The machine is the one of the sections above: an AMD EPYC
+9R14 virtual machine with 16 cores and Linux 5.10. Other builds ran on it, at a load average
+between 6 and 16. Migration 13 adds the index of the prune of the ledger (ADR-157). The test is
+`migration_13_on_a_large_ledger` in `crates/state/src/control/ledger_prune/tests.rs`, run by hand:
+
+```bash
+TADORU_LEDGER_ROWS=1000000 SQLITE_TMPDIR=/tmp/empty-dir cargo test --release -p state \
+  migration_13_on_a_large_ledger -- --ignored --nocapture
+```
+
+The ledger holds that many finished updates, each with a zone and a place in a journal. Each id
+holds 128 bits that look random, as the ids of updates do. The test removes the index and its
+version, then times `ControlStore::open`, which runs migration 13, on a file with no free pages.
+A thread reads every 2 ms, through the open and the close with its checkpoint, the sum of the
+file, its WAL, its shared memory and the temporary files of SQLite. SQLite unlinks a temporary
+file once it opens it, so the thread finds them among the open descriptors of the process. The
+peak memory is `VmHWM` of the process, reset before the open. The ledger and `SQLITE_TMPDIR` were
+on one filesystem.
+
+| Commands  | Open   | Files before | Files after | Peak of the files | Peak temporary files | Peak memory |
+| --------- | ------ | ------------ | ----------- | ----------------- | -------------------- | ----------- |
+| 100,000   | 0.38 s | 46.4 MB      | 51.7 MB     | 57.1 MB           | 0 MB                 | 42 MiB      |
+| 1,000,000 | 4.47 s | 464.3 MB     | 517.6 MB    | 571.4 MB          | 0 MB                 | 208 MiB     |
+
+At 1,000,000 commands the files grow by 53.3 MB for good, the index. At their peak, at the
+checkpoint of the close, they hold 107.1 MB more than before: the index in the file and its pages
+again in the WAL. While the server runs, the WAL keeps its size after a checkpoint, and it goes when the last
+connection closes. The sort of the index fitted in the
+memory of the cache, so SQLite wrote no temporary file. Earlier runs of the open on the same
+commit took 3.41 s and 4.16 s. The steps of the runner, timed one by one on a copy of the same
+ledgers, show where the time goes:
+
+| Commands  | Page cache      | Index  | Check of every foreign key | Commit |
+| --------- | --------------- | ------ | -------------------------- | ------ |
+| 100,000   | 2 MiB (default) | 0.16 s | 0.49 s                     | 0.09 s |
+| 100,000   | 128 MiB         | 0.10 s | 0.15 s                     | 0.10 s |
+| 1,000,000 | 2 MiB (default) | 1.25 s | 10.09 s                    | 1.27 s |
+| 1,000,000 | 128 MiB         | 0.97 s | 2.23 s                     | 1.37 s |
+
+The slow step is the check of every foreign key, which the runner makes after each migration. It
+looks up the command of each zone and each place by the index of the id. Random ids put each
+lookup on another page. With the default cache, the open of 1,000,000 commands took 12.76 s, and
+11.96 s and 11.80 s on two more runs. So the runner gives the connection a cache of 128 MiB while
+its steps run, and the size it had after them. SQLite takes the memory of the sort of the index
+from the same size, which the peak memory shows. The plan of the prune set a bound for 1,000,000
+commands: under 10 s, and about 15 percent of the file in temporary disk. The part of the peak that goes
+again, the WAL, was 53.8 MB, the peak less the files after: 11.6 percent of the file.
+
+The file was written just before the open, so the operating system held it in memory. A first
+start after an upgrade on a cold disk reads the file first and can take much longer, on slow
+storage most of all. A ledger of 1,000,000 commands is about a year of 100 hosts that renew every
+hour with no prune. With the prune, a ledger keeps about 7 days of such rows.

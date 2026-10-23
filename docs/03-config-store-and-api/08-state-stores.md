@@ -94,6 +94,14 @@ again, and dropping the old table with the keys on deletes the rows of each tabl
 that cascades from it. Migration 3 of `control.sqlite` is the first to make a
 table again: it lets `revision` be empty, and `journal_places` keeps its rows.
 
+While its steps run, a connection has a page cache of 128 MiB and waits up to 10 minutes for the
+lock, and it gets its own cache and wait back after them. The check of every key looks up the
+parent of each row, and on a large ledger with random ids the default cache of 2 MiB made that
+check take about 10 s for 1,000,000 commands (`docs/99-reference/benchmarks.md`). The long wait lets
+a second opener, such as the command line beside a server that migrates, wait for the step of the
+first and then find the work done. The runner logs `migrating` before each step and `migrated`
+after it.
+
 ### No universal storage trait
 
 Three concrete types: `ControlStore`, `AuthStore` and `TelemetryStore`, with
