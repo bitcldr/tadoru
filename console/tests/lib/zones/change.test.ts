@@ -77,7 +77,12 @@ test("a turn or a removal of a frozen zone says to thaw first and reads the zone
 
 test("a 422 shows in the dialog for a thaw and in a toast for the rest", () => {
   const p = problem(422, "invalid-zone")
-  assert.deepEqual(pageStep("thaw", refused(p), NAME), { kind: "dialog", problem: p, unknown: false })
+  assert.deepEqual(pageStep("thaw", refused(p), NAME), {
+    kind: "dialog",
+    problem: p,
+    line: null,
+    reload: false,
+  })
   for (const action of ["turnOff", "turnOn", "freeze", "remove"] as const) {
     const step = pageStep(action, refused(p), NAME)
     assert.equal(step.kind, "toast")
@@ -86,7 +91,12 @@ test("a 422 shows in the dialog for a thaw and in a toast for the rest", () => {
 
 test("an unknown outcome keeps the dialog of a thaw and fails the toast of the rest", () => {
   const p = problem(503, "still-writing")
-  assert.deepEqual(pageStep("thaw", unknown(p), NAME), { kind: "dialog", problem: p, unknown: true })
+  assert.deepEqual(pageStep("thaw", unknown(p), NAME), {
+    kind: "dialog",
+    problem: p,
+    line: "unknown",
+    reload: false,
+  })
   assert.deepEqual(pageStep("freeze", unknown(p), NAME), { kind: "failed", problem: p })
   assert.deepEqual(pageStep("turnOn", unknown(p), NAME), { kind: "failed", problem: p })
 })
@@ -94,4 +104,54 @@ test("an unknown outcome keeps the dialog of a thaw and fails the toast of the r
 test("a landed or aborted change has nothing more to show", () => {
   assert.deepEqual(pageStep("freeze", { kind: "aborted" }, NAME), { kind: "none" })
   assert.deepEqual(pageStep("freeze", { kind: "saved", answer: {} }, NAME), { kind: "none" })
+})
+
+test("a replace follows a thaw in the dialog, and keeps it for a stale tag", () => {
+  const p = problem(422, "invalid-zone")
+  assert.deepEqual(pageStep("replace", refused(p), NAME), { kind: "dialog", problem: p, line: null, reload: false })
+  const q = problem(503, "still-writing")
+  assert.deepEqual(pageStep("replace", unknown(q), NAME), {
+    kind: "dialog",
+    problem: q,
+    line: "unknown",
+    reload: false,
+  })
+  const stale: SentOutcome<unknown> = { kind: "conflict", problem: problem(409, "stale-revision") }
+  assert.deepEqual(pageStep("replace", stale, NAME), { kind: "dialog", problem: null, line: "stale", reload: true })
+  assert.deepEqual(pageStep("thaw", stale, NAME), { kind: "reload" })
+})
+
+test("a replace of a frozen zone says to thaw first and reads the zone again", () => {
+  assert.deepEqual(pageStep("replace", failed(problem(409, "zone-frozen")), NAME), {
+    kind: "toast",
+    notice: { kind: "failedPhrase", phrase: { key: "zones.thawFirst", values: {} } },
+    reload: true,
+    leave: false,
+  })
+})
+
+test("a 404, another failure and an abort of a replace", () => {
+  const gone = pageStep("replace", failed(problem(404, "not-found")), NAME)
+  assert.equal(gone.kind === "toast" && gone.leave, true)
+  const p = problem(413, "too-large")
+  assert.deepEqual(pageStep("replace", failed(p), NAME), {
+    kind: "toast",
+    notice: { kind: "failed", problem: p },
+    reload: false,
+    leave: false,
+  })
+  assert.deepEqual(pageStep("replace", { kind: "aborted" }, NAME), { kind: "none" })
+})
+
+test("a saved replace has nothing more to show, and a busy server or a 500 fails the toast", () => {
+  assert.deepEqual(pageStep("replace", { kind: "saved", answer: {} }, NAME), { kind: "none" })
+  for (const status of [503, 500]) {
+    const p = problem(status, "busy")
+    assert.deepEqual(pageStep("replace", failed(p), NAME), {
+      kind: "toast",
+      notice: { kind: "failed", problem: p },
+      reload: false,
+      leave: false,
+    })
+  }
 })

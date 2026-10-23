@@ -311,11 +311,17 @@ test("the menu of a row follows the role, the kind and the freeze", () => {
   assert.equal(rowMenu(frozen, "viewer"), "none")
 })
 
-test("zoneMenu offers turn, freeze and remove to a writer on a live primary zone", () => {
-  const on = { kind: "primary", state: "dynamic", enabled: true } as const
+test("zoneMenu offers turn, freeze, replace and remove to a writer on a static primary zone", () => {
+  const on = { kind: "primary", state: "static", enabled: true } as const
   const off = { ...on, enabled: false } as const
-  assert.deepEqual(zoneMenu(on, "operator"), ["turnOff", "freeze", "remove"])
-  assert.deepEqual(zoneMenu(off, "admin"), ["turnOn", "freeze", "remove"])
+  assert.deepEqual(zoneMenu(on, "operator"), ["turnOff", "freeze", "replace", "remove"])
+  assert.deepEqual(zoneMenu(off, "admin"), ["turnOn", "freeze", "replace", "remove"])
+})
+
+test("zoneMenu gives the line to replace on the server for a dynamic zone, on or off", () => {
+  const on = { kind: "primary", state: "dynamic", enabled: true } as const
+  assert.deepEqual(zoneMenu(on, "operator"), ["turnOff", "freeze", "updatesOnServer", "remove"])
+  assert.deepEqual(zoneMenu({ ...on, enabled: false }, "admin"), ["turnOn", "freeze", "updatesOnServer", "remove"])
 })
 
 test("zoneMenu of a frozen zone offers thaw and the line to thaw first", () => {

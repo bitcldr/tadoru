@@ -237,16 +237,21 @@ export function rowMenu(row: Pick<ZoneRow, "kind" | "state">, role: Role | null)
 }
 
 // One item of the menu of the page of a zone, in the order it shows.
-export type ZoneMenuItem = "turnOff" | "turnOn" | "freeze" | "thaw" | "remove" | "thawFirst"
+export type ZoneMenuItem =
+  "turnOff" | "turnOn" | "freeze" | "replace" | "updatesOnServer" | "thaw" | "remove" | "thawFirst"
 
 // What the menu of the page offers. A stub and a viewer get none. A zone that
-// is not frozen gets "Turn off" or "Turn on", "Freeze", and "Remove zone". A
-// frozen zone gets "Thaw", and the line "Thaw the zone first." in place of the
-// turn and the removal, which the server refuses for a frozen zone.
+// is not frozen gets "Turn off" or "Turn on", "Freeze", "Replace records from
+// a file", and "Remove zone". A zone that takes dynamic updates gets the line
+// "Takes updates: replace its records on the server." in place of the replace,
+// because the server refuses an import into it. A frozen zone gets "Thaw", and
+// the line "Thaw the zone first." in place of the turn and the removal, which
+// the server refuses for a frozen zone.
 export function zoneMenu(zone: Pick<ZoneRow, "kind" | "state" | "enabled">, role: Role | null): ZoneMenuItem[] {
   if (role === null || !canWrite(role) || zone.kind !== "primary") return []
   if (!canChangeZone(zone, role)) return ["thaw", "thawFirst"]
-  return [zone.enabled ? "turnOff" : "turnOn", "freeze", "remove"]
+  const replace = zone.state === "dynamic" ? "updatesOnServer" : "replace"
+  return [zone.enabled ? "turnOff" : "turnOn", "freeze", replace, "remove"]
 }
 
 // The address of the page of one zone. The export has no dynamic route

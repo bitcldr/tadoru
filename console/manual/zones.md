@@ -297,6 +297,9 @@ off while a change or a read is in progress, so you cannot send two changes at o
   History". If the server refuses the files, the dialog stays open and the focus moves to the
   words. It shows the words of the server, which name the file and the line. The zone stays
   frozen. Fix the file and click "Thaw" again.
+- "Takes updates: replace its records on the server." is a disabled line. A zone with an update
+  rule takes changes from other programs, so the console cannot replace its records. To replace
+  them, freeze the zone, copy the file to its `records.zone` on the server, and thaw the zone.
 - "Remove zone" asks the same question as the list. After the removal, the page goes back to the
   list.
 

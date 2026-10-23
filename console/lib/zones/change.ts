@@ -44,14 +44,20 @@ export type PageStep =
   // A toast. `leave` is true where the zone is gone, and the page goes back to
   // the list. Otherwise the zone reads again where `reload` is true.
   | { kind: "toast"; notice: Notice; reload: boolean; leave: boolean }
-  // The words of the server in the Thaw dialog. `unknown` keeps the key.
-  | { kind: "dialog"; problem: Problem; unknown: boolean }
+  // The words of the server in the Thaw or the Replace dialog, or a line of
+  // the console there. With `reload`, the zone reads again while the dialog
+  // stays.
+  | { kind: "dialog"; problem: Problem | null; line: "unknown" | "stale" | null; reload: boolean }
   // The `failed` toast with the words of the server.
   | { kind: "failed"; problem: Problem }
 
 // What the page of one zone shows for an outcome that did not land.
 export function pageStep(action: ZoneAction, outcome: SentOutcome<unknown>, name: string): PageStep {
   const result = zoneOutcome(action, outcome, name)
+  // A stale tag of a replace keeps the dialog, because it holds the file.
+  if (action === "replace" && result.kind === "reload") {
+    return { kind: "dialog", problem: null, line: "stale", reload: true }
+  }
   switch (result.kind) {
     case "saved":
     case "aborted":
@@ -68,8 +74,8 @@ export function pageStep(action: ZoneAction, outcome: SentOutcome<unknown>, name
     }
     case "form":
     case "unknown":
-      return action === "thaw"
-        ? { kind: "dialog", problem: result.problem, unknown: result.kind === "unknown" }
+      return action === "thaw" || action === "replace"
+        ? { kind: "dialog", problem: result.problem, line: result.kind === "unknown" ? "unknown" : null, reload: false }
         : { kind: "failed", problem: result.problem }
     case "field":
       return { kind: "failed", problem: result.problem }
