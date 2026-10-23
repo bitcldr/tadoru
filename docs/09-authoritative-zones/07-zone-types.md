@@ -1525,44 +1525,87 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       the title of the stored `500` `append-refused`, "The journal took no change". Tests: an
       intended place that does not match, which writes nothing; the stage of a write and of a sync;
       and the title in its table.
-- [ ] The record change of ADR-095, task 6b3b: `config`: the owed results of this process, and
-      one settlement helper (`settle`, in `record_submit/settle.rs`), dormant until 6b4. An owed
-      result keeps its row and the journal as it stands for it, from which its head follows, so the
-      two cannot disagree: an append that did not settle (`Owed::Append`), with the head
-      `Unsettled` at the journal before it; a settlement `applied` that the ledger did not take
-      (`Owed::Applied`), whose head stays at the journal where the highest sequence of the journal
-      took the place as its witness, as Decision 5, step 17 says, and is `Unsettled` at the place
-      where the witness failed too; a settlement of a refused append that the ledger did not take
-      (`Owed::Refused`), with the head before it; and a change served with no version known
-      (`Owed::Landed`), `Unsettled` at its place. A zone holds one owed result at most: a second is
-      logged, and the first stays with its head. The helper: a row settled now or before is done;
-      a row settled otherwise, a key with no row of the command and a place that another command
-      holds stop the zone (`stop_zone`, which publishes it stopped through the hook of the query
-      path, so it answers SERVFAIL while the other zones go on, and the health report names the
-      command), with the head `Unsettled` at the place of its journal, and answer `500`
-      `internal`; any other error settles once more, which the store compares as it compares the
-      first, so an error after the commit answers the stored row; and a second error owes the
-      result. The reason of a stop names only what works now: until 8a, the next start reads the
-      zone again. The stored answer of a refused append has a fixed detail, and the reason goes
-      into the problem of the command. Tests: a settlement now and again, for `applied` and for a
-      refused append; an error after the commit and a first settlement that does not reach the
-      ledger; a settlement that does not land, witnessed, unwitnessed and refused; a row settled
-      otherwise, a key with no row of the command and a place held, at the first settlement and at
-      the second, with a row of the same body and another problem; a stop with two zones through
-      the hook; the owed append, the landed change and a second entry; and a refused append whose
+- [x] The record change of ADR-095, task 6b3b1: `config`: the journal as it stood before an
+      append (`Before`) and the change as the zone serves it (`Served`), with private fields: only
+      an open journal makes the first, and only the publish after an append (`serve_append`, which
+      the update path now shares) makes the second. Tests: the update path, as before.
+- [ ] The record change of ADR-095, task 6b3b2: `config`: the owed results of this process, in
+      `record_submit/settle.rs`, dormant until 6b4a. An owed result (`OwedResult`, with private
+      fields) is made from a `Before` or a `Served`, and its head follows from what it keeps: an
+      append that did not settle, `Unsettled` at the journal before it; a settlement `applied`
+      that the ledger did not take, at the change where the highest sequence of the journal took
+      its place as the witness, as Decision 5, step 17 says, and `Unsettled` at the change where the
+      witness failed too; a settlement of a refused append, with the head before it; and a change
+      served with no version known, `Unsettled` at the change. A zone holds one owed result at
+      most: a second is logged, and the first stays with its head. Tests: the owed append, the
+      landed change of a change appended and published for real, the reason of the barrier word
+      for word, and a second entry.
+- [ ] The record change of ADR-095, task 6b3c: `config`: the stop of a zone in this process
+      (`stop_zone`), dormant until 6b4a: it publishes the zone stopped through the hook of the
+      query path, so it answers SERVFAIL while the other zones go on, and the health report gives
+      its reason. Tests: a stop with two zones, through the hook, and an update of each.
+- [ ] The record change of ADR-095, task 6b3d1: `config`: one settlement helper (`settle`),
+      dormant until 6b4a. A row settled now or before is done; any other error settles once more,
+      which the store compares as it compares the first, so an error after the commit answers the
+      stored row; and a second error owes the result, with the witness of `applied` alone. The
+      stored answer of a refused append has a fixed detail, and the reason goes into the problem
+      of the command. Tests: a settlement now and again, for `applied` and for a refused append;
+      an error after the commit and a first settlement that does not reach the ledger; a
+      settlement that does not land, witnessed, unwitnessed and refused; and a refused append whose
       reason names a file.
-- [ ] The record change of ADR-095, task 6b4: `config`: the change that lands: `made_journal`, the
-      pending row, the append, the publish, the head, the notes, the version and the settlement.
-      Tests: a change that lands, the serial by each scheme, each injected failure, a version that
-      is not known, and the barrier against the next writer for each owed result.
+- [ ] The record change of ADR-095, task 6b3d2: `config`: a settlement that disagrees. An
+      `applied` names the change as the zone serves it, which must be the change of its row: at
+      the place after the journal before it, under its revision, at the head that the zone serves
+      now, and at the place and the revision that the pending row names. A row settled otherwise, a
+      key with no row of the command and a place that another command holds stop the zone too,
+      with the head `Unsettled` at the place of its journal, and answer `500` `internal`. The
+      reason of a stop names the result and the status that the ledger holds, and no command of
+      tadoru: until 8a, the next start reads the zone again. Tests: a row settled otherwise, a key
+      with no row of the command and a place held, at the first settlement and at the second, with
+      a row of the same body and another problem, each with its reason word for word; an `applied`
+      of another place, another revision, another digest or no publish; and a row that names
+      another place or another revision.
+- [ ] The record change of ADR-095, task 6b4a: `config`: the change that lands
+      (`ConfigManager::land`): `made_journal`, the pending row at the next place of the journal,
+      with the bases that the admission read, the append at that place, the publish, the head and
+      the notes (`serve_append`, as for an update), the version from a view of the new head that
+      is built and not stored (the view is stored as the lock goes), and the settlement `applied`.
+      Tests: a change that lands on a zone with no journal, with its answer, its serial, its
+      witness, its repeat and a start that serves it with the same version; and the tests that met
+      the end of 6b2, now landed.
+- [ ] The record change of ADR-095, task 6b4b: `config`: the serial of each scheme on a change
+      that lands, and the quiet note of the checkpoints for a zone with no update policy (Decision
+      1, point 5). Tests: a change that lands and a start under `increment`, `unixtime` and `date`,
+      with the answer, the SOA served, the frame, the repeat and the version; and the quiet note
+      of a zone with no policy and none for a zone with one.
+- [ ] The record change of ADR-095, task 6b4c: `config`: each result that the landing owes, and a
+      pending row of another writer. A write or a sync that failed owes the result; a refusal that
+      no check foresaw settles `failed` with the stored `500` `append-refused`, or owes it where the
+      ledger does not take it; a settlement that the ledger does not take owes it; and a version
+      that is not known owes the result with nothing settled. A pending row of the same request
+      that another writer started, found at the repeat lookup, at the admission or at the start,
+      holds its zone as owing its result (`Owed::Started`) before the `503`. A start that refuses
+      after `made_journal`, which only a writer outside the lock of the applier can cause, leaves
+      that journal empty: a valid state that serves nothing new, which fails safe, as the main
+      agent decided. `manual/troubleshooting.md` gains the results that a running server owes, a
+      version that stays where the witness landed, a frame that the last run did not publish,
+      and the stop of a zone whose row and journal disagree. Tests: a write and a sync that fail;
+      a refusal after the row, settled and owed, with a restart; a settlement that does not land;
+      a version that is not known; a pending row of another writer before the admission and
+      before the start, with every writer of the zone at the barrier and another zone going on;
+      a quota that another writer fills before the start; and the barrier against a client update
+      and another change after each owed result.
 - [ ] The record change of ADR-095, task 6b5: `config`: each crash point that the matrix of the
       design names, after a restart, and the as-built text of 6b. Tests: an empty journal with no
       row, a pending row with no frame, a torn frame, a whole frame, a whole frame with its highest
       witness, and an `applied` row with no frame, which the lost reading stops.
 - [ ] The record change of ADR-095, task 7a: `config`: the try of an owed result in every writer of
       a journal, right after the lock, in place of the refusal of 6b1, and the generation that goes
-      on with the zone held. A try that settles puts the head to restore back. Tests: a second
-      change waits, and a rollback runs while one zone owes a result.
+      on with the zone held. A try that settles puts the head to restore back. A try of an owed
+      settlement whose row the prune of the audit took (task 9) finds the key with no row, which
+      is no disagreement there, and the try reads the row with no window. Tests: a second change
+      waits, a rollback runs while one zone owes a result, and a try past the window and after a
+      prune.
 - [ ] The record change of ADR-095, task 7b: `config`: the decision in this process of an append
       that did not settle, with `Append::Io` naming the write or the sync, and its rules of sync.
       Tests: each outcome with no restart, and a sync that failed reads `unknown`.

@@ -1669,39 +1669,14 @@ impl ConfigManager {
                 Err(Append::Refused(reason)) => return Err(UpdateFailed::failed(reason)),
             };
 
-        // The zone is unsettled until the publish returns: a zones hook that panics leaves the
-        // transaction on disk and the query path on the zones before it. Review found the head set
-        // before the publish, and the next update journaled against the zones before.
-        self.set_head(id, Head::Unsettled { known: place });
-
-        // The transaction is on disk, which is the commit. Publish the zones, then write the
-        // outcome. The zones alone, through their own hook: the revision stays, and the readers
-        // of a new revision do not wake. Nothing else publishes while the lock of the applier is
-        // held: the replay of the start publishes under it too, and the binary starts the channel
-        // of updates after `replay_and_publish` returns. So the live snapshot is still
-        // `published`.
-        live.publish_zones(Arc::new(zones), |zones| {
-            if let Some(commit) = &self.zones_commit {
-                commit(zones);
-            }
-        });
-        self.set_head(
+        self.serve_append(
+            live,
             id,
-            Head::At {
-                place,
-                history,
-                revision: published.revision,
-                header_base: journal.header_base,
-            },
+            zones,
+            (&journal, published.revision),
+            (place, history),
+            carried,
         );
-        // The checkpoint comes after the answer, as a command of its own.
-        // The size of the zone after this transaction is carried to the next update, so no
-        // update counts the records of the zone one by one.
-        self.note_size(id, place, published.revision, journal.after.size());
-        self.note_carried(id, carried, (place, history));
-        if journal.after.due(self.checkpoint_limits()) {
-            self.note_due(id, place, std::time::Instant::now());
-        }
         // The transaction is synced and the zone is published, so the update is made. It answers
         // NOERROR, as RFC 2136 asks of a change that happened, only where the ledger witnesses
         // that an answer depended on it: the outcome with its place, or else the place alone as
@@ -3702,6 +3677,55 @@ impl ConfigManager {
         })
     }
 
+    /// Serve the transaction that `journal` took at `place`, with the digest `history` after it,
+    /// under the revision `revision`, as every writer of a change of a journal does after its
+    /// append (ADR-095 Decision 5, step 16). The zone is unsettled until the publish returns: a
+    /// zones hook that panics leaves the transaction on disk and the query path on the zones
+    /// before it. Review found the head set before the publish, and the next update journaled
+    /// against the zones before. The transaction is on disk, which is the commit: the zones are
+    /// published alone, through their own hook, so the revision stays, and the readers of a new
+    /// revision do not wake. Nothing else publishes while the lock of the applier is held. Then
+    /// the head is at the journal, and the size of the zone, the carried bound of the room and a
+    /// zone due for a checkpoint are noted. Gives the change as it is served.
+    pub(super) fn serve_append(
+        &self,
+        live: &crate::live::Live,
+        id: &zone::ZoneId,
+        zones: zone::Zones,
+        (journal, revision): (&OpenJournal, u64),
+        (place, history): (JournalPlace, [u8; 32]),
+        carried: super::room::Carried,
+    ) -> Served {
+        self.set_head(id, Head::Unsettled { known: place });
+        live.publish_zones(Arc::new(zones), |zones| {
+            if let Some(commit) = &self.zones_commit {
+                commit(zones);
+            }
+        });
+        let head = Head::At {
+            place,
+            history,
+            revision,
+            header_base: journal.header_base,
+        };
+        self.set_head(id, head);
+        let served = Served(JournalAt {
+            place,
+            history,
+            header_base: journal.header_base,
+            revision,
+        });
+        // The checkpoint comes after the answer, as a command of its own. The size of the zone
+        // after this transaction is carried to the next change, so no change counts the records
+        // of the zone one by one.
+        self.note_size(id, place, revision, journal.after.size());
+        self.note_carried(id, carried, (place, history));
+        if journal.after.due(self.checkpoint_limits()) {
+            self.note_due(id, place, std::time::Instant::now());
+        }
+        served
+    }
+
     /// Finish a journal of zone `id` that a crash left past step 2 of ADR-079, under the live
     /// revision `revision`. Where `updates.jnl.new` holds the current journal of the chain under
     /// that revision, and the ledger does not record it in place, the old file moves to
@@ -4499,6 +4523,110 @@ pub(super) struct OpenJournal {
     after: super::checkpoint::AfterBase,
 }
 
+/// A journal at a place, with its digest there and the base of its header, under a revision:
+/// the head of a zone at it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct JournalAt {
+    place: JournalPlace,
+    history: [u8; 32],
+    header_base: u64,
+    revision: u64,
+}
+
+/// The journal of a zone as it stands before a change of records appends to it. Only an open
+/// journal makes one ([`OpenJournal::before`]), so it is the journal as it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::command) struct Before(JournalAt);
+
+/// A change that a journal took and the zone serves. Only [`ConfigManager::serve_append`] makes
+/// one, after the publish, so it names a place that the journal holds and the head that the zone
+/// serves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::command) struct Served(JournalAt);
+
+impl JournalAt {
+    #[expect(dead_code, reason = "task 6b3b2 owes it")]
+    fn head(self) -> Head {
+        Head::At {
+            place: self.place,
+            history: self.history,
+            revision: self.revision,
+            header_base: self.header_base,
+        }
+    }
+}
+
+impl Before {
+    /// The place that the journal holds.
+    #[expect(dead_code, reason = "task 6b3b2 owes it")]
+    pub(in crate::command) fn place(self) -> JournalPlace {
+        self.0.place
+    }
+
+    /// The place of the next append: the sequence after, in the same journal.
+    #[expect(dead_code, reason = "task 6b3b2 owes it")]
+    pub(in crate::command) fn intended(self) -> Option<JournalPlace> {
+        let sequence = self.0.place.sequence.checked_add(1)?;
+        Some(JournalPlace {
+            sequence,
+            ..self.0.place
+        })
+    }
+
+    /// The revision that the change runs under.
+    #[expect(dead_code, reason = "task 6b3d settles it")]
+    pub(in crate::command) fn revision(self) -> u64 {
+        self.0.revision
+    }
+
+    /// The head of the zone at the journal as it stands.
+    #[expect(dead_code, reason = "task 6b3b2 owes it")]
+    pub(in crate::command) fn head(self) -> Head {
+        self.0.head()
+    }
+}
+
+impl Served {
+    /// The place of the change.
+    #[expect(dead_code, reason = "task 6b3b2 owes it")]
+    pub(in crate::command) fn place(self) -> JournalPlace {
+        self.0.place
+    }
+
+    /// The revision that the change ran under.
+    #[expect(dead_code, reason = "task 6b3d settles it")]
+    pub(in crate::command) fn revision(self) -> u64 {
+        self.0.revision
+    }
+
+    /// The head of the zone at the change.
+    #[expect(dead_code, reason = "task 6b3b2 owes it")]
+    pub(in crate::command) fn head(self) -> Head {
+        self.0.head()
+    }
+
+    /// A change served at `head`, which no publish made, for a test that a settlement refuses it.
+    #[cfg(test)]
+    #[expect(dead_code, reason = "task 6b3d settles it")]
+    pub(in crate::command) fn forged(head: Head) -> Served {
+        let Head::At {
+            place,
+            history,
+            revision,
+            header_base,
+        } = head
+        else {
+            panic!("a head at a journal");
+        };
+        Served(JournalAt {
+            place,
+            history,
+            header_base,
+            revision,
+        })
+    }
+}
+
 /// Why an append did not happen.
 #[derive(Debug)]
 pub(super) enum Append {
@@ -4531,6 +4659,17 @@ fn append_error(error: crate::journal::JournalFileError) -> Append {
 }
 
 impl OpenJournal {
+    /// The journal as it stands before an append, under the revision `revision`.
+    #[expect(dead_code, reason = "task 6b3b2 owes it")]
+    pub(super) fn before(&self, revision: u64) -> Before {
+        Before(JournalAt {
+            place: self.place(),
+            history: self.history,
+            header_base: self.header_base,
+            revision,
+        })
+    }
+
     /// The place that the journal holds before the next append.
     pub(super) fn place(&self) -> JournalPlace {
         JournalPlace {
@@ -4783,7 +4922,7 @@ pub(super) mod tests {
     }
 
     /// [`serving`], with `hooks` given the manager before the zone is made.
-    fn serving_with(
+    pub(in crate::command) fn serving_with(
         hooks: impl FnOnce(ConfigManager) -> ConfigManager,
     ) -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
         let (dir, manager) = manager();
