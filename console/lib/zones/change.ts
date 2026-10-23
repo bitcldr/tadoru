@@ -81,3 +81,10 @@ export function pageStep(action: ZoneAction, outcome: SentOutcome<unknown>, name
       return { kind: "failed", problem: result.problem }
   }
 }
+
+// True where a step ends the Replace dialog: the zone is gone (`leave`) or
+// froze (`reload`), so there is nothing to replace. Any other failure keeps the
+// dialog and its file, so the user can try again.
+export function replaceDialogCloses(step: PageStep): boolean {
+  return step.kind === "toast" && (step.leave || step.reload)
+}

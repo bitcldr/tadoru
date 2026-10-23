@@ -12,6 +12,7 @@ import { Button, buttonVariants } from "@/components/ui/button"
 import { AnameTable } from "@/components/zones/aname-table"
 import { RecordsTable } from "@/components/zones/records-table"
 import { StubPanel } from "@/components/zones/stub-panel"
+import { ReplaceDialog } from "@/components/zones/replace-dialog"
 import { ThawDialog } from "@/components/zones/thaw-dialog"
 import { ZoneMenu } from "@/components/zones/zone-menu"
 import { useSession } from "@/contexts/session"
@@ -110,6 +111,7 @@ function ZoneBody({ id }: { id: string }) {
             onAsk={change.ask}
             onTurnOn={change.turnOn}
             onThaw={() => change.thaw.setOpen(true)}
+            onReplace={() => change.replace.setOpen(true)}
           />
         </div>
       </header>
@@ -128,11 +130,20 @@ function ZoneBody({ id }: { id: string }) {
             action={t(keys.action)}
             onConfirm={change.confirm}
           />
+          <ReplaceDialog
+            open={change.replace.open}
+            onOpenChange={change.replace.setOpen}
+            name={header.name}
+            busy={change.busy || reading}
+            shown={change.replace.shown}
+            onReplace={change.replace.submit}
+            download={<Download id={id} name={zone.data.name} variant="outline" />}
+          />
           <ThawDialog
             open={change.thaw.open}
             onOpenChange={change.thaw.setOpen}
             name={header.name}
-            busy={change.busy}
+            busy={change.busy || reading}
             problem={change.thaw.problem}
             unknown={change.thaw.unknown}
             onThaw={change.thaw.submit}
@@ -200,7 +211,7 @@ function Records({ id, apex }: { id: string; apex: string }) {
 // Reads the zone file, then saves its text under `<name>.zone` through a Blob
 // and an object URL. The browser downloads the link by itself, so the policy
 // of the server (default-src 'self') does not meet it.
-function Download({ id, name }: { id: string; name: string }) {
+function Download({ id, name, variant = "default" }: { id: string; name: string; variant?: "default" | "outline" }) {
   const { t } = useTranslation()
   const [busy, setBusy] = useState(false)
   const save = async () => {
@@ -216,7 +227,7 @@ function Download({ id, name }: { id: string; name: string }) {
     setTimeout(() => URL.revokeObjectURL(url), 0)
   }
   return (
-    <Button size="sm" disabled={busy} onClick={() => void save()}>
+    <Button size="sm" variant={variant} disabled={busy} onClick={() => void save()}>
       <RiDownloadLine aria-hidden="true" data-icon="inline-start" />
       {t("zones.download")}
     </Button>

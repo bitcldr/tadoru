@@ -9,14 +9,15 @@ import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { Result } from "@/lib/api/client"
 import type { Problem } from "@/lib/api/problem"
 import type { Guard } from "@/lib/api/settings"
-import { changeZone, freezeZone, removeZone, thawZone } from "@/lib/api/zones"
+import { changeZone, freezeZone, removeZone, replaceRecords, thawZone } from "@/lib/api/zones"
 import { failed, notify, saved } from "@/lib/feedback/toast"
 import { historyHref } from "@/lib/settings/form"
 import { sendKeyed, type SentOutcome } from "@/lib/settings/save"
-import { keepPending, sentFor, startPending, type ZonePending } from "@/lib/zones/add"
+import { dropPending, keepPending, sentFor, startPending, type ZonePending } from "@/lib/zones/add"
 import type { ZoneAction } from "@/lib/zones/outcome"
+import { importProblem } from "@/lib/zones/import"
 import { noTagProblem } from "@/lib/zones/remove"
-import { type PageStep, pageStep, type Question } from "@/lib/zones/change"
+import { type PageStep, pageStep, replaceDialogCloses, type Question } from "@/lib/zones/change"
 
 type Options = {
   id: string
@@ -28,8 +29,16 @@ type Options = {
   reload: () => void
 }
 
+export type ReplaceShown = {
+  problem: Problem | null
+  line: "unknown" | "stale" | null
+  count: number
+}
+
+const NO_REPLACE: ReplaceShown = { problem: null, line: null, count: 0 }
+
 // The changes of the page of one zone: "Turn off", "Turn on", "Freeze",
-// "Thaw" and "Remove zone". `pendingRef` keeps the key of a change with no
+// "Thaw", "Replace records" and "Remove zone". `pendingRef` keeps the key of a change with no
 // known outcome, so the same action of the same zone sends it again.
 export function useZoneChange({ id, name, tag, pendingRef, reload }: Options) {
   const { t } = useTranslation()
@@ -45,6 +54,10 @@ export function useZoneChange({ id, name, tag, pendingRef, reload }: Options) {
   const inFlight = useRef(false)
   const [thawProblem, setThawProblem] = useState<Problem | null>(null)
   const [thawUnknown, setThawUnknown] = useState(false)
+  const [replaceOpen, setReplaceOpen] = useState(false)
+  // What the Replace dialog shows after a refusal. `count` moves the focus
+  // again when the same line comes twice.
+  const [replaceShown, setReplaceShown] = useState<ReplaceShown>(NO_REPLACE)
 
   async function once(change: () => Promise<void>) {
     if (inFlight.current) return
@@ -166,6 +179,36 @@ export function useZoneChange({ id, name, tag, pendingRef, reload }: Options) {
     show(step)
   }
 
+  // Sends the text of the file. The dialog reads the file and keeps its own
+  // busy flag from that read on, so this runs after the flag is set.
+  async function replace(text: string, fileName: string) {
+    setReplaceShown((shown) => ({ ...NO_REPLACE, count: shown.count }))
+    const outcome = await tagged("replace", { text }, (guard) => replaceRecords(id, text, guard))
+    if (outcome === null) return
+    if (outcome.kind === "saved") {
+      closeReplace()
+      savedToast("zones.replaced", name, outcome.answer.revision)
+      return
+    }
+    const step = pageStep("replace", outcome, name)
+    if (step.kind === "dialog") {
+      const problem = step.problem === null ? null : importProblem(step.problem, fileName)
+      setReplaceShown((shown) => ({ problem, line: step.line, count: shown.count + 1 }))
+      if (step.reload) reload()
+      return
+    }
+    // A gone or frozen zone has nothing to replace. Any other failure keeps
+    // the dialog and its file.
+    if (replaceDialogCloses(step)) closeReplace()
+    show(step)
+  }
+
+  // A closed dialog drops its pending key, and with it the text of the file.
+  function closeReplace() {
+    pendingRef.current = dropPending(pendingRef.current, "replace", id)
+    setReplaceOpen(false)
+  }
+
   function confirm() {
     if (asked === "turnOff") void once(() => turn(false))
     else if (asked === "freeze") void once(freeze)
@@ -183,6 +226,16 @@ export function useZoneChange({ id, name, tag, pendingRef, reload }: Options) {
     confirm,
     turnOn: () => void once(() => turn(true)),
     busy,
+    replace: {
+      open: replaceOpen,
+      setOpen: (next: boolean) => {
+        if (!next) return closeReplace()
+        setReplaceShown(NO_REPLACE)
+        setReplaceOpen(true)
+      },
+      shown: replaceShown,
+      submit: (text: string, fileName: string) => once(() => replace(text, fileName)),
+    },
     thaw: {
       open: thawOpen,
       setOpen: (next: boolean) => {
