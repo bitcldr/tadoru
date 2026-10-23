@@ -583,6 +583,20 @@ impl ControlStore {
         zones: &[&str],
         now: i64,
     ) -> Result<Outcome<()>, StoreError> {
+        // An ACME record goes through record_acme, with its entry: the prune of the ledger trusts
+        // that a row of origin `acme` has one (ADR-082, ADR-157 point 1, review L2R-002). The
+        // match names every origin, so a new one does not compile until it is placed (L2F-001).
+        match origin {
+            ChangeOrigin::Acme { .. } => {
+                return Err(StoreError::refused(
+                    &"an ACME record is recorded with its entry, through record_acme",
+                ));
+            }
+            ChangeOrigin::Api { .. }
+            | ChangeOrigin::Filesystem
+            | ChangeOrigin::Cluster { .. }
+            | ChangeOrigin::DynamicUpdate { .. } => {}
+        }
         self.record_change(id, origin, summary, zones, None, now)
     }
 
@@ -599,6 +613,13 @@ impl ControlStore {
         record: &AcmeTxt,
         now: i64,
     ) -> Result<Outcome<()>, StoreError> {
+        // The origin of an ACME record alone, so a row with an entry is a row of origin `acme`
+        // (review L2R-002).
+        if !matches!(origin, ChangeOrigin::Acme { .. }) {
+            return Err(StoreError::refused(
+                &"the record of an ACME challenge takes the origin of ACME",
+            ));
+        }
         let zone = record.zone.as_str();
         self.record_change(id, origin, summary, &[zone], Some((entry, record)), now)
     }
@@ -838,7 +859,10 @@ impl ControlStore {
             .map_err(failed)?;
         let changed = transaction
             .execute(
-                "UPDATE commands SET state = ?2, problem = ?3, finished_at = ?4 WHERE id = ?1",
+                // The stamp of the prune goes with every write of a state, so a terminal state
+                // written again is stamped again after its commit (ADR-166 point 1).
+                "UPDATE commands SET state = ?2, problem = ?3, finished_at = ?4, \
+                 kept_from = NULL WHERE id = ?1",
                 params![
                     id.as_str(),
                     CommandState::Failed.label(),
@@ -932,7 +956,10 @@ impl ControlStore {
         let finished = (!state.needs_recovery()).then_some(now);
         self.update(
             id,
-            "UPDATE commands SET state = ?2, problem = ?3, finished_at = ?4 WHERE id = ?1",
+            // The stamp of the prune goes with every write of a state, so a terminal state
+            // written again is stamped again after its commit (ADR-166 point 1).
+            "UPDATE commands SET state = ?2, problem = ?3, finished_at = ?4, \
+             kept_from = NULL WHERE id = ?1",
             params![id.as_str(), state.label(), problem, finished],
         )
     }
@@ -1020,7 +1047,10 @@ impl ControlStore {
         }
         transaction
             .execute(
-                "UPDATE commands SET state = ?2, problem = ?3, finished_at = ?4 WHERE id = ?1",
+                // The stamp of the prune goes with every write of a state, so a terminal state
+                // written again is stamped again after its commit (ADR-166 point 1).
+                "UPDATE commands SET state = ?2, problem = ?3, finished_at = ?4, \
+                 kept_from = NULL WHERE id = ?1",
                 params![id.as_str(), state.label(), problem, now],
             )
             .map_err(failed)?;
@@ -1321,10 +1351,20 @@ impl ControlStore {
                 hex(&from)
             )));
         }
-        if let Some(ChangeOrigin::DynamicUpdate { .. }) = command.map(|command| command.origin) {
-            return Err(StoreError::refused(
-                &"a journal command is no dynamic update, and the audit leaves those out",
-            ));
+        // An update and an ACME record are commands of their own, whose ids are random and which
+        // the prune of the ledger deletes by their origin (ADR-157 point 1, review L2R-002). The
+        // match names every origin, so a new one does not compile until it is placed (L2F-001).
+        match command.map(|command| command.origin) {
+            Some(ChangeOrigin::DynamicUpdate { .. } | ChangeOrigin::Acme { .. }) => {
+                return Err(StoreError::refused(
+                    &"a journal command is no dynamic update and no ACME record, which the audit \
+                      leaves out and the prune of the ledger deletes",
+                ));
+            }
+            Some(
+                ChangeOrigin::Api { .. } | ChangeOrigin::Filesystem | ChangeOrigin::Cluster { .. },
+            )
+            | None => {}
         }
         let mut connection = self.lock();
         let transaction = connection
@@ -2097,7 +2137,8 @@ pub struct JournalCommand<'a> {
     /// The identifier of the command, new for each run.
     pub id: &'a CommandId,
     /// Who ran it. A command run at the terminal records `ChangeOrigin::Api` with the name of the
-    /// user, as the other commands of the command line do. A dynamic update is refused.
+    /// user, as the other commands of the command line do. A dynamic update and an ACME record are
+    /// refused.
     pub origin: &'a ChangeOrigin,
     /// What it did, as the audit log shows it.
     pub summary: &'a str,
