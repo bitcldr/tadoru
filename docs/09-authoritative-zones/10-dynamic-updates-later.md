@@ -349,16 +349,27 @@ the design of each stays in `05-dynamic-updates.md`.
       later removal of that add changes no row of `acme_records`. Breaks: the row of ACME
       deleted after its command, a commit whose failure answers success, and a deferred
       transaction.
-- [ ] The prune of the ledger, L2a: the batch of the ledger arm in config, which takes the lock of
-      the applier, reads the clock right after it, and prunes only where the clock gate says
+- [x] The prune of the ledger, L2a1a: the anchor of the ledger arm in config, `LedgerAnchor`, with
+      `ClockHold` and `LEDGER_STEP_SECONDS`. The anchor is the wall time and the instant of the
+      first batch that the gate lets through. A wall clock more than 300 s ahead of the anchor
+      plus the time since holds it for good (`ClockHold::Stepped`), and below that the time it
+      gives is the earlier of the two. Tests: a seeded random walk of both clocks, where the time
+      is never past the wall clock or past real time, and a hold stays; 300 s ahead is no step
+      and 301 s is one. Breaks: `max` in place of `min`, a hold that clears, `>=` in place of
+      `>`, and a bound of another size.
+- [ ] The prune of the ledger, L2a1b: the batch of the ledger arm in config,
+      `ConfigManager::ledger_batch`, which takes the lock of the applier, reads the clock and the
+      instant of the rounds right after it, and prunes only where the clock gate says
       `Synchronized`. At `Wrong`, `Unconfirmed` and `Assumed`, and with no gate, it deletes
-      nothing, and its event names the state. A wall clock more than 5 minutes ahead of an anchor
-      of its own holds it until a restart, and below that the cutoff takes the earlier of the two
-      times. `batch_of` still gives none for the ledger. Tests: the gate states, a step forward and
-      back, hooks before the store and after the commit with the lock held, a panic after the
-      commit, the lost rule after a prune (a journal cut short below `journal_highest`, no
-      append at a freed place, the recovery claims nothing), and an ACME add retried with its id
-      across a prune and a recovery.
+      nothing, and its event is `PruneFailure::Clock` with the state. Below a hold, the anchor of
+      L2a1a gives the time of the cutoff. A batch of every arm now takes the instant of the rounds
+      too. `batch_of` gave none for the ledger until L2b2. Tests: the gate states; a step forward
+      of 8 days held until a restart; a step of 4 minutes and a step back of a day; a batch at
+      `Unconfirmed`, then the witness and a batch 8 days later by the wall clock and 60 s by the
+      instant, which is no step; the lock held at the clock, before the store and after the slot;
+      a panic after the commit keeps the count. Breaks: `Assumed` let through, the cutoff of the
+      wall clock alone or of the anchor alone, the anchor read before the gate, a lock dropped
+      before the store, and the slot filled after the hook.
 - [ ] The prune of the ledger, L2b: `batch_of` gives the ledger batch, so the arm takes part in the
       rounds of the prunes and shares the budget of a tick, 10 batches and 50 ms, with the window
       and the audit of the record changes (ADR-163, which supersedes ADR-157 point 6). The binary
