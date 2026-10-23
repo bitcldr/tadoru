@@ -87,8 +87,8 @@ pub(crate) struct Comment {
 pub(crate) struct Mark {
     /// The bytes of the mark, from its `;` to the end of its time.
     pub(crate) span: Range<usize>,
-    /// The time, in seconds since 1970, and never 0.
-    pub(crate) time: core::num::NonZeroU64,
+    /// The time, in the range of a mark.
+    pub(crate) time: crate::Refreshed,
 }
 
 /// Where the lifetime of an entry comes from, as the reader finds it (RFC 1035 section 5.1, RFC
@@ -531,7 +531,7 @@ impl Document {
         };
         let text = crate::civil::moment_text(time.get());
         if let Some(mark) = comment.and_then(|comment| comment.mark.as_ref()) {
-            if mark.time == time {
+            if NonZeroU64::from(mark.time) == time {
                 return Ok(None);
             }
             return Ok(Some((
@@ -1924,10 +1924,10 @@ mod tests {
             let served: Vec<usize> = (0..file.records.len())
                 .filter(|&at| file.records[at].record_type() != dns_proto::RecordType::SOA)
                 .collect();
-            let expected: Vec<(usize, core::num::NonZeroU64)> = served
+            let expected: Vec<(usize, crate::Refreshed)> = served
                 .into_iter()
                 .zip(&times)
-                .map(|(at, &time)| (at, core::num::NonZeroU64::new(time).unwrap()))
+                .map(|(at, &time)| (at, crate::Refreshed::new(time).unwrap()))
                 .collect();
             assert_eq!(file.refreshed, expected, "{with:?}");
             assert_eq!(
@@ -2709,13 +2709,14 @@ mod tests {
                             .map(|(_, time)| time.get());
                         assert_eq!(found, after, "{with:?}\n{result}");
                         // Every other record keeps its time.
-                        let others = |refreshed: &[(usize, NonZeroU64)]| -> Vec<(usize, u64)> {
-                            refreshed
-                                .iter()
-                                .filter(|(place, _)| *place != at)
-                                .map(|(place, time)| (*place, time.get()))
-                                .collect()
-                        };
+                        let others =
+                            |refreshed: &[(usize, crate::Refreshed)]| -> Vec<(usize, u64)> {
+                                refreshed
+                                    .iter()
+                                    .filter(|(place, _)| *place != at)
+                                    .map(|(place, time)| (*place, time.get()))
+                                    .collect()
+                            };
                         assert_eq!(others(&again.refreshed), others(&file.refreshed));
                         keeps_the_rest(&document, &change, &result);
                         if after == before {

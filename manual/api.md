@@ -1071,7 +1071,9 @@ curl -s -X POST --unix-socket $S -H "$A" \
 The zone at its head as a master file.
 
 The text is the one that BIND and Knot read, with every record turned off as its `;off` line.
-ANAME lines are the exception: only this server reads them, and another server refuses them.
+A record with a refresh time ends its line with its `;refreshed=` mark, which another server
+reads as a comment. ANAME lines are the exception: only this server reads them, and another
+server refuses them.
 
 Role: any role, or the server's own uid or root on the socket.
 

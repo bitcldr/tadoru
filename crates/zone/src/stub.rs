@@ -234,10 +234,7 @@ impl std::error::Error for StubError {}
 /// time, and a stub is no primary. One file holds every record, so the place of a mark among the
 /// records is its place among the `entries` that hold one, and its line is theirs. A place that
 /// names no entry is refused too, with no line, so no mark ever passes.
-fn refreshed(
-    marks: &[(usize, core::num::NonZeroU64)],
-    entries: &[(usize, &Held)],
-) -> Option<StubError> {
+fn refreshed(marks: &[(usize, crate::Refreshed)], entries: &[(usize, &Held)]) -> Option<StubError> {
     let &(at, _) = marks.first()?;
     let line = entries
         .iter()
@@ -613,7 +610,7 @@ mod tests {
         }
         assert!(stub("@ IN NS dc1\ndc1 IN A 10.0.0.53 ; refreshed=2026").is_ok());
         // A place that names no entry of a record is refused all the same, with no line.
-        let time = core::num::NonZeroU64::new(1).unwrap();
+        let time = crate::Refreshed::new(1).unwrap();
         let record = Record::new(
             name("dc1.corp.example"),
             dns_proto::Class::IN,
