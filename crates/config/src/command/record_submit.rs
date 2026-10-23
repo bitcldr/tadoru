@@ -11,6 +11,10 @@ use std::num::NonZeroU64;
 
 use tadoru_core::CommandId;
 
+mod settle;
+
+pub(in crate::command) use settle::OwedResult;
+
 use super::ConfigManager;
 use super::record_answer::{self, Repeat, Stored};
 use super::record_change::{QuotaScope, RecordSubmission};
@@ -1212,7 +1216,7 @@ mod tests {
     use dns_proto::{Name, RData};
 
     /// `count` adds of `h<n>.example.test.`, each a line of its own.
-    fn adds(count: usize) -> zone::Lists {
+    pub(super) fn adds(count: usize) -> zone::Lists {
         zone::Lists {
             add: (0..count)
                 .map(|at| zone::Sent {
@@ -1230,7 +1234,7 @@ mod tests {
         }
     }
 
-    fn submission(
+    pub(super) fn submission(
         zone: &str,
         key: &str,
         precondition: Option<&str>,
@@ -1239,7 +1243,7 @@ mod tests {
         submission_of(zone, key, precondition, user, adds(1))
     }
 
-    fn submission_of(
+    pub(super) fn submission_of(
         zone: &str,
         key: &str,
         precondition: Option<&str>,
@@ -1269,7 +1273,7 @@ mod tests {
         }
     }
 
-    fn stored(answer: RecordChangeAnswer) -> Stored {
+    pub(super) fn stored(answer: RecordChangeAnswer) -> Stored {
         match answer {
             RecordChangeAnswer::Stored(stored) => stored,
             other => panic!("not stored: {other:?}"),
@@ -1282,7 +1286,7 @@ mod tests {
     }
 
     /// Start the row of `sent` in the store itself, with the start that `make` gives.
-    fn start(
+    pub(super) fn start(
         manager: &ConfigManager,
         sent: &RecordSubmission,
         now: i64,
@@ -1292,7 +1296,7 @@ mod tests {
     }
 
     /// [`start`] under the limits `limits`, with the bases that the manager gives.
-    fn start_within(
+    pub(super) fn start_within(
         manager: &ConfigManager,
         sent: &RecordSubmission,
         (now, limits): (i64, &state::RecordLimits),
@@ -1302,7 +1306,7 @@ mod tests {
     }
 
     /// [`start_within`] through the store `store`, as another writer of the ledger starts it.
-    fn start_on(
+    pub(super) fn start_on(
         store: &state::ControlStore,
         manager: &ConfigManager,
         sent: &RecordSubmission,
@@ -1335,7 +1339,7 @@ mod tests {
     }
 
     /// [`kept_command`] with its place at `sequence` of `journal`.
-    fn kept_at(
+    pub(super) fn kept_at(
         manager: &ConfigManager,
         command: &CommandId,
         zone: &str,
@@ -1369,7 +1373,7 @@ mod tests {
     }
 
     /// The start of a pending row: one add that acted, at a place of a journal.
-    fn pending() -> state::RecordStart {
+    pub(super) fn pending() -> state::RecordStart {
         let place = state::RecordPlace::new(state::JournalPlace {
             journal: [7; 16],
             sequence: 1,
@@ -1869,7 +1873,7 @@ mod tests {
     }
 
     /// The journal of the zone after one update, and the revision that runs.
-    fn first_journal(manager: &ConfigManager) -> ([u8; 16], u64) {
+    pub(super) fn first_journal(manager: &ConfigManager) -> ([u8; 16], u64) {
         use crate::command::updates::tests::{add, command as update};
         manager
             .submit_update(update("u1", add("a", 1)), 100)
@@ -3787,7 +3791,7 @@ mod tests {
     }
 
     /// A pending row at sequence 2 of `journal`.
-    fn pending_at(journal: [u8; 16]) -> state::RecordStart {
+    pub(super) fn pending_at(journal: [u8; 16]) -> state::RecordStart {
         let state::RecordStart::Pending { outcomes, .. } = pending() else {
             unreachable!("pending() is pending");
         };

@@ -1529,7 +1529,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       append (`Before`) and the change as the zone serves it (`Served`), with private fields: only
       an open journal makes the first, and only the publish after an append (`serve_append`, which
       the update path now shares) makes the second. Tests: the update path, as before.
-- [ ] The record change of ADR-095, task 6b3b2: `config`: the owed results of this process, in
+- [x] The record change of ADR-095, task 6b3b2: `config`: the owed results of this process, in
       `record_submit/settle.rs`, dormant until 6b4a. An owed result (`OwedResult`, with private
       fields) is made from a `Before` or a `Served`, and its head follows from what it keeps: an
       append that did not settle, `Unsettled` at the journal before it; a settlement `applied`

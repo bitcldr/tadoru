@@ -4545,7 +4545,6 @@ pub(in crate::command) struct Before(JournalAt);
 pub(in crate::command) struct Served(JournalAt);
 
 impl JournalAt {
-    #[expect(dead_code, reason = "task 6b3b2 owes it")]
     fn head(self) -> Head {
         Head::At {
             place: self.place,
@@ -4558,13 +4557,12 @@ impl JournalAt {
 
 impl Before {
     /// The place that the journal holds.
-    #[expect(dead_code, reason = "task 6b3b2 owes it")]
     pub(in crate::command) fn place(self) -> JournalPlace {
         self.0.place
     }
 
     /// The place of the next append: the sequence after, in the same journal.
-    #[expect(dead_code, reason = "task 6b3b2 owes it")]
+    #[cfg_attr(not(test), expect(dead_code, reason = "task 6b3d settles it"))]
     pub(in crate::command) fn intended(self) -> Option<JournalPlace> {
         let sequence = self.0.place.sequence.checked_add(1)?;
         Some(JournalPlace {
@@ -4580,7 +4578,6 @@ impl Before {
     }
 
     /// The head of the zone at the journal as it stands.
-    #[expect(dead_code, reason = "task 6b3b2 owes it")]
     pub(in crate::command) fn head(self) -> Head {
         self.0.head()
     }
@@ -4588,7 +4585,6 @@ impl Before {
 
 impl Served {
     /// The place of the change.
-    #[expect(dead_code, reason = "task 6b3b2 owes it")]
     pub(in crate::command) fn place(self) -> JournalPlace {
         self.0.place
     }
@@ -4600,7 +4596,6 @@ impl Served {
     }
 
     /// The head of the zone at the change.
-    #[expect(dead_code, reason = "task 6b3b2 owes it")]
     pub(in crate::command) fn head(self) -> Head {
         self.0.head()
     }
@@ -4660,7 +4655,7 @@ fn append_error(error: crate::journal::JournalFileError) -> Append {
 
 impl OpenJournal {
     /// The journal as it stands before an append, under the revision `revision`.
-    #[expect(dead_code, reason = "task 6b3b2 owes it")]
+    #[cfg_attr(not(test), expect(dead_code, reason = "task 6b4 calls it"))]
     pub(super) fn before(&self, revision: u64) -> Before {
         Before(JournalAt {
             place: self.place(),
