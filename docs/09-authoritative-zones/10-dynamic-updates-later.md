@@ -477,7 +477,7 @@ the design of each stays in `05-dynamic-updates.md`.
       and B10 of plan 3, a cutoff of 7 days alone, the query of rows with no stamp that asks one
       origin, an allowance for each step, deletes up to 1,000, a `full` that misses the cap of the
       deletes, and the hold as a time of the wall clock.
-- [ ] The prune of the ledger, L2d3: every write of a state in the store (`set_state`,
+- [x] The prune of the ledger, L2d3: every write of a state in the store (`set_state`,
       `finish_in_journals` and `fail_letting_go`) sets `kept_from` to null, so a terminal state
       written again is stamped again after its commit. The store holds each writer to its origin:
       `record_without_revision` refuses the origin of ACME, `record_acme` takes it alone, and a

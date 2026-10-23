@@ -289,4 +289,6 @@ mod bounds;
 #[cfg(test)]
 mod failures;
 #[cfg(test)]
+mod rewrites;
+#[cfg(test)]
 mod tests;

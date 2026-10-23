@@ -1288,3 +1288,23 @@ the bound of the plan of the prune: under 10 s, and under 15 percent of the file
 disk. The steps one by one ran on a copy of the ledger under load, so their sum can pass the time
 of the open. The file was in memory before the open, so a cold disk takes longer, as the section on
 migration 13 says.
+
+### One batch of the prune of the ledger
+
+The same test then times one batch of `ControlStore::ledger_batch` on the migrated ledger, with the
+page cache of a store, 2 MiB. The first batch stamps 1,000 rows of the backlog. Then every row gets
+an old stamp, and the WAL is checkpointed. A batch past the start hold then deletes rows with their
+zones and places. The WAL is read after each batch. The first runs deleted 1,000 rows a batch. The
+batch now deletes at most 100 (ADR-166 point 3), and the second runs measure that, at a load average
+between 3 and 17.
+
+| Commands  | Stamp 1,000 | WAL after | Delete 1,000 | WAL after | Delete 100 | WAL after |
+| --------- | ----------- | --------- | ------------ | --------- | ---------- | --------- |
+| 100,000   | 0.09 s      | 4.2 MB    | 0.72 s       | 20.6 MB   | 0.06 s     | 2.6 MB    |
+| 1,000,000 | 0.09 s      | 4.2 MB    | 1.19 s       | 25.1 MB   | 0.04 s     | 2.6 MB    |
+
+A delete of 1,000 rows held the lock of the applier for about a second on a large ledger. Each delete
+updates eight indexes of `commands` and the indexes of its zones and places, and the ids are random.
+So the delete takes at most 100 rows of the allowance, and a batch holds the lock for about 0.1 s,
+whether it stamps 1,000 rows or deletes 100. While a backlog of stamps waits, the stamps take the allowance
+first, so the deletes wait for them. After an upgrade, the start hold of 7 days covers that.

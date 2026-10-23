@@ -882,4 +882,38 @@ fn migrations_of_the_prune_on_a_large_ledger() {
         mb(peaks.1.load(Ordering::SeqCst)),
         device(dir.path()),
     );
+    // One batch of 1,000 stamps of the backlog, then one of 100 deletes past the hold, with the
+    // size of the WAL after each (review L2K-005).
+    let store = ControlStore::open(dir.path()).unwrap();
+    let start = std::time::Instant::now();
+    let frame = super::LedgerFrame {
+        wall: 1_800_000_000,
+        at: start,
+    };
+    let wal = |dir: &std::path::Path| {
+        std::fs::metadata(dir.join(format!("{FILE}-wal"))).map_or(0, |found| found.len())
+    };
+    let timed = std::time::Instant::now();
+    let stamped = store.ledger_batch(frame, &|| start).unwrap();
+    let stamp_took = timed.elapsed();
+    let stamp_wal = wal(dir.path());
+    store
+        .lock_for_tests()
+        .execute_batch("UPDATE commands SET kept_from = 0; PRAGMA wal_checkpoint(TRUNCATE);")
+        .unwrap();
+    let past = start + super::LEDGER_HOLD + std::time::Duration::from_secs(60);
+    let timed = std::time::Instant::now();
+    let deleted = store.ledger_batch(frame, &|| past).unwrap();
+    let delete_took = timed.elapsed();
+    println!(
+        "batch_stamp={:.3}s stamped={} wal_after_stamp={:.1}MB batch_delete={:.3}s deleted={} \
+         capped={} wal_after_delete={:.1}MB",
+        stamp_took.as_secs_f64(),
+        stamped.stamped,
+        mb(stamp_wal),
+        delete_took.as_secs_f64(),
+        deleted.deleted,
+        deleted.capped,
+        mb(wal(dir.path())),
+    );
 }
