@@ -361,7 +361,8 @@ pub(crate) use freeze::JOURNAL_READS;
 pub(crate) use freeze::{Held, Waiting};
 pub use journal_prune::Pruned;
 pub use prune_rounds::{
-    Marked, PruneEvent, PruneFailure, PruneKind, ROUND_BATCHES, ROUND_TIME, Rounds, RoundsEnd,
+    HoldPhase, Marked, PruneEvent, PruneFailure, PruneKind, ROUND_BATCHES, ROUND_TIME, Rounds,
+    RoundsEnd,
 };
 pub use record_prune::WINDOW_BATCH;
 pub use remake::{Gone, JournalCommandError, Remake, RemakeDecision};

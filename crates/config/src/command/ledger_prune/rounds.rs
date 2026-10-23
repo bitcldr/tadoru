@@ -111,7 +111,10 @@ fn events(given: &[(PruneKind, usize)]) -> Vec<PruneEvent> {
         .map(|(kind, rows)| PruneEvent {
             kind: *kind,
             outcome: Ok(*rows),
-            marked: Marked::default(),
+            marked: Marked {
+                hold: (*kind == PruneKind::Ledger).then_some(HoldPhase::Open),
+                ..Marked::default()
+            },
         })
         .collect()
 }
@@ -184,6 +187,7 @@ fn the_start_stamps_one_batch_of_the_ledger_and_deletes_nothing() {
     FAKE_ARMS.with(|fake| fake.set(None));
     let mut expected = events(&[(Window, 0), (Audit, 0), (Ledger, 0)]);
     expected[2].marked.stamped = state::LEDGER_BATCH;
+    expected[2].marked.hold = Some(HoldPhase::Held);
     assert_eq!(rounds.events, expected);
     assert_eq!(ledger_left(&manager), 4_500);
 }
@@ -235,7 +239,11 @@ fn the_ledger_stays_in_a_tick_while_it_stamps_or_caps() {
     let marked = |stamped: usize, capped: usize| PruneEvent {
         kind: Ledger,
         outcome: Ok(0),
-        marked: Marked { stamped, capped },
+        marked: Marked {
+            stamped,
+            capped,
+            hold: Some(HoldPhase::Held),
+        },
     };
     let mut expected = events(&[(Window, 0), (Audit, 0)]);
     expected.extend([marked(1_000, 0), marked(1_000, 0), marked(500, 0)]);

@@ -134,7 +134,11 @@ fn a_restart_with_a_clock_30_days_ahead_keeps_rows_through_its_hold() {
     drop(manager);
     let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
     let ahead = REAL + 30 * i64::try_from(DAY).unwrap();
-    assert_eq!(batch(&manager, ahead, start, 100), (Marked::default(), 0));
+    let held = Marked {
+        hold: Some(HoldPhase::Held),
+        ..Marked::default()
+    };
+    assert_eq!(batch(&manager, ahead, start, 100), (held, 0));
     for seconds in [100 + 2 * 3_600, 100 + HOLD - 1] {
         batch(&manager, ahead, start, seconds);
         assert_eq!(standing(&manager, "row"), ORIGINS, "at {seconds}");

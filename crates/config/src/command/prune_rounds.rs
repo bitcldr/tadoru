@@ -66,12 +66,33 @@ pub enum PruneFailure {
     Panicked(String),
 }
 
-/// The rows that a batch of the ledger stamped and capped, beside the rows it deleted
-/// (ADR-166 point 3). Zero for the window and the audit, and for a batch that failed.
+/// Whether the start hold of the ledger is in force at the end of a batch (ADR-166 point 4). It
+/// comes from the frame of the process and the instant, not from the store, so a batch that failed
+/// or panicked has it too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoldPhase {
+    /// Inside the first 7 days and 1 hour of the frame: the batch deletes nothing.
+    Held,
+    /// Past the hold: the batch deletes the rows past their cutoff.
+    Open,
+}
+
+impl HoldPhase {
+    /// The phase of a frame at an instant, from [`state::LedgerFrame::holds_at`].
+    pub(super) fn of(held: bool) -> Self {
+        if held { Self::Held } else { Self::Open }
+    }
+}
+
+/// What a batch of the ledger did beside the rows it deleted: the rows that it stamped and capped
+/// (ADR-166 point 3), zero for a batch that failed, and the phase of the start hold at the end of
+/// the batch, which every event of the ledger has, committed, failed or panicked
+/// ([`ConfigManager::ledger_phase`]). The window and the audit have zero marks and no phase.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Marked {
     pub stamped: usize,
     pub capped: usize,
+    pub hold: Option<HoldPhase>,
 }
 
 /// What one batch did: the rows that it deleted, after its commit, or why it deleted nothing,
@@ -267,7 +288,19 @@ impl ConfigManager {
                 (event, more)
             },
         );
-        match (ran, event) {
+        // An event of the ledger that has no phase yet, of a batch that panicked before its end,
+        // takes it here by the rule of the batch (review L2BF-001). A timer that panics again
+        // gives the phase of the hold, which keeps rows.
+        let phased = |mut event: (PruneEvent, bool)| {
+            if kind == PruneKind::Ledger && event.0.marked.hold.is_none() {
+                let phase = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    self.ledger_phase(timer)
+                }));
+                event.0.marked.hold = Some(phase.unwrap_or(HoldPhase::Held));
+            }
+            event
+        };
+        match (ran, event.map(phased)) {
             (Ok(()), Some(event)) => (Some(event), None),
             (Ok(()), None) => (None, Some(RoundsEnd::Closed)),
             (Err(payload), event) => {
@@ -275,14 +308,14 @@ impl ConfigManager {
                 let event = event.unwrap_or_else(|| {
                     let outcome = Err(PruneFailure::Panicked(text.clone()));
                     let marked = Marked::default();
-                    (
+                    phased((
                         PruneEvent {
                             kind,
                             outcome,
                             marked,
                         },
                         false,
-                    )
+                    ))
                 });
                 (Some(event), Some(RoundsEnd::Panicked(text)))
             }
@@ -736,6 +769,7 @@ mod tests {
             marked: Marked {
                 stamped: 1_000,
                 capped: 0,
+                hold: Some(HoldPhase::Open),
             },
             more: batch < 2,
         });
@@ -757,6 +791,7 @@ mod tests {
             marked: Marked {
                 stamped: 1_000,
                 capped: 0,
+                hold: Some(HoldPhase::Open),
             },
         };
         assert_eq!(rounds.events, [event.clone(), event.clone(), event]);

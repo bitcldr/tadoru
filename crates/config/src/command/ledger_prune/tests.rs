@@ -66,12 +66,24 @@ fn batch(manager: &ConfigManager, wall: i64, at: Instant) -> (PruneEvent, bool) 
     (event, done.more)
 }
 
+/// A batch of the ledger past the start hold that deleted `deleted` rows and stamped `stamped`.
 fn ledger(deleted: usize, stamped: usize) -> PruneEvent {
     PruneEvent {
         kind: PruneKind::Ledger,
         outcome: Ok(deleted),
-        marked: Marked { stamped, capped: 0 },
+        marked: Marked {
+            stamped,
+            capped: 0,
+            hold: Some(HoldPhase::Open),
+        },
     }
+}
+
+/// A batch of the ledger inside the start hold that stamped `stamped` rows.
+fn held(stamped: usize) -> PruneEvent {
+    let mut event = ledger(0, stamped);
+    event.marked.hold = Some(HoldPhase::Held);
+    event
 }
 
 /// The first batch of a process sets its frame from the wall clock and the instant of that batch,
@@ -85,17 +97,14 @@ fn the_first_batch_sets_the_frame_and_the_hold_keeps_every_row() {
     let start = Instant::now();
     let (_dir, manager) = super::super::tests::manager();
     updates(&manager, 3, 100);
-    assert_eq!(batch(&manager, NOW, start), (ledger(0, 3), false));
+    assert_eq!(batch(&manager, NOW, start), (held(3), false));
     assert_eq!(stamps(&manager), [Some(NOW); 3]);
     updates(&manager, 1, NOW + 8 * DAY);
     let minute = start + Duration::from_secs(60);
-    assert_eq!(
-        batch(&manager, NOW + 8 * DAY, minute),
-        (ledger(0, 1), false)
-    );
+    assert_eq!(batch(&manager, NOW + 8 * DAY, minute), (held(1), false));
     assert_eq!(stamps(&manager)[3], Some(NOW + 60));
-    let held = start + state::LEDGER_HOLD - Duration::from_secs(1);
-    assert_eq!(batch(&manager, NOW - DAY, held), (ledger(0, 0), false));
+    let inside = start + state::LEDGER_HOLD - Duration::from_secs(1);
+    assert_eq!(batch(&manager, NOW - DAY, inside), (held(0), false));
     assert_eq!(left(&manager), 4);
     assert_eq!(
         batch(&manager, NOW, past_hold(start)),
@@ -128,11 +137,7 @@ fn the_ledger_prunes_whatever_the_gate_says() {
             }
         };
         updates(&manager, 2, 100);
-        assert_eq!(
-            batch(&manager, NOW, start),
-            (ledger(0, 2), false),
-            "{gate:?}"
-        );
+        assert_eq!(batch(&manager, NOW, start), (held(2), false), "{gate:?}");
         assert_eq!(
             batch(&manager, NOW, past_hold(start)),
             (ledger(2, 0), false),
@@ -143,10 +148,11 @@ fn the_ledger_prunes_whatever_the_gate_says() {
 }
 
 /// A failure of the store is an event of the ledger with no marks and no more to do, and it
-/// writes nothing: here the index of the stamps is gone, so the query of the cap fails. Break: a
-/// failed batch with marks.
+/// writes nothing: here the index of the stamps is gone, so the query of the cap fails. It has the
+/// phase of the start hold that the frame gives, inside the hold and past it, for the gauge of the
+/// binary (review L2B-001). Breaks: a failed batch with marks, and a failed batch with no phase.
 #[test]
-fn a_failure_of_the_store_is_an_event_with_no_marks() {
+fn a_failure_of_the_store_is_an_event_with_no_marks_and_its_phase() {
     let start = Instant::now();
     let (_dir, manager) = super::super::tests::manager();
     updates(&manager, 2, 100);
@@ -160,8 +166,15 @@ fn a_failure_of_the_store_is_an_event_with_no_marks() {
         matches!(&event.outcome, Err(PruneFailure::Store(problem)) if problem.contains("commands_ledger_kept")),
         "{event:?}"
     );
-    assert_eq!((event.marked, more), (Marked::default(), false));
+    let phase = |hold| Marked {
+        hold: Some(hold),
+        ..Marked::default()
+    };
+    assert_eq!((event.marked, more), (phase(HoldPhase::Held), false));
     assert_eq!(stamps(&manager), [None, None]);
+    let (event, more) = batch(&manager, NOW, past_hold(start));
+    assert!(event.outcome.is_err(), "{event:?}");
+    assert_eq!((event.marked, more), (phase(HoldPhase::Open), false));
 }
 
 thread_local! {
@@ -200,7 +213,7 @@ fn a_panic_after_the_commit_keeps_the_count_of_the_ledger() {
     let start = Instant::now();
     let (_dir, manager) = super::super::tests::manager();
     updates(&manager, 4, 100);
-    assert_eq!(batch(&manager, NOW, start).0, ledger(0, 4));
+    assert_eq!(batch(&manager, NOW, start).0, held(4));
     fn ledger_alone(kind: PruneKind) -> Option<BatchFn> {
         (kind == PruneKind::Ledger).then_some(ConfigManager::ledger_batch as BatchFn)
     }
@@ -222,4 +235,50 @@ fn a_panic_after_the_commit_keeps_the_count_of_the_ledger() {
     );
     assert_eq!(left(&manager), 0);
     assert!(manager.hold_applying().is_ok(), "the lock is free");
+}
+
+/// A batch of the ledger that panics before its store answers has the phase of the hold at its end,
+/// by the same rule as a batch that answered (reviews L2BF-001, L2BF-002): past the hold it is
+/// `Open`, so the gauge of the binary reads 0 and not the 1 of the last commit. A panic before any
+/// frame, in the wall clock of the first batch, has `Held`, because the hold starts with the first
+/// frame. Breaks: a panic event with no phase, and no frame read as past the hold.
+#[test]
+fn a_batch_that_panics_before_its_store_has_the_phase_at_its_end() {
+    fn ledger_alone(kind: PruneKind) -> Option<BatchFn> {
+        (kind == PruneKind::Ledger).then_some(ConfigManager::ledger_batch as BatchFn)
+    }
+    let panicked = |phase| PruneEvent {
+        kind: PruneKind::Ledger,
+        outcome: Err(PruneFailure::Panicked(String::from("before the store"))),
+        marked: Marked {
+            hold: Some(phase),
+            ..Marked::default()
+        },
+    };
+    let start = Instant::now();
+    let (_dir, manager) = super::super::tests::manager();
+    updates(&manager, 2, 100);
+    assert_eq!(batch(&manager, NOW, start).0, held(2));
+    FAKE_ARMS.with(|fake| fake.set(Some(ledger_alone)));
+    LEDGER_HOOK.with(|hook| {
+        hook.set(Some(|_: &ConfigManager, point| {
+            if point == LedgerPoint::BeforeStore {
+                panic!("before the store");
+            }
+        }));
+    });
+    let rounds = manager.prune_rounds(&|| NOW, &|| false, &|| past_hold(start), 0);
+    LEDGER_HOOK.with(|hook| hook.set(None));
+    assert_eq!(rounds.events, [panicked(HoldPhase::Open)]);
+
+    let (_dir, manager) = super::super::tests::manager();
+    let rounds = manager.prune_rounds(
+        &|| panic!("before the store"),
+        &|| false,
+        &|| past_hold(start),
+        0,
+    );
+    FAKE_ARMS.with(|fake| fake.set(None));
+    assert_eq!(rounds.events, [panicked(HoldPhase::Held)]);
+    assert_eq!(manager.ledger_phase(&|| past_hold(start)), HoldPhase::Held);
 }
