@@ -59,8 +59,9 @@ A="authorization: Bearer $TOK"
 A program sends `$A`. A browser sends the cookie, and then every change also needs the
 `x-csrf-token` header: a browser sends a cookie whether or not the page meant to.
 
-Four routes answer without credentials: `GET /api/health`, `GET /api/openapi.json`,
-`POST /api/setup` and `POST /api/session`. Everything else answers 401 without one.
+Five routes answer without credentials: `GET /api/health`, `GET /api/openapi.json`,
+`GET /api/setup`, `POST /api/setup` and `POST /api/session`. Everything else answers 401
+without one.
 
 One credential is not a header. A caller on the management socket whose user is the one the
 server runs as, or root, is accepted as an operator for the configuration routes, the
@@ -263,6 +264,45 @@ curl -s -X POST --unix-socket $S \
   "id": "b470dfe3a6d01b92",
   "role": "admin",
   "user": "alice"
+}
+```
+
+### GET /api/setup
+
+Whether this server still needs its first administrator, and whether the setup token in the
+state root still works. A token that expired is not usable, and a restart of the server writes
+a new one.
+
+Open: it needs no credential, and it ignores one that the request carries. The answer names
+no token and no path.
+
+This takes no parameters and no body.
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`SetupState`](#schema-setupstate) as `application/json` | Where setup stands. `token_usable` is there while `needed` is true |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the store failed |
+
+```bash
+curl -s --unix-socket $S \
+  http://localhost/api/setup
+```
+
+Nobody can administer this server yet, and the token in the state root expired:
+
+```json
+{
+  "needed": true,
+  "token_usable": false
+}
+```
+
+An administrator can log in:
+
+```json
+{
+  "needed": false
 }
 ```
 
@@ -3224,6 +3264,21 @@ What a first boot is asked for: the token, and who the first administrator is.
 | `password` | string | yes | Their password, at least 12 characters. There are no rules about which characters: length is what makes a password hard to guess. |
 | `token` | string | yes | The token from the file in the state root. |
 | `user` | string | yes | The name the first administrator will have: lower case letters, digits, and `-` `_` `.`, at most 64 characters. |
+
+<a id="schema-setupstate"></a>
+
+### SetupState
+
+Whether this server still needs its first administrator, and whether its setup token works.
+
+The answer of `GET /api/setup`. Only `setup::status` builds one, so `token_usable` is there
+exactly while `needed` is true. It names no token and no path, because a stranger calls this
+route.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `needed` | boolean | yes | True while no account with the role `admin` can log in. That is when a start writes a setup token. |
+| `token_usable` | boolean | no | Whether a start would keep the setup token in the state root. There while `needed` is true. False means that the next start writes a new token: the file is missing, does not read, or no longer matches its row, its row expired, or, on Unix, its mode is wider than 0600. Until that start, a token copied before can still redeem. |
 
 <a id="schema-sourcecounts"></a>
 

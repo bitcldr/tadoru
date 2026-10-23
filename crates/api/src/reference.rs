@@ -386,11 +386,22 @@ fn example(method: &str, path: &str, operation: &Value) -> String {
                         .get("content")
                         .and_then(Value::as_object)
                         .and_then(|content| content.values().next())
-                        .and_then(|held| held.get("example"))
                 })
         });
-    if let Some(example) = answered {
+    if let Some(example) = answered.and_then(|held| held.get("example")) {
         let shown = serde_json::to_string_pretty(example).unwrap_or_default();
+        out.push_str(&format!("\n```json\n{shown}\n```\n"));
+    }
+    // An answer with more than one example shows each, after what it stands for.
+    let named = answered
+        .and_then(|held| held.get("examples"))
+        .and_then(Value::as_object);
+    for named in named.into_iter().flat_map(|named| named.values()) {
+        if let Some(summary) = named.get("summary").and_then(Value::as_str) {
+            out.push_str(&format!("\n{summary}:\n"));
+        }
+        let shown = serde_json::to_string_pretty(named.get("value").unwrap_or(&Value::Null))
+            .unwrap_or_default();
         out.push_str(&format!("\n```json\n{shown}\n```\n"));
     }
     out
@@ -785,8 +796,9 @@ A="authorization: Bearer $TOK"
 A program sends `$A`. A browser sends the cookie, and then every change also needs the
 `x-csrf-token` header: a browser sends a cookie whether or not the page meant to.
 
-Four routes answer without credentials: `GET /api/health`, `GET /api/openapi.json`,
-`POST /api/setup` and `POST /api/session`. Everything else answers 401 without one.
+Five routes answer without credentials: `GET /api/health`, `GET /api/openapi.json`,
+`GET /api/setup`, `POST /api/setup` and `POST /api/session`. Everything else answers 401
+without one.
 
 One credential is not a header. A caller on the management socket whose user is the one the
 server runs as, or root, is accepted as an operator for the configuration routes, the

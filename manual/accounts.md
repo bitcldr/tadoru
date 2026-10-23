@@ -39,6 +39,27 @@ curl -s -X POST --unix-socket $S \
 That makes the account and spends the token in one transaction, and then the token file is
 deleted. It is not a configuration change, so it produces no revision.
 
+A page learns whether setup is still needed from `GET /api/setup`, which needs no account:
+
+```bash
+curl -s --unix-socket $S http://localhost/api/setup
+```
+
+`{"needed": true, "token_usable": true}` means that nobody can administer the server yet, and
+that the token in the state root works. `"token_usable": false` means that the next start writes
+a new token, for one of these reasons:
+
+- The file `setup-token` is missing.
+- The file does not read as a token.
+- The file no longer matches the token that the server recorded.
+- The token is more than a day old.
+- On Linux and macOS, the file can be read by more than its owner, because its mode is wider than
+  0600.
+
+Restart the server, and the start writes a new token. Until that start, a token that you copied
+before can still create the first administrator. Once an administrator can log in, the answer is
+`{"needed": false}`. The answer never carries the token.
+
 The server prints the token to a terminal only. A secret printed to a log lives in
 `journalctl` and in `docker logs` for as long as those are kept. So the token goes to a
 file at mode 0600 instead.

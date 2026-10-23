@@ -146,6 +146,12 @@ administer the server, writes a new one (`setup::after_a_change`). Take a server
 days with nobody set up. Its token no longer works. For `token_usable` false, the setup page says
 "restart the server to write a new setup token".
 
+So `token_usable` false means that the next start writes a new token: the file is missing, does not
+read, or no longer matches its row, its row expired, or, on Unix, its mode is wider than 0600. It
+does not mean that the token cannot redeem. `POST /api/setup` checks the row alone, so until that
+start, a token copied before still redeems, a token whose file was widened included. The route
+answers the question of the start, and `POST /api/setup` does not change.
+
 The test is one function, `setup::usable(state_root, auth, now) -> Result<bool, StoreError>`, which
 `setup::ensure` calls too, so the two can never disagree. It is true where all of these hold, as
 `ensure` checks them today:
@@ -159,23 +165,30 @@ The test is one function, `setup::usable(state_root, auth, now) -> Result<bool, 
    such a token is not usable.
 
 `setup::ensure` keeps its writes, and makes its choice from `usable`. `setup::status(state_root,
-auth, now) -> SetupState` calls `administrator_can_log_in` and `usable`, and writes nothing: no
-file, no row and no change of mode. An open route that a stranger calls must not write a secret. The
-handler runs it on a blocking thread, as the other reads of the store do. A store that cannot be
-read answers 500 `storage`.
+auth, now) -> Result<SetupState, StoreError>` calls `administrator_can_log_in` and `usable`, and
+writes nothing: no file, no row and no change of mode. An open route that a stranger calls must
+not write a secret. The handler runs it on a blocking thread, as the other reads of the store do.
+A store that cannot be read answers 500 `storage`. The cause goes to the log and not to the
+detail of the answer, because a stranger reads the answer, and the text of a store error can
+name a path. Only `status` builds a `SetupState`, so `token_usable` is never there without
+`needed`.
 
 This is a new disclosure. Today `POST /api/setup` gives one 401 for a wrong token and for a server
 that has an administrator (`refuse_setup`). A stranger cannot tell the two apart. With this
 route a stranger learns whether the server is still unclaimed, and whether its token expired. The
 risk is low: the token is a secret in a file at mode 0600, so the answer gives no way in. Setup
-changes the answer, so the answer carries `Cache-Control: no-store`.
+changes the answer, so the answer carries `Cache-Control: no-store`. Feature 01 already puts that
+header on every answer of every door (`answer_headers`), so the route adds none of its own, and
+its test checks the header.
 
 When a cluster exists (phase 14), a node in it mints no setup token (ADR-023 point 4). There
 `needed` is false. `14-clustering/08-auth-replication.md` owns that rule, and this route then
 follows it.
 
 The OpenAPI entry: `get` on `/api/setup`, tag `session`, `security()`, the 200 with `SetupState`
-and both examples, and the 500. The path is in `PATHS` already.
+and both examples, and the 500. The path is in `PATHS` already, and `ROUTES` gains its row, open
+and without the socket. `manual/api.md` showed one example per answer, so the reference page now
+also shows each named example of `examples`, after its summary.
 
 The console calls `GET /api/setup` at the start. While `needed` is true, it opens the setup page.
 Otherwise it calls `GET /api/session`, and a 401 there opens the login page.
@@ -299,7 +312,7 @@ the build. It also updates the manual page that names the route. `Identity` gain
 `info.version` of the OpenAPI document moves once for the phase, at the last task of the phase that
 changes a type.
 
-- [ ] `GET /api/setup` with `SetupState`, `setup::usable` shared with `setup::ensure`, and
+- [x] `GET /api/setup` with `SetupState`, `setup::usable` shared with `setup::ensure`, and
       `setup::status`: `needed` and `token_usable`, `Cache-Control: no-store`, the OpenAPI entry,
       and `manual/api.md` written again. `manual/accounts.md` says how a page learns that setup is
       needed, and that a restart writes a new token for one that expired. (#326)
@@ -321,6 +334,8 @@ changes a type.
       `manual/building.md` names the variable.
 - [ ] `name` in `node.toml`: the raw field, the check, the default file, `Node::name`, the host
       name that the start reads, `node` in `GET /api/info`, and `manual/configuration.md`. (#327)
+- [ ] The 500 of `POST /api/setup` names no store error, as the 500 of `GET /api/setup` does,
+      because a stranger reads it. The cause goes to the log.
 - [ ] The pinned console uses these routes (needs a console release that does). The console
       reads its session back after a reload, picks setup or login from `GET /api/setup`, and shows
       `GET /api/info` in the top bar. The browser check of `01-console-listener.md` covers it.
@@ -339,11 +354,16 @@ changes a type.
   - A row of the kind `api`, and a file with the id of the row and another secret.
   - On Unix, a file at mode 0644.
 
-  Control: the token as a start wrote it answers true. For each case, `setup::ensure` on a copy of
-  the root writes a new token where `usable` said false, and keeps it where `usable` said true.
+  Control: the token as a start wrote it answers true. For each case, `setup::ensure` on the
+  same root writes a new token where `usable` said false, and keeps it where `usable` said true.
+- **False is the answer of the start, not of a redemption.** After the mode of the token file
+  becomes 0644, `setup::status` gives `token_usable` false, and `POST /api/setup` with that token
+  still creates the administrator.
 - **The status writes nothing.** The state root and `auth.sqlite` are the same, byte for byte,
-  before and after a `GET /api/setup` with an expired token. Control: `setup::ensure` on the same
-  root writes a new file.
+  before and after `setup::status` with an expired token. Control: `setup::ensure` on the same
+  root writes a new file. `auth.sqlite-shm` is left out of the comparison: it is the shared memory
+  of SQLite, and every reader writes its marks there. The database and its write-ahead log are
+  in.
 - **The setup answer needs no credential and takes none.** A request with a wrong bearer token gets
   the same 200, and no failed attempt is counted against that token.
 - **A reload reads the session back.** Log in, then `GET /api/session` with the cookie alone. The
