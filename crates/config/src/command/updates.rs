@@ -15099,6 +15099,24 @@ pub(super) mod tests {
             .unwrap()
     }
 
+    /// [`restarted`], with what the recovery of that one start did.
+    pub(in crate::command) fn restarted_recovered(
+        dir: &tempfile::TempDir,
+    ) -> (
+        ConfigManager,
+        Arc<Live>,
+        Replayed,
+        crate::command::Recovered,
+    ) {
+        let live = Arc::new(Live::starting());
+        let manager = ConfigManager::open(&crate::command::tests::roots_of(dir))
+            .unwrap()
+            .with_live(Arc::clone(&live));
+        let recovered = manager.recover(190).unwrap();
+        let replayed = replay_start(&manager, &live);
+        (manager, live, replayed, recovered)
+    }
+
     pub(in crate::command) fn restarted(
         dir: &tempfile::TempDir,
     ) -> (ConfigManager, Arc<Live>, Replayed) {

@@ -303,6 +303,10 @@ thread_local! {
     pub(super) static APPEND_ASTRAY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Set by a test to make the next version after a change not known.
     pub(super) static NO_VERSION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set by a test to end the next landing right after a step, as a crash of the process
+    /// leaves it: nothing after the step is written, and the test drops the manager.
+    pub(super) static CRASH_AFTER: std::cell::Cell<Option<LandStep>> =
+        const { std::cell::Cell::new(None) };
     /// What a test runs once after the version of a landing is read and before its settlement,
     /// under the lock, as a reader of the view would see the zone then.
     pub(super) static AFTER_VERSION: std::cell::RefCell<Option<super::BeforeAdmission>> =
@@ -314,6 +318,33 @@ thread_local! {
     pub(super) static FAULT: std::cell::Cell<Option<Fault>> = const { std::cell::Cell::new(None) };
     /// Set by a test to make the next witness of an owed `applied` fail.
     pub(super) static FAULT_WITNESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A step of a landing after which a test makes the process crash.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LandStep {
+    /// The journal is made, and the row is not.
+    Journal,
+    /// The pending row is written, and the append is not.
+    Row,
+    /// The frame is appended and synced, and the zone is not published.
+    Append,
+    /// The settlement did not land, and the highest witness of its place did; the result is not
+    /// owed yet.
+    Witness,
+}
+
+/// Whether a test asked the landing to crash right after `step`.
+#[cfg(test)]
+fn crashes_after(step: LandStep) -> bool {
+    CRASH_AFTER.with(|crash| {
+        let now = crash.get() == Some(step);
+        if now {
+            crash.set(None);
+        }
+        now
+    })
 }
 
 /// The error of a fault of a test.
@@ -496,6 +527,10 @@ impl ConfigManager {
         if let Some(before_start) = BEFORE_START.with(|hook| hook.borrow_mut().take()) {
             before_start(self);
         }
+        #[cfg(test)]
+        if crashes_after(LandStep::Journal) {
+            return internal("a crash of a test");
+        }
         let before = journal.before(revision);
         let Some(intended) = before.intended() else {
             return internal("the journal is at the highest sequence there is");
@@ -520,6 +555,10 @@ impl ConfigManager {
             Err(error) => return ledger(&error),
         };
         let of = Settling::new(submission.key(), &command, id, before);
+        #[cfg(test)]
+        if crashes_after(LandStep::Row) {
+            return internal("a crash of a test");
+        }
         // Step 15.
         #[allow(unused_mut)]
         let mut aimed = intended;
@@ -559,6 +598,10 @@ impl ConfigManager {
                 return settled_answer(settled, submission, &command);
             }
         };
+        #[cfg(test)]
+        if crashes_after(LandStep::Append) {
+            return internal("a crash of a test");
+        }
         // Step 16.
         let served = self.serve_append(
             live,
@@ -708,6 +751,10 @@ impl ConfigManager {
                 let witness = self.control.record_highest(served.place());
                 if let Err(error) = &witness {
                     tracing::error!(command = %of.command, zone = %of.zone, %error, "the ledger did not take the witness of a change of records either");
+                }
+                #[cfg(test)]
+                if witness.is_ok() && crashes_after(LandStep::Witness) {
+                    return Settled::Owed;
                 }
                 OwedKind::Applied {
                     served,
