@@ -2603,6 +2603,40 @@ impl Zone {
             .any(|held| update::identity(held) == written)
     }
 
+    /// The identities of `records` that this zone serves as written, as
+    /// [`Zone::serves_as_written`] reads each, with each name read once: a change that holds every
+    /// record of a name of 50,000 costs the name once, not once per record. Review found a refresh
+    /// of a whole group of RFC 4703 that read its name for each member (A3a3).
+    pub(crate) fn served_as_written<'r>(
+        &self,
+        records: impl Iterator<Item = &'r Record<'static>>,
+    ) -> std::collections::HashSet<update::Identity> {
+        let mut asked: HashMap<
+            Vec<u8>,
+            (
+                &'r Name<'static>,
+                std::collections::HashSet<update::Identity>,
+            ),
+        > = HashMap::new();
+        for record in records {
+            asked
+                .entry(key_of(&record.name))
+                .or_insert_with(|| (&record.name, std::collections::HashSet::new()))
+                .1
+                .insert(update::identity(record));
+        }
+        let mut served = std::collections::HashSet::new();
+        for (name, wanted) in asked.into_values() {
+            for held in self.held_at(name) {
+                let identity = update::identity(held);
+                if wanted.contains(&identity) {
+                    served.insert(identity);
+                }
+            }
+        }
+        served
+    }
+
     /// The time of `record` in this zone (ADR-156), by its [`RecordKey`]: its owner in any case,
     /// its type and its canonical data, whatever its lifetime. `None` for a static record and for a
     /// record that the zone does not serve.

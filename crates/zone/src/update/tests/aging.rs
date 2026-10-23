@@ -12,6 +12,9 @@ use dns_proto::{IpNet, TxtData};
 const DAY_1: u64 = 1_790_812_800;
 const DAY: u64 = 86_400;
 
+/// The sender of the updates of these tests, which the rule of [`policy`] covers.
+const SENDER: std::net::IpAddr = std::net::IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
+
 /// A zone with a timed address, static records beside it, an alias, a cut with its glue and a
 /// record turned off.
 const AGED: &str = "$TTL 300
@@ -69,8 +72,15 @@ fn update_message(updates: &[Vec<u8>]) -> Vec<u8> {
 fn aged_update(zone: &Zone, updates: &[Vec<u8>], reading: AgingNow) -> Applied {
     let bytes = update_message(updates);
     let update = Update::parse(&bytes).expect("an update that reads");
-    zone.update_aged(&update, SerialScheme::Increment, now(), reading)
-        .expect("an update that applies")
+    zone.update_aged(
+        &update,
+        SerialScheme::Increment,
+        now(),
+        reading,
+        SENDER,
+        false,
+    )
+    .expect("an update that applies")
 }
 
 /// The trace of `updates` on `zone`, as `owner type data` lines, sorted.
@@ -831,7 +841,14 @@ fn a_renewal_day_by_day_writes_one_transaction() {
         let update = Update::parse(&bytes).unwrap();
         let reading = AgingNow::Running(time(DAY_1 + day * DAY));
         let applied = zone
-            .update_aged(&update, SerialScheme::Increment, now(), reading)
+            .update_aged(
+                &update,
+                SerialScheme::Increment,
+                now(),
+                reading,
+                SENDER,
+                false,
+            )
             .unwrap();
         if !applied.change.is_empty() {
             assert!(applied.change.changes_times_alone(&zone));
@@ -881,4 +898,179 @@ fn another_type_at_the_name_refreshes_alone() {
         at_h(&applied.zone),
         [format!("A 192.0.2.5 {now}"), format!("TXT \"t\" {DAY_1}")]
     );
+}
+
+/// A policy for the sender of these tests of one rule: every name of the zone, the types `types`.
+fn policy_of(types: UpdateTypes) -> UpdatePolicy {
+    let rule = UpdateRule::new(
+        vec![IpNet::parse("192.0.2.0/24").unwrap()],
+        vec![NamePattern::parse("*.home.arpa").unwrap()],
+        types,
+        true,
+    )
+    .unwrap();
+    UpdatePolicy::new(vec![rule])
+        .unwrap()
+        .with_aging(Some(intervals()))
+}
+
+/// A refresh moves only the members of its group that a rule of the sender covers at that name, by
+/// type (ADR-167). With a rule for A alone, a repeat add of the A past the interval moves the A and
+/// keeps the time of the DHCID, and with a rule for DHCID alone the other way round. The sweep
+/// judges the group by its newest member, so it keeps both while the A is fresh (ADR-164). Review
+/// found a refresh that moved a set the sender may not change (A3R-001). Break: move every member.
+#[test]
+fn a_refresh_moves_only_the_members_that_the_sender_may_change() {
+    let lines = format!(
+        "h A 192.0.2.5{}\nh DHCID AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA={}\n",
+        mark_at(0),
+        mark_at(0)
+    );
+    let dhcid = "DHCID AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA=";
+    let now = DAY_1 + 2 * DAY;
+    let only_a = aged_with_lines(&lines)
+        .with_policy(Some(policy_of(UpdateTypes::Only(vec![RecordType::A]))));
+    let applied = checked(
+        &only_a,
+        &[data("h", Class::IN, 300, a(5))],
+        AgingNow::Running(time(now)),
+    );
+    assert_eq!(
+        at_h(&applied.zone),
+        [format!("A 192.0.2.5 {now}"), format!("{dhcid} {DAY_1}")]
+    );
+    let swept = applied
+        .zone
+        .expire(
+            &intervals(),
+            time(now + DAY),
+            SerialScheme::Increment,
+            now_system(),
+        )
+        .unwrap();
+    assert_eq!(swept.outcome, crate::SweepOutcome::Nothing);
+    let only_dhcid = aged_with_lines(&lines)
+        .with_policy(Some(policy_of(UpdateTypes::Only(vec![RecordType::DHCID]))));
+    let renew = [data(
+        "h",
+        Class::IN,
+        300,
+        record_of(&format!("h {dhcid}")).rdata,
+    )];
+    let applied = checked(&only_dhcid, &renew, AgingNow::Running(time(now)));
+    assert_eq!(
+        at_h(&applied.zone),
+        [format!("A 192.0.2.5 {DAY_1}"), format!("{dhcid} {now}")]
+    );
+}
+
+/// The time of the clock of these tests as a time of the system, for the serial of a sweep.
+fn now_system() -> SystemTime {
+    now()
+}
+
+/// A PTR is in the group (RFC 4703): an old timed PTR alone moves past the interval, and a repeat
+/// add of a PTR moves the old DHCID beside it (A3R-003). Break: a PTR out of the group.
+#[test]
+fn a_ptr_refreshes_with_its_group() {
+    let now = DAY_1 + 2 * DAY;
+    let ptr = || data("h", Class::IN, 300, RData::Ptr(at("pc")));
+    let alone = aged_with_lines(&format!("h PTR pc{}\n", mark_at(0)));
+    let applied = checked(&alone, &[ptr()], AgingNow::Running(time(now)));
+    assert_eq!(at_h(&applied.zone), [format!("PTR pc.home.arpa. {now}")]);
+    let both = aged_with_lines(&format!(
+        "h PTR pc{}\nh DHCID AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA={}\n",
+        mark_at(0),
+        mark_at(0)
+    ));
+    let applied = checked(&both, &[ptr()], AgingNow::Running(time(now)));
+    assert_eq!(
+        at_h(&applied.zone),
+        [
+            format!("PTR pc.home.arpa. {now}"),
+            format!("DHCID AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA= {now}"),
+        ]
+    );
+}
+
+/// An add that a later change of the update deletes triggers nothing: with an old A and an old
+/// DHCID, an add of the A and then its delete, past the interval, removes the A and keeps the time
+/// of the DHCID (A3N2-001). Break: trigger the group of every traced record.
+#[test]
+fn an_add_deleted_again_triggers_nothing() {
+    let zone = aged_with_lines(&format!(
+        "h A 192.0.2.5{}\nh DHCID AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA={}\n",
+        mark_at(0),
+        mark_at(0)
+    ));
+    let updates = [
+        data("h", Class::IN, 300, a(5)),
+        data("h", Class::NONE, 0, a(5)),
+    ];
+    let applied = checked(&zone, &updates, AgingNow::Running(time(DAY_1 + 2 * DAY)));
+    assert!(applied.change.times().is_empty());
+    assert_eq!(
+        at_h(&applied.zone),
+        [format!(
+            "DHCID AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA= {DAY_1}"
+        )]
+    );
+}
+
+/// A fresh member that the update deletes and adds again counts as kept with its time, so it keeps
+/// the gate closed beside old members. A member with a time in the future keeps it closed too
+/// (A3N2-002). Breaks: the snapshot without the records removed and added again; a snapshot of
+/// the times before the reading alone.
+#[test]
+fn a_kept_fresh_member_or_a_future_one_keeps_the_gate_closed() {
+    let now = DAY_1 + 2 * DAY;
+    let zone = aged_with_lines(&format!(
+        "h A 192.0.2.5{}\nh A 192.0.2.6{}\n\
+         h DHCID AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA={}\n",
+        mark_at(0),
+        mark_at(DAY + 12 * 3_600),
+        mark_at(0)
+    ));
+    let again = [
+        data("h", Class::NONE, 0, a(6)),
+        data("h", Class::IN, 300, a(6)),
+    ];
+    let applied = checked(&zone, &again, AgingNow::Running(time(now)));
+    assert!(applied.change.is_empty());
+    let future = aged_with_lines(&format!(
+        "h A 192.0.2.5{}\n\
+         h DHCID AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA= \
+         ;refreshed=9999-12-31T23:59:59Z\n",
+        mark_at(0)
+    ));
+    let applied = checked(
+        &future,
+        &[data("h", Class::IN, 300, a(5))],
+        AgingNow::Running(time(now)),
+    );
+    assert!(applied.change.is_empty());
+}
+
+/// One repeat add at a name of 50,000 timed A records past the interval moves the whole group in
+/// one frame, and the keys that it computes stay linear in the group. A frame of an update is
+/// bounded by the zone, not by the bound of the sweep (A3N2-006). Break: a scan of the name for
+/// each moved member.
+#[test]
+fn a_refresh_of_a_large_group_costs_the_group() {
+    let zone = big(50_000);
+    crate::RECORD_KEYS.with(|count| count.set(0));
+    let applied = aged_update(
+        &zone,
+        &[data(
+            "big",
+            Class::IN,
+            300,
+            RData::A(Ipv4Addr::new(10, 0, 0, 0)),
+        )],
+        AgingNow::Running(time(DAY_1 + 2 * DAY)),
+    );
+    let keys = crate::RECORD_KEYS.with(core::cell::Cell::get);
+    assert_eq!(applied.change.times().len(), 50_000);
+    assert!(applied.change.changes_times_alone(&zone));
+    assert!(keys < 10 * 51_000, "{keys} keys");
 }

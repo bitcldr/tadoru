@@ -5674,3 +5674,30 @@ reads it again. A3b does not wire the reading before then.
     is the operator's, which is the safe side.
   - The A6a line of `10-dynamic-updates-later.md` names when `AgingClock::now` gives each reading,
     and `manual/zones.md` says it with A3b.
+
+## ADR-167: A refresh moves only the records of its group that the sender may change (amends ADR-156 point 7)
+
+Decided 2026-10-23 by the main agent on the recommended option of the review of A3a3 (A3R-001,
+A3N2-004), while the maintainer is away, with A3a3 of
+`09-authoritative-zones/10-dynamic-updates-later.md`. When the maintainer is back, the maintainer
+reads it again, with ADR-161 to ADR-166.
+
+- **Context:**
+  - ADR-156 point 7 moves every timed member of a group of RFC 4703 (the A, AAAA, PTR and DHCID
+    records of one name) where a refresh of any member opens its gate.
+  - A policy of `zone.toml` (ADR-071) can let one sender change the A records of a name and not its
+    DHCID, or the other way round, and `Zone::allows` holds an update to the records that it names.
+    A refresh of the group then moved the time of a set that the sender may not change, and kept
+    alive a record of another client that had stopped.
+- **Decision:** where the gate of a group opens, a refresh moves the time of each timed member of
+  the group that a rule of the sender covers at that name, by its type, as `Zone::allows` reads an
+  add, over the transport of the update. The time of any other member stays. The gate still reads
+  the newest time of every timed member of the group, covered or not. A new member takes its time
+  as before, because the sender added it.
+- **Why it costs nothing for RFC 4703:** the sweep judges a group by its newest member (ADR-156
+  point 8, ADR-164), so a DHCID beside an A that its client keeps fresh is not swept, even where
+  the DHCID keeps an old time.
+- **Consequences:**
+  - `Zone::update_aged` takes the sender and the transport. A3b passes them where it wires the
+    client update.
+  - A sender that may change every type at a name refreshes the whole group, as point 7 says.
