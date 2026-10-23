@@ -305,10 +305,9 @@ impl Document {
     /// included, is a change of its time: the entry stays, and its mark is set, changed or taken
     /// away to the time of the record in `change.times`, none for a clear. So does a removal and an
     /// add again of the same record. A record of rule 6, and a record turned on in place by rule 9,
-    /// take the time of their added record where `change.times` gives one, and keep the mark as
-    /// the line has it where it gives none: the checkpoint gives no time of such a record yet
-    /// (A2b-4 of `10-dynamic-updates-later.md`). An added record of rule 3 with a time ends its
-    /// line with the mark.
+    /// take the time of their added record, and lose the mark where `change.times` gives none: the
+    /// checkpoint gives every time (A2b-4 of `10-dynamic-updates-later.md`). An added record of
+    /// rule 3 with a time ends its line with the mark.
     ///
     /// The mark changes its time word in place, and it goes as rule 9 takes it away. On a comment
     /// with no mark, `refreshed=<time>` goes right after the `;`, with a blank after it only where
@@ -639,9 +638,7 @@ impl Document {
                 if let Some(slot) = plan.unmarked.get_mut(at) {
                     *slot = true;
                 }
-                if let Some(time) = plan.time_of(added) {
-                    plan.marks.insert(at, Some(time));
-                }
+                plan.marks.insert(at, plan.time_of(added));
             } else {
                 if let Some(slot) = plan.gone.get_mut(at) {
                     *slot = true;
@@ -684,15 +681,12 @@ impl Document {
             if let Some(again) = again.and_then(|again| change.added.get(again).map(|a| (again, a)))
             {
                 let (index, added) = again;
+                // A new lifetime keeps the line, and the line takes the time of the added record,
+                // or none (A2b-4). The same record again is rule 5, a set or a clear.
                 if added.ttl != record.ttl {
                     plan.retimed.insert(at, added.ttl);
-                    if let Some(time) = plan.time_of(added) {
-                        plan.marks.insert(at, Some(time));
-                    }
-                } else {
-                    // The same record again: rule 5, a set or a clear, as the add alone.
-                    plan.marks.insert(at, plan.time_of(added));
                 }
+                plan.marks.insert(at, plan.time_of(added));
                 if let Some(slot) = taken.get_mut(index) {
                     *slot = true;
                 }
@@ -2560,9 +2554,9 @@ mod tests {
 
     /// Rule 6, rule 9 and rule 3 carry the time of their added record: a new lifetime with a time
     /// keeps the line, its lifetime and its mark changed; a record turned on in place gets the mark
-    /// of its time; a new record ends its line with its mark; and a new lifetime with no time keeps
-    /// the mark of the line, as a checkpoint needs until A2b-4. Break: the time of rule 6 or rule 9
-    /// dropped.
+    /// of its time; a new record ends its line with its mark; and a new lifetime with no time takes
+    /// the mark of the line away, since the checkpoint gives every time (A2b-4). Breaks: the time of
+    /// rule 6 or rule 9 dropped; a new lifetime with no time that keeps the old mark.
     #[test]
     fn rules_6_9_and_3_carry_the_time_of_the_added_record() {
         let t = crate::civil::moment_text(NEW_TIME);
@@ -2585,15 +2579,15 @@ mod tests {
             applied(&text, change),
             Ok(format!("{HEAD}www 90 IN A 192.0.2.1 ;refreshed={t}\n"))
         );
-        // With no time, the line keeps its mark until the checkpoint gives every time (A2b-4).
-        let kept = Change {
+        // With no time, the line loses its mark: the checkpoint gives every time (A2b-4).
+        let cleared = Change {
             removed: vec![record.clone()],
             added: vec![longer],
             ..Change::default()
         };
         assert_eq!(
-            applied(&text, kept),
-            Ok(format!("{HEAD}www 90 IN A 192.0.2.1 ;refreshed={o}\n"))
+            applied(&text, cleared),
+            Ok(format!("{HEAD}www 90 IN A 192.0.2.1\n"))
         );
         // Rule 9, a record turned on in place, with the time of its record at the head.
         let text = format!("{HEAD}www IN A 192.0.2.1\n;off www IN A 192.0.2.9\n");

@@ -350,7 +350,9 @@ fn a_cut_that_a_crash_stops_keeps_the_times_of_its_point() {
 /// A rollback to the revision that put the marked files in place, after the journal set and cleared
 /// times, serves the times of those files exactly, and so does a restart. A rollback to a revision
 /// of the same records with other marks serves those. The later frames of the journal replay over
-/// neither. Break: drop the marks of the files in `Zone::from_file`, and the times go.
+/// neither. A rollback between files that differ only by marks moves no serial. Breaks: drop the
+/// marks of the files in `Zone::from_file`, and the times go; compare the times in the rollback
+/// (`same_checkpoint_state` in place of `same_records`), and the serial moves.
 #[test]
 fn a_rollback_takes_the_times_of_its_files() {
     let (dir, marked) = timed_journal(false);
@@ -372,6 +374,16 @@ fn a_rollback_takes_the_times_of_its_files() {
     );
     let other = manager.generations.current().unwrap().unwrap();
     assert_eq!(times_in(&live), [format!("www.example.test. 60 {DAY_4}")]);
+    let serial = |live: &Live| {
+        live.load()
+            .zones
+            .iter()
+            .find(|zone| zone.id() == &example_test())
+            .unwrap()
+            .soa()
+            .serial
+    };
+    let before = serial(&live);
     generation(
         &manager,
         "back-again",
@@ -379,6 +391,13 @@ fn a_rollback_takes_the_times_of_its_files() {
         400,
     );
     assert_eq!(times_in(&live), after(0));
+    // Files that differ only by marks hold the same records, so the rollback moves no serial: it
+    // compares records alone, never times (A2BP-001, review B4C-003).
+    assert_eq!(
+        serial(&live),
+        before,
+        "a rollback of marks alone moves no serial"
+    );
     generation(&manager, "forth", Payload::Rollback { to: other }, 450);
     assert_eq!(times_in(&live), [format!("www.example.test. 60 {DAY_4}")]);
     drop(manager);
@@ -415,4 +434,176 @@ fn a_restore_takes_the_times_of_its_files() {
     drop(manager);
     let (_manager, live, _) = restarted(&dir);
     assert_eq!(times_in(&live), after(0));
+}
+
+/// The SOA of [`MARKED`] at `serial`.
+fn soa_at(serial: u32) -> dns_proto::Record<'static> {
+    let zone = zone::Zone::read(
+        example_test(),
+        dns_proto::Name::from_text("example.test").unwrap(),
+        MARKED,
+    )
+    .unwrap();
+    let mut soa = zone
+        .holds()
+        .find(|record| record.record_type() == dns_proto::RecordType::SOA)
+        .unwrap()
+        .clone();
+    if let dns_proto::RData::Soa(fields) = &mut soa.rdata {
+        fields.serial = serial;
+    }
+    soa
+}
+
+/// The marked zone with its journal holding `changes`, one frame each from serial 1 on, written in
+/// by hand as [`timed_journal`] writes its frames. Each change carries no time, as a frame of a
+/// build before A1a4 and every frame of a turn off or a turn on.
+fn journal_of(changes: &[zone::Change]) -> tempfile::TempDir {
+    let (dir, manager) = manager();
+    let live = Arc::new(Live::starting());
+    let manager = manager.with_live(Arc::clone(&live));
+    generation(
+        &manager,
+        "add-zone",
+        Payload::Batch(vec![
+            files("zone.toml", ZONE_META),
+            files("records.zone", MARKED),
+        ]),
+        100,
+    );
+    manager
+        .submit_update(command("u1", add("x", 9)), 200)
+        .unwrap();
+    generation(&manager, "note-1", note_at("one"), 210);
+    drop(manager);
+    let frames: Vec<Transaction> = changes
+        .iter()
+        .zip(1u32..)
+        .map(|(change, at)| {
+            let mut change = change.clone();
+            change.removed.insert(0, soa_at(at));
+            change.added.insert(0, soa_at(at + 1));
+            Transaction::change(
+                u64::from(at),
+                (at, at + 1),
+                220,
+                [u8::try_from(at).unwrap(); 16],
+                &change,
+            )
+            .unwrap()
+        })
+        .collect();
+    rewrite(&dir, &frames, false);
+    dir
+}
+
+/// A change of `removed`, `added`, `off_removed` and `off_added`, with no time.
+fn change_of(
+    removed: Vec<dns_proto::Record<'static>>,
+    added: Vec<dns_proto::Record<'static>>,
+    off: (
+        Vec<dns_proto::Record<'static>>,
+        Vec<dns_proto::Record<'static>>,
+    ),
+) -> zone::Change {
+    let mut change = zone::Change::default();
+    change.removed = removed;
+    change.added = added;
+    (change.off_removed, change.off_added) = off;
+    change
+}
+
+/// The text of `records.zone` of the revision of `applied`.
+fn checkpointed_text(manager: &ConfigManager, applied: &crate::Applied) -> String {
+    let files = manager.files_of(applied.revision).unwrap();
+    let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];
+    String::from_utf8_lossy(text).into_owned()
+}
+
+/// A checkpoint and a restart after frames that drop the time of `www` give the head's times,
+/// and the kept layout loses the mark of `www` (A2b-4, review B4C-003): a new lifetime in a frame
+/// of a build before A1a4, which carries no time, and a turn off then a turn on, which carry none.
+/// Each case keeps the layout, its spacing and the mark of `web`. Breaks: `change_between` with no
+/// times; rule 6 that keeps the mark of a new lifetime with no time.
+#[test]
+fn a_checkpoint_after_a_time_dropped_by_frames_takes_the_mark_away() {
+    let www_60 = host("www", 80, 60);
+    let www_600 = host("www", 80, 600);
+    let web = format!("web.example.test. 300 {DAY_2}");
+    for (label, changes, line) in [
+        (
+            "a new lifetime before A1a4",
+            vec![change_of(
+                vec![www_60.clone()],
+                vec![www_600.clone()],
+                (Vec::new(), Vec::new()),
+            )],
+            "\nwww 600 IN A 192.0.2.80\n",
+        ),
+        (
+            "a turn off and a turn on",
+            vec![
+                change_of(
+                    vec![www_60.clone()],
+                    Vec::new(),
+                    (Vec::new(), vec![www_60.clone()]),
+                ),
+                change_of(
+                    Vec::new(),
+                    vec![www_60.clone()],
+                    (vec![www_60.clone()], Vec::new()),
+                ),
+            ],
+            "\nwww 60 IN A 192.0.2.80\n",
+        ),
+    ] {
+        let dir = journal_of(&changes);
+        let (manager, live, replayed) = restarted(&dir);
+        assert!(
+            replayed.stopped.is_empty(),
+            "{label}: {:?}",
+            replayed.stopped
+        );
+        assert_eq!(
+            times_in(&live),
+            std::slice::from_ref(&web),
+            "{label}: the head"
+        );
+        let applied =
+            made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
+        let text = checkpointed_text(&manager, &applied);
+        assert!(text.contains(line), "{label}: {text}");
+        assert!(
+            text.contains("\nweb IN A   192.0.2.81 ;refreshed=2026-10-02T00:00:00Z\n"),
+            "{label}: the layout is kept: {text}"
+        );
+        assert_eq!(text.matches(";refreshed=").count(), 1, "{label}: {text}");
+        assert_eq!(times_in(&live), std::slice::from_ref(&web), "{label}");
+        drop(manager);
+        let (_manager, live, _) = restarted(&dir);
+        assert_eq!(
+            times_in(&live),
+            std::slice::from_ref(&web),
+            "{label}: restarted"
+        );
+    }
+}
+
+/// A checkpoint and a restart after the five frames of [`timed_journal`], which set and clear
+/// times by frames of times alone, give the times of the head, here none, and the text holds no
+/// mark (A2b-4, review B4C-003). Break: `change_between` with no times, which keeps the marks of
+/// the file.
+#[test]
+fn a_checkpoint_after_frames_of_times_alone_gives_the_times_of_the_head() {
+    let (dir, _) = timed_journal(false);
+    let (manager, live, _) = restarted(&dir);
+    assert_eq!(times_in(&live), after(5));
+    let applied = made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
+    let text = checkpointed_text(&manager, &applied);
+    assert!(!text.contains(";refreshed="), "{text}");
+    assert!(text.contains("www 600 IN A 192.0.2.80\n"), "{text}");
+    assert_eq!(times_in(&live), after(5));
+    drop(manager);
+    let (_manager, live, _) = restarted(&dir);
+    assert_eq!(times_in(&live), after(5), "restarted");
 }

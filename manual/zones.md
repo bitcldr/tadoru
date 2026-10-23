@@ -794,8 +794,16 @@ server refuses a mark of another form and a second mark. It also refuses a mark 
 own, on a directive, on an `;off` line, on the SOA or on an ANAME record. Any other comment is a
 comment, such as `; refreshed=` with a space after the `;`. The server keeps the text `;refreshed=` for this mark,
 so do not start a note with it. A static stub refuses the mark, because a stub is no primary
-and none of its records ages: delete the mark.
-[When something is refused](troubleshooting.md) has the messages.
+and none of its records ages: delete the mark. [When something is refused](troubleshooting.md) has
+the messages.
+
+The server writes the mark too. A checkpoint, which writes the changes of the journal into
+`records.zone`, puts the time of each record on its own line. Where the checkpoint keeps the
+layout, it sets the mark, changes its time in place, or takes it away, and keeps the rest of the
+line and of the file as it was. Where it cannot keep the layout, it writes the whole zone as an
+export, which holds every mark but no comment. A record that is turned off loses its mark, because
+a record turned off has no time. `tadoru zone export` writes the mark of each record that has a
+time.
 
 ## A static stub zone
 

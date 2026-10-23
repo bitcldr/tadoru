@@ -45,9 +45,8 @@
 //! holds:
 //!
 //! - the replayed zone has the times of the model, by record;
-//! - the text that `apply` wrote reads back with the same times, but for a record of a new
-//!   lifetime whose change gives no time over a line with a mark: rule 6 keeps that mark until
-//!   A2b-4 gives the checkpoint every time, so the text holds the time of the file there;
+//! - the text that `apply` wrote reads back with the same times, a record of a new lifetime whose
+//!   change gives no time included: rule 6 takes its mark away (A2b-4);
 //! - a set of a time past 9999-12-31T23:59:59Z (third and fourth bytes 0xFF) builds no change,
 //!   because no `Refreshed` holds such a time, and the target checks that. The replay tests hold a
 //!   raw frame with such a time to `ReplayError::TimeRange`. A set on the SOA gives
@@ -281,32 +280,6 @@ fn with_times(
     change.added.extend(more);
     // Each record of `after` once, so the list holds one time per record.
     change.with_times(zone::Times::new(set).expect("one time for each record"))
-}
-
-/// The key and the time in the file of each record that `change` gives a new lifetime with no time
-/// over a record that had one in `zone`: rule 6 keeps the mark of such a line until A2b-4, so the
-/// text keeps that time, the time of the file, where the replayed zone holds none. A2b-4 changes
-/// this expectation to none.
-fn kept_by_rule_6(change: &Change, zone: &Zone) -> Vec<(Key, u64)> {
-    let timed: Vec<Identity> = change
-        .times()
-        .iter()
-        .map(|(record, _)| identity(record))
-        .collect();
-    change
-        .added
-        .iter()
-        .filter(|added| !timed.contains(&identity(added)))
-        .filter_map(|added| {
-            let removed = change.removed.iter().find(|removed| {
-                removed.name.eq_exact(&added.name)
-                    && removed.record_type() == added.record_type()
-                    && removed.ttl != added.ttl
-                    && key(removed) == key(added)
-            })?;
-            zone.time_of(removed).map(|time| (key(added), time.get()))
-        })
-        .collect()
 }
 
 /// `records` with the serial of their SOA moved on from `serial` by `by`.
@@ -679,18 +652,10 @@ fuzz_target!(|data: &[u8]| {
         identities(after.turned_off().iter()),
         "the text does not hold the records turned off of the changed zone: {result:?}"
     );
-    // The text holds the times of the changed zone, but where rule 6 keeps the mark of the file
-    // until A2b-4: there it holds the time of the file.
-    let kept = kept_by_rule_6(&change, &zone);
-    let mut expected: Vec<(Key, u64)> = times_in(&after)
-        .into_iter()
-        .filter(|(held, _)| !kept.iter().any(|(key, _)| key == held))
-        .chain(kept.iter().cloned())
-        .collect();
-    expected.sort();
+    // The text holds the times of the changed zone, each record of a new lifetime included.
     assert_eq!(
         times_in(&read),
-        expected,
+        times_in(&after),
         "the text does not hold the times of the changed zone: {result:?}"
     );
 });
