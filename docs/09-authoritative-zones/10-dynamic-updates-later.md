@@ -469,7 +469,7 @@ the design of each stays in `05-dynamic-updates.md`.
       `docs/99-reference/benchmarks.md`, `manual/install.md` and `manual/troubleshooting.md`.
       Tests: the cap sets F exactly; the hold caps and stamps and deletes nothing, to the second.
       Breaks: B2 and B3 of plan 3.
-- [ ] The prune of the ledger, L2d2b: the ledger batch by its rows and at its limits: each kind of
+- [x] The prune of the ledger, L2d2b: the ledger batch by its rows and at its limits: each kind of
       row by its stamp, whatever its `finished_at`; the margin to the second; unstamped rows of
       the three origins stamped alike, across the edge of the allowance; the allowance shared by
       the three steps, the cap of 100 deletes, and `full` where either is reached; the bounds of an
