@@ -73,6 +73,9 @@ thread_local! {
     /// Set by a test to end the next try right after a step, as a crash leaves it.
     pub(super) static CRASH_AFTER: std::cell::Cell<Option<TryStep>> =
         const { std::cell::Cell::new(None) };
+    /// Set by a test so that the step of [`CRASH_AFTER`] unwinds, and nothing after it runs, as
+    /// a crash of the process there leaves it.
+    pub(super) static CRASH_UNWINDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// How many times a try of this thread called the ledger to settle.
     pub(super) static LEDGER_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many of the next calls of a try of this thread to the ledger fail.
@@ -103,6 +106,9 @@ fn crashes_after(step: TryStep) -> bool {
         let now = crash.get() == Some(step);
         if now {
             crash.set(None);
+            if CRASH_UNWINDS.with(std::cell::Cell::get) {
+                panic!("a test crashes the try after {step:?}");
+            }
         }
         now
     })
@@ -244,11 +250,16 @@ impl ConfigManager {
 
     /// Try the result that each zone owes, at the wall clock of the checkpoints, for a generation
     /// right after the lock ([`ConfigManager::hold_applying_tried`]). A result that stays owed
-    /// holds its zone, and the generation goes on.
-    pub(in crate::command) fn try_every_owed(&self) {
-        for id in self.owed_zones() {
-            let _ = self.try_owed(&id, &|| self.wall_now());
-        }
+    /// holds its zone, and the generation goes on. It gives each zone that the try stopped, with
+    /// the reason.
+    pub(in crate::command) fn try_every_owed(&self) -> Vec<(zone::ZoneId, String)> {
+        self.owed_zones()
+            .into_iter()
+            .filter_map(|id| match self.try_owed(&id, &|| self.wall_now()) {
+                Tried::Stopped { reason } => Some((id, reason)),
+                _ => None,
+            })
+            .collect()
     }
 
     /// What the try of `result` of zone `id` comes to where the ledger said `found`: the steps

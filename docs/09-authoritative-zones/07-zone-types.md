@@ -1088,10 +1088,12 @@ keeps its fields in one order:
   generations take it: `submit`, `submit_on`, `submit_if_changed`, `apply_all` before its decision,
   the checkpoint by hand, the freeze at its second lock, the thaw, and the tick of the checkpoints.
   The checkpoint by hand, the freeze and the thaw then ask the barrier of their zone
-  (`owed_refusal`), and the tick refuses a due zone that still owes before any read of it; today it
-  keeps that refusal as a failed checkpoint, which waits for the hour of a retry (7a3c). The
-  checkpoint with the server stopped takes `hold_applying_tried_for`, which refuses its zone where
-  it owes a result before the try, so it calls no settlement for that zone. A start finishes a
+  (`owed_refusal`), and the tick answers a due zone that its try stopped as stopped, and refuses a
+  due zone that still owes, each before any read of it; today it keeps that refusal as a failed
+  checkpoint, which waits for the hour of a retry (7a3c). The checkpoint with the server stopped
+  takes `hold_applying_tried_for`, which refuses its zone where it owes a result before the try, so
+  it calls no settlement for that zone. Right after the lock and before anything is tried, it checks
+  again that no server runs, so a writer that published while it waited is seen. A start finishes a
   staged command with no try, and that is safe: it runs before this process makes any change of
   records, so it owes no result yet. A generation whose try leaves a result owed goes on, and holds
   the zone. A row that a start left and an append that did not settle are not tried in this process
@@ -1801,13 +1803,17 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       version and no ETag at the next try. Tests: each of `submit`, `submit_on`,
       `submit_if_changed` and `apply_all` settles what a zone owes at the wall clock; a note and a
       rollback while a zone still owes; and `apply_all` whose decision comes after the try.
-- [ ] The record change of ADR-095, task 7a4b: `config`: the checkpoint with the server stopped
-      reads its live pointer again under the lock. Tests: a pass of `apply_all` whose second
-      command tries again and settles; a try of one manager that runs no generation of another; a
-      writer that publishes while the checkpoint with the server stopped waits for the lock; the
-      tick, whose try right after its lock settles the result of another due zone, which is not
-      refused, while the zone due longest takes its checkpoint; and a crash right after the ledger
-      of the try of a generation, before it stages anything, and the start after it.
+- [x] The record change of ADR-095, task 7a4b: `config`: the checkpoint with the server stopped
+      checks again that no server runs right after the lock, before it tries anything, and the
+      tick reads nothing of a due zone that its try stopped and records no failure of a checkpoint
+      for it. The check that a `Tried` names its manager holds in every build. Tests: a pass of
+      `apply_all` whose second command tries again and settles; a try of one manager that runs no
+      generation of another, in every build; a writer that publishes while the checkpoint with the
+      server stopped waits for the lock, held by a barrier, after which the ledger, the stopped
+      zones and the generations are as they were; the tick, whose try right after its lock
+      settles the result of another due zone, which is not refused, while the zone due longest
+      takes its checkpoint; the tick whose try stops a due zone; and a crash right after the
+      ledger of the try of a generation, before it stages anything, and the start after it.
 - [ ] The record change of ADR-095, task 7b: `config`: the decision in this process of an append
       that did not settle, with `Append::Io` naming the write or the sync, and its rules of sync.
       Tests: each outcome with no restart, and a sync that failed reads `unknown`.

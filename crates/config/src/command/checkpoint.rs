@@ -278,15 +278,18 @@ impl ConfigManager {
                 "this manager has no live pointer to serve the running revision into",
             ));
         };
-        if self.commit.is_some() || live.revision() != crate::live::Live::NOTHING_PUBLISHED {
-            return Err(stopped(
-                "this manager serves a server, so a checkpoint with the server stopped does not \
-                 run on it",
-            ));
+        if let Some(refused) = self.serving_refusal(live) {
+            return Err(refused);
         }
-        // A zone that owes the result of a change of records is in the way, before any read, and
-        // the try of every other result follows (ADR-095 Decision 6, task 7a4).
-        let mut tried = self.hold_applying_tried_for(zone)?;
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_STOPPED_LOCK.with(|hook| hook.borrow_mut().take()) {
+            hook();
+        }
+        // Right after the lock: the same check again, so a writer that published while this waited
+        // for the lock is seen before anything is tried, then a zone that owes the result of a
+        // change of records, and then the try of every other result (ADR-095 Decision 6, task
+        // 7a4).
+        let mut tried = self.hold_applying_tried_for(zone, live)?;
         self.nothing_unfinished(zone, ". Start the server once, stop it, and run this again")?;
         let current = self.verified_current()?;
         let Some(revision) = current else {
@@ -368,6 +371,21 @@ impl ConfigManager {
             layout_kept,
             unserved,
         })
+    }
+
+    /// The refusal of the checkpoint with the server stopped on a manager that serves a server: one
+    /// with a hook of a server, or whose live pointer holds a published revision.
+    pub(super) fn serving_refusal(&self, live: &crate::live::Live) -> Option<CommandError> {
+        (self.commit.is_some() || live.revision() != crate::live::Live::NOTHING_PUBLISHED).then(
+            || {
+                CommandError::Invalid(ConfigError::invalid(
+                    &self.roots.config.path,
+                    "configuration",
+                    "this manager serves a server, so a checkpoint with the server stopped does \
+                     not run on it",
+                ))
+            },
+        )
     }
 
     /// [`ConfigManager::checkpoint`] with the lock of the applier held, under the running revision
@@ -925,6 +943,12 @@ thread_local! {
     pub(super) static RECORD_COUNTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Whether the next staging of a checkpoint on this thread panics before it takes the build.
     pub(super) static PANIC_BEFORE_STAGING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// What a test runs once in a checkpoint with the server stopped on this thread, after its
+    /// first check that no server runs and before it takes the lock of the applier.
+    pub(super) static BEFORE_STOPPED_LOCK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// How many times the tick on this thread read a zone for its trigger.
+    pub(super) static TRIGGER_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Clears the build of the checkpoint that runs when it is dropped, on every way out of the
@@ -1505,6 +1529,8 @@ impl ConfigManager {
     /// What a trigger reads of `zone` under revision `revision`, where `policy` says whether the
     /// zone has an update policy.
     fn trigger_reading(&self, zone: &zone::ZoneId, revision: u64, policy: bool) -> Trigger {
+        #[cfg(test)]
+        TRIGGER_READS.with(|reads| reads.set(reads.get() + 1));
         let Ok(Some(record)) = self.recorded_generation(revision) else {
             return Trigger::Unread;
         };
@@ -1823,6 +1849,12 @@ impl ConfigManager {
         let Ok(mut tried) = self.hold_applying_tried() else {
             return None;
         };
+        // A due zone that the try stopped is answered as stopped, and nothing of it is read. It
+        // records no failure of a checkpoint: a stopped zone takes none until a start, which finds
+        // the due zones again from the journals.
+        if let Some(stopped) = self.drop_stopped_due(tried.stopped(), at) {
+            return Some(stopped);
+        }
         // A due zone that still owes the result of a change of records is chosen from the queue
         // alone, the one due longest first, and refused before anything is read: the generation,
         // the policy, the snapshot or the journal (ADR-095 Decision 6).
@@ -2002,6 +2034,34 @@ impl ConfigManager {
 }
 
 impl ConfigManager {
+    /// Drop every entry of the queue of the checkpoints of each zone of `stopped`, which the try
+    /// of the tick stopped, and give the stop of the one due longest, as the tick answers it. No
+    /// state of such a zone and nothing of its journal is read.
+    fn drop_stopped_due(
+        &self,
+        stopped: &[(zone::ZoneId, String)],
+        at: Instant,
+    ) -> Option<(zone::ZoneId, Result<Checkpointed, CommandError>)> {
+        let mut checkpoints = self
+            .checkpoints
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut answered: Option<(Due, &zone::ZoneId, &str)> = None;
+        for (zone, reason) in stopped {
+            checkpoints.failed.remove(zone);
+            let Some(due) = checkpoints.due.remove(zone) else {
+                continue;
+            };
+            tracing::warn!(%zone, %reason, "the zone took no checkpoint, because a try stopped it");
+            if due.since <= at && answered.is_none_or(|(first, ..)| due.since < first.since) {
+                answered = Some((due, zone, reason));
+            }
+        }
+        let (_, zone, reason) = answered?;
+        let refusal = in_the_way(self, zone, &format!("the zone is stopped: {reason}"));
+        Some((zone.clone(), Err(refusal)))
+    }
+
     /// The refusal of the tick for the due zone that owes the result of a change of records and
     /// is due longest, taken from the queue of the checkpoints alone, or `None` where no due zone
     /// owes one. Its failure is kept with the place that was noted, and the running revision is

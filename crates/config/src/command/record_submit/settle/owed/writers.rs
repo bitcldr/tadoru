@@ -551,20 +551,84 @@ fn apply_all_decides_after_the_try() {
     assert_eq!(owing.settled_at(), Some(WALL));
 }
 
-/// A crash right after the try of a generation settled the ledger, with the entry still there:
-/// the generation goes on with the zone held, and the next start owes nothing for it.
+/// Each command of one pass of `apply_all` is its own generation, so each tries: where the try
+/// that came with the lock uses up both calls of the ledger, the first generation runs with the
+/// zone held, and the second tries again and settles. Review found one try for the whole pass.
+#[test]
+fn each_command_of_apply_all_tries_again() {
+    let owing = owing(false);
+    let note = |name: &str, path: &str| {
+        crate::command::tests::command(
+            name,
+            crate::Payload::CreateFile {
+                path: std::path::PathBuf::from(path),
+                content: "x\n".into(),
+            },
+        )
+    };
+    LEDGER_FAILS.with(|fails| fails.set(2));
+    let (outcomes, ()) = owing
+        .manager
+        .apply_all(
+            |_| {
+                assert!(owing.owed(), "the first try failed");
+                Ok((vec![note("n1", "notes/a.md"), note("n2", "notes/b.md")], ()))
+            },
+            130,
+        )
+        .unwrap();
+    LEDGER_FAILS.with(|fails| fails.set(0));
+    assert!(
+        matches!(
+            outcomes.as_slice(),
+            [
+                crate::command::CommandOutcome::Applied(_),
+                crate::command::CommandOutcome::Applied(_)
+            ]
+        ),
+        "{outcomes:?}"
+    );
+    assert!(!owing.owed());
+    assert_eq!(owing.settled_at(), Some(WALL));
+}
+
+/// The try of a generation names the manager whose lock it was made under, and a generation of
+/// another manager does not take it, in every build.
+#[test]
+#[should_panic(expected = "another manager")]
+fn a_try_of_one_manager_runs_no_generation_of_another() {
+    let (_one, first, _) = crate::command::updates::tests::serving();
+    let (_two, second, _) = crate::command::updates::tests::serving();
+    let mut tried = first.hold_applying_tried().unwrap();
+    let _ = second.apply_locked(
+        tried.generation(),
+        crate::command::tests::command("note", crate::command::updates::tests::note()),
+        130,
+    );
+}
+
+/// A crash right after the try of a generation wrote the ledger, before the generation staged
+/// anything: the command has no row, the revision is the one before, and the next start owes
+/// nothing for the result and serves the head. Review found the old test running the generation
+/// to its end before the restart.
 #[test]
 fn a_generation_whose_try_crashes_after_the_ledger() {
     let owing = owing(false);
+    let before = owing.manager.generations.current().unwrap();
     super::CRASH_AFTER.with(|crash| crash.set(Some(super::TryStep::Ledger)));
-    crate::command::updates::tests::generation(
-        &owing.manager,
-        "note",
-        crate::command::updates::tests::note(),
-        130,
-    );
+    super::CRASH_UNWINDS.with(|unwinds| unwinds.set(true));
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        owing.manager.submit(
+            crate::command::tests::command("note", crate::command::updates::tests::note()),
+            130,
+        )
+    }));
+    super::CRASH_UNWINDS.with(|unwinds| unwinds.set(false));
+    assert!(crashed.is_err(), "the try crashed");
     assert_eq!(owing.settled_at(), Some(WALL));
-    assert!(owing.owed(), "the entry stays");
+    let note = crate::command::tests::id("note");
+    assert!(owing.manager.control.get(&note).unwrap().is_none());
+    assert_eq!(owing.manager.generations.current().unwrap(), before);
     let Owing {
         _dir: dir, manager, ..
     } = owing;
@@ -580,6 +644,7 @@ fn a_generation_whose_try_crashes_after_the_ledger() {
         "{:?}",
         manager.head(&example())
     );
+    assert_eq!(manager.generations.current().unwrap(), before);
 }
 
 /// Note zone `id` due for the room of the set, which a tick checkpoints whatever its limits say.
@@ -595,11 +660,12 @@ fn due_for_room(manager: &ConfigManager, id: &zone::ZoneId) {
         .why = crate::command::checkpoint::Why::Room;
 }
 
-/// The checkpoint of the tick is a generation, so it tries every owed result first (task 7a4): a
-/// zone that the tick checkpoints owes nothing, and the result that another zone owes settles at
-/// the wall clock before the checkpoint.
+/// The tick of the checkpoints tries every owed result right after its lock, as every generation
+/// does (task 7a4): another zone that owes a result and is due too settles at the wall clock and
+/// is not refused, and the zone due longest takes its checkpoint in the same tick. Review found
+/// the try after the reads of the tick, and that zone refused there.
 #[test]
-fn the_checkpoint_of_the_tick_tries_every_owed_result() {
+fn the_tick_tries_every_owed_result_right_after_its_lock() {
     let (_dir, manager, _live) = crate::command::updates::tests::serving();
     manager.set_wall_clock_for_tests(|| WALL);
     crate::command::updates::tests::add_room_zone(&manager);
@@ -612,6 +678,7 @@ fn the_checkpoint_of_the_tick_tries_every_owed_result() {
     let other = zone::ZoneId::new("other-test").unwrap();
     let key = manager.owe_refused_change_for_tests(&other, "k1");
     due_for_room(&manager, &example());
+    due_for_room(&manager, &other);
     let ticked = manager.run_one_due_checkpoint(130, std::time::Instant::now(), false);
     assert!(
         matches!(&ticked, Some((zone, Ok(crate::command::checkpoint::Checkpointed::Made(_)))) if *zone == example()),
@@ -627,4 +694,92 @@ fn the_checkpoint_of_the_tick_tries_every_owed_result() {
         matches!(row.result(), state::RecordResult::Settled { at: WALL, .. }),
         "{row:?}"
     );
+    assert!(
+        !manager
+            .checkpoints
+            .lock()
+            .unwrap()
+            .failed
+            .contains_key(&other),
+        "the zone that owed was not refused"
+    );
+}
+
+/// The checkpoint with the server stopped checks again that no server runs right after it takes
+/// the lock, before it tries anything: a writer that publishes while it waits for the lock leaves
+/// the ledger, the stopped zones and the generations as they were. Review found the try of other
+/// zones before that check.
+#[test]
+fn a_checkpoint_with_the_server_stopped_tries_nothing_once_a_server_runs() {
+    let owing = owing(false);
+    let owed = owing
+        .manager
+        .owed
+        .lock()
+        .unwrap()
+        .get(&Some(example()))
+        .cloned()
+        .unwrap();
+    let live = Arc::new(Live::starting());
+    let stopped = ConfigManager::open(&crate::command::tests::roots_of(&owing._dir))
+        .unwrap()
+        .with_live(Arc::clone(&live));
+    stopped.set_wall_clock_for_tests(|| WALL);
+    // Another zone than the checkpoint names owes the result, so only the try would settle it.
+    stopped.owed.lock().unwrap().insert(Some(example()), owed);
+    let before = stopped.generations.current().unwrap();
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let answer = std::thread::scope(|scope| {
+        let waits = scope.spawn(|| {
+            let barrier = Arc::clone(&barrier);
+            crate::command::checkpoint::BEFORE_STOPPED_LOCK.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    barrier.wait();
+                    barrier.wait();
+                }));
+            });
+            stopped.checkpoint_with_server_stopped(
+                &zone::ZoneId::new("other-test").unwrap(),
+                crate::command::tests::by_hand(),
+                130,
+            )
+        });
+        barrier.wait();
+        let mut snapshot = (*live.snapshot()).clone();
+        snapshot.revision = 7;
+        live.publish(snapshot);
+        barrier.wait();
+        waits.join().unwrap()
+    });
+    let error = answer.unwrap_err().to_string();
+    assert!(error.contains("serves a server"), "{error}");
+    assert_eq!(owing.settled_at(), None, "the row stays pending");
+    assert!(stopped.owed.lock().unwrap().contains_key(&Some(example())));
+    assert!(stopped.stopped.lock().unwrap().is_empty());
+    assert_eq!(stopped.generations.current().unwrap(), before);
+}
+
+/// A due zone that the try of the tick stops is answered as stopped: the tick reads nothing of
+/// it and records no failure of a checkpoint. Review found the stopped zone read for its trigger
+/// and kept as a failure.
+#[test]
+fn the_tick_reads_nothing_of_a_zone_that_its_try_stops() {
+    let owing = owing(true);
+    due_for_room(&owing.manager, &example());
+    crate::command::checkpoint::TRIGGER_READS.with(|reads| reads.set(0));
+    let ticked = owing
+        .manager
+        .run_one_due_checkpoint(130, std::time::Instant::now(), false);
+    let Some((zone, Err(error))) = &ticked else {
+        panic!("{ticked:?}");
+    };
+    assert_eq!(*zone, example());
+    assert!(error.to_string().contains("stopped"), "{error}");
+    assert_eq!(
+        crate::command::checkpoint::TRIGGER_READS.with(std::cell::Cell::get),
+        0
+    );
+    let checkpoints = owing.manager.checkpoints.lock().unwrap();
+    assert!(!checkpoints.failed.contains_key(&example()));
+    assert!(!checkpoints.due.contains_key(&example()));
 }
