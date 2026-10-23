@@ -1041,6 +1041,34 @@ keeps its fields in one order:
 - The steps of the journal, the remake of a missing journal and the read of the held zones, take
   the change as `Writing::RecordChange`. It has no command row until its start draws its id, so no
   row of the ledger answers it, and no stand-in id is made for it.
+- As built by 6b, a change that acts lands in steps 13 to 17 of Decision 5 (`ConfigManager::land`,
+  `record_submit/settle.rs`): `made_journal` where the zone has none, the pending row at the next
+  place of the journal with the bases that the admission read, the append at that place, the
+  publish of `serve_append` that the update path shares, the quiet note for a zone with no
+  policy, the version from a view of the new head that is built and not stored, and the
+  settlement `applied`. The journal before the append (`Before`) and the change served (`Served`)
+  have private fields, so only the open journal and the publish make them; `settle` checks an
+  `applied` against both and against its pending row, and stops the zone where they differ.
+- Each result that does not settle is owed in this process (`OwedResult`): an append that did not
+  settle, a settlement that the ledger did not take, a refused append whose settlement did not
+  land, and a change served with no version known. Its head follows from what it keeps. A row
+  settled otherwise, a key with no row and a place held stop the zone, whose reason names no
+  command of tadoru. A pending row under the key of a request, of the same request or of another,
+  that another writer started holds the zone of the row as `Owed::Started`.
+- Deviations until the later tasks: a zone that owes a result refuses every writer of its journal
+  and every repeat of a key of the zone, and a generation holds the zone, where Decision 6 asks for
+  a try first in each of them (7a); an append that did not settle cannot be decided in this
+  process (7b), and after a restart its pending row is held as a row that a start left; and such a
+  row holds its zone in every later process, which 8a scans and only 8b settles. A start that refuses after `made_journal`, which only a
+  writer outside the lock can cause, leaves that journal empty, which fails safe.
+- The crash points, after a restart, as the tests of 6b5 hold them (`record_submit/crashes.rs`):
+  after the journal and before the row, an empty journal, no row, nothing owed, the version as
+  before, and the same key lands; after the row and before the append, the zone held as owing
+  the row, `unsettled` in the health report, a repeat `503` `unsettled`, and every writer of the
+  journal refused, while another zone goes on; a torn frame, cut by the start, and the zone held;
+  a whole frame not published, served by the replay, and the zone held; a whole frame with its
+  highest witness, likewise; and an `applied` row whose frame is gone, which the lost reading
+  stops.
 
 `POST /api/zones` follows the same rule. A primary without a `records.zone` in the request gets one
 with the SOA and the NS set of the defaults (`08-zone-defaults.md`). A static stub needs its NS set
@@ -1599,7 +1627,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       request at the repeat lookup, the admission and the start; each with every writer of the zone
       at the barrier and another zone going on; and a quota that another writer fills before the
       start.
-- [ ] The record change of ADR-095, task 6b5: `config`: each crash point that the matrix of the
+- [x] The record change of ADR-095, task 6b5: `config`: each crash point that the matrix of the
       design names, after a restart, and the as-built text of 6b. Tests: an empty journal with no
       row, a pending row with no frame, a torn frame, a whole frame, a whole frame with its highest
       witness, and an `applied` row with no frame, which the lost reading stops.

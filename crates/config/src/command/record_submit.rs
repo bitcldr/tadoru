@@ -12,6 +12,8 @@ use std::num::NonZeroU64;
 
 use tadoru_core::CommandId;
 
+#[cfg(test)]
+mod crashes;
 mod settle;
 
 pub(in crate::command) use settle::OwedResult;
