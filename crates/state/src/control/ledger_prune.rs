@@ -285,6 +285,8 @@ mod acme;
 #[cfg(test)]
 mod batch;
 #[cfg(test)]
+mod bounds;
+#[cfg(test)]
 mod failures;
 #[cfg(test)]
 mod tests;

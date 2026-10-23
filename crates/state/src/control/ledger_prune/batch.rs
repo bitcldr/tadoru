@@ -11,6 +11,8 @@ use super::tests::{command, fresh};
 
 /// The wall time of the frame of the tests.
 pub(super) const WALL: i64 = 1_800_000_000;
+/// 7 days and 1 hour, written out.
+pub(super) const KEEP: i64 = 608_400;
 
 /// A frame that began at `start`, and an instant `seconds` later.
 pub(super) fn frame(start: Instant) -> LedgerFrame {
@@ -22,6 +24,13 @@ pub(super) fn frame(start: Instant) -> LedgerFrame {
 
 pub(super) fn later(start: Instant, seconds: u64) -> Instant {
     start + Duration::from_secs(seconds)
+}
+
+/// The instant at which the start hold of a frame of `start` is one day over, and the frame time
+/// there.
+pub(super) fn past_hold(start: Instant) -> (Instant, i64) {
+    let seconds = 608_400 + 86_400;
+    (later(start, seconds), WALL + 608_400 + 86_400)
 }
 
 pub(super) fn kept_from(store: &ControlStore, id: &str) -> Option<i64> {
