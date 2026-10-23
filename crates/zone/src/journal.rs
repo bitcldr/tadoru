@@ -4,7 +4,12 @@
 //! This module writes and reads the bytes alone. The file belongs to the command applier in
 //! `config`, which opens, appends and syncs it, and which decides what a short last frame means
 //! by reading the ledger. The reader here only says where the whole frames end and why.
+//!
+//! [`read`] reads a journal from its bytes. [`Frames`] reads one from a source a frame at a time,
+//! with one frame in memory, for a reader that does not hold the whole file: the copy of a prune.
+//! It opens no file: the caller hands it one.
 
+use std::io::{self, Read};
 use std::num::NonZeroU64;
 
 use dns_proto::{Name, Record, RecordType};
@@ -434,7 +439,28 @@ pub enum HeaderError {
     Damaged,
 }
 
+/// Why a header read from a source does not read: the source fails, or its octets do not read.
+#[derive(Debug, thiserror::Error)]
+pub enum HeaderReadError {
+    #[error("the journal does not read: {0}")]
+    Io(#[from] io::Error),
+    #[error(transparent)]
+    Header(#[from] HeaderError),
+}
+
 impl Header {
+    /// The octets of every header, so the first frame starts after them.
+    pub const OCTETS: usize = layout::HEADER;
+
+    /// Read the header at the start of `source`: its [`Header::OCTETS`] octets, or fewer where
+    /// the source ends first, which read as [`Header::read`] reads them.
+    pub fn read_from(source: &mut impl Read) -> Result<Self, HeaderReadError> {
+        let mut octets = [0; layout::HEADER];
+        let filled = fill(source, &mut octets)?;
+        let (header, _) = Self::read(&octets[..filled])?;
+        Ok(header)
+    }
+
     /// Append the header, with its checksum: 162 octets, whatever it holds.
     pub fn write(&self, out: &mut Vec<u8>) {
         let start = out.len();
@@ -711,6 +737,188 @@ fn frame_body(frame: &[u8], sequence: u64) -> Result<(Transaction, [u8; 32]), Da
         return Err(Damage::Fields);
     }
     Ok((transaction, checksum))
+}
+
+/// Where [`Frames`] stopped, at [`Frames::offset`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stop {
+    /// Every octet to the end of the source, or to the ceiling, belongs to a whole frame.
+    Whole,
+    /// The frame there is short where the source ends, as [`End::Short`] says.
+    Short,
+    /// The frame there is damaged, as [`End::Damaged`] says.
+    Damaged(Damage),
+    /// The frame there does not end at or before the ceiling. No octet past it was read.
+    Ceiling,
+}
+
+/// One whole frame that [`Frames`] read.
+#[derive(Debug)]
+pub struct Frame<'a> {
+    pub transaction: Transaction,
+    pub checksum: [u8; 32],
+    /// Where the frame starts in the journal.
+    pub offset: u64,
+    /// The octets of the frame as the journal holds them, its length and check included.
+    pub octets: &'a [u8],
+}
+
+/// The frames of a journal read from a source one at a time, as [`read`] reads them, with one frame
+/// in memory. Its buffer holds the largest frame that it read so far: a frame grows it to its own
+/// length and no further, and to no more than the source holds, and a smaller frame after it keeps
+/// it as it is. At its peak, the reading of a frame holds the octets of the frame, the records that
+/// it decodes from them, and the frame written again for the check of its form. Many short records
+/// decode to several times their octets, so the peak is no fixed multiple of the frame (ADR-168).
+///
+/// A ceiling makes it read no octet at or past an offset, so a reader that measured a file reads
+/// what it measured and none of the frames that land after. A source that fails stops the reading:
+/// the frame it was reading is lost, and [`Frames::stopped`] says nothing.
+#[derive(Debug)]
+pub struct Frames<R> {
+    source: R,
+    offset: u64,
+    sequence: u64,
+    ceiling: Option<u64>,
+    buffer: Vec<u8>,
+    progress: Progress,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Progress {
+    Reading,
+    Stopped(Stop),
+    Failed,
+}
+
+impl<R: Read> Frames<R> {
+    /// The frames of `source`, which stands at `offset` of its journal, after the frame of
+    /// `sequence`: after the header of the journal, the base of the header.
+    pub fn new(source: R, offset: u64, sequence: u64) -> Self {
+        Self {
+            source,
+            offset,
+            sequence,
+            ceiling: None,
+            buffer: Vec::new(),
+            progress: Progress::Reading,
+        }
+    }
+
+    /// Read no octet at or past `ceiling`, an offset of the journal.
+    pub fn with_ceiling(self, ceiling: u64) -> Self {
+        Self {
+            ceiling: Some(ceiling),
+            ..self
+        }
+    }
+
+    /// The next whole frame, or `None` where the reading stopped. An error of the source stops it
+    /// too, and every call after it gives `None`.
+    pub fn next_frame(&mut self) -> io::Result<Option<Frame<'_>>> {
+        if self.progress != Progress::Reading {
+            return Ok(None);
+        }
+        let (transaction, checksum) = match self.step() {
+            Ok(Ok(read)) => read,
+            Ok(Err(stop)) => {
+                self.progress = Progress::Stopped(stop);
+                return Ok(None);
+            }
+            Err(error) => {
+                self.progress = Progress::Failed;
+                return Err(error);
+            }
+        };
+        let offset = self.offset;
+        // A frame holds 4 GiB at most, so its length fits any offset.
+        self.offset = offset.saturating_add(self.buffer.len() as u64);
+        self.sequence = transaction.sequence;
+        Ok(Some(Frame {
+            transaction,
+            checksum,
+            offset,
+            octets: &self.buffer,
+        }))
+    }
+
+    /// Why the reading stopped, once it did, and `None` while it reads or after a failed read.
+    pub fn stopped(&self) -> Option<Stop> {
+        match self.progress {
+            Progress::Stopped(stop) => Some(stop),
+            Progress::Reading | Progress::Failed => None,
+        }
+    }
+
+    /// Where the next frame starts, or where the reading stopped.
+    pub fn offset(&self) -> u64 {
+        self.offset
+    }
+
+    /// The sequence of the last frame read, or the one that the reading started after.
+    pub fn sequence(&self) -> u64 {
+        self.sequence
+    }
+
+    /// The frame at the offset into the buffer, or why there is none.
+    fn step(&mut self) -> io::Result<Result<(Transaction, [u8; 32]), Stop>> {
+        let room = self
+            .ceiling
+            .map(|ceiling| ceiling.saturating_sub(self.offset));
+        if room == Some(0) {
+            return Ok(Err(Stop::Whole));
+        }
+        if room.is_some_and(|room| room < layout::LENGTH as u64) {
+            return Ok(Err(Stop::Ceiling));
+        }
+        self.buffer.clear();
+        self.buffer.resize(layout::LENGTH, 0);
+        match fill(&mut self.source, &mut self.buffer)? {
+            0 => return Ok(Err(Stop::Whole)),
+            layout::LENGTH => {}
+            _ => return Ok(Err(Stop::Short)),
+        }
+        let total = match frame_octets(&self.buffer) {
+            Ok(total) => total,
+            Err(None) => return Ok(Err(Stop::Short)),
+            Err(Some(why)) => return Ok(Err(Stop::Damaged(why))),
+        };
+        if room.is_some_and(|room| room < total as u64) {
+            return Ok(Err(Stop::Ceiling));
+        }
+        // The body comes in chunks that double up to the frame and never past it: a long length
+        // over a short source costs what the source holds, and a frame costs its own octets.
+        while self.buffer.len() < total {
+            let filled = self.buffer.len();
+            let chunk = (total - filled).min(filled.max(CHUNK));
+            self.buffer.reserve_exact(chunk);
+            self.buffer.resize(filled + chunk, 0);
+            let read = fill(&mut self.source, &mut self.buffer[filled..])?;
+            if read < chunk {
+                self.buffer.truncate(filled + read);
+                return Ok(Err(Stop::Short));
+            }
+        }
+        Ok(frame_body(&self.buffer, self.sequence).map_err(Stop::Damaged))
+    }
+}
+
+/// The first chunk of the body that [`Frames`] reads, which the chunks after it double.
+const CHUNK: usize = 64 * 1024;
+
+/// Fill `buffer` from `source` until it is full or the source ends, and say how many octets came.
+/// An interrupted read is read again.
+fn fill(source: &mut impl Read, buffer: &mut [u8]) -> io::Result<usize> {
+    let (mut filled, length) = (0, buffer.len());
+    while let Some(rest) = buffer.get_mut(filled..).filter(|rest| !rest.is_empty()) {
+        match source.read(rest) {
+            Ok(0) => break,
+            // A source that says it read more than it was given counts as having filled it.
+            Ok(read) => filled = filled.saturating_add(read).min(length),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(filled)
 }
 
 /// The fields of a transaction after its length and its check, and before its checksum.
@@ -1764,6 +1972,266 @@ mod tests {
                 line.len()
             );
         }
+    }
+
+    /// A source that gives `size` octets a read at most, fails where it reaches `fail`, with an
+    /// interrupted read before each read where `interrupt` says so, and says how far it read.
+    struct Chunks<'a> {
+        bytes: &'a [u8],
+        at: usize,
+        size: usize,
+        fail: Option<usize>,
+        interrupt: bool,
+        interrupted: bool,
+    }
+
+    impl<'a> Chunks<'a> {
+        fn new(bytes: &'a [u8], size: usize) -> Self {
+            Self {
+                bytes,
+                at: 0,
+                size,
+                fail: None,
+                interrupt: false,
+                interrupted: false,
+            }
+        }
+    }
+
+    impl Read for Chunks<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            if self.interrupt && !std::mem::replace(&mut self.interrupted, true) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            self.interrupted = false;
+            if self.fail.is_some_and(|fail| self.at >= fail) {
+                return Err(io::Error::other("the disk fails"));
+            }
+            let end = self.fail.unwrap_or(usize::MAX).min(self.bytes.len());
+            let length = buffer.len().min(self.size).min(end - self.at);
+            buffer[..length].copy_from_slice(&self.bytes[self.at..self.at + length]);
+            self.at += length;
+            Ok(length)
+        }
+    }
+
+    /// The offsets and sequences of the frames of `frames`, each held to the octets of `journal`
+    /// at its offset, and where and why it stopped.
+    fn frames_of(
+        frames: &mut Frames<impl Read>,
+        journal: &[u8],
+    ) -> (Vec<(u64, u64)>, Option<Stop>, u64) {
+        let mut read = Vec::new();
+        while let Some(frame) = frames.next_frame().unwrap() {
+            let start = usize::try_from(frame.offset).unwrap();
+            assert_eq!(frame.octets, &journal[start..start + frame.octets.len()]);
+            let mut again = Vec::new();
+            assert_eq!(frame.transaction.write(&mut again).unwrap(), frame.checksum);
+            assert_eq!(again, frame.octets);
+            read.push((frame.offset, frame.transaction.sequence));
+        }
+        (read, frames.stopped(), frames.offset())
+    }
+
+    /// Read a frame at a time, by one octet, three or any number a read, and with an interrupted
+    /// read before each, a journal cut at any octet reads the frames before the cut, and stops
+    /// short there, or whole where the cut falls between frames.
+    #[test]
+    fn frames_read_a_cut_anywhere_as_short() {
+        let (bytes, starts) = journal();
+        let at = |at: usize| u64::try_from(at).unwrap();
+        for length in starts[0]..=bytes.len() {
+            for (size, interrupt) in [(1, false), (3, true), (usize::MAX, false)] {
+                let mut source = Chunks::new(&bytes[starts[0]..length], size);
+                source.interrupt = interrupt;
+                let mut frames = Frames::new(source, at(starts[0]), 41);
+                let whole = starts.iter().filter(|start| **start <= length).count() - 1;
+                let expected: Vec<(u64, u64)> = [(at(starts[0]), 42), (at(starts[1]), 43)]
+                    .into_iter()
+                    .take(whole)
+                    .collect();
+                let stop = match starts.contains(&length) {
+                    true => Stop::Whole,
+                    false => Stop::Short,
+                };
+                let offset = at(starts[whole]);
+                assert_eq!(
+                    frames_of(&mut frames, &bytes),
+                    (expected, Some(stop), offset),
+                    "{length} {size}"
+                );
+            }
+        }
+    }
+
+    /// With a ceiling, the frames read are the ones that end at or before it, and no octet past
+    /// it is read: the reading is whole at a ceiling between frames, and stops at the ceiling
+    /// before a frame that passes it, its length and check too, though the source holds it.
+    #[test]
+    fn frames_read_nothing_past_a_ceiling() {
+        let (bytes, starts) = journal();
+        let at = |at: usize| u64::try_from(at).unwrap();
+        let cases = [
+            (starts[1], 1, Stop::Whole),
+            (starts[1] + 1, 1, Stop::Ceiling),
+            (starts[1] + 7, 1, Stop::Ceiling),
+            (starts[1] + 8, 1, Stop::Ceiling),
+            (starts[2] - 1, 1, Stop::Ceiling),
+            (starts[2], 2, Stop::Whole),
+            (starts[2] + 9, 2, Stop::Whole),
+        ];
+        for (ceiling, whole, stop) in cases {
+            let mut source = Chunks::new(&bytes[starts[0]..], 5);
+            let mut frames = Frames::new(&mut source, at(starts[0]), 41).with_ceiling(at(ceiling));
+            let (read, stopped, offset) = frames_of(&mut frames, &bytes);
+            assert_eq!(read.len(), whole, "{ceiling}");
+            assert_eq!(
+                (stopped, offset),
+                (Some(stop), at(starts[whole])),
+                "{ceiling}"
+            );
+            assert!(starts[0] + source.at <= ceiling, "{ceiling}");
+        }
+        // A source that ends before the ceiling ends the reading as without one.
+        let source = Chunks::new(&bytes[starts[0]..starts[2] - 1], 5);
+        let mut frames = Frames::new(source, at(starts[0]), 41).with_ceiling(at(starts[2] + 9));
+        let (read, stopped, offset) = frames_of(&mut frames, &bytes);
+        assert_eq!(
+            (read.len(), stopped, offset),
+            (1, Some(Stop::Short), at(starts[1]))
+        );
+    }
+
+    /// The buffer of the reader grows to the length of the frame and no further: a frame of three
+    /// records of 65,535 octets, 196,736 octets in all, leaves a buffer of that many and less than
+    /// the 262,144 of a doubling, though its chunks double from 64 KiB. A smaller frame after it
+    /// keeps the buffer as it is, so the buffer is the largest frame read so far (JFF-003). A
+    /// length that asks for more than the source holds grows it to what the source holds.
+    #[test]
+    fn the_buffer_of_the_reader_is_the_frame_and_no_more() {
+        let data: &'static [u8] = Box::leak(vec![7u8; 65_535].into_boxed_slice());
+        let owner = Name::from_text("a").unwrap();
+        let mut large = transaction(42);
+        large.added = Vec::new();
+        large.removed = (0..3)
+            .map(|_| Removed {
+                record: Record::new(
+                    owner.clone(),
+                    Class::IN,
+                    Ttl::new(300).unwrap(),
+                    RData::Unknown(
+                        dns_proto::UnknownRdata::new(RecordType::new(65_280), data).unwrap(),
+                    ),
+                ),
+                how: Removal::Deleted,
+            })
+            .collect();
+        let mut bytes = Vec::new();
+        large.write(&mut bytes).unwrap();
+        assert_eq!(bytes.len(), 196_736);
+        let mut small = transaction(43);
+        small.removed = Vec::new();
+        let mut both = bytes.clone();
+        small.write(&mut both).unwrap();
+        let mut frames = Frames::new(Chunks::new(&both, 4096), 0, 41);
+        assert!(frames.next_frame().unwrap().is_some());
+        let largest = frames.buffer.capacity();
+        assert!((196_736..262_144).contains(&largest), "{largest}");
+        let second = frames.next_frame().unwrap().map(|frame| frame.transaction);
+        assert_eq!(second, Some(small));
+        assert_eq!(frames.buffer.len(), both.len() - bytes.len());
+        assert_eq!(frames.buffer.capacity(), largest);
+        assert_eq!(frames.stopped(), None);
+        assert!(frames.next_frame().unwrap().is_none());
+        assert_eq!(frames.stopped(), Some(Stop::Whole));
+        let mut frames = Frames::new(Chunks::new(&bytes[..100_000], 4096), 0, 41);
+        assert!(frames.next_frame().unwrap().is_none());
+        assert_eq!(frames.stopped(), Some(Stop::Short));
+        assert!(
+            frames.buffer.capacity() <= 131_088,
+            "{}",
+            frames.buffer.capacity()
+        );
+    }
+
+    /// Frames read from the offset of a frame after the one before it, and stop for damage as
+    /// the reading of the whole journal does. A source that fails stops the reading with its
+    /// error, and every read after it gives nothing.
+    #[test]
+    fn frames_read_from_an_offset_and_stop_for_damage_or_a_failed_source() {
+        let (bytes, starts) = journal();
+        let at = |at: usize| u64::try_from(at).unwrap();
+        let mut frames = Frames::new(&bytes[starts[1]..], at(starts[1]), 42);
+        let expected = (vec![(at(starts[1]), 43)], Some(Stop::Whole), at(starts[2]));
+        assert_eq!(frames_of(&mut frames, &bytes), expected);
+        // After another sequence, the same frame is damage of its sequence.
+        let mut frames = Frames::new(&bytes[starts[1]..], at(starts[1]), 41);
+        let damaged = Some(Stop::Damaged(Damage::Sequence));
+        assert_eq!(
+            frames_of(&mut frames, &bytes),
+            (vec![], damaged, at(starts[1]))
+        );
+        let mut flipped = bytes.clone();
+        flipped[starts[1] + 3] ^= 1;
+        let mut frames = Frames::new(&flipped[starts[0]..], at(starts[0]), 41);
+        let expected = (
+            vec![(at(starts[0]), 42)],
+            Some(Stop::Damaged(Damage::Length)),
+            at(starts[1]),
+        );
+        assert_eq!(frames_of(&mut frames, &bytes), expected);
+
+        for fail in [starts[0], starts[0] + 3, starts[1] - 1, starts[1] + 20] {
+            let mut source = Chunks::new(&bytes, 7);
+            source.at = starts[0];
+            source.fail = Some(fail);
+            let mut frames = Frames::new(source, at(starts[0]), 41);
+            let first = frames
+                .next_frame()
+                .map(|frame| frame.map(|frame| frame.offset));
+            let error = match fail < starts[1] {
+                true => first.unwrap_err(),
+                false => {
+                    assert_eq!(first.unwrap(), Some(at(starts[0])));
+                    frames.next_frame().unwrap_err()
+                }
+            };
+            assert_eq!(error.to_string(), "the disk fails", "{fail}");
+            assert!(frames.next_frame().unwrap().is_none(), "{fail}");
+            assert_eq!(frames.stopped(), None, "{fail}");
+        }
+    }
+
+    /// A header reads from a source as from its bytes, a few octets a read: whole, short where
+    /// the source ends first, of another format, damaged, or not at all where the source fails.
+    #[test]
+    fn a_header_reads_from_a_source() {
+        let (bytes, starts) = journal();
+        let read_from = |bytes: &[u8], fail: Option<usize>| {
+            let mut source = Chunks::new(bytes, 7);
+            source.interrupt = true;
+            source.fail = fail;
+            Header::read_from(&mut source).map(|header| (header, source.at))
+        };
+        assert_eq!(read_from(&bytes, None).unwrap(), (header(true), starts[0]));
+        assert_eq!(Header::OCTETS, starts[0]);
+        let short = read_from(&bytes[..starts[0] - 1], None).unwrap_err();
+        assert!(matches!(short, HeaderReadError::Header(HeaderError::Short)));
+        let mut other = bytes.clone();
+        other[0] ^= 1;
+        let magic = read_from(&other, None).unwrap_err();
+        assert!(matches!(magic, HeaderReadError::Header(HeaderError::Magic)));
+        other[0] ^= 1;
+        other[starts[0] - 1] ^= 1;
+        let damaged = read_from(&other, None).unwrap_err();
+        assert!(matches!(
+            damaged,
+            HeaderReadError::Header(HeaderError::Damaged)
+        ));
+        let failed = read_from(&bytes, Some(100)).unwrap_err();
+        assert!(
+            matches!(failed, HeaderReadError::Io(error) if error.to_string() == "the disk fails")
+        );
     }
 
     /// A header of another format is not read, and a flipped bit anywhere in a header, with or
