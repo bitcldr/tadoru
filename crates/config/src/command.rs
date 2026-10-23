@@ -360,7 +360,6 @@ pub use freeze::Freeze;
 pub(crate) use freeze::JOURNAL_READS;
 pub(crate) use freeze::{Held, Waiting};
 pub use journal_prune::Pruned;
-pub use ledger_prune::{ClockHold, LEDGER_STEP_SECONDS};
 pub use prune_rounds::{
     Marked, PruneEvent, PruneFailure, PruneKind, ROUND_BATCHES, ROUND_TIME, Rounds, RoundsEnd,
 };
@@ -482,10 +481,6 @@ pub struct ConfigManager {
         reason = "L2b2 of 10-dynamic-updates-later.md gives the batch of the ledger to the rounds"
     )]
     ledger_frame: Mutex<Option<state::LedgerFrame>>,
-    /// The anchor of the step rule that ADR-166 replaced, read by nothing. L2d4c of
-    /// `10-dynamic-updates-later.md` deletes it.
-    #[allow(dead_code, reason = "L2d4c of 10-dynamic-updates-later.md deletes it")]
-    ledger_anchor: Mutex<ledger_prune::LedgerAnchor>,
 }
 
 /// Run before the zones of an RFC 2136 update are published, to make them the ones being served.
@@ -611,7 +606,6 @@ impl ConfigManager {
             prunes: Mutex::default(),
             clock: None,
             ledger_frame: Mutex::default(),
-            ledger_anchor: Mutex::default(),
         }
     }
 
