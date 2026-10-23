@@ -1308,3 +1308,26 @@ updates eight indexes of `commands` and the indexes of its zones and places, and
 So the delete takes at most 100 rows of the allowance, and a batch holds the lock for about 0.1 s,
 whether it stamps 1,000 rows or deletes 100. While a backlog of stamps waits, the stamps take the allowance
 first, so the deletes wait for them. After an upgrade, the start hold of 7 days covers that.
+
+## Migration 15 of `control.sqlite` on a large ledger
+
+Measured 2026-10-23 in release mode, on the code of the commit that records it, on top of
+`f724c649`, on the same machine, with other builds running. Migration 15 drops the index of
+migration 13, which no query reads after ADR-166. The test is the one of the two sections above,
+on a ledger of 1,000,000 commands. `TADORU_LEDGER_FROM` 14 measures migration 15 alone, 13
+measures migrations 14 and 15 in one open, and 12 measures 13, 14 and 15, as a ledger of a build
+before the prune meets them.
+
+| From | Open    | Files before | Files after | Peak growth | Peak temporary files | Peak memory |
+| ---- | ------- | ------------ | ----------- | ----------- | -------------------- | ----------- |
+| 14   | 2.34 s  | 578.2 MB     | 578.2 MB    | 1.6 MB      | 0.8 MB               | 139 MiB     |
+| 13   | 7.43 s  | 524.7 MB     | 573.0 MB    | 97.8 MB     | 0.7 MB               | 200 MiB     |
+| 12   | 10.45 s | 464.3 MB     | 565.9 MB    | 155.5 MB    | 0.1 MB               | 208 MiB     |
+
+The drop itself takes about 0.1 s. The runner checks every foreign key after each migration, and
+that check takes about 2.2 s here with the page cache of the runner, so migration 15 adds about
+2.5 s to each chain. From 12, the open passes the bound of the plan of the prune, under 10 s, by
+0.45 s. The part of the peak that goes again stays under 15 percent of the file in each chain:
+from 12, the three migrations keep 101.6 MB for good and take 53.9 MB more for a while, 11.6
+percent of the file. With the index gone, a batch that deletes 100 rows takes 0.03 s and leaves
+2.1 MB of WAL, and a batch that stamps 1,000 rows takes 0.10 s.

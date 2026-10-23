@@ -531,10 +531,13 @@ the design of each stays in `05-dynamic-updates.md`.
       id alone, and a held add of `failed` taken.
 - [x] The prune of the ledger, L2d4e: `prune_journal_commands`, `LEDGER_PRUNE_IDS` and the rest of
       their tests of L1a1 and L1b go.
-- [ ] The prune of the ledger, L2d4f: migration 15 drops `commands_ledger_prune`. Tests:
+- [x] The prune of the ledger, L2d4f: migration 15 drops `commands_ledger_prune`. Tests:
       migration 15 drops that index alone, with every table as it was, and a build that knows 13
       refuses a ledger at 15. The open on 1,000,000 commands from 14, 13 and 12 in
-      `docs/99-reference/benchmarks.md`, `manual/install.md` and `manual/troubleshooting.md`.
+      `docs/99-reference/benchmarks.md`, `manual/install.md` and `manual/troubleshooting.md`:
+      from 12 it takes 10.45 s, past the bound of 10 s of L1a2 by the check of every key after
+      migration 15. Breaks: a migration 15 that drops another index, one that keeps the index of
+      13, and the cap with no `INDEXED BY`.
 - [ ] The prune of the ledger, L2d4g: the regressions of the reviews, each for rows of the three
       origins: L2-001 (a wall clock 8 days behind, a failed ACME add, the wall clock back a minute
       later), L2N-001 (a clock of 1970 and one 10 days behind, then a sync), L2D-001 (a recovery of

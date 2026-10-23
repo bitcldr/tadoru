@@ -1581,6 +1581,10 @@ the ledger. It adds a column to every command and an index of the commands that 
 and it needs about twice the size of that index in free disk: about 100 MB for a ledger of
 1,000,000 commands. Until the step ends, `control.sqlite` stays at version 13.
 
+`migration to version 15 failed` is the same case for the step that drops the index of version 13,
+which the stamp replaced. It needs little free disk, about 2 MB for a ledger of 1,000,000 commands.
+Until the step ends, `control.sqlite` stays at version 14.
+
 ## The API refuses
 
 | Answer | Means                                                                                                                                                                                                                                                                                                                                                                                                             | Do                                                                                                                                                                                                                                                                                       |

@@ -21,7 +21,7 @@ pub const LEDGER_KEEP_SECONDS: i64 = 7 * 24 * 60 * 60;
 pub const LEDGER_BATCH: usize = 1_000;
 
 /// Migration 13: the partial index of the first prune, by the time of finish, which ADR-166
-/// replaced with the stamp. Nothing reads it since L2d4e. The task line of ADR-157 says migration
+/// replaced with the stamp. Migration 15 drops it. The task line of ADR-157 says migration
 /// 12; migration 12 went to the audit of record changes, which landed first.
 pub(super) const MIGRATION_13: &str = "
     CREATE INDEX commands_ledger_prune ON commands (finished_at, id)
@@ -61,6 +61,12 @@ pub(super) const MIGRATION_14: &str = "
     BEGIN
       SELECT RAISE(ABORT, 'a command starts with no stamp of the prune');
     END;
+";
+
+/// Migration 15: the index of migration 13 goes, since no query reads it (task L2d4f). Each delete
+/// of a command no longer updates it.
+pub(super) const MIGRATION_15: &str = "
+    DROP INDEX commands_ledger_prune;
 ";
 
 /// The margin of frame time that the cutoff and the start hold add to the 7 days, in seconds
