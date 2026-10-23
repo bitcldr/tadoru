@@ -162,8 +162,19 @@ fn count(event: &PruneEvent) {
 /// running revision, and before the updates and the timer of the checkpoints start: so the audit
 /// reads the bases of the revision that runs, and nothing else writes yet. The warnings go on to
 /// the timer, so a failure at the start and at the first tick warns once (review F9-003).
+///
+/// The gauge of the start hold reads 1 before the first batch, because the hold is in force from
+/// the start of the process, so a start batch that panics or finds the applier closed still shows
+/// it (review L2B-001).
 pub(crate) fn at_start(manager: &ConfigManager) -> Warnings {
-    let rounds = manager.prune_at_start(&crate::unix_time);
+    at_start_with(manager, &crate::unix_time)
+}
+
+/// [`at_start`] with the wall clock `clock`, which a test reads the gauge in, as the first batch
+/// reads its clock (review L2BF-003).
+fn at_start_with(manager: &ConfigManager, clock: &dyn Fn() -> i64) -> Warnings {
+    gauge!(telemetry::LEDGER_PRUNE_START_HOLD).set(1.0);
+    let rounds = manager.prune_at_start(clock);
     let mut warnings = Warnings::default();
     warnings.log(&rounds, Instant::now());
     warnings
@@ -173,6 +184,8 @@ pub(crate) fn at_start(manager: &ConfigManager) -> Warnings {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    mod rounds;
 
     fn event(kind: PruneKind, outcome: Result<usize, &str>) -> PruneEvent {
         PruneEvent {

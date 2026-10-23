@@ -477,10 +477,6 @@ pub struct ConfigManager {
     clock: Option<Arc<tadoru_core::ClockGate>>,
     /// The frame of the ledger arm of the prunes for this process (ADR-166 point 2,
     /// `command/ledger_prune.rs`), set at its first batch, under the lock of the applier.
-    #[allow(
-        dead_code,
-        reason = "L2b2 of 10-dynamic-updates-later.md gives the batch of the ledger to the rounds"
-    )]
     ledger_frame: Mutex<Option<state::LedgerFrame>>,
 }
 

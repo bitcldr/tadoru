@@ -9,8 +9,8 @@
 //! or failed, and the audit after its one batch. The rounds end when every arm is out, the budget
 //! is spent, an update waits, the applier is closed, or a batch panics.
 //!
-//! An arm takes part only where its batch is built ([`ConfigManager::batch_of`]), so the ledger
-//! cannot be turned on before L2b of `10-dynamic-updates-later.md` gives its batch.
+//! An arm takes part only where its batch is built ([`ConfigManager::batch_of`]). Every arm is
+//! built: the ledger since task L2b2b of `10-dynamic-updates-later.md` (ADR-163, ADR-166).
 
 use std::time::{Duration, Instant};
 
@@ -350,7 +350,7 @@ impl ConfigManager {
         match kind {
             PruneKind::Window => Some(Self::window_batch),
             PruneKind::Audit => Some(Self::audit_batch),
-            PruneKind::Ledger => None,
+            PruneKind::Ledger => Some(Self::ledger_batch),
         }
     }
 }
@@ -719,18 +719,22 @@ mod tests {
         assert_eq!(before, [0; 3]);
     }
 
-    /// An arm takes part only where its batch is built: the window and the audit run, and the
-    /// ledger cannot be on before L2b gives its batch (review R9N-010).
+    /// Every arm is built, the ledger too since L2b2b, so the rounds of a manager with no arm of a
+    /// test run the window, the audit and the ledger, and so does the start (review R9N-010,
+    /// ADR-163). Break: the ledger left with no batch.
     #[test]
-    fn an_arm_with_no_batch_takes_no_part() {
+    fn every_arm_takes_part() {
         let (_dir, manager) = super::super::tests::manager();
-        assert!(manager.batch_of(PruneKind::Window).is_some());
-        assert!(manager.batch_of(PruneKind::Audit).is_some());
-        assert!(manager.batch_of(PruneKind::Ledger).is_none());
+        for kind in PruneKind::ROUND {
+            assert!(manager.batch_of(kind).is_some(), "{kind:?}");
+        }
         let start = Instant::now();
         let rounds = manager.prune_rounds(&|| 0, &|| false, &|| start, 0);
         let kinds: Vec<PruneKind> = rounds.events.iter().map(|event| event.kind).collect();
-        assert_eq!(kinds, [PruneKind::Window, PruneKind::Audit]);
+        assert_eq!(kinds, PruneKind::ROUND);
+        let rounds = manager.prune_at_start(&|| 0);
+        let kinds: Vec<PruneKind> = rounds.events.iter().map(|event| event.kind).collect();
+        assert_eq!(kinds, PruneKind::ROUND);
     }
 
     /// The start runs one batch of each arm that is built, with no budget and no wait.

@@ -1,13 +1,13 @@
 //! The ledger arm in the rounds of the prunes with real rows of every arm (ADR-157, ADR-163,
-//! ADR-166; tasks L2b1 and L2d4 of `10-dynamic-updates-later.md`, review LPP-012). The arms are
-//! the real batches, given to the rounds through the arms of a test, so the share of a tick, the
-//! start and the cutoff are those of the server.
+//! ADR-166; tasks L2b1, L2d4 and L2b2b of `10-dynamic-updates-later.md`, review LPP-012). The
+//! arms are the real batches that `batch_of` gives the rounds, so the share of a tick, the start
+//! and the cutoff are those of the server.
 
 #![allow(clippy::unwrap_used)]
 
 use std::time::Instant;
 
-use super::super::prune_rounds::{BatchFn, FAKE_ARMS, PruneEvent, PruneKind, Rounds, RoundsEnd};
+use super::super::prune_rounds::{PruneEvent, PruneKind, Rounds, RoundsEnd};
 use super::super::record_prune::tests::settled_key;
 use super::super::updates::tests::serving_with;
 use super::tests::past_hold;
@@ -15,14 +15,6 @@ use super::*;
 
 /// A time past the 90 days of the audit for a command that came at 50.
 const NOW: i64 = 50 + 90 * 86_400 + 10;
-
-fn real(kind: PruneKind) -> Option<BatchFn> {
-    Some(match kind {
-        PruneKind::Window => ConfigManager::window_batch,
-        PruneKind::Audit => ConfigManager::audit_batch,
-        PruneKind::Ledger => ConfigManager::ledger_batch,
-    })
-}
 
 /// A manager that serves `example.test`, with `window` rows of `record_changes` past their window,
 /// `audit` old commands of the audit that no journal pins, and `ledger` updates that finished at
@@ -99,10 +91,7 @@ fn framed(manager: &ConfigManager, start: Instant) {
 /// The rounds of one tick with the real arms, at `NOW` and at the instant `at`, with a budget
 /// that never runs out of time.
 fn tick(manager: &ConfigManager, at: Instant) -> Rounds {
-    FAKE_ARMS.with(|fake| fake.set(Some(real)));
-    let rounds = manager.prune_rounds(&|| NOW, &|| false, &|| at, 0);
-    FAKE_ARMS.with(|fake| fake.set(None));
-    rounds
+    manager.prune_rounds(&|| NOW, &|| false, &|| at, 0)
 }
 
 fn events(given: &[(PruneKind, usize)]) -> Vec<PruneEvent> {
@@ -182,9 +171,7 @@ fn the_ledger_takes_more_once_the_others_are_out() {
 fn the_start_stamps_one_batch_of_the_ledger_and_deletes_nothing() {
     use PruneKind::{Audit, Ledger, Window};
     let (_dir, manager) = backlog(0, 0, 4_500, None);
-    FAKE_ARMS.with(|fake| fake.set(Some(real)));
     let rounds = manager.prune_at_start(&|| NOW);
-    FAKE_ARMS.with(|fake| fake.set(None));
     let mut expected = events(&[(Window, 0), (Audit, 0), (Ledger, 0)]);
     expected[2].marked.stamped = state::LEDGER_BATCH;
     expected[2].marked.hold = Some(HoldPhase::Held);

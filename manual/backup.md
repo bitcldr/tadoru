@@ -222,6 +222,15 @@ keeps the one in the state root, and the restore closes the stored answers of th
 way. A restore refuses an archive whose stored answers it cannot close, before it replaces
 anything.
 
+The commands of dynamic updates, of ACME and of aging in `control.sqlite` carry a stamp. The server
+writes it after a command finishes, and deletes the command by it. A restore brings the stamps of the
+archive, or none from an archive of an older build. The first start after a restore deletes none
+of those commands in its first 7 days and 1 hour. It stamps the commands that have no stamp, up to
+1,000 a batch from its first batch on, and each command then waits 7 days and 1 hour from its own
+stamp. It brings each stamp that is ahead of its own clock back to that clock. So a repeat of an id still
+gets its first answer for at least 7 days. An archive with no `control.sqlite` keeps the ledger
+here, with its stamps.
+
 ## After a restore
 
 Start the server and read `GET /api/health`, which says the revision it is running. `GET

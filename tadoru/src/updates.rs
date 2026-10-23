@@ -81,10 +81,11 @@ pub(crate) async fn checkpoints(
 /// [`checkpoints`], with `busy` for whether an update holds a place in the queue, and a tick of
 /// `every`, which a test makes short.
 ///
-/// After the checkpoint and the prune of a journal, each tick runs the rounds of the prunes of the
-/// record changes ([`ConfigManager::prune_rounds`], task 9b of `07-zone-types.md`) on a blocking
-/// thread of their own. They read `busy` before every batch, and a batch reads the clock under
-/// the lock of the applier. Their events go to the counters and the warning of
+/// After the checkpoint and the prune of a journal, each tick runs the rounds of its prunes, of the
+/// record changes and of the ledger ([`ConfigManager::prune_rounds`], task 9b of
+/// `07-zone-types.md`, task L2b2 of `10-dynamic-updates-later.md`), on a blocking thread of their
+/// own. They read `busy` before every batch, and a batch reads the clock under the lock of the
+/// applier. Their events go to the counters and the warning of
 /// [`crate::record_prune`]. A panic of the rounds is logged, and the next tick tries again.
 async fn checkpoints_every(
     manager: Arc<ConfigManager>,
@@ -159,7 +160,7 @@ fn pruned_tick(
             None
         }
         Err(error) => Some(format!(
-            "the prune of the record changes stopped, and the next tick tries again: {error}"
+            "the prunes of a tick stopped, and the next tick tries again: {error}"
         )),
     }
 }
@@ -840,9 +841,7 @@ mod tests {
         let mut warnings = crate::record_prune::Warnings::default();
         let line = pruned_tick(pruned, &mut warnings).unwrap();
         assert!(
-            line.starts_with(
-                "the prune of the record changes stopped, and the next tick tries again: "
-            ),
+            line.starts_with("the prunes of a tick stopped, and the next tick tries again: "),
             "{line}"
         );
         let done = config::command::Rounds {
