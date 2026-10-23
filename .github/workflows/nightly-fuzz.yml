@@ -54,6 +54,7 @@ jobs:
           - { crate: zone, target: stub_learn }
           - { crate: zone, target: replay_fold }
           - { crate: zone, target: zone_edit }
+          - { crate: zone, target: zone_expire }
           - { crate: resolver, target: step_read }
           - { crate: resolver, target: signature_check }
           - { crate: resolver, target: plan_denial }

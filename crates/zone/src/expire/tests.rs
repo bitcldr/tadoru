@@ -724,3 +724,76 @@ fn the_bound_of_one_mib_counts_the_frame_exactly() {
     assert_eq!(change.removed.len(), 18);
     assert_eq!(past.kept.left, 1);
 }
+
+/// The zone of most seeds of `zone_expire`: a server of the apex and a delegation with its glue and
+/// a DS, all timed in September 2026, each server with an A and an AAAA record, a second server
+/// of the delegation that the apex names too, a
+/// host with an A, an AAAA and a DHCID record of three times, a lone TXT record, one at its
+/// deadline in the seed `early`, and a static address. The SOA has a minimum below its TTL, so its
+/// negative form is another record.
+const SEED_ZONE: &str = "$TTL 300\n@ SOA ns admin 1 3600 600 604800 30\n@ NS ns\n\
+    ns A 192.0.2.53 ;refreshed=2026-09-02T00:00:00Z\n\
+    ns AAAA 2001:db8::53 ;refreshed=2026-09-02T00:00:00Z\n\
+    lab NS ns.lab ;refreshed=2026-09-02T00:00:00Z\n\
+    lab DS 12345 13 2 0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF \
+    ;refreshed=2026-09-02T00:00:00Z\n\
+    ns.lab A 192.0.2.54 ;refreshed=2026-09-02T00:00:00Z\n\
+    ns.lab AAAA 2001:db8::54 ;refreshed=2026-09-02T00:00:00Z\n\
+    lab NS ns ;refreshed=2026-09-02T00:00:00Z\n\
+    pc A 192.0.2.10 ;refreshed=2026-09-03T00:00:00Z\n\
+    pc AAAA 2001:db8::10 ;refreshed=2026-09-20T00:00:00Z\n\
+    pc DHCID AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA= ;refreshed=2026-09-10T00:00:00Z\n\
+    note TXT \"x\" ;refreshed=2026-09-05T00:00:00Z\n\
+    edge TXT \"e\" ;refreshed=2026-09-10T22:00:00Z\n\
+    static A 192.0.2.99\n";
+
+/// A zone of a seed of `zone_expire` whose sweep a rule refuses: an MX names `mail`, whose one A
+/// record is stale, and a wildcard CNAME covers `mail` once that record goes.
+const SEED_REFUSED: &str = "$TTL 300\n@ SOA ns admin 1 3600 600 604800 300\n@ NS ns\n\
+    ns A 192.0.2.53\n@ MX 10 mail\nmail A 192.0.2.25 ;refreshed=2026-09-02T00:00:00Z\n\
+    * CNAME elsewhere.example.\n";
+
+/// The seeds of the fuzz target `zone_expire`: eleven bytes of choices, then a zone. The choices
+/// are the scheme and the two intervals, the time of the clock of aging, and the time of the
+/// serial. Here a sweep that takes the groups of the zone, one at a time before most deadlines,
+/// each scheme, a sweep that a rule refuses, one with intervals that keep everything, one at a time
+/// far from the marks, and groups of one age that the least record of a whole group orders. Written
+/// by `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds`, and held to that writer here.
+#[test]
+fn seeds_for_the_zone_expire_target() {
+    let autumn = |days: u32| (days * 86_400) << 1 | 1;
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/zone_expire");
+    // Groups of one age at the bound, where the protected A of `ns` orders its group of 1,000
+    // DHCID records before the TXT record at `ns` (A4C-003).
+    let mark = " ;refreshed=2026-09-15T00:00:00Z";
+    let least = format!(
+        "$TTL 300\n@ SOA ns admin 1 3600 600 604800 300\n@ NS ns\nns A 192.0.2.1{mark}\n{}\
+         ns TXT \"t\"{mark}\n",
+        dhcids("ns", 1_000, mark)
+    );
+    let seeds: [(&str, [u8; 3], u32, u32, &str); 8] = [
+        ("sweep", [0, 0, 0], autumn(30), 0, SEED_ZONE),
+        ("early", [0, 0, 0], autumn(10), 0, SEED_ZONE),
+        ("unix-time", [1, 1, 1], autumn(60), 2_000_000_000, SEED_ZONE),
+        ("date", [2, 0, 0], autumn(60), 1_790_812_800, SEED_ZONE),
+        ("refused", [0, 0, 0], autumn(30), 0, SEED_REFUSED),
+        ("kept", [0, 255, 255], autumn(30), 0, SEED_ZONE),
+        ("far", [0, 0, 0], 0x2000_0000, 0, SEED_ZONE),
+        ("least", [0, 0, 0], autumn(45), 0, &least),
+    ];
+    for (label, choices, now, serial, text) in seeds {
+        let mut bytes = choices.to_vec();
+        bytes.extend_from_slice(&now.to_be_bytes());
+        bytes.extend_from_slice(&serial.to_be_bytes());
+        bytes.extend_from_slice(text.as_bytes());
+        if std::env::var_os("TADORU_WRITE_FUZZ_SEEDS").is_some() {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(label), &bytes).unwrap();
+        }
+        assert_eq!(
+            std::fs::read(dir.join(label)).unwrap(),
+            bytes,
+            "{label} is stale: TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds"
+        );
+    }
+}
