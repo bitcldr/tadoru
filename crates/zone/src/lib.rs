@@ -70,7 +70,7 @@ pub use learned_stub::{
     MIN_STUB_REFRESH, MIN_STUB_RETRY, RefreshField, StubState, StubTimers,
 };
 pub use master::{Files, Problem, made_by_a_signer};
-pub use policy::{Aging, NamePattern, UpdatePolicy, UpdateRule, UpdateTypes};
+pub use policy::{Aging, AgingNow, NamePattern, UpdatePolicy, UpdateRule, UpdateTypes};
 pub use refreshed::Refreshed;
 pub use replay::ReplayError;
 pub use serial::{SerialScheme, is_ahead};

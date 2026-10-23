@@ -15,8 +15,8 @@ use dns_proto::{
 use crate::export::TIME_SLACK;
 use crate::serial::is_ahead;
 use crate::{
-    Aname, Origin, RecordKey, Refreshed, SerialScheme, Zone, ZoneError, ZoneWarning, key_of,
-    record_key,
+    AgingNow, Aname, Origin, RecordKey, Refreshed, SerialScheme, UpdatePolicy, Zone, ZoneError,
+    ZoneWarning, key_of, record_key,
 };
 
 /// WKS, which `dns-proto` names by number alone. An add of it replaces the record of the same
@@ -56,11 +56,12 @@ pub struct Applied {
 /// [`Change::times`] holds the time of each added record that carries one, as the record is
 /// written in `added` (ADR-156), one per record in canonical DNS order ([`Times`]). Outside this
 /// crate [`Change::with_times`] is the one way to set them, and it refuses a time for a record that
-/// the change does not add, and a time on the SOA. In this build the only time of an update is a
-/// carried one: a record that the change removes and adds again with the same identity, at a new
-/// lifetime or in another case of its owner or of a name in its data, keeps the time it had
-/// ([`Change::carry_times`]). `journal::Transaction::change` writes each time on its
-/// `Addition::New`, and refuses a time that it would drop.
+/// the change does not add, and a time on the SOA. A record that the change removes and adds again
+/// with the same identity, at a new lifetime or in another case of its owner or of a name in its
+/// data, keeps the time it had ([`Change::carry_times`]). An update of a zone with aging through
+/// [`Zone::update_aged`] gives each record that it adds new the time of the clock of aging.
+/// `journal::Transaction::change` writes each time on its `Addition::New`, and refuses a time that
+/// it would drop.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Change {
     pub removed: Vec<Record<'static>>,
@@ -496,7 +497,25 @@ impl Zone {
         scheme: SerialScheme,
         now: SystemTime,
     ) -> Result<Applied, UpdateError> {
-        self.update_as(update, scheme, now, Mode::Rfc2136)
+        self.update_as(update, scheme, now, Mode::Rfc2136, None)
+    }
+
+    /// [`Zone::update`] of a client, with `reading`, the clock of aging read once for this update
+    /// (ADR-156 points 1 and 9). In a zone whose policy has `[update.aging]`, each record that the
+    /// update adds new, and that the zone before did not serve by its identity, takes the time of
+    /// `reading`: the time of [`AgingNow::Running`] or [`AgingNow::Held`], and none for
+    /// [`AgingNow::Unavailable`], where the record stays static and the update still applies. An
+    /// add that a rule ignores adds nothing and takes nothing. In a zone without aging it is
+    /// [`Zone::update`]. ACME and the API never age a record, so they call [`Zone::update`] and
+    /// [`Zone::update_strict`].
+    pub fn update_aged(
+        &self,
+        update: &Update<'_>,
+        scheme: SerialScheme,
+        now: SystemTime,
+        reading: AgingNow,
+    ) -> Result<Applied, UpdateError> {
+        self.update_as(update, scheme, now, Mode::Rfc2136, Some(reading))
     }
 
     /// [`Zone::update`] in strict mode: a change of the update section that RFC 2136 ignores, or a
@@ -516,17 +535,79 @@ impl Zone {
         scheme: SerialScheme,
         now: SystemTime,
     ) -> Result<Applied, UpdateError> {
-        self.update_as(update, scheme, now, Mode::Strict)
+        self.update_as(update, scheme, now, Mode::Strict, None)
     }
 
-    /// [`Zone::update`] in `mode`.
+    /// [`Zone::update`] in `mode`, with the clock of aging where `reading` gives it.
     fn update_as(
         &self,
         update: &Update<'_>,
         scheme: SerialScheme,
         now: SystemTime,
         mode: Mode,
+        reading: Option<AgingNow>,
     ) -> Result<Applied, UpdateError> {
+        let working = self.worked(update, scheme, now, mode)?;
+        let mut change = working.change();
+        change.carry_times(self);
+        let aged = self.policy.as_ref().and_then(UpdatePolicy::aging).is_some();
+        if let (Some(reading), true) = (reading, aged) {
+            self.age(&working, &mut change, reading);
+        }
+        self.applied(working, change)
+    }
+
+    /// The keys of the adds of `update` that took effect, or that changed nothing because the zone
+    /// held them already, as [`Zone::update`] reads them: the trace that aging reads.
+    #[cfg(test)]
+    pub(crate) fn trace_of(&self, update: &Update<'_>) -> HashSet<RecordKey> {
+        self.worked(
+            update,
+            SerialScheme::Increment,
+            SystemTime::UNIX_EPOCH,
+            Mode::Rfc2136,
+        )
+        .map(|working| working.trace.into_keys().collect())
+        .unwrap_or_default()
+    }
+
+    /// The times of aging of an update, on `change`, its change with the carried times (ADR-156
+    /// point 1): each record that it adds, that the update traced, and whose identity the zone
+    /// before did not serve, takes the time of `reading`, where it gives one. The SOA never ages.
+    fn age(&self, working: &Working, change: &mut Change, reading: AgingNow) {
+        let stamp = match reading {
+            AgingNow::Running(time) | AgingNow::Held(time) => time,
+            AgingNow::Unavailable => return,
+        };
+        let mut times: HashMap<RecordKey, (Record<'static>, Refreshed)> = change
+            .times
+            .iter()
+            .map(|(record, time)| (record_key(record), (record.clone(), *time)))
+            .collect();
+        for record in &change.added {
+            let key = record_key(record);
+            let new = record.record_type() != RecordType::SOA
+                && working.trace.contains_key(&key)
+                && !self
+                    .held_at(&record.name)
+                    .any(|held| record_key(held) == key);
+            if new {
+                times.insert(key, (record.clone(), stamp));
+            }
+        }
+        // Each identity once, as the keys of the map, so `Times::new` takes the list.
+        change.times = Times::new(times.into_values().collect()).unwrap_or_default();
+    }
+
+    /// The working sets after the changes of `update` in `mode`, with the serial moved: every
+    /// check, every rule and the move of the serial of [`Zone::update`], before its change.
+    fn worked(
+        &self,
+        update: &Update<'_>,
+        scheme: SerialScheme,
+        now: SystemTime,
+        mode: Mode,
+    ) -> Result<Working, UpdateError> {
         // The zone and its class (RFC 2136 section 3.1.1). Every zone of this server is of class IN,
         // so an update of another class names a zone it does not hold. Review found the class
         // unread.
@@ -595,10 +676,7 @@ impl Zone {
             }
         }
         working.move_serial(&self.apex, scheme, now, false);
-
-        let mut change = working.change();
-        change.carry_times(self);
-        self.applied(working, change)
+        Ok(working)
     }
 
     /// The zone of `working`, the sets after an update, with `change`, the change of that update,
@@ -619,6 +697,13 @@ impl Zone {
             }
         }
         for record in &change.added {
+            // An add of a record that the zone serves as written after the removals is a time
+            // change, as the replay reads it: a time sets it below, none clears it. The SOA never
+            // is one (ADR-156 point 2).
+            if record.record_type() != RecordType::SOA && replaying.serves_as_written(record) {
+                replaying.set_time(record, None);
+                continue;
+            }
             if !replaying.insert_new(record.clone()) {
                 return Err(unreplayable(record));
             }
@@ -893,6 +978,12 @@ pub(crate) struct Working {
     /// of an owner goes through `owner_mut`, which keeps them first, so none can miss it. Review
     /// found the whole zone written out four times for one add.
     before: BTreeMap<Vec<u8>, Vec<Record<'static>>>,
+    /// The adds that took effect, or that changed nothing because the set held the record with
+    /// the lifetime of the add, by their [`RecordKey`], each with the record of its first add: the
+    /// trace that aging reads (ADR-156 point 7). A repeat add is a refresh. An add that a rule of
+    /// [`Working::add`] ignores is not here, nor one that the update decides is held off before it
+    /// reaches the add, nor a SOA, which never ages.
+    trace: HashMap<RecordKey, Record<'static>>,
 }
 
 /// One set while an update changes it: its records in order, each found by its canonical data at
@@ -1031,6 +1122,7 @@ impl Working {
             anames,
             serial,
             before: BTreeMap::new(),
+            trace: HashMap::new(),
         }
     }
 
@@ -1258,6 +1350,10 @@ impl Working {
         if rtype != cname && self.has(&name, cname) {
             return Some(Ignored::DataAtCname);
         }
+        // Every add past the rules takes effect or changes nothing, so it is in the trace.
+        self.trace
+            .entry(record_key(&record))
+            .or_insert_with(|| record.clone());
         let set = self.set_mut(&name, rtype);
         // Whether the set holds the record already with the lifetime of the add. A set that no add
         // gave a lifetime yet is read record by record once, and then by its lifetime.
@@ -1596,6 +1692,7 @@ mod tests {
     use dns_proto::Soa;
     use std::net::Ipv4Addr;
 
+    mod aging;
     mod times;
 
     const ZONE: &str = "$TTL 300
