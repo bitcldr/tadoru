@@ -292,15 +292,8 @@ pub(super) fn history_of(reading: &zone::journal::Reading) -> [u8; 32] {
     )
 }
 
-/// The first step: the whole header as it is written, every field and its checksum.
-pub(super) fn history_start(header: &Header) -> [u8; 32] {
-    let mut encoded = Vec::new();
-    header.write(&mut encoded);
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(b"tadoru journal history");
-    hasher.update(&encoded);
-    *hasher.finalize().as_bytes()
-}
+/// The steps of the digest, which the copy of a prune takes too.
+pub(super) use crate::journal::{history_start, history_step};
 
 /// The digest of a journal up to `sequence`, where it holds that sequence.
 pub(super) fn history_at(reading: &zone::journal::Reading, sequence: u64) -> Option<[u8; 32]> {
@@ -315,14 +308,6 @@ pub(super) fn history_at(reading: &zone::journal::Reading, sequence: u64) -> Opt
         }
     }
     None
-}
-
-pub(super) fn history_step(history: [u8; 32], sequence: u64, checksum: &[u8; 32]) -> [u8; 32] {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(&history);
-    hasher.update(&sequence.to_le_bytes());
-    hasher.update(checksum);
-    *hasher.finalize().as_bytes()
 }
 
 /// The first 16 octets of the `blake3` digest of a command id, which a transaction carries so that

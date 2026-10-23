@@ -101,8 +101,8 @@ the design of each stays in `05-dynamic-updates.md`.
       zone once, because the version names the history of the journal (ADR-095 Decision 7). A
       client then gets one `409` and reads again. A test holds both. `config::journal::rewrite`
       writes the file, and `ConfigManager::run_one_due_prune` holds the order, after the
-      checkpoint of each tick. The start deletes a stray `updates.jnl.prune`. The copy reads the
-      journal whole, which `05-dynamic-updates.md` notes against the ADR.
+      checkpoint of each tick. The start deletes a stray `updates.jnl.prune`. The copy read the
+      journal whole until the frames below.
 - [x] The frames, 1 of 9: the largest frame of the writer, `zone::journal::MAX_FRAME` of 512 MiB
       with its length and check (ADR-168). The writer refuses a longer transaction as it encodes
       it. The reader takes any length, as before. `journal::read` reads each frame with the two
@@ -117,7 +117,7 @@ the design of each stays in `05-dynamic-updates.md`.
 - [x] The frames, 3 of 9: the fuzz target `journal_read` drives `Frames` over reads of sizes that
       the input picks, with interrupted reads, from any whole frame, with a ceiling or a failure of
       the source at any offset, against its own second reading of the layout.
-- [ ] The frames, 4 of 9: the copy of a prune reads the journal with `Frames` and writes each frame
+- [x] The frames, 4 of 9: the copy of a prune reads the journal with `Frames` and writes each frame
       as the file holds it. It keeps the history of the new journal as it writes, and no list of
       its frames, so the head moves to that history. A damaged frame is
       `JournalFileError::Damaged`. The steps of the history move to `config::journal`.
