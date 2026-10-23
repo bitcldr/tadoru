@@ -1269,6 +1269,50 @@ mod tests {
         }
     }
 
+    /// An owed settlement whose row the prune of the window took, in the rounds of the prunes that
+    /// the tick runs (task 9), settles at a try with no disagreement. The audit keeps its command.
+    #[test]
+    fn a_try_after_the_prunes_took_the_row() {
+        let (row, _) = owing(Kind::Witnessed);
+        let OwedKind::Applied { version, body, .. } = owed_result(&row).kind else {
+            panic!("applied");
+        };
+        row.manager
+            .control
+            .settle_record_change(&row.sent.key(), &row.command, 125, |_| {
+                state::RecordSettlement::Applied {
+                    version: Some(version),
+                    body,
+                }
+            })
+            .unwrap();
+        let far = 125 + 10 * 365 * 24 * 3600;
+        let rounds = row
+            .manager
+            .prune_rounds(&|| far, &|| false, &std::time::Instant::now, 0);
+        assert!(
+            row.manager
+                .control
+                .record_change_of(&row.sent.key())
+                .unwrap()
+                .is_none(),
+            "{rounds:?}"
+        );
+        // The place of the change stays pinned while the zone owes it, because no checkpoint
+        // folds its journal, so the audit keeps the command, `activated` at that place.
+        assert_eq!(
+            row.manager
+                .control
+                .get(&row.command)
+                .unwrap()
+                .map(|command| command.state),
+            Some(CommandState::Activated),
+            "{rounds:?}"
+        );
+        assert_eq!(try_at(&row, far), Tried::Settled);
+        assert!(row.owed().is_none());
+    }
+
     /// A zone whose change the try serves with no version known, as `served`, or at the change
     /// that `at` gives in place of it, and the outcomes of its pending row.
     fn landing(at: impl FnOnce(Served) -> Served) -> (Pending, Served, state::RecordOutcomes) {
@@ -1345,6 +1389,14 @@ mod tests {
         row.manager
             .built_view()
             .and_then(|view| view.records_version(&row.id))
+    }
+
+    /// The version that the try reads for the change `served` of `row`.
+    fn version_of(row: &Pending, served: Served) -> String {
+        row.manager
+            .built_view()
+            .and_then(|view| view.records_version_at(&row.id, served.head()))
+            .unwrap()
     }
 
     /// A change served with no version known settles at a try (task 7a2b). The try reads the
@@ -1579,6 +1631,162 @@ mod tests {
         assert_eq!(tried, Tried::Settled);
         assert_eq!(given, [1000]);
         assert_eq!(settled_at(&row), Some(1000));
+    }
+
+    /// The row of a change with no version known binds the try (task 7a2c). A row settled
+    /// `applied` before with the same version and body is done, and the head goes back. A pending
+    /// row of another place or of another revision, a row settled `applied` at another place, or
+    /// with another version or another body, a row settled another way, and a row gone while its
+    /// command waits, stop the zone. The clock is read only where the ledger compares a
+    /// settlement.
+    #[test]
+    fn the_row_of_a_change_with_no_version_known_binds_the_try() {
+        for case in [
+            "exact",
+            "another place",
+            "another revision",
+            "applied elsewhere",
+            "another version",
+            "another body",
+            "otherwise",
+            "row gone",
+        ] {
+            let (row, served, outcomes) = landing(|served| match case {
+                "another place" | "applied elsewhere" => {
+                    let Head::At {
+                        place,
+                        history,
+                        revision,
+                        header_base,
+                    } = served.head()
+                    else {
+                        panic!("a head At");
+                    };
+                    Served::forged(Head::At {
+                        place: state::JournalPlace {
+                            sequence: place.sequence + 1,
+                            ..place
+                        },
+                        history,
+                        revision,
+                        header_base,
+                    })
+                }
+                _ => served,
+            });
+            let version = version_of(&row, served);
+            let applied = |version: [u8; 16], body: Vec<u8>| {
+                row.manager
+                    .control
+                    .settle_record_change(&row.sent.key(), &row.command, 125, |_| {
+                        state::RecordSettlement::Applied {
+                            version: Some(state::RecordsVersion::new(version)),
+                            body: state::AnswerBody::new(body).unwrap(),
+                        }
+                    })
+                    .unwrap();
+            };
+            let octets = crate::command::record_submit::version_octets(&version).unwrap();
+            let command = row.command.as_str().to_owned();
+            match case {
+                "exact" | "applied elsewhere" => {
+                    applied(octets, applied_body(&row, Some(&version), &outcomes));
+                }
+                "another version" => {
+                    applied(
+                        [9; 16],
+                        applied_body(&row, Some(&"09".repeat(16)), &outcomes),
+                    );
+                }
+                "another body" => applied(octets, b"{}".to_vec()),
+                "another revision" => row
+                    .manager
+                    .control
+                    .lock_for_tests()
+                    .execute_batch(&format!(
+                        "DROP TRIGGER record_change_settles_once;
+                         UPDATE record_changes SET revision = revision + 1 \
+                         WHERE command = '{command}';"
+                    ))
+                    .unwrap(),
+                "otherwise" => settled_otherwise(&row),
+                "row gone" => row
+                    .manager
+                    .control
+                    .lock_for_tests()
+                    .execute_batch(&format!(
+                        "DROP TRIGGER IF EXISTS record_change_pending_stays;
+                         DELETE FROM record_changes WHERE command = '{command}';"
+                    ))
+                    .unwrap(),
+                _ => {}
+            }
+            // A row settled `applied` at the place and under the revision of the change is
+            // compared by the ledger, so its settlement is tried, and the clock read.
+            let tried = match case {
+                "exact" | "another version" | "another body" => try_at(&row, 130),
+                _ => try_unclocked(&row),
+            };
+            match case {
+                "exact" => {
+                    assert_eq!(tried, Tried::Settled, "{case}");
+                    assert_eq!(row.manager.head(&row.id), Some(served.head()), "{case}");
+                    assert_eq!(version_now(&row), Some(version.clone()), "{case}");
+                }
+                _ => {
+                    assert!(matches!(tried, Tried::Stopped { .. }), "{case}: {tried:?}");
+                    assert_eq!(
+                        row.state(&row.id).map(|(state, _)| state),
+                        Some(ZoneState::Stopped),
+                        "{case}"
+                    );
+                    assert_eq!(version_now(&row), None, "{case}");
+                }
+            }
+            assert!(row.owed().is_none(), "{case}");
+        }
+    }
+
+    /// A change with no version known of a zone that a generation deleted, or serves at its
+    /// files after a rollback, settles `applied` with no version, and its answer names none, byte
+    /// for byte: no head of its journal gives one (task 7a2c).
+    #[test]
+    fn a_change_with_no_version_known_of_a_zone_gone_settles_with_none() {
+        use crate::Payload;
+        for case in ["deleted", "rollback"] {
+            let (row, _, outcomes) = landing(|served| served);
+            let at = |name: &str| std::path::PathBuf::from(format!("zones/example-test/{name}"));
+            let generation = |name: &str, payload: Payload, now: i64| {
+                row.manager
+                    .submit(crate::command::tests::command(name, payload), now)
+                    .unwrap();
+            };
+            match case {
+                "deleted" => generation(
+                    "delete",
+                    Payload::Batch(vec![
+                        Payload::DeleteFile {
+                            path: at("zone.toml"),
+                        },
+                        Payload::DeleteFile {
+                            path: at("records.zone"),
+                        },
+                    ]),
+                    125,
+                ),
+                _ => {
+                    generation("note", crate::command::updates::tests::note(), 124);
+                    generation("back", Payload::Rollback { to: 1 }, 125);
+                }
+            }
+            assert_eq!(row.manager.head(&row.id), None, "{case}");
+            assert_eq!(try_at(&row, 130), Tried::Settled, "{case}");
+            let (version, body) = settled_applied(&row).expect("applied");
+            assert_eq!(version, None, "{case}");
+            assert_eq!(body, applied_body(&row, None, &outcomes), "{case}");
+            assert!(row.owed().is_none(), "{case}");
+            assert_eq!(row.manager.head(&row.id), None, "{case}");
+        }
     }
 
     /// A try a day later still finds the row: the settlement reads it with no window.

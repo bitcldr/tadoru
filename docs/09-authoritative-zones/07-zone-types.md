@@ -1722,8 +1722,15 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       the view; a ledger that fails, with no version seen; the body of a row whose outcomes changed
       after the first read; and a first call that fails after the clock, with one time read across
       the retry.
-- [ ] The record change of ADR-095, task 7a2c: `config`: the tests of the row of a change with
-      no version known, of the zones gone, and of the prunes.
+- [x] The record change of ADR-095, task 7a2c: `config`: the tests of the row of a change with no
+      version known, and of the prunes. A row settled `applied` before with the same version and
+      body is done, and the head goes back. A pending row of another place or another revision, a
+      row settled `applied` at another place, or with another version or another body, a row settled
+      another way, and a row gone while its command waits, stop the zone, with the clock read only
+      where the ledger compares a settlement. A change with no version of a zone deleted, or at its
+      files after a rollback, settles `applied` with no version, byte for byte. A try after the
+      prune of the window in the rounds of the prunes (task 9) settles, with the audit keeping the
+      command at its pinned place.
 - [ ] The record change of ADR-095, task 7a3: `config`: the try in every writer of a journal, right
       after each lock and before any read, in place of the refusal of 6b1: a client update and an
       ACME record before `wanted`, a change of records at step 1, a checkpoint by hand, the tick
