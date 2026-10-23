@@ -257,7 +257,7 @@ the design of each stays in `05-dynamic-updates.md`.
       it kept. A removal that does not take is `NotSwept::Unreplayable`. Tests: the SOA of TTL 300
       with a minimum of 30, the serial by the time of the serial, the order of the zone, a refused
       rule, and each zone that no sweep takes.
-- [ ] Aging, A4b2: the bound of a sweep, and `Zone::expire` public: the groups oldest first, then
+- [x] Aging, A4b2: the bound of a sweep, and `Zone::expire` public: the groups oldest first, then
       by the least record of the whole group in canonical order, up to 1,000 removed records and
       1 MiB of the frame, both taken in. A group that the journal format cannot hold alone is kept
       as `bound`, and the sweep goes on. A larger first group goes alone. Tests: a group of 1,001

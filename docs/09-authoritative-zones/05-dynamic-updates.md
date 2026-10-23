@@ -2003,7 +2003,7 @@ undo. `03-config-store-and-api/14-backup-restore.md` gets a note in the same com
 
 ADR-156 decides the design, and the aging tasks of `10-dynamic-updates-later.md` build it.
 
-As built so far (A1a2 to A4b1):
+As built so far (A1a2 to A4b2):
 
 - `Zone` keeps `times`, a map from the identity of each served record (`RecordKey`) to its time. The
   marks of the files give the times, each turned into the identity of its record before the compile
@@ -2057,16 +2057,24 @@ As built so far (A1a2 to A4b1):
   glue or not (`glue`), the first rule taking a record that both name. A DS record can age. A sweep
   never removes an NS record of a cut, because that can leave its glue below no cut, which the zone
   refuses: the removal of a delegation needs a design of its own. ADR-164 decides it (A4P-001).
-- One sweep of a zone (A4b1, `Zone::expire`, private to the crate) is pure: the zone, the
-  intervals, one time of the clock of aging, the serial scheme and the time of the serial in, a
-  `Sweep` out. A zone that this build makes itself, one turned off, one stopped and one frozen take
-  no sweep (`NotSwept`). Every stale group goes whole, and its bound lands in A4b2. The change
-  removes the SOA as the zone holds it, then the records taken in the order of the zone, and adds
-  the SOA with its serial moved once by the scheme at the time of the serial, not the time of the
-  clock of aging. Where the zone after breaks a rule of a zone, the sweep removes nothing and gives
-  the change that it meant to make (`SweepOutcome::Refused`). A removal that does not take is
-  `NotSwept::Unreplayable`. `Kept` counts the protected stale records. The clock, the graces and
-  the writer are A6a to A6c, so nothing an operator sees changes yet.
+- One sweep of a zone (A4b1 and A4b2, `Zone::expire`) is pure: the zone, the intervals, one time
+  of the clock of aging, the serial scheme and the time of the serial in, a `Sweep` out. A zone
+  that this build makes itself, one turned off, one stopped and one frozen take no sweep
+  (`NotSwept`). The stale groups go whole, the oldest first by their newest member, then in
+  canonical DNS order by the least timed record of the whole group, its protected members
+  included (A4C-003). They go while the removed records stay within 1,000 and the frame within
+  1 MiB, both bounds taken in. The octets are those that `Transaction::write` writes: the header,
+  the SOA before and after, and each record taken. A group that the journal format cannot hold in
+  a frame of its own, a count and a length of a u32 (A4P-002), is kept (`Kept::bound`), and the
+  sweep goes on (A4C-005). No zone of this build reaches that limit. The first other group that
+  does not fit waits with every group after it (`Kept::left`), but where it is the first group
+  taken it goes alone. The change removes the SOA as the zone holds it, then the records taken in
+  the order of the zone, and adds the SOA with its serial moved once by the scheme at the time of
+  the serial, not the time of the clock of aging. Where the zone after breaks a rule of a zone,
+  the sweep removes nothing and gives the change that it meant to make
+  (`SweepOutcome::Refused`). A removal that does not take is `NotSwept::Unreplayable`. `Kept`
+  counts the protected stale records too. The clock, the graces and the writer are A6a to A6c, so
+  nothing an operator sees changes yet.
 - A change of times alone passes the room of ADR-094 where it does not grow the bound, a new time
   or a clear, and its export after is no longer than the export before and still fits one master
   file and the set (A1b6, ADR-156 point 3). So a zone past a cap by its bound takes a refresh, and

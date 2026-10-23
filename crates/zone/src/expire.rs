@@ -3,7 +3,7 @@
 //! `10-dynamic-updates-later.md`).
 //!
 //! Pure: the zone, the intervals of its aging and one time of the clock of aging in, the stale
-//! groups and the change of one sweep out ([`Zone::expire`]). The clock, the graces and the
+//! groups and the bounded change of one sweep out ([`Zone::expire`]). The clock, the graces and the
 //! writer of the sweep are other tasks (A6a to A6c).
 
 use std::collections::{BTreeMap, HashMap};
@@ -17,9 +17,35 @@ use crate::{
     canonical_order, key_of, record_key,
 };
 
+/// The bounds of one sweep: the bound of ADR-156 point 8, 1,000 removed records and 1 MiB of the
+/// frame, its header and the SOA before and after included, and the hard limit of a journal frame.
+/// The journal format holds a count of a u32 and a length field of a u32, which holds the frame
+/// less the length and its check. Review chose the limit of the format over a smaller one
+/// (A4P-002). The tests give a smaller limit, which no zone of this build reaches (A4N-007).
+#[derive(Debug, Clone, Copy)]
+struct Limits {
+    records: usize,
+    octets: u64,
+    format_records: u64,
+    format_length: u64,
+}
+
+/// The bounds of every sweep.
+const LIMITS: Limits = Limits {
+    records: 1_000,
+    octets: 1 << 20,
+    format_records: 4_294_967_295,
+    format_length: 4_294_967_295,
+};
+
+/// What a frame of the journal holds past its records: the length and its check, the kind, the
+/// sequence, the two serials, the time, the command, the two counts and the checksum
+/// (`journal::Transaction::write`).
+const FRAME_FIXED: u64 = 4 + 4 + 1 + 8 + 4 + 4 + 8 + 16 + 4 + 4 + 32;
+
 /// What one sweep of a zone does ([`Zone::expire`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Sweep {
+pub struct Sweep {
     pub outcome: SweepOutcome,
     /// The stale records that the sweep keeps, by reason.
     pub kept: Kept,
@@ -27,7 +53,7 @@ pub(crate) struct Sweep {
 
 /// The change of a sweep, or why it has none.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SweepOutcome {
+pub enum SweepOutcome {
     /// No stale record that the sweep can remove.
     Nothing,
     /// The removals, with the SOA before and after, and the zone after them.
@@ -41,18 +67,22 @@ pub(crate) enum SweepOutcome {
 }
 
 /// The stale records that a sweep keeps, each in one reason (ADR-156 point 18,
-/// `dns_aging_kept`).
+/// `dns_aging_kept`). `bound` and `left` together are the reason `bound` of the gauge.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Kept {
+pub struct Kept {
     /// An NS record of the apex, or an address of a server that one names inside the zone.
     pub ns_address: usize,
     /// An NS record of a cut, or an address of a server that one names inside the zone.
     pub glue: usize,
+    /// The records of a group past what the journal format can hold in one frame.
+    pub bound: usize,
+    /// The records of the groups past the bound of this sweep, which a later sweep takes.
+    pub left: usize,
 }
 
 /// A zone that no sweep takes. The scheduler passes over each of these too (ADR-156 point 14).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum NotSwept {
+pub enum NotSwept {
     #[error("this server makes the zone itself, and it takes no sweep")]
     BuiltIn,
     #[error("the zone is turned off")]
@@ -112,23 +142,97 @@ pub(crate) fn deadline(time: u64, no_refresh: u64, refresh: u64) -> Option<u64> 
     time.checked_add(no_refresh)?.checked_add(refresh)
 }
 
-/// One stale group: the newest time of its timed members, the timed members that a sweep removes,
-/// and the timed members that a protection keeps. A static member is in neither list: it never
-/// ages.
+/// One stale group: the newest time of its timed members, its least timed member in canonical DNS
+/// order, the timed members that a sweep removes, and the timed members that a protection keeps.
+/// A static member is in neither list: it never ages.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Stale {
     pub(crate) newest: Refreshed,
+    /// The least timed member, protected or not, which orders groups of one age (ADR-156 point 8).
+    pub(crate) least: Record<'static>,
     /// In canonical DNS order.
     pub(crate) removes: Vec<Record<'static>>,
     /// In canonical DNS order.
     pub(crate) kept: Vec<(Record<'static>, Protection)>,
 }
 
+/// The octets of `record` in a frame of the journal, as its wire form with every name written out,
+/// or `None` where it has no wire form.
+fn record_octets(record: &Record<'_>) -> Option<u64> {
+    let mut out = Vec::new();
+    record.write(&mut out).ok()?;
+    u64::try_from(out.len()).ok()
+}
+
+impl Limits {
+    /// Whether `records` removed records in a frame of `octets` octets fit the bound of one sweep,
+    /// both bounds taken in (A4P-013).
+    fn within(self, records: usize, octets: u64) -> bool {
+        records <= self.records && octets <= self.octets
+    }
+
+    /// Whether the journal format holds a frame of `removed` removed records and `octets` octets
+    /// (ADR-156 point 8, "the hard limit of a journal frame").
+    fn representable(self, removed: usize, octets: u64) -> bool {
+        u64::try_from(removed).is_ok_and(|removed| removed <= self.format_records)
+            && octets
+                .checked_sub(8)
+                .is_some_and(|length| length <= self.format_length)
+    }
+}
+
+/// What a sweep takes of its stale groups: the places of the groups that it takes, in the order
+/// given, the records of the groups that the format cannot hold even alone (`Kept::bound`), and
+/// the records of the groups that wait for a later sweep (`Kept::left`).
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Selection {
+    taken: Vec<usize>,
+    bound: usize,
+    left: usize,
+}
+
+/// The selection of one sweep from `groups`, each its count of records and their octets in the
+/// frame, in the order of the sweep, where `base` is the octets of the frame with no group. A
+/// group that the format cannot hold in a frame of its own is kept, and the sweep goes on: the
+/// check comes before the bound, so such a group never stops the groups after it (A4C-005). The
+/// groups go whole while the bound holds. The first that does not fit waits, with every group
+/// after it, but where it is the first group taken it goes alone, in a sweep of its own.
+fn select(groups: &[(usize, u64)], base: u64, limits: Limits) -> Selection {
+    let mut selection = Selection::default();
+    let (mut records, mut octets, mut done) = (0usize, base, false);
+    for (at, &(count, size)) in groups.iter().enumerate() {
+        if done {
+            selection.left += count;
+            continue;
+        }
+        if !limits.representable(count.saturating_add(1), base.saturating_add(size)) {
+            selection.bound += count;
+            continue;
+        }
+        let with = octets.saturating_add(size);
+        let fits = limits.within(records.saturating_add(count), with);
+        if !fits && !selection.taken.is_empty() {
+            selection.left += count;
+            done = true;
+            continue;
+        }
+        selection.taken.push(at);
+        records = records.saturating_add(count);
+        octets = with;
+        // The first group, alone past the bound: a sweep of its own.
+        done = !fits;
+    }
+    selection
+}
+
 impl Zone {
     /// One sweep of aging of this zone at `now`, a time of the running clock of aging, with the
-    /// intervals of `aging` (ADR-156 point 8). The stale groups go whole. Their bound lands in
-    /// A4b2, and so does the public entry: a sweep with no bound could take a whole zone in one
-    /// frame (A4C-002).
+    /// intervals of `aging` (ADR-156 point 8). The stale groups go whole, the oldest first by their
+    /// newest member, then in canonical DNS order, while the records that the sweep removes stay
+    /// within 1,000 and its frame within 1 MiB. The first group that does not fit waits, with every
+    /// group after it, for a later sweep (`Kept::left`). A first group that alone passes the bound
+    /// goes alone, where the journal format can hold it, and a group that the format cannot hold is
+    /// kept (`Kept::bound`) while the sweep goes on.
     ///
     /// The change removes the SOA as the zone holds it and adds it with its serial moved once by
     /// `scheme` at `serial_now`, then removes the records taken, in the order of the zone (the key
@@ -136,7 +240,7 @@ impl Zone {
     /// Where the zone after breaks a rule of a zone, the sweep removes nothing
     /// ([`SweepOutcome::Refused`]). The graces, a held clock and the check across files are the
     /// caller's (A6b).
-    pub(crate) fn expire(
+    pub fn expire(
         &self,
         aging: &Aging,
         now: Refreshed,
@@ -156,7 +260,7 @@ impl Zone {
             return Err(NotSwept::Frozen);
         }
         let mut kept = Kept::default();
-        let mut taken: Vec<Record<'static>> = Vec::new();
+        let mut candidates: Vec<Stale> = Vec::new();
         for group in self.stale(aging, now) {
             for (_, why) in &group.kept {
                 match why {
@@ -164,14 +268,18 @@ impl Zone {
                     Protection::Glue => kept.glue += 1,
                 }
             }
-            taken.extend(group.removes);
+            if !group.removes.is_empty() {
+                candidates.push(group);
+            }
         }
-        if taken.is_empty() {
-            return Ok(Sweep {
-                outcome: SweepOutcome::Nothing,
-                kept,
-            });
-        }
+        // The oldest first by the newest member, then by the least record of the whole group,
+        // its protected members included (ADR-156 point 8). Review found the least record that the
+        // group removes taken in its place (A4C-003).
+        candidates.sort_by(|one, other| {
+            one.newest
+                .cmp(&other.newest)
+                .then_with(|| canonical_order(&one.least, &other.least))
+        });
         let Some(soa) = self
             .holds()
             .find(|record| record.record_type() == RecordType::SOA)
@@ -185,6 +293,36 @@ impl Zone {
         let mut after_soa = soa.clone();
         if let RData::Soa(numbers) = &mut after_soa.rdata {
             numbers.serial = scheme.next(numbers.serial, serial_now);
+        }
+        let octets = |record: &Record<'_>| record_octets(record).unwrap_or(u64::MAX);
+        let base = FRAME_FIXED
+            .saturating_add(octets(&soa).saturating_add(1))
+            .saturating_add(octets(&after_soa).saturating_add(9));
+        let sizes: Vec<(usize, u64)> = candidates
+            .iter()
+            .map(|group| {
+                let size = group
+                    .removes
+                    .iter()
+                    .map(|record| octets(record).saturating_add(1))
+                    .fold(0u64, u64::saturating_add);
+                (group.removes.len(), size)
+            })
+            .collect();
+        let selection = select(&sizes, base, LIMITS);
+        kept.bound = selection.bound;
+        kept.left = selection.left;
+        let mut taken: Vec<Record<'static>> = candidates
+            .into_iter()
+            .enumerate()
+            .filter(|(at, _)| selection.taken.binary_search(at).is_ok())
+            .flat_map(|(_, group)| group.removes)
+            .collect();
+        if taken.is_empty() {
+            return Ok(Sweep {
+                outcome: SweepOutcome::Nothing,
+                kept,
+            });
         }
         taken.sort_by(|one, other| {
             (
@@ -298,6 +436,8 @@ impl Zone {
                 if now.get() < due {
                     return None;
                 }
+                // `times` gives the members in canonical DNS order, so the first is the least.
+                let least = members.first().map(|(record, _)| (*record).clone())?;
                 let (mut removes, mut kept) = (Vec::new(), Vec::new());
                 for (record, _) in members {
                     match protected.get(&record_key(record)) {
@@ -307,6 +447,7 @@ impl Zone {
                 }
                 Some(Stale {
                     newest,
+                    least,
                     removes,
                     kept,
                 })
