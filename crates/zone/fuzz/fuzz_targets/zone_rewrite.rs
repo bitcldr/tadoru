@@ -204,11 +204,10 @@ fn change_of(base: &[Record<'static>], after: &[Record<'static>]) -> Change {
         }
         out
     };
-    Change {
-        removed: left_out(base, after),
-        added: left_out(after, base),
-        ..Change::default()
-    }
+    let mut change = Change::default();
+    change.removed = left_out(base, after);
+    change.added = left_out(after, base);
+    change
 }
 
 /// The change from `base` to `after`, and from `base_off` to `after_off` for the records turned
@@ -217,13 +216,11 @@ fn change_with_off(
     (base, after): (&[Record<'static>], &[Record<'static>]),
     (base_off, after_off): (&[Record<'static>], &[Record<'static>]),
 ) -> Change {
-    let served = change_of(base, after);
+    let mut change = change_of(base, after);
     let off = change_of(base_off, after_off);
-    Change {
-        off_removed: off.removed,
-        off_added: off.added,
-        ..served
-    }
+    change.off_removed = off.removed;
+    change.off_added = off.added;
+    change
 }
 
 /// The time of each record by its key, as the model of the target holds them.
@@ -254,8 +251,14 @@ fn kept_times(times: &Times, records: &[Record<'static>]) -> Vec<(Key, u64)> {
 
 /// `change`, from the records of `zone` to `after`, with the times of `times`: each added record
 /// with its time where the model gives one, and the add alone of each record that both serve as
-/// written whose time the model changed, a set with its time, a clear with none (ADR-156).
-fn with_times(mut change: Change, zone: &Zone, after: &[Record<'static>], times: &Times) -> Change {
+/// written whose time the model changed, a set with its time, a clear with none (ADR-156). The
+/// times go through `Change::with_times`, which refuses a time on the SOA.
+fn with_times(
+    mut change: Change,
+    zone: &Zone,
+    after: &[Record<'static>],
+    times: &Times,
+) -> Result<Change, zone::TimesError> {
     let added: Vec<Identity> = change.added.iter().map(identity).collect();
     let mut set = Vec::new();
     let mut more = Vec::new();
@@ -276,8 +279,8 @@ fn with_times(mut change: Change, zone: &Zone, after: &[Record<'static>], times:
         }
     }
     change.added.extend(more);
-    change.times = set;
-    change
+    // Each record of `after` once, so the list holds one time per record.
+    change.with_times(zone::Times::new(set).expect("one time for each record"))
 }
 
 /// The key and the time in the file of each record that `change` gives a new lifetime with no time
@@ -286,7 +289,7 @@ fn with_times(mut change: Change, zone: &Zone, after: &[Record<'static>], times:
 /// this expectation to none.
 fn kept_by_rule_6(change: &Change, zone: &Zone) -> Vec<(Key, u64)> {
     let timed: Vec<Identity> = change
-        .times
+        .times()
         .iter()
         .map(|(record, _)| identity(record))
         .collect();
@@ -465,6 +468,7 @@ fn later_marks(text: &str, apex: &Name<'_>) -> (Vec<Written>, Vec<Written>) {
 /// The transaction of `change` from the serial `before` to `after`, as the journal holds it.
 fn transaction(change: &Change, before: u32, after: u32) -> Transaction {
     Transaction::change(1, (before, after), 0, [0; 16], change)
+        .expect("a frame that writes every time of the change")
 }
 
 fuzz_target!(|data: &[u8]| {
@@ -523,9 +527,11 @@ fuzz_target!(|data: &[u8]| {
                 continue;
             }
             if !clear && chosen.record_type() == RecordType::SOA {
-                // A time that no line can hold: `apply` gives `Canonical`. The change is the one of
-                // the steps so far, with the time of the model set, as any step of time builds it.
-                // The SOA of the change is the one with the serial moved on.
+                // The SOA never ages, so no change carries a time on it: `Change::with_times`
+                // refuses it (B3C-002), and the document refuses it too, in its own tests. The
+                // change is the one of the steps so far, with the time of the model set, as any
+                // step of time builds it. The SOA of the change is the one with the serial moved
+                // on.
                 let after = with_serial(&records, serial, by);
                 let target = match chosen.record_type() {
                     RecordType::SOA => after
@@ -537,11 +543,10 @@ fuzz_target!(|data: &[u8]| {
                 let mut wanted = times.clone();
                 wanted.insert(key(target), time);
                 let change = change_with_off((&base, &after), (&base_off, &off));
-                let change = with_times(change, &zone, &after, &wanted);
                 assert_eq!(
-                    document.apply(&change),
-                    Err(Rewrite::Canonical),
-                    "a time that no line can hold took a text: {change:?}"
+                    with_times(change, &zone, &after, &wanted).err(),
+                    Some(zone::TimesError::Soa),
+                    "a time on the SOA took a change"
                 );
                 continue;
             }
@@ -552,7 +557,8 @@ fuzz_target!(|data: &[u8]| {
             };
             let after = with_serial(&records, serial, by);
             let change = change_with_off((&base, &after), (&base_off, &off));
-            let change = with_times(change, &zone, &after, &candidate_times);
+            let change = with_times(change, &zone, &after, &candidate_times)
+                .expect("the times of records that the change adds");
             let tx = transaction(&change, serial, serial.wrapping_add(by));
             if let Ok(next) = zone.replay(&tx) {
                 times = candidate_times;
@@ -585,7 +591,8 @@ fuzz_target!(|data: &[u8]| {
         // The times go with the records that stay. A record whose set took a new lifetime keeps
         // its time, by its key; a record turned on or new has none until a step of time.
         let change = match timed {
-            true => with_times(change, &zone, &after, &times),
+            true => with_times(change, &zone, &after, &times)
+                .expect("the times of records that the change adds"),
             false => change,
         };
         let tx = transaction(&change, serial, serial.wrapping_add(candidate_by));
@@ -634,7 +641,7 @@ fuzz_target!(|data: &[u8]| {
     // where the change gives a time to the record of such a line.
     let (later, other) = later_marks(text, &apex);
     let timed: Vec<Written> = change
-        .times
+        .times()
         .iter()
         .map(|(record, _)| written(record))
         .collect();

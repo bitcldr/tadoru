@@ -211,7 +211,15 @@ impl Zone {
         if serial_after == serial_before {
             return Err(unmoved);
         }
-        let transaction = Transaction::change(0, (serial_before, serial_after), 0, [0; 16], change);
+        // A time that the frame would drop is a defect of this build, at its record.
+        let transaction = Transaction::change(0, (serial_before, serial_after), 0, [0; 16], change)
+            .map_err(|error| match error {
+                crate::journal::JournalError::TimeUnwritten { name, rtype }
+                | crate::journal::JournalError::Record { name, rtype, .. } => {
+                    EditError::Unreplayable { name, rtype }
+                }
+                _ => unmoved.clone(),
+            })?;
         let unreplayable = |error: crate::ReplayError| {
             let (name, rtype) = replay_place(&error);
             EditError::Unreplayable { name, rtype }

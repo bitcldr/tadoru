@@ -119,7 +119,8 @@ fn replays(before: &Zone, applied: &Applied) -> Transaction {
         0,
         [0; 16],
         &applied.change,
-    );
+    )
+    .unwrap();
     let replayed = before.replay(&transaction).unwrap();
     assert_eq!(
         sorted(replayed.holds().map(identity)),
@@ -747,7 +748,8 @@ fn every_order_of_one_request_gives_one_change_that_replays() {
             0,
             [0; 16],
             &applied.change,
-        );
+        )
+        .unwrap();
         let replayed = before.replay(&transaction).unwrap();
         assert_eq!(
             sets_in_order(&replayed),

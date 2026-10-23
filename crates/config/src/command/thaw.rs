@@ -1055,13 +1055,10 @@ pub(super) fn serial_moved(
     if let dns_proto::RData::Soa(soa) = &mut new.rdata {
         soa.serial = serial;
     }
-    document
-        .apply(&zone::Change {
-            removed: vec![old],
-            added: vec![new],
-            ..zone::Change::default()
-        })
-        .map(Some)
+    let mut change = zone::Change::default();
+    change.removed = vec![old];
+    change.added = vec![new];
+    document.apply(&change).map(Some)
 }
 
 /// The refusal of a thaw of `zone`, naming its `zone.toml` in the config root.

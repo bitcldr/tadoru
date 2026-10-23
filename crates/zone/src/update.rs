@@ -53,21 +53,131 @@ pub struct Applied {
 /// `removed` and in `off_added` is turned off, and one in `off_removed` and in `added` is turned
 /// on. An update never turns a record off or on, so both lists of its change are empty.
 ///
-/// `times` holds the time of each added record that carries one, as the record is written in
-/// `added` (ADR-156). In this build the only time is a carried one: a record that the change
-/// removes and adds again with the same identity, at a new lifetime or in another case of its
-/// owner or of a name in its data, keeps the time it had ([`Change::carry_times`]).
-/// `journal::Transaction::change` writes each time on its `Addition::New`.
+/// [`Change::times`] holds the time of each added record that carries one, as the record is
+/// written in `added` (ADR-156), one per record in canonical DNS order ([`Times`]). Outside this
+/// crate [`Change::with_times`] is the one way to set them, and it refuses a time for a record that
+/// the change does not add, and a time on the SOA. In this build the only time of an update is a
+/// carried one: a record that the change removes and adds again with the same identity, at a new
+/// lifetime or in another case of its owner or of a name in its data, keeps the time it had
+/// ([`Change::carry_times`]). `journal::Transaction::change` writes each time on its
+/// `Addition::New`, and refuses a time that it would drop.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Change {
     pub removed: Vec<Record<'static>>,
     pub added: Vec<Record<'static>>,
     pub off_removed: Vec<Record<'static>>,
     pub off_added: Vec<Record<'static>>,
-    pub times: Vec<(Record<'static>, Refreshed)>,
+    /// Set through [`Change::with_times`]. The crate sets it in its own writers and tests. Review
+    /// found a writer outside the checks setting it (B3C-003).
+    pub(crate) times: Times,
+}
+
+/// The times that a change gives the records that it adds as new (ADR-156 point 2): one time per
+/// record, by its [`RecordKey`], in canonical DNS order, the order of [`Zone::times`]. Built by
+/// [`Times::new`], which refuses a record twice, so the order of a list never decides which time a
+/// frame writes. Review found two entries of one record writing whichever came last (A1BP-004).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Times(Vec<(Record<'static>, Refreshed)>);
+
+impl Times {
+    /// No time.
+    pub fn empty() -> Self {
+        Self(Vec::new())
+    }
+
+    /// `entries` in canonical DNS order. Refused: a record twice by its [`RecordKey`], whatever its
+    /// lifetime or the case of its names.
+    pub fn new(mut entries: Vec<(Record<'static>, Refreshed)>) -> Result<Self, TimesError> {
+        let mut seen: HashSet<RecordKey> = HashSet::with_capacity(entries.len());
+        for (record, _) in &entries {
+            if !seen.insert(record_key(record)) {
+                return Err(TimesError::Twice {
+                    name: record.name.clone(),
+                    rtype: record.record_type(),
+                });
+            }
+        }
+        entries.sort_by(|(one, _), (other, _)| crate::canonical_order(one, other));
+        Ok(Self(entries))
+    }
+
+    /// The entries, in canonical DNS order.
+    pub fn as_slice(&self) -> &[(Record<'static>, Refreshed)] {
+        &self.0
+    }
+
+    pub fn iter(&self) -> std::slice::Iter<'_, (Record<'static>, Refreshed)> {
+        self.0.iter()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+
+impl<'a> IntoIterator for &'a Times {
+    type Item = &'a (Record<'static>, Refreshed);
+    type IntoIter = std::slice::Iter<'a, (Record<'static>, Refreshed)>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+/// Why a list of times does not go with a change.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum TimesError {
+    /// The list gives one record two times, by its identity.
+    #[error("the times give {name} {rtype} twice")]
+    Twice {
+        name: Name<'static>,
+        rtype: RecordType,
+    },
+    /// The list gives a time to a record that the change does not add as written.
+    #[error("the times give {name} {rtype} a time, and the change does not add it")]
+    NotAdded {
+        name: Name<'static>,
+        rtype: RecordType,
+    },
+    /// The list gives a time to the SOA, which never ages (ADR-156 point 1). The replay refuses
+    /// such a frame (`ReplayError::TimedSoa`). Review found it let through (B3C-002).
+    #[error("the SOA never ages, so it takes no time")]
+    Soa,
 }
 
 impl Change {
+    /// This change with `times` as its times, each of a record that it adds as written in `added`,
+    /// and none on the SOA. A time for a record that the change does not add would go unwritten.
+    ///
+    /// A time on a record that the change turns on is taken: the change of a checkpoint carries
+    /// one, for rule 9 of the document. No frame carries it, because a turn on has no time (ADR-156
+    /// point 1), so `journal::Transaction::change` refuses such a change. This check does not see
+    /// the records that a zone holds off, which the replay refuses a time on: a writer that builds
+    /// a change against a zone checks that itself.
+    pub fn with_times(mut self, times: Times) -> Result<Self, TimesError> {
+        let added: HashSet<Identity> = self.added.iter().map(identity).collect();
+        for (record, _) in &times {
+            let (name, rtype) = (record.name.clone(), record.record_type());
+            if rtype == RecordType::SOA {
+                return Err(TimesError::Soa);
+            }
+            if !added.contains(&identity(record)) {
+                return Err(TimesError::NotAdded { name, rtype });
+            }
+        }
+        self.times = times;
+        Ok(self)
+    }
+
+    /// The times of the change, one per record in canonical DNS order.
+    pub fn times(&self) -> &Times {
+        &self.times
+    }
+
     /// Carry the time of each record of `before` that this change replaces with a record of the
     /// same identity, its [`RecordKey`]: a new lifetime, or another case of the owner or of a name
     /// in the data (ADR-156 point 1). A turn on gives no time, and neither does an add of a record
@@ -79,7 +189,10 @@ impl Change {
         }
         let removed: HashSet<RecordKey> = self.removed.iter().map(record_key).collect();
         let turned_on: HashSet<RecordKey> = self.off_removed.iter().map(record_key).collect();
-        self.times = self
+        // One time per identity: a zone serves one record of an identity, so a second add of it
+        // takes none.
+        let mut carried: HashSet<RecordKey> = HashSet::new();
+        let entries = self
             .added
             .iter()
             .filter_map(|record| {
@@ -87,9 +200,12 @@ impl Change {
                 if !removed.contains(&key) || turned_on.contains(&key) {
                     return None;
                 }
-                Some((record.clone(), *before.times.get(&key)?))
+                let time = *before.times.get(&key)?;
+                carried.insert(key).then(|| (record.clone(), time))
             })
             .collect();
+        // Each identity once, so `Times::new` takes the list.
+        self.times = Times::new(entries).unwrap_or_default();
     }
 
     /// Whether the change changes nothing.
@@ -458,9 +574,13 @@ impl Zone {
                 return Err(unreplayable(record));
             }
         }
-        // Each time is a `Refreshed`, which holds the range of a mark, so the start replays it.
+        // Each time is a `Refreshed`, which holds the range of a mark, so the start replays it. A
+        // time goes on a record only where the frame carries it: not on a turn on (B3C-003).
+        let turned_on: HashSet<RecordKey> = change.off_removed.iter().map(record_key).collect();
         for (record, time) in &change.times {
-            replaying.set_time(record, Some(*time));
+            if !turned_on.contains(&record_key(record)) {
+                replaying.set_time(record, Some(*time));
+            }
         }
         let (records, times) = replaying.into_parts();
         let zone = self
@@ -1471,6 +1591,7 @@ a.b.deep A     192.0.2.60
             [0; 16],
             &applied.change,
         )
+        .unwrap()
     }
 
     /// A record exactly as written: its owner in its case, its class, its type, its lifetime and

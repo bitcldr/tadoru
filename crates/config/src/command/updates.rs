@@ -4568,13 +4568,15 @@ impl OpenJournal {
         let sequence = self.journal.sequence().checked_add(1).ok_or_else(|| {
             Append::Refused("the journal is at the highest sequence there is".to_string())
         })?;
+        // A time that the frame would drop is refused before anything is written (B3C-003).
         let transaction = Transaction::change(
             sequence,
             (serial_before, serial_after),
             u64::try_from(now).unwrap_or(0),
             journal_digest(command),
             change,
-        );
+        )
+        .map_err(|error| Append::Refused(error.to_string()))?;
         let checksum = self
             .journal
             .append(&transaction)
@@ -9671,18 +9673,20 @@ pub(super) mod tests {
             }
             let serial = zone.soa().serial;
             let change = match turning_off {
-                true => zone::Change {
-                    removed: vec![before, h0.clone()],
-                    added: vec![after],
-                    off_added: vec![h0.clone()],
-                    ..zone::Change::default()
-                },
-                false => zone::Change {
-                    removed: vec![before],
-                    added: vec![after, h0.clone()],
-                    off_removed: vec![h0.clone()],
-                    ..zone::Change::default()
-                },
+                true => {
+                    let mut change = zone::Change::default();
+                    change.removed = vec![before, h0.clone()];
+                    change.added = vec![after];
+                    change.off_added = vec![h0.clone()];
+                    change
+                }
+                false => {
+                    let mut change = zone::Change::default();
+                    change.removed = vec![before];
+                    change.added = vec![after, h0.clone()];
+                    change.off_removed = vec![h0.clone()];
+                    change
+                }
             };
             Transaction::change(
                 sequence,
@@ -9691,6 +9695,7 @@ pub(super) mod tests {
                 [8; 16],
                 &change,
             )
+            .unwrap()
         };
         append_marks(&dir, &manager, &[turn(&served, 2, true)]);
         generation(&manager, "note", note(), 210);

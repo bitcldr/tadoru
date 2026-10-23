@@ -1071,6 +1071,7 @@ fn a_frame_of_exactly_the_cap_fits() {
     };
     let mut frame = Vec::new();
     Transaction::change(0, (1, 2), 0, [0; 16], &applied.change)
+        .unwrap()
         .write(&mut frame)
         .unwrap();
     let left = MAX_CHANGE_OCTETS - frame.len();
