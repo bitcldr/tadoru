@@ -193,7 +193,61 @@ fn migrate(
         });
     }
 
-    for migration in migrations.iter().filter(|m| m.version > current) {
+    let steps: Vec<&Migration> = migrations.iter().filter(|m| m.version > current).collect();
+    if steps.is_empty() {
+        return Ok(());
+    }
+    // While the steps run, a larger page cache and a longer wait for the lock, and the size and
+    // the wait the connection had after them.
+    //
+    // The cache: a step ends with a check of every foreign key, which looks up the parent of each
+    // row by its index. The ids of updates and ACME records are random, so on a large ledger each
+    // lookup reads another page, and with the default cache of 2 MiB the check of 1,000,000
+    // commands took about 10 s against about 2 s with this one
+    // (`docs/99-reference/benchmarks.md`). SQLite also takes the memory of the sort of a
+    // `CREATE INDEX` from this size, so a step can hold up to the cache and as much again for its
+    // sort. The cache takes memory only as pages are read, and it goes back to its size before
+    // the open answers.
+    //
+    // The wait: a second opener, such as the command line beside a server that migrates, waits at
+    // `BEGIN IMMEDIATE` for the step of the first to commit, and then finds the work done. A step
+    // can take longer than the wait of a write ([`BUSY_TIMEOUT`]), on a large ledger or a slow
+    // disk, so the second opener waits up to [`MIGRATION_WAIT`] instead.
+    let cache: i64 = connection
+        .query_row("PRAGMA cache_size", [], |row| row.get(0))
+        .map_err(|error| StoreError::unopenable(path, &error))?;
+    let wait: u64 = connection
+        .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+        .map_err(|error| StoreError::unopenable(path, &error))?;
+    connection
+        .pragma_update(None, "cache_size", MIGRATION_CACHE_KIB)
+        .and_then(|()| connection.busy_timeout(MIGRATION_WAIT))
+        .map_err(|error| StoreError::unopenable(path, &error))?;
+    let stepped = apply_steps(connection, path, &steps, known);
+    let restored = connection
+        .pragma_update(None, "cache_size", cache)
+        .and_then(|()| connection.busy_timeout(std::time::Duration::from_millis(wait)));
+    stepped?;
+    restored.map_err(|error| StoreError::unopenable(path, &error))
+}
+
+/// The page cache of a connection while its migrations run, as `PRAGMA cache_size` takes it: a
+/// negative number is a size in KiB, here 128 MiB.
+pub(crate) const MIGRATION_CACHE_KIB: i64 = -131_072;
+
+/// How long a connection whose migrations are due waits for the lock of another that migrates.
+/// Longer than a step of a large ledger on a slow disk, so the second opener does not fail while
+/// the first works.
+pub const MIGRATION_WAIT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Apply `steps` in order, each in one transaction, and stop at the first that fails.
+fn apply_steps(
+    connection: &Connection,
+    path: &Path,
+    steps: &[&Migration],
+    known: u32,
+) -> Result<(), StoreError> {
+    for migration in steps {
         // One transaction per migration, so an interrupted upgrade leaves the
         // database at the version it was rather than halfway to the next.
         //
@@ -241,6 +295,13 @@ fn migrate(
             )?;
             connection.execute_batch("COMMIT")
         };
+        // A step can read every row of a table, so a first start after an upgrade can take a
+        // while on a large database, and this line says what it waits for.
+        tracing::info!(
+            database = %path.display(),
+            version = migration.version,
+            "migrating"
+        );
         connection
             .pragma_update(None, "foreign_keys", "OFF")
             .map_err(|error| StoreError::unopenable(path, &error))?;
@@ -515,6 +576,94 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM thing", [], |row| row.get(0))
             .unwrap();
         assert_eq!(rows, 0, "a row the failed migration wrote survived");
+    }
+
+    /// The steps run with the page cache of [`MIGRATION_CACHE_KIB`] and the wait of
+    /// [`MIGRATION_WAIT`], and the open gives the connection back with the cache and the wait it
+    /// had: after steps that ran, after steps that failed, and where no step was due (reviews
+    /// LPP-004, L1C-003). Breaks: no larger cache or wait, or a cache or a wait left as it was for
+    /// the steps.
+    #[test]
+    fn the_steps_run_with_a_larger_cache_and_wait_and_the_open_gives_them_back() {
+        const SEEN: &str = "CREATE TABLE seen AS SELECT cache_size FROM pragma_cache_size;
+                            CREATE TABLE waited AS SELECT * FROM pragma_busy_timeout";
+        const SEES: &[Migration] = &[
+            Migration {
+                version: 1,
+                statements: "CREATE TABLE thing (a INTEGER)",
+            },
+            Migration {
+                version: 2,
+                statements: SEEN,
+            },
+        ];
+        const FAILS: &[Migration] = &[
+            Migration {
+                version: 1,
+                statements: "CREATE TABLE thing (a INTEGER)",
+            },
+            Migration {
+                version: 2,
+                statements: SEEN,
+            },
+            Migration {
+                version: 3,
+                statements: "CREATE TABLE thing (a INTEGER)",
+            },
+        ];
+        let read = |connection: &Connection, sql: &str| -> i64 {
+            connection.query_row(sql, [], |row| row.get(0)).unwrap()
+        };
+        let settings = |connection: &Connection| {
+            (
+                read(connection, "PRAGMA cache_size"),
+                read(connection, "PRAGMA busy_timeout"),
+            )
+        };
+        let cache = read(&Connection::open_in_memory().unwrap(), "PRAGMA cache_size");
+        assert_ne!(cache, MIGRATION_CACHE_KIB);
+        let normal = (cache, i64::try_from(BUSY_TIMEOUT.as_millis()).unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.sqlite");
+
+        let connection = open(&path, Durability::Flush, SEES).unwrap();
+        assert_eq!(read(&connection, "SELECT * FROM seen"), MIGRATION_CACHE_KIB);
+        let waited = i64::try_from(MIGRATION_WAIT.as_millis()).unwrap();
+        assert_eq!(read(&connection, "SELECT * FROM waited"), waited);
+        assert_eq!(settings(&connection), normal, "after steps that ran");
+        drop(connection);
+
+        let connection = open(&path, Durability::Flush, SEES).unwrap();
+        assert_eq!(settings(&connection), normal, "with no step due");
+        drop(connection);
+
+        let connection = Connection::open(&path).unwrap();
+        let had = settings(&connection);
+        let error = migrate(&connection, &path, FAILS).expect_err("thing exists already");
+        assert!(matches!(
+            error,
+            StoreError::MigrationFailed { version: 3, .. }
+        ));
+        assert_eq!(settings(&connection), had, "after a step that failed");
+    }
+
+    /// A second opener whose steps are due waits for the lock that another connection holds,
+    /// and runs its steps once that connection commits, rather than failing (review L1C-003).
+    #[test]
+    fn a_second_opener_waits_for_the_lock_and_then_migrates() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.sqlite");
+        drop(open(&path, Durability::Flush, ONE).unwrap());
+        let holder = Connection::open(&path).unwrap();
+        holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let opener = {
+            let path = path.clone();
+            std::thread::spawn(move || open(&path, Durability::Flush, TWO).map(|c| version(&c)))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!opener.is_finished(), "the opener waits for the lock");
+        holder.execute_batch("COMMIT").unwrap();
+        assert_eq!(opener.join().unwrap().unwrap(), 2);
     }
 
     #[test]
