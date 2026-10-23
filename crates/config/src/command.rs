@@ -3949,13 +3949,14 @@ impl ConfigManager {
     /// writer of the journal asks right after it takes the lock of the applier, before any row and
     /// any read of the snapshot: a client update, an ACME record, a change of records, a
     /// checkpoint by hand and by the tick, a freeze, a thaw and a prune of the journal. A refusal
-    /// of it is for now, so no writer keeps it under a key.
+    /// of it is for now, so no writer keeps it under a key. An entry of every zone comes before the
+    /// zone's own, because no try of the zone's own clears it.
     pub(crate) fn owed_barrier(&self, id: &zone::ZoneId) -> Option<(CommandId, String)> {
         let owed = self
             .owed
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let entry = owed.get(&Some(id.clone())).or_else(|| owed.get(&None))?;
+        let entry = owed.get(&None).or_else(|| owed.get(&Some(id.clone())))?;
         let command = entry.command().clone();
         let reason = match entry {
             Owed::Started { .. } => format!(
