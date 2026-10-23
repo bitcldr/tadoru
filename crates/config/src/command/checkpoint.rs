@@ -142,10 +142,11 @@ impl ConfigManager {
         origin: ChangeOrigin,
         now: i64,
     ) -> Result<HandCheckpoint, CommandError> {
-        let _applying = self.hold_applying()?;
-        // A zone that owes the result of a change of records tries it first, and is in the way
-        // where it stays owed, so the refusal is kept under no key (ADR-095 Decision 6).
-        self.tried_refusal(zone)?;
+        // Every owed result is tried with the lock, as for every generation (task 7a4). A zone that
+        // still owes one is in the way, so the refusal is kept under no key (ADR-095 Decision 6). A
+        // zone that the try stopped goes on to the answer for a stopped zone.
+        let mut tried = self.hold_applying_tried()?;
+        self.owed_refusal(zone)?;
         if keyed
             && let Some(id) = &id
             && let Some(row) = self.control.get(id)?
@@ -185,7 +186,15 @@ impl ConfigManager {
                 });
             }
             let current = self.verified_current()?;
-            self.checkpoint_kept(zone, now, current, Asked::Hand, origin.clone(), id.clone())
+            self.checkpoint_kept(
+                tried.generation(),
+                zone,
+                now,
+                current,
+                Asked::Hand,
+                origin.clone(),
+                id.clone(),
+            )
         });
         match decided {
             Ok((Checkpointed::Already { revision }, _)) if keyed => {
@@ -275,10 +284,9 @@ impl ConfigManager {
                  run on it",
             ));
         }
-        let _applying = self.hold_applying()?;
-        // A zone that owes the result of a change of records is in the way, before any read
-        // (ADR-095 Decision 6).
-        self.owed_refusal(zone)?;
+        // A zone that owes the result of a change of records is in the way, before any read, and
+        // the try of every other result follows (ADR-095 Decision 6, task 7a4).
+        let mut tried = self.hold_applying_tried_for(zone)?;
         self.nothing_unfinished(zone, ". Start the server once, stop it, and run this again")?;
         let current = self.verified_current()?;
         let Some(revision) = current else {
@@ -346,8 +354,15 @@ impl ConfigManager {
                 ));
             }
         }
-        let (checkpointed, layout_kept) =
-            self.checkpoint_kept(zone, now, current, Asked::Hand, origin, None)?;
+        let (checkpointed, layout_kept) = self.checkpoint_kept(
+            tried.generation(),
+            zone,
+            now,
+            current,
+            Asked::Hand,
+            origin,
+            None,
+        )?;
         Ok(StoppedCheckpoint {
             checkpointed,
             layout_kept,
@@ -360,6 +375,7 @@ impl ConfigManager {
     /// Its command has the origin of the zone.
     pub(super) fn checkpoint_locked(
         &self,
+        tried: super::updates::Tried<'_>,
         zone: &zone::ZoneId,
         now: i64,
         current: Option<u64>,
@@ -368,14 +384,16 @@ impl ConfigManager {
         let origin = ChangeOrigin::DynamicUpdate {
             zone: zone.as_str().to_string(),
         };
-        self.checkpoint_kept(zone, now, current, asked, origin, None)
+        self.checkpoint_kept(tried, zone, now, current, asked, origin, None)
             .map(|(checkpointed, _)| checkpointed)
     }
 
     /// [`ConfigManager::checkpoint_locked`] with the origin of its command, and whether the text
     /// of a checkpoint that it made kept the layout of the file. `true` where it made none.
+    #[allow(clippy::too_many_arguments)]
     fn checkpoint_kept(
         &self,
+        tried: super::updates::Tried<'_>,
         zone: &zone::ZoneId,
         now: i64,
         current: Option<u64>,
@@ -480,7 +498,7 @@ impl ConfigManager {
             files: checked,
         });
         let clear = ClearPrepared { manager: self };
-        let applied = self.apply_locked(command, now);
+        let applied = self.apply_locked(tried, command, now);
         drop(clear);
         let applied = applied?;
         if !layout_kept {
@@ -1789,9 +1807,10 @@ impl ConfigManager {
     /// goes back with it. After either, the tick goes on to the next zone. A failure is kept with
     /// the place that the journal holds, or else the place that was noted, and the revision that
     /// the tick read, and is warned once for that place. A panic of the checkpoint puts the zone
-    /// back as due. A zone that owes the result of a change of records is taken before any read of
-    /// it, and refused at once (ADR-095 Decision 6): its failure is kept with the place that was
-    /// noted, and nothing of its state or its journal is read.
+    /// back as due. Right after its lock, the tick tries every result that a zone owes, as every
+    /// generation does (task 7a4). A zone that still owes one is taken before any read of it, and
+    /// refused at once (ADR-095 Decision 6): its failure is kept with the place that was noted,
+    /// and nothing of its state or its journal is read.
     pub fn run_one_due_checkpoint(
         &self,
         now: i64,
@@ -1799,13 +1818,14 @@ impl ConfigManager {
         busy: bool,
     ) -> Option<(zone::ZoneId, Result<Checkpointed, CommandError>)> {
         // A closed applier takes no checkpoint. The next start finds the due zones again from the
-        // journals.
-        let Ok(_applying) = self.hold_applying() else {
+        // journals. The tick makes a generation, so every owed result is tried with the lock and
+        // before any read, as for every generation (ADR-095 Decision 6, task 7a4).
+        let Ok(mut tried) = self.hold_applying_tried() else {
             return None;
         };
-        // A due zone that owes the result of a change of records is chosen from the queue alone,
-        // the one due longest first, and refused before anything is read: the generation, the
-        // policy, the snapshot or the journal (ADR-095 Decision 6).
+        // A due zone that still owes the result of a change of records is chosen from the queue
+        // alone, the one due longest first, and refused before anything is read: the generation,
+        // the policy, the snapshot or the journal (ADR-095 Decision 6).
         if let Some(refused) = self.refuse_owed_due(at) {
             return Some(refused);
         }
@@ -1931,7 +1951,8 @@ impl ConfigManager {
                     manager: self,
                     zone: Some((zone.clone(), due)),
                 };
-                let outcome = self.checkpoint_locked(&zone, now, running, Asked::Trigger);
+                let outcome =
+                    self.checkpoint_locked(tried.generation(), &zone, now, running, Asked::Trigger);
                 guard.zone = None;
                 outcome
             }

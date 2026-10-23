@@ -380,6 +380,59 @@ pub(super) struct Applying<'a> {
     _guard: std::sync::MutexGuard<'a, super::Gate>,
 }
 
+/// The lock of the applier, held since a try of every result that this process owes (ADR-095
+/// Decision 6, task 7a4). [`ConfigManager::hold_applying_tried`] makes it with the lock in one
+/// step, so the try comes before any read, and so does
+/// [`ConfigManager::hold_applying_tried_for`]. Each generation under it takes a [`Tried`] of its own
+/// ([`AfterTry::generation`]): the first is the try that came with the lock, and each later one
+/// tries again, so a pass of the watcher that runs two commands tries before each.
+pub(super) struct AfterTry<'a> {
+    applying: Applying<'a>,
+    /// Whether the try that came with the lock still waits for its generation.
+    fresh: bool,
+}
+
+/// The try of one generation, under the lock of the manager that it names. Only
+/// [`AfterTry::generation`] makes one, and [`ConfigManager::apply_locked`] takes it by value, so
+/// one try stands for one generation. It borrows its [`AfterTry`], so no second one is made while
+/// it lives.
+pub(super) struct Tried<'t> {
+    manager: &'t ConfigManager,
+}
+
+impl<'a> Applying<'a> {
+    /// Try every result that this process owes, under this lock: one that settles goes, and one
+    /// that stays owed holds its zone through the generation, which goes on and does not wait.
+    /// Private, so only the two ways to take the lock with the try call it.
+    fn tried(self) -> AfterTry<'a> {
+        self.manager.try_every_owed();
+        AfterTry {
+            applying: self,
+            fresh: true,
+        }
+    }
+}
+
+impl AfterTry<'_> {
+    /// The try of the next generation under this lock: the try that came with the lock, where no
+    /// generation took it yet, or else a try again now.
+    pub(super) fn generation(&mut self) -> Tried<'_> {
+        if !std::mem::replace(&mut self.fresh, false) {
+            self.applying.manager.try_every_owed();
+        }
+        Tried {
+            manager: self.applying.manager,
+        }
+    }
+}
+
+impl Tried<'_> {
+    /// Whether this try was made under the lock of `manager`.
+    pub(super) fn names(&self, manager: &ConfigManager) -> bool {
+        std::ptr::eq(self.manager, manager)
+    }
+}
+
 impl Drop for Applying<'_> {
     /// Publish the view of the zones before the lock goes, so the next reader sees what this
     /// writer left, and no reader sees half of it (`command/view.rs`). A writer that panics
@@ -412,6 +465,26 @@ impl ConfigManager {
             manager: self,
             _guard: guard,
         })
+    }
+
+    /// Take the lock of the command applier and try every result that this process owes, in one
+    /// step, as every generation does first (ADR-095 Decision 6, task 7a4).
+    pub(super) fn hold_applying_tried(&self) -> Result<AfterTry<'_>, super::Closed> {
+        Ok(self.hold_applying()?.tried())
+    }
+
+    /// [`ConfigManager::hold_applying_tried`] for the checkpoint with the server stopped: right
+    /// after the lock, zone `id` is refused where it owes a result, so that checkpoint calls no
+    /// settlement for it (task 7a3b). That reads the map of what is owed and nothing else, and the
+    /// try follows. A manager that the command line opened owes no result of its own, so the try
+    /// finds only rows that a start left, and it holds them with no call of the ledger.
+    pub(super) fn hold_applying_tried_for(
+        &self,
+        id: &zone::ZoneId,
+    ) -> Result<AfterTry<'_>, super::CommandError> {
+        let applying = self.hold_applying()?;
+        self.owed_refusal(id)?;
+        Ok(applying.tried())
     }
 
     /// Close the command applier, for a stop of the server.
@@ -10098,8 +10171,10 @@ pub(super) mod tests {
     fn a_triggered_checkpoint_of_a_frozen_zone_is_refused() {
         let (_dir, manager, _live, _replayed, _serial) = frozen_start();
         let current = manager.generations.current().unwrap();
+        let mut tried = manager.hold_applying_tried().unwrap();
         let error = manager
             .checkpoint_locked(
+                tried.generation(),
                 &example_test(),
                 400,
                 current,

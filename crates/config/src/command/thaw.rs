@@ -88,12 +88,19 @@ impl ConfigManager {
         serial: ThawSerial,
         keyed: bool,
     ) -> Result<Thaw, CommandError> {
-        let _applying = self.hold_applying()?;
-        // A zone that owes the result of a change of records tries it first, and is in the way
-        // where it stays owed, so the refusal is kept under no key (ADR-095 Decision 6).
-        self.tried_refusal(zone)?;
+        // Every owed result is tried with the lock, as for every generation (task 7a4). A zone that
+        // still owes one is in the way, so the refusal is kept under no key (ADR-095 Decision 6).
+        let mut tried = self.hold_applying_tried()?;
+        self.owed_refusal(zone)?;
         let summary = format!("zone thaw {zone}, refused");
-        match self.thaw_locked(zone, id.clone(), origin.clone(), now, serial) {
+        match self.thaw_locked(
+            tried.generation(),
+            zone,
+            id.clone(),
+            origin.clone(),
+            now,
+            serial,
+        ) {
             Ok(Thaw::NotFrozen) if keyed => {
                 let problem = format!("zone {zone} is not frozen, so there is nothing to thaw");
                 self.keep_refused(&id, &origin, &summary, &problem, now)?;
@@ -107,6 +114,7 @@ impl ConfigManager {
     /// The rest of [`ConfigManager::thaw`], under the lock of the applier.
     fn thaw_locked(
         &self,
+        tried: super::updates::Tried<'_>,
         zone: &zone::ZoneId,
         id: CommandId,
         origin: ChangeOrigin,
@@ -272,6 +280,7 @@ impl ConfigManager {
             bumped_from,
         };
         let applied = self.apply_locked(
+            tried,
             Command {
                 id,
                 origin,

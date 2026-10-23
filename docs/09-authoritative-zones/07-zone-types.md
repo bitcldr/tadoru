@@ -1059,9 +1059,7 @@ keeps its fields in one order:
   settled otherwise, a key with no row and a place held stop the zone, whose reason names no
   command of tadoru. A pending row under the key of a request, of the same request or of another,
   that another writer started holds the zone of the row as `Owed::Started`.
-- Deviations until the later tasks: a zone that owes a result refuses every writer of its journal
-  and every repeat of a key of the zone, and a generation holds the zone, where Decision 6 asks for
-  a try first in each of them (7a); an append that did not settle cannot be decided in this
+- Deviations until the later tasks: an append that did not settle cannot be decided in this
   process (7b), and after a restart its pending row is held as a row that a start left; and such a
   row holds its zone in every later process, which 8a scans and only 8b settles. A start that refuses after `made_journal`, which only a
   writer outside the lock can cause, leaves that journal empty, which fails safe.
@@ -1073,6 +1071,32 @@ keeps its fields in one order:
   a whole frame not published, served by the replay, and the zone held; a whole frame with its
   highest witness, likewise; and an `applied` row whose frame is gone, which the lost reading
   stops.
+- The try of an owed result, as built (tasks 7a1a to 7a4, `record_submit/settle/owed.rs`).
+  `try_owed` tries what a zone owes: a settlement `applied` or of a refused append is written again,
+  and a change with no version known gets its version from the files of the revision of its row, at
+  the head that the try puts back, with no head set. Where the ledger takes the settlement, the head
+  goes back only under the revision of the row; else the ledger alone is written and the head stays
+  `Unsettled` until a start. Where the ledger disagrees, the zone stops. A zone that no longer holds
+  the journal of the result settles the ledger alone. The writers of a journal that make no
+  generation try right after their lock (`tried_barrier`, `tried_refusal`): a client update and an
+  ACME record before `wanted`, a change of records at step 1, a freeze at its first lock, and the
+  prune at both of its locks. Every generation tries every owed result with its lock, in one step:
+  `hold_applying_tried` takes the lock, tries, and gives `AfterTry`, the lock after the try. Each
+  generation under it takes a `Tried` of its own (`AfterTry::generation`), which names its manager
+  and which `apply_locked` takes up. The first is the try that came with the lock, and each later
+  one tries again, so each command of one pass of `apply_all` tries before it runs. These
+  generations take it: `submit`, `submit_on`, `submit_if_changed`, `apply_all` before its decision,
+  the checkpoint by hand, the freeze at its second lock, the thaw, and the tick of the checkpoints.
+  The checkpoint by hand, the freeze and the thaw then ask the barrier of their zone
+  (`owed_refusal`), and the tick refuses a due zone that still owes before any read of it; today it
+  keeps that refusal as a failed checkpoint, which waits for the hour of a retry (7a3c). The
+  checkpoint with the server stopped takes `hold_applying_tried_for`, which refuses its zone where
+  it owes a result before the try, so it calls no settlement for that zone. A start finishes a
+  staged command with no try, and that is safe: it runs before this process makes any change of
+  records, so it owes no result yet. A generation whose try leaves a result owed goes on, and holds
+  the zone. A row that a start left and an append that did not settle are not tried in this process
+  (8a, 8b and 7b). The plan had the token come with the lock. The first build made it apart, and one
+  token stood for a whole pass of `apply_all`; review found both.
 
 `POST /api/zones` follows the same rule. A primary without a `records.zone` in the request gets one
 with the SOA and the NS set of the defaults (`08-zone-defaults.md`). A static stub needs its NS set
@@ -1761,11 +1785,29 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       settlement at the checkpoint with the server stopped; and a stop at the try, answered exactly
       as a stop, with the keyed checkpoint, freeze and thaw keeping their refusal under the key.
 - [ ] The record change of ADR-095, task 7a3c: `config`: the try in the tick of the checkpoints.
-- [ ] The record change of ADR-095, task 7a4: `config`: the try in every generation, through a token
-      that only a try makes and that `apply_locked` takes, and the generation that goes on with the
-      zone held. Tests: a rollback while one zone owes a result, a generation whose try settles,
-      and `apply_all` whose decision comes after the try. The as-built text of 7a and
-      `manual/troubleshooting.md`: a ledger that failed for a moment needs nothing.
+- [x] The record change of ADR-095, task 7a4a: `config`: the try in every generation, with the
+      lock in one step. `hold_applying_tried` takes the lock and tries every owed result at the
+      wall clock of the checkpoints, and each generation under it takes a `Tried` of its own, which
+      names its manager and which `apply_locked` takes up, so each command of one pass of
+      `apply_all` tries again. These take it: `submit`, `submit_on`, `submit_if_changed`,
+      `apply_all` before its decision, the checkpoint by hand, the freeze at its second lock, the
+      thaw, and the tick of the checkpoints, which tries before any read and then refuses a due
+      zone that still owes. The checkpoint with the server stopped takes
+      `hold_applying_tried_for`, which refuses its zone where it owes before the try.
+      `Applying::with_server_stopped` is gone. A generation whose try leaves a result owed goes on,
+      and holds the zone. The as-built text of 7a, and `manual/troubleshooting.md`: a change of the
+      configuration and each tick try too, and a change with no version known of a zone that a
+      change of the configuration deleted, made again or serves at its files settles with no
+      version and no ETag at the next try. Tests: each of `submit`, `submit_on`,
+      `submit_if_changed` and `apply_all` settles what a zone owes at the wall clock; a note and a
+      rollback while a zone still owes; and `apply_all` whose decision comes after the try.
+- [ ] The record change of ADR-095, task 7a4b: `config`: the checkpoint with the server stopped
+      reads its live pointer again under the lock. Tests: a pass of `apply_all` whose second
+      command tries again and settles; a try of one manager that runs no generation of another; a
+      writer that publishes while the checkpoint with the server stopped waits for the lock; the
+      tick, whose try right after its lock settles the result of another due zone, which is not
+      refused, while the zone due longest takes its checkpoint; and a crash right after the ledger
+      of the try of a generation, before it stages anything, and the start after it.
 - [ ] The record change of ADR-095, task 7b: `config`: the decision in this process of an append
       that did not settle, with `Append::Io` naming the write or the sync, and its rules of sync.
       Tests: each outcome with no restart, and a sync that failed reads `unknown`.

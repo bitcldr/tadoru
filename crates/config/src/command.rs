@@ -953,7 +953,7 @@ impl ConfigManager {
         // A payload that makes no revision is refused by its name first, whatever the base and the
         // ledger say, so neither a stale base nor a repeat answers for it.
         refuse_no_revision(&command.payload, &self.roots)?;
-        let _applying = self.hold_applying()?;
+        let mut tried = self.hold_applying_tried()?;
         if let Some(recorded) = self.control.get(&command.id)? {
             return Err(repeat_answer(recorded));
         }
@@ -963,7 +963,7 @@ impl ConfigManager {
         if if_changed && let Some(applied) = self.already_running(&command)? {
             return Err(CommandError::AlreadyApplied(applied));
         }
-        self.apply_locked(command, now)
+        self.apply_locked(tried.generation(), command, now)
     }
 
     /// Refuse a request with `problem`, where revision `base` still runs, without applying anything.
@@ -1079,7 +1079,9 @@ impl ConfigManager {
         F: FnOnce(u64) -> Result<(Vec<Command>, T), CommandError>,
         T: Default,
     {
-        let _applying = self.hold_applying()?;
+        // The try of every owed result comes with the lock, before `decide` reads anything, and
+        // each command after the first tries again (task 7a4).
+        let mut tried = self.hold_applying_tried()?;
 
         let Some(revision) = self.generations.current().map_err(CommandError::Invalid)? else {
             // Nothing is running, so there is nothing to compare against.
@@ -1090,7 +1092,7 @@ impl ConfigManager {
         let mut outcomes = Vec::new();
         for command in commands {
             let id = command.id.clone();
-            outcomes.push(match self.apply_locked(command, now) {
+            outcomes.push(match self.apply_locked(tried.generation(), command, now) {
                 Ok(applied) => CommandOutcome::Applied(applied),
                 Err(CommandError::AlreadyApplied(_)) => CommandOutcome::Unchanged(id),
                 Err(error) => CommandOutcome::Refused(id, error.to_string()),
@@ -1295,8 +1297,8 @@ impl ConfigManager {
     /// three durability domains. So each step writes where it got to.
     pub fn submit(&self, command: Command, now: i64) -> Result<Applied, CommandError> {
         // Held for the whole command, which is what makes the ordering true.
-        let _applying = self.hold_applying()?;
-        self.apply_locked(command, now)
+        let mut tried = self.hold_applying_tried()?;
+        self.apply_locked(tried.generation(), command, now)
     }
 
     /// Apply this command unless what it would write is already running.
@@ -1321,11 +1323,11 @@ impl ConfigManager {
     pub fn submit_if_changed(&self, command: Command, now: i64) -> Result<Applied, CommandError> {
         // A payload that makes no revision is no change of files that a revision can hold already.
         refuse_no_revision(&command.payload, &self.roots)?;
-        let _applying = self.hold_applying()?;
+        let mut tried = self.hold_applying_tried()?;
         if let Some(applied) = self.already_running(&command)? {
             return Err(CommandError::AlreadyApplied(applied));
         }
-        self.apply_locked(command, now)
+        self.apply_locked(tried.generation(), command, now)
     }
 
     /// The revision already holding what this command would write, when there is one.
@@ -1396,7 +1398,19 @@ impl ConfigManager {
     /// reading outside the lock let it compare against one revision and submit
     /// against another, so a projection could be read as an edit and older text
     /// written over a newer command. Found by review.
-    fn apply_locked(&self, command: Command, now: i64) -> Result<Applied, CommandError> {
+    ///
+    /// `tried` is the try of every owed result for this generation, under the lock of this
+    /// manager, which it takes up, so the next generation tries again (task 7a4).
+    fn apply_locked(
+        &self,
+        tried: updates::Tried<'_>,
+        command: Command,
+        now: i64,
+    ) -> Result<Applied, CommandError> {
+        debug_assert!(
+            tried.names(self),
+            "the try of a generation was made under the lock of another manager"
+        );
         // An update of a zone makes no revision, so it is refused before one is spent. Review
         // found a `ZoneUpdate` sent here taking revision 2 and leaving a refused row with it. A
         // batch and a thaw are read through, and the refusal names the entry point.
@@ -4789,7 +4803,19 @@ impl ConfigManager {
     /// throw away the newer configuration. Comparing against what is running is
     /// what tells "not activated yet" from "activated and then overtaken".
     /// Found by review.
+    ///
+    /// It activates with no try of what is owed (task 7a4), and that is safe: a start finishes
+    /// its staged rows before this process makes any change of records, so it owes no result yet.
     fn finish(&self, command: &state::Recorded) -> Result<Finished, CommandError> {
+        debug_assert!(
+            !self
+                .owed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .values()
+                .any(|owed| matches!(owed, Owed::Result(_))),
+            "a start finishes a staged generation before this process owes any result"
+        );
         // A staged row must carry what was staged. `stage` always writes it, so
         // a row without it came from somewhere else, and guessing from the
         // directory would prove the directory matches itself and nothing about

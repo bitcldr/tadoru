@@ -105,11 +105,12 @@ impl ConfigManager {
         if let Some(between) = BETWEEN_LOCKS.with(|hook| hook.borrow_mut().take()) {
             between(self);
         }
-        let _applying = self.hold_applying()?;
-        // A result that the zone came to owe between the two locks is tried again (task 7a3).
-        self.tried_refusal(zone)?;
+        // Every owed result is tried again with the lock, as for every generation, a result that
+        // the zone came to owe between the two locks included (tasks 7a3 and 7a4).
+        let mut tried = self.hold_applying_tried()?;
+        self.owed_refusal(zone)?;
         let answer = self.refused_at_once(zone).and_then(|revision| {
-            self.freeze_locked(zone, id.clone(), origin.clone(), now, revision)
+            self.freeze_locked(&mut tried, zone, id.clone(), origin.clone(), now, revision)
         });
         match answer {
             Ok(Freeze::Already(frozen)) if keyed => {
@@ -249,6 +250,7 @@ impl ConfigManager {
     /// The rest of [`ConfigManager::freeze`], under the lock of the applier, on `revision`.
     fn freeze_locked(
         &self,
+        tried: &mut super::updates::AfterTry<'_>,
         zone: &zone::ZoneId,
         id: CommandId,
         origin: ChangeOrigin,
@@ -313,7 +315,7 @@ impl ConfigManager {
             ));
         }
         let revision = if self.changes_past_base(zone, revision)? {
-            self.checkpoint_locked(zone, now, Some(revision), Asked::Freeze)?;
+            self.checkpoint_locked(tried.generation(), zone, now, Some(revision), Asked::Freeze)?;
             self.verified_current()?
                 .ok_or_else(|| refused(self, zone, "no revision runs after the checkpoint"))?
         } else {
