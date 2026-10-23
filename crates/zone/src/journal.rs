@@ -32,6 +32,42 @@ mod layout {
     pub(super) const SMALLEST: usize = 1 + 8 + 4 + 4 + 8 + 16 + 4 + 4 + CHECKSUM;
 }
 
+/// The most octets of one frame that the writer writes, its length and check included: 512 MiB
+/// (ADR-168). The writer refuses a longer transaction as it encodes it. The reader takes any length
+/// that four octets say, as every build did, so no journal on a disk stops reading.
+///
+/// It follows from the largest transaction that a writer of today makes, as an argument. A frame
+/// removes records of the zone before and adds records of the zone after, and its other writers
+/// hold 1 MiB at most (an edit, ADR-095) or no record (a mark). The room holds the zone after a
+/// change to a text bound of 16 MiB, with every name in full (ADR-094). A zone read from its files
+/// holds 32 MiB of text and 100,000 records at most. A record in wire form takes at most 16/3
+/// octets for each octet of its text, which a list of `::` in an `ipv6hint` gives (16 octets for
+/// `::,`), and 832 more: 256 for each of its three names at most, which its text can leave out or
+/// write relative, and its fixed fields. A test holds the ratio over the widest text of each type.
+/// So a frame holds about 16/3 x 16 MiB + 16/3 x 32 MiB + 100,000 x 832 octets, 335 MiB. A legal
+/// change past the bound, such as the shrink of a zone that an older build let grow past its room,
+/// is refused with nothing written.
+pub const MAX_FRAME: usize = 512 * 1024 * 1024;
+
+// A frame at the most says its length in four octets, on every target.
+const _: () = assert!(MAX_FRAME - layout::LENGTH <= u32::MAX as usize);
+
+/// The bound of [`Transaction::write`]: [`MAX_FRAME`], or the smaller bound that a test sets.
+fn writer_bound() -> usize {
+    #[cfg(test)]
+    if let Some(bound) = WRITER_BOUND.with(std::cell::Cell::get) {
+        return bound;
+    }
+    MAX_FRAME
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by a test to hold the writer to fewer octets than [`MAX_FRAME`], so a test tells the
+    /// bound of the writer from the reader with a frame of a few records.
+    static WRITER_BOUND: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
 /// The random id of one journal, which each outcome row of the ledger records beside the sequence
 /// number. A journal made again gets a new one, so a row of the old journal never reads as a row of
 /// the new. The caller makes it, because `zone` takes no randomness.
@@ -167,7 +203,9 @@ pub enum JournalError {
     },
     #[error("a transaction of {records} records holds more than a count can say")]
     TooManyRecords { records: usize },
-    #[error("a transaction of {octets} octets is longer than a frame can say")]
+    /// A frame past [`MAX_FRAME`]: `octets` is its length so far, the octets after its length and
+    /// check, where the writer stopped.
+    #[error("a transaction of {octets} octets or more is longer than the largest frame")]
     TooLong { octets: usize },
     /// A freeze, a thaw or a base changes no record, so it holds none.
     #[error("a {kind} changes no record, and holds none")]
@@ -494,8 +532,38 @@ impl Transaction {
     /// every octet before it, the length included.
     ///
     /// A freeze, a thaw or a base that holds a record is refused, and so is a freeze that moves
-    /// the serial. The reader reads such a frame as damage, because it does not write again.
+    /// the serial. The reader reads such a frame as damage, because it does not write again. A
+    /// frame past [`MAX_FRAME`] is refused too (ADR-168), as soon as its encoding passes the bound.
     pub fn write(&self, out: &mut Vec<u8>) -> Result<[u8; 32], JournalError> {
+        self.write_within(out, writer_bound())
+    }
+
+    /// The frame of the transaction again, with no bound but the four octets of its length, for
+    /// the check of the form of a frame that a reader read. A frame that an older build wrote past
+    /// [`MAX_FRAME`] writes again too, so it reads as it did (ADR-168).
+    fn write_again(&self, out: &mut Vec<u8>) -> Result<[u8; 32], JournalError> {
+        self.write_within(out, usize::MAX)
+    }
+
+    /// [`Transaction::write`] with a frame of `largest` octets at the most, so a test holds the
+    /// bound with a few records. The frame is encoded in `out` itself, with the bound checked after
+    /// each record, and `out` is cut back to where it was on an error.
+    fn write_within(&self, out: &mut Vec<u8>, largest: usize) -> Result<[u8; 32], JournalError> {
+        let start = out.len();
+        let written = self.encode(out, start, largest);
+        if written.is_err() {
+            out.truncate(start);
+        }
+        written
+    }
+
+    /// The frame of [`Transaction::write_within`], from `start` of `out`.
+    fn encode(
+        &self,
+        out: &mut Vec<u8>,
+        start: usize,
+        largest: usize,
+    ) -> Result<[u8; 32], JournalError> {
         if self.kind.is_mark() && !(self.removed.is_empty() && self.added.is_empty()) {
             return Err(JournalError::MarkHoldsRecords { kind: self.kind });
         }
@@ -505,44 +573,52 @@ impl Transaction {
                 after: self.serial_after,
             });
         }
-        let mut body = Vec::new();
-        body.push(match self.kind {
+        // The length of the frame so far, the checksum to come included, held to the bound.
+        let within = |out: &Vec<u8>| {
+            let octets = out.len() - start - layout::LENGTH + layout::CHECKSUM;
+            match octets > largest.saturating_sub(layout::LENGTH) {
+                true => Err(JournalError::TooLong { octets }),
+                false => Ok(octets),
+            }
+        };
+        out.extend_from_slice(&[0; layout::LENGTH]);
+        out.push(match self.kind {
             Kind::Change => 0,
             Kind::Freeze => 1,
             Kind::Thaw => 2,
             Kind::Base => 3,
         });
-        body.extend_from_slice(&self.sequence.to_be_bytes());
-        body.extend_from_slice(&self.serial_before.to_be_bytes());
-        body.extend_from_slice(&self.serial_after.to_be_bytes());
-        body.extend_from_slice(&self.time.to_be_bytes());
-        body.extend_from_slice(&self.command);
-        body.extend_from_slice(&count(self.removed.len())?.to_be_bytes());
+        out.extend_from_slice(&self.sequence.to_be_bytes());
+        out.extend_from_slice(&self.serial_before.to_be_bytes());
+        out.extend_from_slice(&self.serial_after.to_be_bytes());
+        out.extend_from_slice(&self.time.to_be_bytes());
+        out.extend_from_slice(&self.command);
+        out.extend_from_slice(&count(self.removed.len())?.to_be_bytes());
         for removed in &self.removed {
-            write_record(&removed.record, &mut body)?;
-            body.push(match removed.how {
+            write_record(&removed.record, out)?;
+            out.push(match removed.how {
                 Removal::Deleted => 0,
                 Removal::TurnedOff => 1,
                 Removal::DeletedWhileOff => 2,
             });
+            within(out)?;
         }
-        body.extend_from_slice(&count(self.added.len())?.to_be_bytes());
+        out.extend_from_slice(&count(self.added.len())?.to_be_bytes());
         for added in &self.added {
-            write_record(&added.record, &mut body)?;
+            write_record(&added.record, out)?;
             let refreshed = added.refreshed.map_or(0, NonZeroU64::get);
-            body.extend_from_slice(&refreshed.to_be_bytes());
-            body.push(match added.how {
+            out.extend_from_slice(&refreshed.to_be_bytes());
+            out.push(match added.how {
                 Addition::New => 0,
                 Addition::TurnedOn => 1,
                 Addition::AddedOff => 2,
             });
+            within(out)?;
         }
-        let octets = body.len() + layout::CHECKSUM;
+        let octets = within(out)?;
         let length = u32::try_from(octets).map_err(|_| JournalError::TooLong { octets })?;
-        let start = out.len();
-        out.extend_from_slice(&length.to_be_bytes());
-        out.extend_from_slice(&length_check(length));
-        out.extend_from_slice(&body);
+        out[start..start + 4].copy_from_slice(&length.to_be_bytes());
+        out[start + 4..start + layout::LENGTH].copy_from_slice(&length_check(length));
         let checksum = *blake3::hash(&out[start..]).as_bytes();
         out.extend_from_slice(&checksum);
         Ok(checksum)
@@ -581,8 +657,17 @@ pub fn read(bytes: &[u8]) -> Result<Reading, HeaderError> {
 /// The transaction that starts `rest`, its checksum and its octets, after the one of `sequence`.
 /// `Err(None)` for a short frame, and the damage otherwise.
 fn frame(rest: &[u8], sequence: u64) -> Result<(Transaction, [u8; 32], usize), Option<Damage>> {
+    let total = frame_octets(rest)?;
+    let frame = rest.get(..total).ok_or(None)?;
+    let (transaction, checksum) = frame_body(frame, sequence).map_err(Some)?;
+    Ok((transaction, checksum, total))
+}
+
+/// The octets of the frame whose length and check start `head`, those eight included. `Err(None)`
+/// where `head` holds fewer than eight octets, and the damage of the length otherwise.
+fn frame_octets(head: &[u8]) -> Result<usize, Option<Damage>> {
     let mut at = Cursor {
-        bytes: rest,
+        bytes: head,
         pos: 0,
     };
     let (length, check) = (at.u32().ok_or(None)?, at.array::<4>().ok_or(None)?);
@@ -590,31 +675,42 @@ fn frame(rest: &[u8], sequence: u64) -> Result<(Transaction, [u8; 32], usize), O
         return Err(Some(Damage::Length));
     }
     // A size that no transaction has is damage, though the frame is short too: the length passed
-    // its check, so it is the length that was written. Review found it read as short.
+    // its check, so it is the length that was written. Review found it read as short. Any length
+    // that four octets say reads, past the bound of the writer too (ADR-168), so the frame of an
+    // older build reads as it did. A sum that a target cannot hold is damage of the size.
     let length = usize::try_from(length).map_err(|_| Some(Damage::Size))?;
     if length < layout::SMALLEST {
         return Err(Some(Damage::Size));
     }
-    let total = layout::LENGTH
-        .checked_add(length)
-        .ok_or(Some(Damage::Size))?;
-    let frame = rest.get(..total).ok_or(None)?;
-    let (signed, checksum) = frame.split_at(total - layout::CHECKSUM);
-    let checksum: [u8; 32] = checksum.try_into().map_err(|_| Some(Damage::Checksum))?;
+    layout::LENGTH.checked_add(length).ok_or(Some(Damage::Size))
+}
+
+/// The transaction of `frame`, the octets of one frame whose length [`frame_octets`] read, and its
+/// checksum, where it follows the transaction of `sequence`.
+fn frame_body(frame: &[u8], sequence: u64) -> Result<(Transaction, [u8; 32]), Damage> {
+    let split = frame
+        .len()
+        .checked_sub(layout::CHECKSUM)
+        .ok_or(Damage::Size)?;
+    let (signed, checksum) = frame.split_at(split);
+    let checksum: [u8; 32] = checksum.try_into().map_err(|_| Damage::Size)?;
     if checksum != *blake3::hash(signed).as_bytes() {
-        return Err(Some(Damage::Checksum));
+        return Err(Damage::Checksum);
     }
-    let transaction = fields(&signed[layout::LENGTH..]).ok_or(Some(Damage::Fields))?;
+    let body = signed.get(layout::LENGTH..).ok_or(Damage::Size)?;
+    let transaction = fields(body).ok_or(Damage::Fields)?;
+    // No sequence follows the largest, so a base of `u64::MAX` takes no frame after it.
     if Some(transaction.sequence) != sequence.checked_add(1) {
-        return Err(Some(Damage::Sequence));
+        return Err(Damage::Sequence);
     }
     // Written again, the transaction must be the same octets, or two journals that read alike
-    // could differ on disk.
-    let mut again = Vec::new();
-    if transaction.write(&mut again).ok() != Some(checksum) || again != frame {
-        return Err(Some(Damage::Fields));
+    // could differ on disk. The format alone holds this: a frame past the bound of the writer
+    // writes again too, and into a buffer of its own size.
+    let mut again = Vec::with_capacity(frame.len());
+    if transaction.write_again(&mut again).ok() != Some(checksum) || again != frame {
+        return Err(Damage::Fields);
     }
-    Ok((transaction, checksum, total))
+    Ok((transaction, checksum))
 }
 
 /// The fields of a transaction after its length and its check, and before its checksum.
@@ -1277,7 +1373,8 @@ mod tests {
     }
 
     /// A length that passes its check and says a size no transaction has is damage, whether the
-    /// file holds that many octets or not.
+    /// file holds that many octets or not. A length past the bound of the writer is no damage: the
+    /// frame of an older build reads as it did (ADR-168).
     #[test]
     fn an_impossible_size_is_damage() {
         let (bytes, starts) = journal();
@@ -1292,6 +1389,8 @@ mod tests {
             (0, Some(Damage::Size)),
             (80, Some(Damage::Size)),
             (81, None),
+            (536_870_904, None),
+            (536_870_905, None),
             (u32::MAX, largest),
         ] {
             let mut sized = bytes[..starts[1]].to_vec();
@@ -1502,6 +1601,169 @@ mod tests {
                 why: Damage::Sequence
             }
         );
+    }
+
+    /// No sequence follows the largest: behind a header base of `u64::MAX`, a frame of sequence 0
+    /// is damage, and not the frame after it.
+    #[test]
+    fn no_frame_follows_the_largest_base() {
+        let mut bytes = Vec::new();
+        Header {
+            base: u64::MAX,
+            ..header(false)
+        }
+        .write(&mut bytes);
+        let start = bytes.len();
+        transaction(0).write(&mut bytes).unwrap();
+        let read = read(&bytes).unwrap();
+        assert!(read.transactions.is_empty());
+        let expected = End::Damaged {
+            offset: start,
+            why: Damage::Sequence,
+        };
+        assert_eq!(read.end, expected);
+    }
+
+    /// The writer refuses a frame past its largest: the small change of [`FIXTURE`] takes 130
+    /// octets, its length 122, so it writes within 130 and not within 129, and leaves no octet.
+    #[test]
+    fn the_writer_refuses_a_frame_past_its_largest() {
+        let mut small = transaction(42);
+        small.removed = Vec::new();
+        small.added.truncate(1);
+        let mut out = vec![1];
+        assert_eq!(
+            small.write_within(&mut out, 129),
+            Err(JournalError::TooLong { octets: 122 })
+        );
+        assert_eq!(out, [1]);
+        small.write_within(&mut out, 130).unwrap();
+        assert_eq!(out.len(), 131);
+        // The writer stops at the first record past the bound and encodes no more. The fields
+        // before the records take 45 octets, the first removed record 30 with its flag, and the
+        // checksum 32: 107, though the whole frame is longer.
+        let mut out = vec![1];
+        assert_eq!(
+            transaction(42).write_within(&mut out, 114),
+            Err(JournalError::TooLong { octets: 107 })
+        );
+        assert_eq!(out, [1]);
+    }
+
+    /// The reader writes a frame again with no bound, whatever the bound of the writer: with the
+    /// writer held to 100 octets, which refuses each frame of [`journal`] now, the journal still
+    /// reads whole. Review found a reader that took the bound of the writer passing every test,
+    /// because no frame of a test passed the bound (JFF-004).
+    #[test]
+    fn the_reader_takes_a_frame_past_the_bound_of_the_writer() {
+        let (bytes, starts) = journal();
+        assert!(starts[1] - starts[0] > 100);
+        WRITER_BOUND.with(|bound| bound.set(Some(100)));
+        let refused = transaction(42).write(&mut Vec::new());
+        let reading = read(&bytes);
+        WRITER_BOUND.with(|bound| bound.set(None));
+        assert!(
+            matches!(refused, Err(JournalError::TooLong { .. })),
+            "{refused:?}"
+        );
+        let reading = reading.unwrap();
+        assert_eq!(reading.transactions.len(), 2);
+        assert_eq!(reading.end, End::Whole);
+    }
+
+    /// The public writer writes a frame of exactly 512 MiB and refuses one octet more: 8,190
+    /// records of 65,535 octets of data and one of 24,499 or 24,500, each 14 octets more with its
+    /// owner `a.`, its fields and its flag, and 89 octets of the frame around them. The data is one
+    /// buffer that every record borrows, and `out` holds 512 MiB from the start, so the test takes
+    /// that much memory and no more.
+    #[test]
+    fn the_writer_takes_512_mib_and_not_one_octet_more() {
+        let large: &'static [u8] = Box::leak(vec![7u8; 65_535].into_boxed_slice());
+        let rtype = RecordType::new(65_280);
+        let owner = Name::from_text("a").unwrap();
+        let removed = |data: &'static [u8]| Removed {
+            record: Record::new(
+                owner.clone(),
+                Class::IN,
+                Ttl::new(300).unwrap(),
+                RData::Unknown(dns_proto::UnknownRdata::new(rtype, data).unwrap()),
+            ),
+            how: Removal::Deleted,
+        };
+        let mut largest = transaction(42);
+        largest.added = Vec::new();
+        largest.removed = (0..8_190).map(|_| removed(large)).collect();
+        largest.removed.push(removed(&large[..24_499]));
+        let mut out = Vec::with_capacity(536_870_912);
+        let checksum = largest.write(&mut out).unwrap();
+        assert_eq!(out.len(), 536_870_912);
+        assert_eq!(frame_octets(&out), Ok(536_870_912));
+        assert_eq!(out[out.len() - 32..], checksum);
+        drop(out);
+
+        let mut past = largest;
+        past.removed.pop();
+        past.removed.push(removed(&large[..24_500]));
+        let mut out = Vec::with_capacity(536_870_912);
+        assert_eq!(
+            past.write(&mut out),
+            Err(JournalError::TooLong {
+                octets: 536_870_905
+            })
+        );
+        assert!(out.is_empty());
+    }
+
+    /// The wire form of a record takes at most 16/3 octets for each octet of its line in a master
+    /// file, and 832 more, which the comment of [`MAX_FRAME`] counts on (ADR-168). Each line is the
+    /// widest text that its type reads to the least wire: a short owner left to the origin, no
+    /// lifetime and no class, one record of each type that the samples of `rdata_text` write, and
+    /// a list of `::` in an `ipv6hint`, the widest of all.
+    #[test]
+    fn a_record_takes_at_most_16_thirds_of_its_text_and_832_octets() {
+        let hints = vec!["::"; 4000].join(",");
+        let lines = [
+            "@ A 0.0.0.0".to_string(),
+            "@ AAAA ::".to_string(),
+            "@ NS @".to_string(),
+            "@ CNAME @".to_string(),
+            "@ PTR @".to_string(),
+            "@ DNAME @".to_string(),
+            "@ MX 0 @".to_string(),
+            "@ SOA @ @ 0 0 0 0 0".to_string(),
+            r#"@ TXT "" "" "" """#.to_string(),
+            "@ SRV 0 0 0 @".to_string(),
+            r#"@ NAPTR 0 0 "" "" "" @"#.to_string(),
+            r#"@ HINFO "" """#.to_string(),
+            "@ RP @ @".to_string(),
+            "@ DHCID AAAA".to_string(),
+            "@ DS 0 0 0 00".to_string(),
+            "@ APL 1:0.0.0.0/0".to_string(),
+            r#"@ CAA 0 a """#.to_string(),
+            "@ TLSA 0 0 0 00".to_string(),
+            "@ SSHFP 0 0 00".to_string(),
+            "@ URI 0 0 a:".to_string(),
+            r"@ TYPE65000 \# 0".to_string(),
+            format!("@ SVCB 1 @ ipv6hint={hints}"),
+            format!("@ HTTPS 1 @ ipv6hint={hints}"),
+        ];
+        let origin = Name::from_text("home.arpa").unwrap();
+        for line in &lines {
+            let text = format!("$TTL 0\n{line}\n");
+            let file = crate::master::read(&text, &origin)
+                .unwrap_or_else(|error| panic!("{line}: {error}"));
+            let [record] = &file.records[..] else {
+                panic!("{line}: one record");
+            };
+            let mut wire = Vec::new();
+            record.write(&mut wire).unwrap();
+            assert!(
+                3 * wire.len() <= 16 * line.len() + 3 * 832,
+                "{line}: {} octets for {}",
+                wire.len(),
+                line.len()
+            );
+        }
     }
 
     /// A header of another format is not read, and a flipped bit anywhere in a header, with or

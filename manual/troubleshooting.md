@@ -340,6 +340,11 @@ zone stays stopped until its journal is fixed, so a retry does not help. See "A 
 SERVFAIL, or takes no update". An update that comes while the server stops answers SERVFAIL and
 writes nothing. Send it again once the server is back.
 
+An update whose frame in the journal passes 512 MiB also gets SERVFAIL, and nothing of it is
+written. The log says `is longer than the largest frame`. Only an update that removes most of a zone
+that an older build let grow past its room comes near that size. Send it as several smaller updates,
+each of which removes fewer names.
+
 An update is also refused, with no code, where it breaks a rule of the zones. An MX at a name that
 is an alias is one such case. These are others:
 
