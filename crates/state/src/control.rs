@@ -334,6 +334,11 @@ const MIGRATIONS: &[Migration] = &[
         version: 14,
         statements: ledger_prune::MIGRATION_14,
     },
+    // The index of migration 13 goes, since the stamp took its place (ADR-166).
+    Migration {
+        version: 15,
+        statements: ledger_prune::MIGRATION_15,
+    },
 ];
 
 /// The query of [`ControlStore::last_failure`]. It names the condition of the index

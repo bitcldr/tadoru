@@ -271,6 +271,12 @@ fn used(dir: &std::path::Path) -> ControlStore {
 
 /// What undoes each migration of the prune, newest first, to take a ledger back to `version`.
 fn back_to(connection: &rusqlite::Connection, version: usize) {
+    if version < 15 {
+        connection.execute_batch(super::MIGRATION_13).unwrap();
+        connection
+            .execute("DELETE FROM schema_version WHERE version = 15", [])
+            .unwrap();
+    }
     if version < 14 {
         connection
             .execute_batch(
@@ -386,8 +392,12 @@ fn migration_14_adds_the_stamp_alone() {
         objects,
         "the ledger is at version 13"
     );
-    let store = ControlStore::open(dir.path()).unwrap();
-    let connection = store.lock_for_tests();
+    let connection = super::super::open(
+        &dir.path().join(FILE),
+        super::super::Durability::Flush,
+        &super::super::MIGRATIONS[..14],
+    )
+    .unwrap();
     let expected: Vec<(String, Vec<String>)> = rows
         .into_iter()
         .map(|(table, rows)| {
@@ -454,10 +464,40 @@ fn migration_14_adds_the_stamp_alone() {
     assert_eq!(versions(&connection), (1..=14).collect::<Vec<i64>>());
 }
 
-/// A build that knows migration 13 alone refuses a ledger at 14, so no older binary misreads the
-/// column of the stamp (L2K-010).
+/// Migration 15 drops the index of 13 and changes nothing else (task L2d4): taken back to version
+/// 14, the used ledger has the schema of migrations 1 to 14, and after migration 15 every table
+/// reads the same and `sqlite_schema` loses that index alone. Breaks: a migration 15 that drops
+/// another index, and one that keeps the index of 13.
 #[test]
-fn a_build_before_14_refuses_a_ledger_at_14() {
+fn migration_15_drops_the_index_of_13_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rows, mut objects) = {
+        let store = used(dir.path());
+        let connection = store.lock_for_tests();
+        back_to(&connection, 14);
+        (snapshot(&connection), schema(&connection))
+    };
+    assert_eq!(
+        schema_of_version(14),
+        objects,
+        "the ledger is at version 14"
+    );
+    let store = ControlStore::open(dir.path()).unwrap();
+    let connection = store.lock_for_tests();
+    assert_eq!(snapshot(&connection), rows);
+    let old = objects
+        .iter()
+        .position(|entry| entry.starts_with("index commands_ledger_prune commands"))
+        .unwrap();
+    objects.remove(old);
+    assert_eq!(schema(&connection), objects);
+    assert_eq!(versions(&connection), (1..=15).collect::<Vec<i64>>());
+}
+
+/// A build that knows migration 13 alone refuses a ledger of this build, so no older binary
+/// misreads the column of the stamp (L2K-010).
+#[test]
+fn a_build_before_14_refuses_a_ledger_of_this_build() {
     let dir = tempfile::tempdir().unwrap();
     drop(ControlStore::open(dir.path()).unwrap());
     let refused = super::super::open(
@@ -469,7 +509,7 @@ fn a_build_before_14_refuses_a_ledger_at_14() {
         matches!(
             refused,
             Err(StoreError::SchemaFromTheFuture {
-                found: 14,
+                found: 15,
                 known: 13,
                 ..
             })
