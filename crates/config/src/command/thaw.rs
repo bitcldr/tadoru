@@ -89,9 +89,9 @@ impl ConfigManager {
         keyed: bool,
     ) -> Result<Thaw, CommandError> {
         let _applying = self.hold_applying()?;
-        // A zone that owes the result of a change of records is in the way for now, so the refusal
-        // is kept under no key (ADR-095 Decision 6).
-        self.owed_refusal(zone)?;
+        // A zone that owes the result of a change of records tries it first, and is in the way
+        // where it stays owed, so the refusal is kept under no key (ADR-095 Decision 6).
+        self.tried_refusal(zone)?;
         let summary = format!("zone thaw {zone}, refused");
         match self.thaw_locked(zone, id.clone(), origin.clone(), now, serial) {
             Ok(Thaw::NotFrozen) if keyed => {

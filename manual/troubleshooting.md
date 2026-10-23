@@ -569,18 +569,27 @@ commands are changes of records, the log says `the ledger cannot say which comma
 records`, every zone is held, and the refusal says `could not tell from a change of records`. A start that reads the
 ledger decides those commands.
 
-A running server can owe the result of a change of records too: where the write or the sync of
-its append failed, where `control.sqlite` did not take its outcome, or where the version of the
-records after it is not known. The zone is then held the same way, and its reason in the health
-report says `owes the result of the change of records` with the command id and what did not
-settle. Where `control.sqlite` did not take the outcome but took the place of the change in the
-journal, the zone keeps the version of its records, because the change is served and witnessed. A
-request with the same key answers 503 `unsettled` with that command until a build that settles the
-change starts. A change of records that another process left pending holds its zone the same way
-once the server meets it. Where the server meets a row of a change of records in `control.sqlite`
-that does not read, the request answers 500 `ledger-unread`. Nothing then says which journal that
-change can change, so every zone is held until the server stops, and each refusal says `does not
-read`. The next start reads the ledger again.
+A running server can owe the result of a change of records too: where the write or the sync of its
+append failed, where `control.sqlite` did not take its outcome, or where the version of the records
+after it is not known. The zone is then held the same way, and its reason in the health report says
+`owes the result of the change of records` with the command id and what did not settle. Where
+`control.sqlite` did not take the outcome but took the place of the change in the journal, the zone
+keeps the version of its records, because the change is served and witnessed. Where `control.sqlite`
+did not take the outcome, the next writer of the journal of the zone tries it again first: a client
+update, the record of an ACME challenge, a change of records, a checkpoint by hand, a freeze, a
+thaw, or the prune of the journal. So a ledger that failed for a moment needs nothing. Where no
+change of the configuration came between, the zone takes changes again once a try settles the
+result. After such a change the try still settles `control.sqlite`, and the zone takes changes again
+at the next start. Where the try finds that `control.sqlite` holds another outcome, it stops the
+zone, as the next paragraph says. Until then, each of those writers is refused as above, and a
+request with the same key answers 503 `unsettled` with that command. A change whose version is not
+known settles only under the revision that ran it, so after a change of the configuration it waits
+for the next start. A change whose append did not settle waits for the next start too. A change of
+records that another process left pending holds its zone the same way once the server meets it.
+Where the server meets a row of a change of records in `control.sqlite` that does not read, the
+request answers 500 `ledger-unread`. Nothing then says which journal that change can change, so
+every zone is held until the server stops, and each refusal says `does not read`. The next start
+reads the ledger again.
 
 Where `control.sqlite` and the server disagree on a change of records, for example where the row
 of the change says it settled another way, the server stops that zone. It answers SERVFAIL and

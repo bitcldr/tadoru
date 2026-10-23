@@ -841,6 +841,16 @@ impl ConfigManager {
 
 #[cfg(test)]
 impl ConfigManager {
+    /// Owe a change of zone `id` served at `head` with no version known, whose row and command the
+    /// audit took, for a test of a writer of another module: its try reads both gone, and settles
+    /// it with no write of the ledger, with the head back at `head`.
+    #[allow(clippy::unwrap_used)]
+    pub(in crate::command) fn owe_audited_change_for_tests(&self, id: &zone::ZoneId, head: Head) {
+        let key = super::tests::submission(id.as_str(), "owed", None, "op").key();
+        let command = key.command([3; 16]).unwrap();
+        self.owe(id, OwedResult::landed(key, command, Served::forged(head)));
+    }
+
     /// Owe the settlement `failed` of a change of zone `id` under the key `key`, whose append the
     /// journal refused and which the ledger did not take, for a test of a writer of another
     /// module: a pending row at the place after the journal as it stands, and its command at

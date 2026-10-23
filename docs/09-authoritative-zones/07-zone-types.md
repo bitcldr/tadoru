@@ -1742,8 +1742,20 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       each of the three writers with a result that settles at its clock and with the lock held, and
       then does its work; one that stays owed; one whose try stops the zone; a second change that
       waits with `503` `unsettled`; and a client update whose `wanted` runs after the try.
-- [ ] The record change of ADR-095, task 7a3b: `config`: the try in a checkpoint by hand, a
-      freeze, a thaw and the prune.
+- [x] The record change of ADR-095, task 7a3b: `config`: the try in a checkpoint by hand, a freeze
+      at both of its locks, a thaw, and the prune of a journal, right after each lock and before any
+      read. The checkpoint, the freeze and the thaw (`tried_refusal`) go on to their own answer for
+      a stopped zone where the try stopped it. The prune tries every owed zone from the map before
+      the list of the zones, holds a zone that its try stopped with no read of it, and tries the
+      chosen zone again at its final lock. The checkpoint with the server stopped keeps its refusal.
+      `manual/troubleshooting.md` says that the next writer of the journal settles a result that the
+      ledger did not take, so a ledger that failed for a moment needs nothing. Tests: each of these
+      writers with a result that settles at the wall clock with the lock held, and then does its
+      work, one that stays owed, and one whose try stops the zone; a result owed between the two
+      locks of a freeze, and one owed during the copy of a prune, each settled in the ledger; a
+      prune at its first lock; a prune whose try stops the zone, with no read of its journal; no
+      settlement at the checkpoint with the server stopped; and a stop at the try, answered exactly
+      as a stop, with the keyed checkpoint, freeze and thaw keeping their refusal under the key.
 - [ ] The record change of ADR-095, task 7a3c: `config`: the try in the tick of the checkpoints.
 - [ ] The record change of ADR-095, task 7a4: `config`: the try in every generation, through a token
       that only a try makes and that `apply_locked` takes, and the generation that goes on with the
