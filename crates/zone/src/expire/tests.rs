@@ -753,16 +753,22 @@ const SEED_REFUSED: &str = "$TTL 300\n@ SOA ns admin 1 3600 600 604800 300\n@ NS
     ns A 192.0.2.53\n@ MX 10 mail\nmail A 192.0.2.25 ;refreshed=2026-09-02T00:00:00Z\n\
     * CNAME elsewhere.example.\n";
 
-/// The seeds of the fuzz target `zone_expire`: eleven bytes of choices, then a zone. The choices
-/// are the scheme and the two intervals, the time of the clock of aging, and the time of the
-/// serial. Here a sweep that takes the groups of the zone, one at a time before most deadlines,
-/// each scheme, a sweep that a rule refuses, one with intervals that keep everything, one at a time
+/// The seeds of the fuzz target `zone_expire`: thirteen bytes of choices, then a zone. The choices
+/// are the scheme and the two intervals, the time of the clock of aging, the time of the serial,
+/// and the count and the pattern of the generated lines. Here a sweep that takes the groups of the
+/// zone, one at a time before most deadlines, each scheme, a sweep past the bound of 1,000 records
+/// by generated lines, of many ages and of one, a first group past it alone, a sweep past the bound
+/// of 1 MiB, a sweep that a rule refuses, one with intervals that keep everything, one at a time
 /// far from the marks, and groups of one age that the least record of a whole group orders. Written
 /// by `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds`, and held to that writer here.
 #[test]
 fn seeds_for_the_zone_expire_target() {
     let autumn = |days: u32| (days * 86_400) << 1 | 1;
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/zone_expire");
+    // A zone with no time, so the generated lines alone age.
+    let bare = "$TTL 300\n@ SOA ns admin 1 3600 600 604800 300\n@ NS ns\nns A 192.0.2.53\n";
+    // The choices are the scheme, the two intervals, and the count and the pattern of the
+    // generated lines.
     // Groups of one age at the bound, where the protected A of `ns` orders its group of 1,000
     // DHCID records before the TXT record at `ns` (A4C-003).
     let mark = " ;refreshed=2026-09-15T00:00:00Z";
@@ -771,20 +777,38 @@ fn seeds_for_the_zone_expire_target() {
          ns TXT \"t\"{mark}\n",
         dhcids("ns", 1_000, mark)
     );
-    let seeds: [(&str, [u8; 3], u32, u32, &str); 8] = [
-        ("sweep", [0, 0, 0], autumn(30), 0, SEED_ZONE),
-        ("early", [0, 0, 0], autumn(10), 0, SEED_ZONE),
-        ("unix-time", [1, 1, 1], autumn(60), 2_000_000_000, SEED_ZONE),
-        ("date", [2, 0, 0], autumn(60), 1_790_812_800, SEED_ZONE),
-        ("refused", [0, 0, 0], autumn(30), 0, SEED_REFUSED),
-        ("kept", [0, 255, 255], autumn(30), 0, SEED_ZONE),
-        ("far", [0, 0, 0], 0x2000_0000, 0, SEED_ZONE),
-        ("least", [0, 0, 0], autumn(45), 0, &least),
+    let seeds: [(&str, [u8; 5], u32, u32, &str); 13] = [
+        ("sweep", [0, 0, 0, 0, 0], autumn(30), 0, SEED_ZONE),
+        ("early", [0, 0, 0, 0, 0], autumn(10), 0, SEED_ZONE),
+        (
+            "unix-time",
+            [1, 1, 1, 0, 0],
+            autumn(60),
+            2_000_000_000,
+            SEED_ZONE,
+        ),
+        (
+            "date",
+            [2, 0, 0, 0, 0],
+            autumn(60),
+            1_790_812_800,
+            SEED_ZONE,
+        ),
+        ("bound", [0, 0, 0, 200, 3], autumn(120), 0, SEED_ZONE),
+        ("owners", [0, 0, 0, 255, 40], autumn(45), 0, SEED_ZONE),
+        ("one-age", [0, 0, 0, 200, 0x83], autumn(45), 0, SEED_ZONE),
+        ("octets", [0, 0, 0, 30, 0x45], autumn(120), 0, SEED_ZONE),
+        ("alone", [0, 0, 0, 255, 0x80], autumn(45), 0, bare),
+        ("refused", [0, 0, 0, 0, 0], autumn(30), 0, SEED_REFUSED),
+        ("kept", [0, 255, 255, 4, 7], autumn(30), 0, SEED_ZONE),
+        ("far", [0, 0, 0, 2, 1], 0x2000_0000, 0, SEED_ZONE),
+        ("least", [0, 0, 0, 0, 0], autumn(45), 0, &least),
     ];
     for (label, choices, now, serial, text) in seeds {
-        let mut bytes = choices.to_vec();
+        let mut bytes = choices[..3].to_vec();
         bytes.extend_from_slice(&now.to_be_bytes());
         bytes.extend_from_slice(&serial.to_be_bytes());
+        bytes.extend_from_slice(&choices[3..]);
         bytes.extend_from_slice(text.as_bytes());
         if std::env::var_os("TADORU_WRITE_FUZZ_SEEDS").is_some() {
             std::fs::create_dir_all(&dir).unwrap();

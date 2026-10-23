@@ -268,7 +268,7 @@ the design of each stays in `05-dynamic-updates.md`.
       and the kept counts, the change, its frame, its replay and the bound of its text. A refusal is
       right only where the replay of the change of the model breaks a rule, with the same error.
       Its seeds.
-- [ ] Aging, A4c2: generated lines in the inputs of `zone_expire`, of one age or of many and with
+- [x] Aging, A4c2: generated lines in the inputs of `zone_expire`, of one age or of many and with
       large TXT records, so a sweep passes both bounds, a second sweep of the zone after, and one
       outcome for two reads of an input and for the other order of the lines. No input has failed
       the target, so it has no regressions.
