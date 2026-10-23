@@ -14,7 +14,7 @@ use core::fmt;
 
 use dns_proto::{Name, RData, Record, RecordType, Soa, Ttl};
 
-use crate::Zone;
+use crate::{Refreshed, Zone};
 
 impl Zone {
     /// The zone as master file text, which reads back into the same zone where it fits the bounds
@@ -48,15 +48,20 @@ impl Zone {
     ///
     /// The export itself does not add up: `$TTL` and the widths of its columns follow the whole
     /// zone. This bound takes each line at the widest that the export lays it out: the master line
-    /// of the record ([`Zone::record_text_bound`]), the lines of `$ORIGIN` and `$TTL`, and each
-    /// ANAME target. So the bound of a zone after a change is the bound before with the records of
-    /// the change taken away and added ([`crate::Change::text_bound_after`]), and no update counts
-    /// the records of its zone one by one.
+    /// of the record with its mark where it has a time ([`Zone::record_text_bound`]), the lines of
+    /// `$ORIGIN` and `$TTL`, and each ANAME target. So the bound of a zone after a change is the
+    /// bound before with the records of the change taken away and added
+    /// ([`crate::Change::text_bound_after`]), and no update counts the records of its zone one by
+    /// one. A record turned off has no time (ADR-156 point 1), so its line has no mark.
     pub fn text_bound(&self) -> u64 {
-        let records = self
+        let served = self
             .holds()
-            .chain(self.turned_off())
-            .map(Self::record_text_bound);
+            .map(|record| Self::record_text_bound(record, self.time_of(record)));
+        let off = self
+            .turned_off()
+            .iter()
+            .map(|record| Self::record_text_bound(record, None));
+        let records = served.chain(off);
         let anames = self.anames.values().flat_map(|owner| {
             let name = text_length(owner.name());
             owner
@@ -71,14 +76,21 @@ impl Zone {
     }
 
     /// The most octets that `record` takes in [`Zone::export`], served or turned off: its master
-    /// line and [`LINE_SLACK`], and a SOA with [`SOA_SLACK`] more for the lines of its numbers.
-    pub fn record_text_bound(record: &Record<'_>) -> u64 {
+    /// line and [`LINE_SLACK`], a SOA with [`SOA_SLACK`] more for the lines of its numbers, and a
+    /// record with the time `time` with [`TIME_SLACK`] more for its mark (ADR-156 point 5).
+    pub fn record_text_bound(record: &Record<'_>, time: Option<Refreshed>) -> u64 {
         let line = u64::try_from(Self::master_line(record).len()).unwrap_or(u64::MAX);
         let soa = match record.record_type() {
             RecordType::SOA => SOA_SLACK,
             _ => 0,
         };
-        line.saturating_add(LINE_SLACK).saturating_add(soa)
+        let mark = match time {
+            Some(_) => TIME_SLACK,
+            None => 0,
+        };
+        line.saturating_add(LINE_SLACK)
+            .saturating_add(soa)
+            .saturating_add(mark)
     }
 
     /// `record` as one line of a master file with its owner absolute: the owner, the lifetime,
@@ -113,6 +125,12 @@ const LINE_SLACK: u64 = 64;
 /// line of the closing parenthesis. Its master line takes 19 octets past them at least, with the
 /// five numbers. So the SOA takes 540 octets at most past its master line.
 const SOA_SLACK: u64 = 512;
+
+/// What the mark of a record with a time adds to its line (ADR-156 point 5): a blank, `;`, the
+/// word `refreshed=` and a moment of 20 octets, `YYYY-MM-DDTHH:MM:SSZ`, at the end of a line with
+/// no comment. After the `;` of an existing comment it is the mark and one blank, 31 octets. Every
+/// time of a zone is in the range of a mark, so its year has four digits.
+pub(crate) const TIME_SLACK: u64 = 32;
 
 /// The lines of `$ORIGIN` and `$TTL` past the apex: 9 octets, and 6 with ten digits.
 const HEAD_SLACK: u64 = 25;

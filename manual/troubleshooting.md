@@ -359,7 +359,8 @@ is an alias is one such case. These are others:
   problem says `after this change` or `This change of zone <zone-id> needs that room`, for an
   update, the record of an ACME challenge and a change of records alike. Remove records, or move a
   subtree of names into a zone of its own. The server counts the size of a zone
-  generously, so it refuses before the file is full. An update whose zone writes a shorter text after
+  generously, so it refuses before the file is full. A record with a `;refreshed=` mark counts 32
+  octets more, for its mark. An update whose zone writes a shorter text after
   it, such as most updates that only remove records, passes this check where that text fits. A zone
   whose text is past 16 MiB takes no update: run `tadoru zone freeze <zone-id>`, make its files
   smaller, then run `tadoru zone thaw <zone-id>`. Where the whole

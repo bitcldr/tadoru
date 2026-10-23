@@ -170,7 +170,7 @@ the design of each stays in `05-dynamic-updates.md`.
       was one line here, and the plan pass split it into A1b1 to A1b6, each one commit (A1BP-003,
       A1BP-011). Tests: the bounds of the range, and a zone built with a time on the SOA and on a
       record that it does not serve.
-- [ ] Aging, A1b2: 32 octets of text for each timed record in the bound of ADR-094:
+- [x] Aging, A1b2: 32 octets of text for each timed record in the bound of ADR-094:
       `Zone::text_bound`, `Zone::record_text_bound` with the time of the record, and
       `Change::text_bound_after` from the zone before, which judges the adds after the removals and
       counts a time change by its mark alone. Tests: a zone whose bound is counted by hand, and the

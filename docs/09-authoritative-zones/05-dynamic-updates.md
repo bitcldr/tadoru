@@ -2003,7 +2003,7 @@ undo. `03-config-store-and-api/14-backup-restore.md` gets a note in the same com
 
 ADR-156 decides the design, and the aging tasks of `10-dynamic-updates-later.md` build it.
 
-As built so far (A1a2 to A1b1):
+As built so far (A1a2 to A1b2):
 
 - `Zone` keeps `times`, a map from the identity of each served record (`RecordKey`) to its time. The
   marks of the files give the times, each turned into the identity of its record before the compile
@@ -2018,6 +2018,12 @@ As built so far (A1a2 to A1b1):
   `Zone::keep_times`, which each constructor of a zone with times calls, keeps a time only for a
   record that the zone serves and that is no SOA. The journal reads a time as a number, because a
   frame of another build can hold any, and the replay refuses one out of range with `TimeRange`.
+- The text bound of ADR-094 counts 32 octets more for each timed record (A1b2), what its mark adds
+  to its line: `Zone::record_text_bound` takes the time of the record. `Change::text_bound_after`
+  takes the zone before and judges the adds after the removals, as the replay does. An add of a
+  record that the zone serves as written, which the change does not remove or turn on, is a time
+  change: its line stays, and its mark comes, goes or stays. So a set on a static record adds 32
+  octets, a clear takes 32 away, and a new time adds nothing. A record turned off has no mark.
 - The replay and the fold read the times of a frame. An `Addition::New` of a record that the zone
   serves as written after the removals sets or clears its time, and one of any other record adds it,
   with its time or none. The SOA is never a time change. A time on `TurnedOn`, on `AddedOff`, on a
@@ -2026,7 +2032,9 @@ As built so far (A1a2 to A1b1):
   `TimeRange`, and a time on the SOA is `TimedSoa`. A frame at an equal serial changes times alone:
   no removal, no turn on or add off, and every add a time change, else `SerialNotAhead`. Where the
   serial moves, an add of a record that the zone holds at another lifetime or in another case of the
-  owner is `Held`.
+  owner is `Held`. A second time change of one record in a frame is `Held` too (A1b2): no writer
+  writes one, and the bound of the text counts each time change once. Review found two sets of one
+  record replayed last wins (B1C-003).
 - A replacement with the same identity carries the time of the record (A1a4): a new lifetime, or
   another case of the owner or of a name in the data, by an update or by the API. `Change.times`
   holds the time of each added record that carries one (`Change::carry_times`), the zone after

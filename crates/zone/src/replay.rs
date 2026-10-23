@@ -152,7 +152,8 @@ pub enum ReplayError {
         rtype: RecordType,
     },
     /// A record that the transaction adds, where the zone holds its identity at another lifetime or
-    /// in another case of its owner, or where the same frame added or turned on the record already.
+    /// in another case of its owner, or where the same frame added, turned on or changed the time
+    /// of the record already.
     /// An add of a record that the zone serves as written is a change of its time, not this.
     #[error("transaction {sequence} adds a {rtype} record at {name} that the zone already holds")]
     Held {
@@ -509,6 +510,11 @@ impl Zone {
         // of one record, or a time on a record that the frame turned on. Review found both read as
         // time changes (A1N-001).
         let mut brought: HashSet<RecordKey> = HashSet::new();
+        // The keys whose time this frame changed. A second time change of one record in a frame
+        // is refused, as a second add of one record is: no writer writes one, and the bound of the
+        // text counts each time change once. Review found two sets of one record replayed last
+        // wins (B1C-003).
+        let mut retimed: HashSet<RecordKey> = HashSet::new();
         for added in &transaction.added {
             let record = &added.record;
             let key = record_key(record);
@@ -563,6 +569,9 @@ impl Zone {
                     // lifetime, is a time change: a time sets it, none clears it. The removals of
                     // the frame came first, so a record that it removes and adds again is new.
                     if !soa && replaying.serves_as_written(record) {
+                        if !retimed.insert(key) {
+                            return Err(held(sequence, record));
+                        }
                         replaying.set_time(record, time);
                         continue;
                     }
