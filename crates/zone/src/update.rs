@@ -15,8 +15,8 @@ use dns_proto::{
 use crate::export::TIME_SLACK;
 use crate::serial::is_ahead;
 use crate::{
-    AgingNow, Aname, Origin, RecordKey, Refreshed, SerialScheme, UpdatePolicy, Zone, ZoneError,
-    ZoneWarning, key_of, record_key,
+    Aging, AgingNow, Aname, Origin, RecordKey, Refreshed, SerialScheme, UpdatePolicy, Zone,
+    ZoneError, ZoneWarning, key_of, record_key,
 };
 
 /// WKS, which `dns-proto` names by number alone. An add of it replaces the record of the same
@@ -39,14 +39,15 @@ pub struct Applied {
 /// The records that an update removed and added, against the zone before it.
 ///
 /// A record counts by its owner, its type, its data and its lifetime, each as written. So a record
-/// that an update deletes and adds again the same is no change, and a new lifetime is a removal and
-/// an add. An add of a record that the set still holds keeps the zone's record, so an add that
-/// differs from it in the case of a name alone is no change. A deletion and an add in another case
-/// is a change, and the zone takes the case of the add. A change that moves the serial carries the
-/// SOA before in `removed` and the SOA after in `added`.
+/// that an update deletes and adds again the same is no change, unless aging moves its time, and a
+/// new lifetime is a removal and an add. An add of a record that the set still holds keeps the
+/// zone's record, so an add that differs from it in the case of a name alone is no change. A
+/// deletion and an add in another case is a change, and the zone takes the case of the add. A
+/// change that moves the serial carries the SOA before in `removed` and the SOA after in `added`.
 ///
 /// Both lists are in a fixed order: `removed` in the order of the zone, owner by owner, and `added`
-/// in the order of the zone after the update.
+/// in the order of the zone after the update, then the time changes of a refresh of aging, each a
+/// record that the zone serves as written, in canonical DNS order ([`Zone::update_aged`]).
 ///
 /// `off_removed` and `off_added` are the records that leave and join the list of records turned
 /// off, each an `;off` line (ADR-069, `07-zone-types.md`), counted the same way. A record in
@@ -507,10 +508,13 @@ impl Zone {
     /// update adds new, and that the zone before did not serve by its identity, takes the time of
     /// `reading`: the time of [`AgingNow::Running`] or [`AgingNow::Held`], and none for
     /// [`AgingNow::Unavailable`], where the record stays static and the update still applies
-    /// (ADR-165). An add that a rule ignores adds nothing and takes nothing. In a zone without
-    /// aging it is [`Zone::update`]. ACME calls [`Zone::update`] and the API calls `Zone::edit`,
-    /// and neither ages a record. Review found the API named as a caller of [`Zone::update_strict`]
-    /// (A3C-004).
+    /// (ADR-165). A refresh of a timed record past its no-refresh interval moves its time to a
+    /// running reading. Where it moves the time of a record that the change does not add, the
+    /// record joins `added` as the zone serves it, a time change, so an update that changes no
+    /// record gives a change of times alone at the serial of the zone. An add that a rule ignores
+    /// adds nothing and takes nothing. In a zone without aging it is [`Zone::update`]. ACME calls
+    /// [`Zone::update`] and the API calls `Zone::edit`, and neither ages a record. Review found the
+    /// API named as a caller of [`Zone::update_strict`] (A3C-004).
     pub fn update_aged(
         &self,
         update: &Update<'_>,
@@ -553,9 +557,9 @@ impl Zone {
         let working = self.worked(update, scheme, now, mode)?;
         let mut change = working.change();
         change.carry_times(self);
-        let aged = self.policy.as_ref().and_then(UpdatePolicy::aging).is_some();
-        if let (Some(reading), true) = (reading, aged) {
-            self.age(&working, &mut change, reading);
+        let aging = self.policy.as_ref().and_then(UpdatePolicy::aging).copied();
+        if let (Some(reading), Some(aging)) = (reading, aging) {
+            self.age(&working, &mut change, reading, &aging);
         }
         self.applied(working, change)
     }
@@ -575,11 +579,23 @@ impl Zone {
     }
 
     /// The times of aging of an update, on `change`, its change with the carried times (ADR-156
-    /// point 1): each record that it adds, that the update traced, and whose identity the zone
-    /// before did not serve, takes the time of `reading`, where it gives one. The SOA never ages.
-    fn age(&self, working: &Working, change: &mut Change, reading: AgingNow) {
-        let stamp = match reading {
-            AgingNow::Running(time) | AgingNow::Held(time) => time,
+    /// points 1, 6 and 7): each record that it adds, that the update traced, and whose identity the
+    /// zone before did not serve, takes the time of `reading`, where it gives one. The SOA never
+    /// ages.
+    ///
+    /// A refresh is a record in the trace that the zone serves before and after the update, by its
+    /// identity: a repeat add, a delete and an add, or an add at a new lifetime. Where the clock
+    /// runs, it moves the time of a timed record to the reading once the no-refresh interval of
+    /// `aging` has passed since that time, as seconds with checked arithmetic. A time in the future
+    /// and a time whose interval overflows stay. A static record stays static. A held clock and a
+    /// clock with no time move nothing. A record whose time moves and that the change does not add
+    /// joins the change as the zone serves it, a time change, so an update that changes no record
+    /// is a change of times alone at the serial of the zone (ADR-156 point 3). In this commit each
+    /// record is a group of its own, and A3a3 groups the records of RFC 4703.
+    fn age(&self, working: &Working, change: &mut Change, reading: AgingNow, aging: &Aging) {
+        let (stamp, running) = match reading {
+            AgingNow::Running(time) => (time, true),
+            AgingNow::Held(time) => (time, false),
             AgingNow::Unavailable => return,
         };
         let mut times: HashMap<RecordKey, (Record<'static>, Refreshed)> = change
@@ -600,6 +616,43 @@ impl Zone {
                 && !removed.contains(&key);
             if new {
                 times.insert(key, (record.clone(), stamp));
+            }
+        }
+        if running {
+            let interval = aging.no_refresh_interval().as_secs();
+            // The time first, from the map of the zone, which skips a static record, and then the
+            // record as the sets hold it after the changes, which is none for a record that a later
+            // change of the update deleted. No name is scanned. Review found a scan of the name for
+            // each add under the lock of the applier (A3N-001).
+            let mut moved: Vec<(RecordKey, Record<'static>)> = working
+                .trace
+                .iter()
+                .filter_map(|(key, traced)| {
+                    let due = self.times.get(key)?.get().checked_add(interval)?;
+                    if stamp.get() < due {
+                        return None;
+                    }
+                    let held = working.held(&traced.name, key.1, &key.2)?;
+                    Some((key.clone(), held))
+                })
+                .collect();
+            moved.sort_by(|(_, one), (_, other)| crate::canonical_order(one, other));
+            let places: HashMap<RecordKey, usize> = change
+                .added
+                .iter()
+                .enumerate()
+                .map(|(at, record)| (record_key(record), at))
+                .collect();
+            for (key, held) in moved {
+                match places.get(&key) {
+                    Some(at) => {
+                        times.insert(key, (change.added[*at].clone(), stamp));
+                    }
+                    None => {
+                        change.added.push(held.clone());
+                        times.insert(key, (held, stamp));
+                    }
+                }
             }
         }
         // Each identity once, as the keys of the map, so `Times::new` takes the list.

@@ -245,11 +245,16 @@ the design of each stays in `05-dynamic-updates.md`.
       writers that give no time, `Zone::edit` on an aged zone, a carried time with a held clock and
       with none, a replacement and an add deleted again, the replay of each frame, an add as written
       with no time, and the count of keys for 1,000 adds at a name of 50,000 records.
-- [ ] Aging, A3a2: the no-refresh gate of one record. A repeat add, or a delete and an add, of a
-      timed record past the no-refresh interval moves its time to a running reading, with checked
-      arithmetic, and a change of times alone keeps the serial. Tests: the gate one second before
-      the interval and at it, two TXT records at one owner with different times, an overflow, a
-      held clock and `Unavailable`.
+- [x] Aging, A3a2: the no-refresh gate of one record. A repeat add, a delete and an add, or an add
+      at a new lifetime of a timed record past the no-refresh interval moves its time to a running
+      reading, with checked arithmetic, and a change of times alone keeps the serial. Each record
+      is a group of its own until A3a3. Tests: the gate one second before the interval and at it,
+      a delete and an add, a new lifetime, a repeat add in another case, a repeat add and then a
+      delete of the record, two TXT records at one owner with different times, a time in the
+      future at the last moment of the clock, a static record, a held clock, `Unavailable`, a
+      refresh beside a change of records, and the count of keys for 1,000 refreshes at a name of
+      50,000 records. A newest time plus an interval
+      cannot overflow a u64 within the range of a mark, so no test reaches that check.
 - [ ] Aging, A3a3: the groups of RFC 4703 at one name (A, AAAA, PTR and DHCID), which a refresh or
       a new member moves together. The gate reads one snapshot of the group, after the removals and
       before the adds, and a static member is a trigger. Tests: the scenarios of aging in

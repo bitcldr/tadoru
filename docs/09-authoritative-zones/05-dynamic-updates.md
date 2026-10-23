@@ -2003,7 +2003,7 @@ undo. `03-config-store-and-api/14-backup-restore.md` gets a note in the same com
 
 ADR-156 decides the design, and the aging tasks of `10-dynamic-updates-later.md` build it.
 
-As built so far (A1a2 to A4c2, and A3a1):
+As built so far (A1a2 to A4c2, and A3a1 to A3a2):
 
 - `Zone` keeps `times`, a map from the identity of each served record (`RecordKey`) to its time. The
   marks of the files give the times, each turned into the identity of its record before the compile
@@ -2089,12 +2089,24 @@ As built so far (A1a2 to A4c2, and A3a1):
   change adds, that the update traced, and whose identity the zone before did not serve, takes the
   time of a `Running` or a `Held` reading, and none for `Unavailable` (ADR-165). Its key is not
   among the removals of the change, which holds every replacement, so the check costs one set and
-  no scan of a name. A replacement keeps its carried time (A1a4) with a held clock and with none.
+  no scan of a name. A replacement keeps its carried time (A1a4) inside the no-refresh interval,
+  with a held clock and with none.
   `Zone::update`, which ACME calls, and `Zone::edit`, which the API calls, never age a record.
   `Zone::applied` takes an add of a record that it serves as written after the removals as a time
   change where the change gives it a time, as the replay does, and refuses it otherwise as
-  `Unreplayable`. Refreshes come with A3a2, and the wiring of the clock with A3b, so nothing an
-  operator sees changes yet.
+  `Unreplayable`. The wiring of the clock comes with A3b, so nothing an operator sees changes yet.
+- The no-refresh gate (A3a2, `Zone::update_aged`): a refresh is a record in the trace that the zone
+  serves before and after the update, by its identity: a repeat add, a delete and an add, or an add
+  at a new lifetime. Where the reading is `Running`, it moves the time of a timed record to the
+  reading once the time plus the no-refresh interval, as seconds with checked arithmetic, is at or
+  before the reading. A time in the future stays, and a static record stays static. A record whose
+  time moves and that the change does not add joins the change as the zone serves it, a time change,
+  after the record adds in canonical DNS order. The record comes from the sets after the changes, so
+  a record that a later change of the update deletes moves nothing, and a repeat add in another case
+  moves the record as the zone writes it. So an update that changes no record writes a change of
+  times alone at the serial of the zone (ADR-156 point 3), and one that changes records carries its
+  time changes in the same frame. Each record is a group of its own until A3a3 groups the records of
+  RFC 4703.
 - A change of times alone passes the room of ADR-094 where it does not grow the bound, a new time
   or a clear, and its export after is no longer than the export before and still fits one master
   file and the set (A1b6, ADR-156 point 3). So a zone past a cap by its bound takes a refresh, and

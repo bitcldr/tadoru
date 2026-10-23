@@ -424,3 +424,237 @@ fn an_aged_update_costs_its_adds_and_not_their_product() {
     assert_eq!(applied.change.times().len(), 1_000);
     assert!(keys < 10 * 51_000, "{keys} keys");
 }
+
+/// `aged_update`, with the frame of its change replayed onto the zone before to the zone after, and
+/// the bound of the text that the change carries the bound of the zone after.
+fn checked(zone: &Zone, updates: &[Vec<u8>], reading: AgingNow) -> Applied {
+    let applied = aged_update(zone, updates, reading);
+    if !applied.change.is_empty() {
+        let replayed = zone.replay(&transaction_of(zone, &applied)).unwrap();
+        assert_eq!(replayed, applied.zone, "{reading:?}");
+        assert_eq!(
+            applied.change.text_bound_after(zone, zone.text_bound()),
+            Some(applied.zone.text_bound()),
+            "{reading:?}"
+        );
+    }
+    applied
+}
+
+/// The timed address of [`AGED`] at the time `at`.
+fn nas_at(at: u64) -> String {
+    format!("nas.home.arpa. A 192.0.2.10 {at}")
+}
+
+/// A repeat add of a timed record moves its time once its no-refresh interval has passed, and not a
+/// second before (ADR-156 point 6). The move is a change of times alone: the change adds the record
+/// as the zone serves it, removes nothing and keeps the serial, and its frame replays (A3Q-002).
+/// Breaks: `>` for `>=`; the time change left out of the change; `Zone::applied` without the time
+/// changes of the replay.
+#[test]
+fn a_repeat_add_moves_a_time_once_its_no_refresh_interval_has_passed() {
+    let zone = aged();
+    let repeat = [data("nas", Class::IN, 300, a(10))];
+    let inside = checked(&zone, &repeat, AgingNow::Running(time(DAY_1 + DAY - 1)));
+    assert!(inside.change.is_empty());
+    assert_eq!(times(&inside.zone), [nas_at(DAY_1)]);
+    let past = checked(&zone, &repeat, AgingNow::Running(time(DAY_1 + DAY)));
+    assert!(past.change.removed.is_empty());
+    assert_eq!(past.change.added, set(&zone, "nas", RecordType::A));
+    assert!(past.change.changes_times_alone(&zone));
+    assert_eq!(past.zone.soa().serial, zone.soa().serial);
+    assert_eq!(times(&past.zone), [nas_at(DAY_1 + DAY)]);
+}
+
+/// A delete and an add of one record refresh it as a repeat add does: nothing inside the interval,
+/// a change of times alone past it.
+#[test]
+fn a_delete_and_an_add_refresh_as_a_repeat_add_does() {
+    let zone = aged();
+    let again = [
+        data("nas", Class::NONE, 0, a(10)),
+        data("nas", Class::IN, 300, a(10)),
+    ];
+    let inside = checked(&zone, &again, AgingNow::Running(time(DAY_1 + 3_600)));
+    assert!(inside.change.is_empty());
+    let past = checked(&zone, &again, AgingNow::Running(time(DAY_1 + 2 * DAY)));
+    assert!(past.change.changes_times_alone(&zone));
+    assert_eq!(times(&past.zone), [nas_at(DAY_1 + 2 * DAY)]);
+}
+
+/// An add at a new lifetime replaces the record. Inside the interval it keeps its carried time,
+/// and past it the time moves to the reading (D4 of the plan). Break: the carried time kept past
+/// the interval.
+#[test]
+fn a_new_lifetime_takes_the_carried_time_or_the_reading() {
+    let zone = aged();
+    let longer = [data("nas", Class::IN, 600, a(10))];
+    let inside = checked(&zone, &longer, AgingNow::Running(time(DAY_1 + 3_600)));
+    assert_eq!(
+        set(&inside.zone, "nas", RecordType::A)[0].ttl.seconds(),
+        600
+    );
+    assert_eq!(times(&inside.zone), [nas_at(DAY_1)]);
+    let past = checked(&zone, &longer, AgingNow::Running(time(DAY_1 + 2 * DAY)));
+    assert_eq!(times(&past.zone), [nas_at(DAY_1 + 2 * DAY)]);
+    assert_ne!(past.zone.soa().serial, zone.soa().serial);
+}
+
+/// Two TXT records at one owner are two groups (ADR-156 point 7): with one old and one fresh, a
+/// repeat add of both moves the old one and keeps the time of the fresh one (A3Q-003). Break: the
+/// gate on the newest time of the set.
+#[test]
+fn two_records_of_one_set_refresh_apart() {
+    let text = format!(
+        "{AGED}t TXT \"a\" ;refreshed=2026-10-01T00:00:00Z\n\
+         t TXT \"b\" ;refreshed=2026-10-02T12:00:00Z\n"
+    );
+    let zone = Zone::read(ZoneId::new("home-arpa").unwrap(), name("home.arpa"), &text)
+        .unwrap()
+        .with_policy(Some(policy(Some(intervals()))));
+    let txt = |text: &'static [u8]| -> RData<'static> { RData::Txt(TxtData::new(text).unwrap()) };
+    let both = [
+        data("t", Class::IN, 300, txt(b"\x01a")),
+        data("t", Class::IN, 300, txt(b"\x01b")),
+    ];
+    let now = DAY_1 + 2 * DAY;
+    let applied = checked(&zone, &both, AgingNow::Running(time(now)));
+    assert_eq!(
+        times(&applied.zone),
+        [
+            nas_at(DAY_1),
+            format!("t.home.arpa. TXT \"a\" {now}"),
+            format!("t.home.arpa. TXT \"b\" {}", DAY_1 + DAY + DAY / 2),
+        ]
+    );
+}
+
+/// A held clock and a clock with no time move no time, however old the record (ADR-156 point 9).
+/// Break: the gate open on a held reading.
+#[test]
+fn a_held_clock_or_no_time_moves_nothing() {
+    let zone = aged();
+    let repeat = [data("nas", Class::IN, 300, a(10))];
+    for reading in [AgingNow::Held(time(DAY_1 + 5 * DAY)), AgingNow::Unavailable] {
+        let applied = checked(&zone, &repeat, reading);
+        assert!(applied.change.is_empty(), "{reading:?}");
+        assert_eq!(times(&applied.zone), [nas_at(DAY_1)]);
+    }
+}
+
+/// A time in the future stays: the last moment of a mark is never past its interval, even at the
+/// last moment of the clock. A static record re-added stays static and writes nothing. Break: the
+/// gate read as the distance between the two times.
+#[test]
+fn a_time_in_the_future_and_a_static_record_stay() {
+    let text = format!("{AGED}far TXT \"f\" ;refreshed=9999-12-31T23:59:59Z\n");
+    let zone = Zone::read(ZoneId::new("home-arpa").unwrap(), name("home.arpa"), &text)
+        .unwrap()
+        .with_policy(Some(policy(Some(intervals()))));
+    let far = [data(
+        "far",
+        Class::IN,
+        300,
+        RData::Txt(TxtData::new(b"\x01f").unwrap()),
+    )];
+    let late = AgingNow::Running(time(DAY_1 + 400 * DAY));
+    assert!(checked(&zone, &far, late).change.is_empty());
+    assert!(
+        checked(&zone, &far, AgingNow::Running(time(Refreshed::MAX)))
+            .change
+            .is_empty()
+    );
+    let static_ns = [data("ns", Class::IN, 300, a(1))];
+    let applied = checked(&zone, &static_ns, late);
+    assert!(applied.change.is_empty());
+    assert_eq!(times(&applied.zone), times(&zone));
+}
+
+/// A refresh beside a change of records is one frame: the serial moves for the new record, and the
+/// change holds the time change of the refreshed one. Break: the refresh left out of a change of
+/// records.
+#[test]
+fn a_refresh_beside_a_change_of_records_is_one_frame() {
+    let zone = aged();
+    let both = [
+        data("nas", Class::IN, 300, a(10)),
+        data("printer", Class::IN, 300, a(40)),
+    ];
+    let now = DAY_1 + 2 * DAY;
+    let applied = checked(&zone, &both, AgingNow::Running(time(now)));
+    assert_ne!(applied.zone.soa().serial, zone.soa().serial);
+    assert_eq!(
+        times(&applied.zone),
+        [
+            nas_at(now),
+            format!("printer.home.arpa. A 192.0.2.40 {now}")
+        ]
+    );
+}
+
+/// A repeat add of an old timed record and then its delete in the same update, past the interval:
+/// the record and its time are gone, and the frame replays without them. Review found a refresh
+/// that could bring a deleted record back (A3C-001). Break: refresh a record that the sets no
+/// longer hold.
+#[test]
+fn a_repeat_add_then_a_delete_moves_nothing() {
+    let zone = aged();
+    let updates = [
+        data("nas", Class::IN, 300, a(10)),
+        data("nas", Class::NONE, 0, a(10)),
+    ];
+    let applied = checked(&zone, &updates, AgingNow::Running(time(DAY_1 + 2 * DAY)));
+    assert!(set(&applied.zone, "nas", RecordType::A).is_empty());
+    assert!(times(&applied.zone).is_empty());
+    assert!(applied.change.times().is_empty());
+}
+
+/// A repeat add in another case of the owner, past the interval, is a change of times alone of the
+/// record as the zone writes it (A3N-005). Break: the time change of the add as sent.
+#[test]
+fn a_repeat_add_in_another_case_moves_the_record_of_the_zone() {
+    let zone = aged();
+    let applied = checked(
+        &zone,
+        &[data("NAS", Class::IN, 300, a(10))],
+        AgingNow::Running(time(DAY_1 + DAY)),
+    );
+    assert!(applied.change.changes_times_alone(&zone));
+    assert_eq!(applied.change.added, set(&zone, "nas", RecordType::A));
+    assert_eq!(
+        applied.change.added[0].name.wire(),
+        set(&zone, "nas", RecordType::A)[0].name.wire()
+    );
+    assert_eq!(times(&applied.zone), [nas_at(DAY_1 + DAY)]);
+}
+
+/// The keys of an aged update with 1,000 refreshes at a name of 50,000 timed TXT records, each a
+/// group of its own, grow with the adds and the records, not with their product (A3N-001). Breaks:
+/// the scan of the name for each refresh; the search of `added` for each moved record.
+#[test]
+fn an_aged_refresh_costs_its_adds_and_not_their_product() {
+    let mut text = String::from(AGED);
+    for at in 0..50_000 {
+        text.push_str(&format!(
+            "big TXT \"t{at}\" ;refreshed=2026-10-01T00:00:00Z\n"
+        ));
+    }
+    let zone = Zone::read(ZoneId::new("home-arpa").unwrap(), name("home.arpa"), &text)
+        .unwrap()
+        .with_policy(Some(policy(Some(intervals()))));
+    let updates: Vec<Vec<u8>> = (0..1_000)
+        .map(|at| {
+            let text = format!("t{at}");
+            let mut bytes = vec![u8::try_from(text.len()).unwrap()];
+            bytes.extend_from_slice(text.as_bytes());
+            let txt = TxtData::new(&bytes).unwrap().into_owned();
+            data("big", Class::IN, 300, RData::Txt(txt))
+        })
+        .collect();
+    crate::RECORD_KEYS.with(|count| count.set(0));
+    let applied = aged_update(&zone, &updates, AgingNow::Running(time(DAY_1 + 2 * DAY)));
+    let keys = crate::RECORD_KEYS.with(core::cell::Cell::get);
+    assert_eq!(applied.change.times().len(), 1_000);
+    assert!(applied.change.changes_times_alone(&zone));
+    assert!(keys < 10 * 51_000, "{keys} keys");
+}
