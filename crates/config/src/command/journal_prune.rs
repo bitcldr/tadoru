@@ -140,7 +140,8 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
     /// Set by a test to make the record of the new base in the ledger fail.
     pub(crate) static RECORD_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// How many journals this thread read to a base while it held the lock of the applier.
+    /// How many journals this thread read to a base, and copies of a prune it read again whole,
+    /// while it held the lock of the applier.
     pub(crate) static WHOLE_UNDER_LOCK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The zones whose journal the plans of this thread read, in order.
     pub(crate) static PLANNED: std::cell::RefCell<Vec<zone::ZoneId>> =
@@ -159,6 +160,8 @@ impl<'a> Held<'a> {
         let applying = manager.hold_applying().ok()?;
         #[cfg(test)]
         LOCKED.with(|locked| locked.set(true));
+        #[cfg(test)]
+        crate::journal::rewrite::LOCKED.with(|locked| locked.set(true));
         Some(Self {
             _applying: applying,
         })
@@ -169,11 +172,13 @@ impl Drop for Held<'_> {
     fn drop(&mut self) {
         #[cfg(test)]
         LOCKED.with(|locked| locked.set(false));
+        #[cfg(test)]
+        crate::journal::rewrite::LOCKED.with(|locked| locked.set(false));
     }
 }
 
-/// Open the journal at `path` to read its frames up to a base, a frame at a time, which is never
-/// done under the lock of the applier.
+/// Open the journal at `path` to read its frames up to a base, or the copy of a prune to read it
+/// again whole, a frame at a time, which is never done under the lock of the applier.
 fn open_to_scan(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     #[cfg(test)]
     if LOCKED.with(std::cell::Cell::get) {
@@ -759,6 +764,10 @@ impl ConfigManager {
                 rounds += 1;
                 continue;
             }
+            // The copy read again, whole, outside the lock (ADR-151 point 4 step 6), so the last
+            // hold reads only the frames of its last append again. Review found the whole read
+            // after the rename under the lock (JFF-001).
+            copy.check(open_to_scan)?;
             let Some(held) = Held::take(self) else {
                 return Ok(Pruned::Changed);
             };
@@ -781,7 +790,16 @@ impl ConfigManager {
                 }) if same == journal && now >= base => {}
                 _ => return Ok(Pruned::Changed),
             }
-            let delta = copy.delta()?;
+            // A tail past the bound of the last step is not read under the lock (JFG-001): the
+            // round after reads it outside.
+            let Some(delta) = copy.delta_within(crate::journal::rewrite::DELTA_OCTETS)? else {
+                drop(held);
+                if rounds == ROUNDS {
+                    return Ok(Pruned::GaveUp);
+                }
+                rounds += 1;
+                continue;
+            };
             if !takes(&delta) {
                 drop(held);
                 if rounds == ROUNDS {
@@ -792,6 +810,7 @@ impl ConfigManager {
                 continue;
             }
             copy.append(&delta)?;
+            let checked = copy.check(open_to_scan)?;
             let checksum = copy.base_checksum();
             let new_header = copy.header().clone();
             let (end, history) = (copy.end(), copy.history());
@@ -814,7 +833,17 @@ impl ConfigManager {
             if let Err(error) = self.record_base(journal, base, checksum) {
                 tracing::warn!(zone = %id, %error, "the ledger does not take the base of a pruned journal, and the next start records it");
             }
-            self.move_head(id, old, &new_header, (end, history));
+            // The journal is the file that the checks read, before the head moves to it (ADR-151
+            // point 4 step 6). Review found the head moved on what the copy kept alone (JFR-003).
+            match crate::journal::rewrite::check_renamed(&zones, id, &new_header, checked) {
+                Ok(()) => self.move_head(id, old, &new_header, (end, history)),
+                Err(error) => {
+                    tracing::warn!(zone = %id, %error, "the pruned journal is not the copy that the prune read again, so the zone takes no update until the next start");
+                    if let Some(Head::At { place, .. } | Head::Unsettled { known: place }) = old {
+                        self.set_head(id, Head::Unsettled { known: place });
+                    }
+                }
+            }
             drop(held);
             return Ok(Pruned::Done {
                 base,
