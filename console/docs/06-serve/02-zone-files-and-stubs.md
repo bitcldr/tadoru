@@ -453,7 +453,7 @@ These keys are new. The keys of `01-zones.md` stay as they are. Kind reuses `zon
 - [x] Add "Replace records from a file" to the page of one zone:
       `components/zones/replace-dialog.tsx` and the replace path of `hooks/use-zone-change.ts`.
       Update `manual/zones.md`.
-- [ ] Check the three forms of an add and the replace in Chrome against a scratch Tadoru. Read
+- [x] Check the three forms of an add and the replace in Chrome against a scratch Tadoru. Read
       `manual/zones.md` whole against the screens, and write what the check found under Testing.
 
 ## Testing
@@ -502,3 +502,22 @@ These keys are new. The keys of `01-zones.md` stay as they are. Kind reuses `zon
   - Send a file of 15 MiB with the network throttled to 3G in Chrome DevTools, and read the 408.
   - Look at the dialogs at 360 px and wide, in both themes, and with the keyboard only. Tab and the
     arrow keys reach Kind, Records and Source.
+- Task 7 checked the dialogs in headless Chrome against a scratch Tadoru of contract 2, with the
+  content security policy of the build, and read `manual/zones.md` against the screens:
+  - A learned stub with two primaries, a static stub with one server inside the zone and one
+    outside it, and a stub with `dc1` and its hint were added. A server inside the zone with no
+    address was refused in the dialog, with the focus on its Addresses. A stub with both rows
+    empty got the refusal of the server above the fields.
+  - A zone came from a file with LF line ends, and one from a file with CRLF line ends, each with
+    the serial of its file. A file with an `$INCLUDE` line, a file of 17 MiB and a file in UTF-16
+    were each refused with their line. An id in use went under Id.
+  - A replace of a static zone gave its toast with "Show in History" and the new serial. A replace
+    after another change kept the dialog and its file, read the zone again and focused the line.
+    A zone that is off kept its state with its new records. A frozen zone offered no replace, and
+    a zone with an update rule showed the disabled line.
+  - A file of 3 MiB over a network held to about 90 KB per second ended in the 408 of the server
+    above the fields, with the file kept.
+  - With the keyboard alone, the dialog opened on "Primary", the right arrow chose "Stub", Tab
+    reached Source, and the down arrow chose "Servers that you list".
+  - The dialogs fit 360 px and 1280 px in both themes, and their fields scroll inside them.
+  - The check found one defect: a file of a few bytes read as "0 KiB". The fix shows its bytes.
