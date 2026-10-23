@@ -1663,6 +1663,18 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       twice; the cut of a problem, of each width of character and around the bound, as the ledger
       keeps it; one warning across tries that fail, counted where it is logged; and a crash after
       the stop.
+- [x] The record change of ADR-095, task 6b4d: `config`: a row of the key that does not read under
+      the lock, such as a pending row whose command has no zone in the ledger or two, holds every
+      zone (`Owed::Unread`, which names the row and no command), because nothing says which journal
+      that row can change; the answer stays `500` `ledger-unread`. The lookup before the lock no
+      longer answers such a row, so the lookup under the lock meets it. The main agent chose this
+      fail-safe hold. The admission and the start of a row, with a journal or with none, meet such a
+      row the same way. Tests: the row with no zone and with two zones at the lookup, and a row that
+      turns unreadable after the lookup, at the admission, at the start of a row that writes no
+      journal and at the start of a pending row; each with the answer, the entry of every zone,
+      every head `Unsettled` with no version of the records, the barrier of either zone with no
+      command, and a client update to either zone refused; and a try that holds the hold of every
+      zone with no command.
 - [ ] The record change of ADR-095, task 7a2: `config`: the restore state of an owed result, bound
       to the zone's journal, so a result of a zone that a generation deleted settles the ledger
       alone and holds no zone made again; a generation that keeps that state; and the try of a

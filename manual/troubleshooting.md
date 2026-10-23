@@ -577,7 +577,10 @@ settle. Where `control.sqlite` did not take the outcome but took the place of th
 journal, the zone keeps the version of its records, because the change is served and witnessed. A
 request with the same key answers 503 `unsettled` with that command until a build that settles the
 change starts. A change of records that another process left pending holds its zone the same way
-once the server meets it.
+once the server meets it. Where the server meets a row of a change of records in `control.sqlite`
+that does not read, the request answers 500 `ledger-unread`. Nothing then says which journal that
+change can change, so every zone is held until the server stops, and each refusal says `does not
+read`. The next start reads the ledger again.
 
 Where `control.sqlite` and the server disagree on a change of records, for example where the row
 of the change says it settled another way, the server stops that zone. It answers SERVFAIL and

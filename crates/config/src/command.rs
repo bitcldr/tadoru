@@ -3931,14 +3931,20 @@ pub(in crate::command) enum Owed {
     /// A result of a change of records of this process, which only the steps of the change make
     /// ([`record_submit::OwedResult`]).
     Result(Box<record_submit::OwedResult>),
+    /// A row of `record_changes`, named `row` as the store names it, that a lookup under the lock
+    /// found and could not read, such as a row whose command has no zone or two: nothing says
+    /// which journal it can change, so it holds every zone until a start reads the ledger (task
+    /// 6b4d).
+    Unread { row: String },
 }
 
 impl Owed {
-    /// The command whose result is owed.
-    pub(in crate::command) fn command(&self) -> &CommandId {
+    /// The command whose result is owed, where it is known.
+    pub(in crate::command) fn command(&self) -> Option<&CommandId> {
         match self {
-            Owed::Started { command } | Owed::Undecided { command } => command,
-            Owed::Result(result) => result.command(),
+            Owed::Started { command } | Owed::Undecided { command } => Some(command),
+            Owed::Result(result) => Some(result.command()),
+            Owed::Unread { .. } => None,
         }
     }
 }
@@ -3951,26 +3957,35 @@ impl ConfigManager {
     /// checkpoint by hand and by the tick, a freeze, a thaw and a prune of the journal. A refusal
     /// of it is for now, so no writer keeps it under a key. An entry of every zone comes before the
     /// zone's own, because no try of the zone's own clears it.
-    pub(crate) fn owed_barrier(&self, id: &zone::ZoneId) -> Option<(CommandId, String)> {
+    pub(crate) fn owed_barrier(&self, id: &zone::ZoneId) -> Option<(Option<CommandId>, String)> {
         let owed = self
             .owed
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let entry = owed.get(&None).or_else(|| owed.get(&Some(id.clone())))?;
-        let command = entry.command().clone();
+        let command = entry.command().cloned();
+        let named = command
+            .as_ref()
+            .map_or_else(String::new, ToString::to_string);
+        let command_text = named.as_str();
         let reason = match entry {
+            Owed::Unread { row } => format!(
+                "zone {id} waits, because the row {row} of a change of records does not read, and \
+                 nothing says which journal it can change, so the zone takes no change of its \
+                 journal until a start reads the ledger"
+            ),
             Owed::Started { .. } => format!(
-                "zone {id} owes the result of the change of records {command}, which waits for \
+                "zone {id} owes the result of the change of records {command_text}, which waits for \
                  the recovery of a later build, so the zone takes no change of its journal until \
                  then"
             ),
             Owed::Undecided { .. } => format!(
-                "zone {id} waits for command {command}, which the start could not tell from a \
+                "zone {id} waits for command {command_text}, which the start could not tell from a \
                  change of records because the ledger did not say, so the zone takes no change \
                  of its journal until a start reads the ledger"
             ),
             Owed::Result(result) => format!(
-                "zone {id} owes the result of the change of records {command}, {}, so the zone \
+                "zone {id} owes the result of the change of records {command_text}, {}, so the zone \
                  takes no change of its journal until the recovery of a later build settles it",
                 result.what()
             ),

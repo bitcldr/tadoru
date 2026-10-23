@@ -12,7 +12,7 @@ use super::super::record_change::RecordSubmission;
 use super::super::updates::{Append, AppendStage, Before, Bound, Head, Served};
 use super::ConfigManager;
 use super::RecordChangeAnswer;
-use super::{answer_of, ledger, repeat_of, request_of};
+use super::{answer_of, repeat_of, request_of};
 
 mod owed;
 
@@ -163,6 +163,24 @@ impl ConfigManager {
         self.hold_owed_heads();
     }
 
+    /// Hold every zone for a row of `record_changes` that a lookup under the lock could not read,
+    /// named `row` by the store: nothing says which journal it can change, so no writer of any
+    /// journal passes until a start reads the ledger (task 6b4d). Every head is then `Unsettled`
+    /// at what it serves. An entry for every zone that is there already stays.
+    pub(super) fn hold_unread(&self, row: &str) {
+        self.owed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(None)
+            .or_insert_with(|| {
+                tracing::error!(%row, "a row of a change of records does not read, so every zone takes no change of its journal until a start reads the ledger");
+                super::super::Owed::Unread {
+                    row: row.to_owned(),
+                }
+            });
+        self.hold_owed_heads();
+    }
+
     /// Hold zone `id` as owing `owed`, with the head that it holds, so a generation holds the
     /// zone, and every writer of its journal meets the barrier. A zone has one entry at most,
     /// because every path that writes one passed the barrier first. Where one is there all the
@@ -173,7 +191,7 @@ impl ConfigManager {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(first) = held.get(&Some(id.clone())) {
-            tracing::error!(zone = %id, first = %first.command(), second = %owed.command(), "a zone that owes a result owes a second one, and keeps the first");
+            tracing::error!(zone = %id, first = ?first.command(), second = %owed.command(), "a zone that owes a result owes a second one, and keeps the first");
             return;
         }
         tracing::error!(zone = %id, command = %owed.command(), "a change of records owes its result, and its zone takes no change of its journal until it is settled");
@@ -569,7 +587,7 @@ impl ConfigManager {
         let command = match started {
             Ok(state::RecordStarted::New(command)) => command,
             Ok(started) => return self.start_answer(started, submission),
-            Err(error) => return ledger(&error),
+            Err(error) => return self.locked_ledger(&error),
         };
         let of = Settling::new(submission.key(), &command, id, before);
         #[cfg(test)]
@@ -1023,7 +1041,7 @@ mod owed_tests {
             };
             row.manager.owe(&row.id, owed.clone());
             let (command, reason) = row.manager.owed_barrier(&row.id).unwrap();
-            assert_eq!(command, row.command);
+            assert_eq!(command, Some(row.command.clone()));
             let words = match kind {
                 "append" => "whose append to the journal did not settle",
                 _ => "which the zone serves with no version known",
