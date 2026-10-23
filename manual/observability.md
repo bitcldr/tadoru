@@ -500,6 +500,20 @@ a tick stopped, and the next tick tries again". Read the error to know what to d
 
   Until then the audit keeps every command, and its bound holds through the starts.
 
+The prune of the ledger runs in the same ticks and shares their budget. A command of a dynamic
+update, of ACME or of aging that made no revision stays in `control.sqlite`, so that a repeat of
+its id gets its first answer. A batch stamps each such command after it finishes, from a clock of
+the server process. It deletes a command once that clock is more than 7 days and 1 hour past the
+stamp, at most 100 commands a batch. The clock starts at the first batch after a start, and no
+command goes in the first 7 days and 1 hour: `dns_ledger_prune_start_hold` reads 1 from the start
+until then, and 0 after it. The gauge is the state of the hold at the last batch, and each batch
+sets it from that clock, also a batch that fails.
+The hold is not a failure. A batch counts its rows after its commit. A batch that fails counts
+once in `dns_ledger_prune_failures_total`. While the batches fail, the server logs one warning an
+hour, "the prune of the ledger failed, and the next tick tries again", with the error. A batch
+that commits starts the hour again, also when it changed no row.
+[A ledger that keeps growing](troubleshooting.md#a-ledger-that-keeps-growing) says what to do.
+
 ### The query log and the configuration
 
 | Metric                         | Type    | Labels | What it counts                                                  |

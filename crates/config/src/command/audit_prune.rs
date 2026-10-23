@@ -411,19 +411,25 @@ mod tests {
             "nothing of the audit before the replay"
         );
         let rounds = manager.prune_at_start(&|| OLD);
+        let event = |kind, outcome| PruneEvent {
+            kind,
+            outcome,
+            marked: Default::default(),
+        };
+        // The ledger arm runs too, in its start hold, and the commands of the audit are not its.
+        let ledger = PruneEvent {
+            marked: crate::command::Marked {
+                hold: Some(crate::command::HoldPhase::Held),
+                ..Default::default()
+            },
+            ..event(PruneKind::Ledger, Ok(0))
+        };
         assert_eq!(
             rounds.events,
             [
-                PruneEvent {
-                    kind: PruneKind::Window,
-                    outcome: Ok(1),
-                    marked: Default::default()
-                },
-                PruneEvent {
-                    kind: PruneKind::Audit,
-                    outcome: Ok(1),
-                    marked: Default::default()
-                },
+                event(PruneKind::Window, Ok(1)),
+                event(PruneKind::Audit, Ok(1)),
+                ledger,
             ]
         );
         assert!(held(&manager, &pinned));

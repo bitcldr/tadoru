@@ -644,16 +644,32 @@ the design of each stays in `05-dynamic-updates.md`.
       with no phase, a panic event with no phase, no frame read as past the hold, the ledger left
       out of the warnings, one time of warning shared with another kind, and counts of the store
       that say no hold.
-- [ ] The prune of the ledger, L2b2b: `batch_of` gives the ledger batch, so the arm takes part in
+- [x] The prune of the ledger, L2b2b: `batch_of` gives the ledger batch, so the arm takes part in
       the rounds of the prunes and shares the budget of a tick, 10 batches and 50 ms, with the
       window and the audit of the record changes (ADR-163, which supersedes ADR-157 point 6), and
-      runs once at the start. The start hold is not a failure (ADR-166). `manual/observability.md`
-      (how the prune of the ledger runs), `manual/troubleshooting.md` (a node that restarts more
-      often than every 7 days and 1 hour never prunes its ledger), `manual/install.md`,
-      `manual/backup.md` and `05-storage-layout.md`. Tests with real rounds in the binary and a real
-      store failure: the counters after a commit alone and none after a rollback; one warning an
-      hour, again after a commit of no rows; the gauge in the hold and after it. (Reworked by plan 3
-      of L2d: the clock gate no longer holds the ledger.)
+      runs once at the start. The start hold is not a failure (ADR-166), and the start sets
+      `dns_ledger_prune_start_hold` to 1 before its first batch (review L2B-001). The line of a
+      panic of the rounds says "the prunes of a tick" (review L2N-004a). `manual/observability.md`
+      (how the prune of the ledger runs), `manual/troubleshooting.md` (a ledger that keeps growing:
+      a node that starts again more often than every 7 days and 1 hour never prunes its ledger, the
+      stamps after an upgrade, 1,000 a batch, and each error of a failed batch; reviews L2B-003,
+      L2B-004), `manual/install.md`, `manual/backup.md` and `05-storage-layout.md`. Tests with the
+      real rounds of the binary over a real store, which a trigger of the test makes fail at the
+      stamp: the counters after a commit alone and none after the rollback; the gauge in the hold,
+      after a failure, past the hold and at a tick past it that deletes nothing (review L2BA-002); a
+      start whose batch fails reads 1 and a failure past the hold reads 0; the first batch of the
+      start finds the gauge at 1 when it reads its clock, and a start whose applier is closed reads
+      1 (review L2BF-003); one warning an hour, and again at once after a commit of no rows; every
+      arm built, at a tick and at the start. Breaks: the ledger left with no batch, a stamp that
+      fails and counts, a failure that leaves the gauge, a gauge set from the deletes, a start that
+      does not set the gauge first, a start that sets it after its batches, a commit of no rows that
+      clears no warning, and a warning at each failure. (Reworked by plan 3 of L2d: the clock gate
+      no longer holds the ledger.)
+- [ ] The prune of the ledger, L2b2c: the start runs its batch of the prunes. A test of the built
+      binary starts a server, puts a finished row with no stamp in its ledger, and starts it again
+      with a directory where it writes the setup token. That start stops after its prunes and before
+      the timer of the ticks, and the row has its stamp (review L2B-002). Break: a start without its
+      batch of the prunes.
 - [ ] The prune of the ledger, L2c: a restore of an archive whose ledger is at migration 12, with
       an old update, a held add, a removal and commands with a revision: the start migrates, runs
       the recovery and the replay before its one batch, the next ticks take the rest, and the held

@@ -1465,6 +1465,38 @@ not the copy that the prune read again, so the zone takes no update until the ne
 serves what it served, and every update of it answers SERVFAIL. Start the server again. The start
 reads the journal that the disk holds, and stops the zone where it is damaged, as above.
 
+## A ledger that keeps growing
+
+`control.sqlite` keeps each command of a dynamic update, of ACME and of aging that made no
+revision, so that a repeat of its id gets its first answer. The prune of the ledger stamps each
+such command after it finishes. It deletes the command more than 7 days and 1 hour after the
+stamp. It deletes nothing in the first 7 days and 1 hour after each start of the server, and
+`dns_ledger_prune_start_hold` reads 1 in that time. SQLite uses the space of a deleted command
+again, so the file stops growing rather than shrinks.
+
+- A server that starts again more often than every 7 days and 1 hour never prunes its ledger,
+  because each start begins the hold again. It keeps every command, which costs disk and nothing
+  else. Let the server run for 7 days and 1 hour once. The ticks after the hold then take the
+  backlog, at most 100 commands a batch.
+- After an upgrade from a build without the prune of the ledger, no finished command has a stamp
+  yet. The first start stamps up to 1,000 of them, and each later tick goes on with the rest.
+  `dns_ledger_rows_stamped_total` shows the progress. Each command then waits 7 days and 1 hour
+  from its own stamp, so the prune deletes nothing until a week after the upgrade.
+- A host that sleeps stops the clock of the hold, so a machine that suspends keeps its commands
+  longer.
+- `dns_ledger_prune_failures_total` grows, and the log says `the prune of the ledger failed, and
+  the next tick tries again` once an hour, with the error. A batch that fails changes nothing, and
+  the next tick tries again. Read the error:
+  - `database or disk is full`: free disk in the state root.
+  - `database is locked`: another process writes `control.sqlite`. Find it and stop it. Only the
+    server that owns the state root writes that file, so do not open it for writes beside the
+    server.
+  - An error that starts with `the batch stopped` is a fault of the program. Report it with the
+    log. The next tick tries again.
+- `dns_ledger_rows_capped_total` grows after a start. An earlier run of the server, or the archive
+  of a restore, left stamps ahead of the clock of this run, for example from a clock that was
+  ahead. Each batch brings such a stamp back to the clock of this run, and no command goes early.
+
 ## A restore that did not finish
 
 A start refuses a state root where a restore began and stopped. What is on disk is part

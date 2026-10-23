@@ -45,10 +45,6 @@ fn at_point(manager: &ConfigManager, point: LedgerPoint) {
     }
 }
 
-#[allow(
-    dead_code,
-    reason = "L2b2 of 10-dynamic-updates-later.md gives the batch of the ledger to the rounds"
-)]
 impl ConfigManager {
     /// One batch of the prune of the ledger, under the lock of the applier
     /// ([`state::ControlStore::ledger_batch`]). The first batch of the process sets its frame from
