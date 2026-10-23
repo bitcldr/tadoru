@@ -12,6 +12,7 @@ use dns_proto::{
     Class, Name, Prerequisite, RData, Rcode, Record, RecordType, Ttl, Update, UpdateRecord,
 };
 
+use crate::expire::{GroupKey, group_of};
 use crate::export::TIME_SLACK;
 use crate::serial::is_ahead;
 use crate::{
@@ -584,14 +585,17 @@ impl Zone {
     /// ages.
     ///
     /// A refresh is a record in the trace that the zone serves before and after the update, by its
-    /// identity: a repeat add, a delete and an add, or an add at a new lifetime. Where the clock
-    /// runs, it moves the time of a timed record to the reading once the no-refresh interval of
-    /// `aging` has passed since that time, as seconds with checked arithmetic. A time in the future
-    /// and a time whose interval overflows stay. A static record stays static. A held clock and a
-    /// clock with no time move nothing. A record whose time moves and that the change does not add
-    /// joins the change as the zone serves it, a time change, so an update that changes no record
-    /// is a change of times alone at the serial of the zone (ADR-156 point 3). In this commit each
-    /// record is a group of its own, and A3a3 groups the records of RFC 4703.
+    /// identity: a repeat add, a delete and an add, or an add at a new lifetime. A refresh, static
+    /// or timed, and a new member trigger the group of the record (ADR-156 point 7): the A, AAAA,
+    /// PTR and DHCID records of one name, or a record of another type alone. Where the clock runs
+    /// and the newest time of the timed members of the group, after the removals and before the
+    /// adds, is out of the no-refresh interval of `aging`, as seconds with checked arithmetic, or
+    /// the group has no timed member, every timed member of the group moves to the reading. A time
+    /// in the future and a time whose interval overflows keep the gate closed. A static record
+    /// stays static. A held clock and a clock with no time move nothing. A record whose time moves
+    /// and that the change does not add joins the change as the zone serves it, a time change, so
+    /// an update that changes no record is a change of times alone at the serial of the zone
+    /// (ADR-156 point 3).
     fn age(&self, working: &Working, change: &mut Change, reading: AgingNow, aging: &Aging) {
         let (stamp, running) = match reading {
             AgingNow::Running(time) => (time, true),
@@ -620,22 +624,61 @@ impl Zone {
         }
         if running {
             let interval = aging.no_refresh_interval().as_secs();
-            // The time first, from the map of the zone, which skips a static record, and then the
-            // record as the sets hold it after the changes, which is none for a record that a later
-            // change of the update deleted. No name is scanned. Review found a scan of the name for
-            // each add under the lock of the applier (A3N-001).
-            let mut moved: Vec<(RecordKey, Record<'static>)> = working
-                .trace
-                .iter()
-                .filter_map(|(key, traced)| {
-                    let due = self.times.get(key)?.get().checked_add(interval)?;
-                    if stamp.get() < due {
-                        return None;
-                    }
-                    let held = working.held(&traced.name, key.1, &key.2)?;
-                    Some((key.clone(), held))
-                })
-                .collect();
+            // The groups that the update triggers: each traced record that the sets still hold,
+            // a refresh of a record that the zone served before, static or timed, or a new member.
+            // A record that a later change of the update deleted triggers nothing. Review found a
+            // static member that triggered no refresh of its group (A3P-001).
+            let mut triggered: BTreeMap<GroupKey, &Record<'static>> = BTreeMap::new();
+            for (key, traced) in &working.trace {
+                if working.held(&traced.name, key.1, &key.2).is_some() {
+                    triggered.entry(group_of(traced)).or_insert(traced);
+                }
+            }
+            let mut moved: Vec<(RecordKey, Record<'static>)> = Vec::new();
+            for (group, traced) in triggered {
+                // The snapshot of the group: its timed members in the zone before that the sets
+                // still hold, each as the sets hold it after the changes. It is taken after the
+                // removals and before the adds, so a record that the update removes and adds again
+                // counts as kept with its time, and the order of the adds changes nothing. A group
+                // of RFC 4703 reads its name once, and a record of another type is its own group.
+                let members: Vec<(RecordKey, Refreshed)> = match &group {
+                    GroupKey::Alone(key) => self
+                        .times
+                        .get(key)
+                        .map(|time| (key.clone(), *time))
+                        .into_iter()
+                        .collect(),
+                    GroupKey::Rfc4703(_) => self
+                        .held_at(&traced.name)
+                        .filter(|held| group_of(held) == group)
+                        .filter_map(|held| {
+                            let key = record_key(held);
+                            let time = *self.times.get(&key)?;
+                            Some((key, time))
+                        })
+                        .collect(),
+                };
+                let snapshot: Vec<(RecordKey, Refreshed, Record<'static>)> = members
+                    .into_iter()
+                    .filter_map(|(key, time)| {
+                        let held = working.held(&traced.name, key.1, &key.2)?;
+                        Some((key, time, held))
+                    })
+                    .collect();
+                // Open where the snapshot holds no timed member, or where its newest time is out of
+                // the no-refresh interval. A newest time in the future, or one whose interval
+                // overflows, keeps the gate closed.
+                let open = match snapshot.iter().map(|(_, time, _)| *time).max() {
+                    None => true,
+                    Some(newest) => newest
+                        .get()
+                        .checked_add(interval)
+                        .is_some_and(|due| stamp.get() >= due),
+                };
+                if open {
+                    moved.extend(snapshot.into_iter().map(|(key, _, held)| (key, held)));
+                }
+            }
             moved.sort_by(|(_, one), (_, other)| crate::canonical_order(one, other));
             let places: HashMap<RecordKey, usize> = change
                 .added

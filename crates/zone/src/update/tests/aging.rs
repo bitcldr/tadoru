@@ -658,3 +658,227 @@ fn an_aged_refresh_costs_its_adds_and_not_their_product() {
     assert!(applied.change.changes_times_alone(&zone));
     assert!(keys < 10 * 51_000, "{keys} keys");
 }
+
+/// The zone of [`AGED`] with `lines` after it, and the policy with aging.
+fn aged_with_lines(lines: &str) -> Zone {
+    let text = format!("{AGED}{lines}");
+    Zone::read(ZoneId::new("home-arpa").unwrap(), name("home.arpa"), &text)
+        .unwrap()
+        .with_policy(Some(policy(Some(intervals()))))
+}
+
+/// The times of `zone` at the owner `h`, as `type data time`.
+fn at_h(zone: &Zone) -> Vec<String> {
+    times(zone)
+        .into_iter()
+        .filter_map(|line| line.strip_prefix("h.home.arpa. ").map(str::to_owned))
+        .collect()
+}
+
+/// A mark of `seconds` after the start of 2026-10-01.
+fn mark_at(seconds: u64) -> String {
+    let days = seconds / DAY;
+    let hours = seconds % DAY / 3_600;
+    format!(" ;refreshed=2026-10-{:02}T{hours:02}:00:00Z", 1 + days)
+}
+
+/// The A, AAAA, PTR and DHCID records of one name are one group (ADR-156 point 7, RFC 4703): with
+/// an old A beside a fresh one, a repeat add of the old one moves neither, because the newest
+/// member keeps the gate closed. Break: each record a group of its own.
+#[test]
+fn a_fresh_member_keeps_its_group_inside_the_interval() {
+    let zone = aged_with_lines(&format!(
+        "h A 192.0.2.5{}\nh A 192.0.2.6{}\n",
+        mark_at(0),
+        mark_at(DAY + 12 * 3_600)
+    ));
+    let now = DAY_1 + 2 * DAY;
+    let applied = checked(
+        &zone,
+        &[data("h", Class::IN, 300, a(5))],
+        AgingNow::Running(time(now)),
+    );
+    assert!(applied.change.is_empty());
+    assert_eq!(at_h(&applied.zone), at_h(&zone));
+}
+
+/// The snapshot is taken after the removals: with an old A and an old DHCID beside a fresh A, a
+/// delete of the A set and an add of the old A again leaves the fresh A out of the snapshot, so
+/// the old A and the DHCID move. Break: the snapshot of the zone before, the removals left in.
+#[test]
+fn the_snapshot_is_taken_after_the_removals() {
+    let zone = aged_with_lines(&format!(
+        "h A 192.0.2.5{}\nh A 192.0.2.6{}\n\
+         h DHCID AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA={}\n",
+        mark_at(0),
+        mark_at(DAY + 12 * 3_600),
+        mark_at(0)
+    ));
+    let now = DAY_1 + 2 * DAY;
+    let updates = [
+        bare("h", RecordType::A, Class::ANY),
+        data("h", Class::IN, 300, a(5)),
+    ];
+    let applied = checked(&zone, &updates, AgingNow::Running(time(now)));
+    assert_eq!(
+        at_h(&applied.zone),
+        [
+            format!("A 192.0.2.5 {now}"),
+            format!("DHCID AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA= {now}"),
+        ]
+    );
+}
+
+/// A static member is a trigger: a repeat add of a static A, or a delete and an add of it, moves
+/// the old DHCID beside it, and the A stays static (A3P-001). Break: a static trigger ignored.
+#[test]
+fn a_static_member_moves_its_group() {
+    let zone = aged_with_lines(&format!(
+        "h A 192.0.2.5\nh DHCID AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA={}\n",
+        mark_at(0)
+    ));
+    let now = DAY_1 + 2 * DAY;
+    let moved = [format!(
+        "DHCID AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA= {now}"
+    )];
+    for updates in [
+        vec![data("h", Class::IN, 300, a(5))],
+        vec![
+            data("h", Class::NONE, 0, a(5)),
+            data("h", Class::IN, 300, a(5)),
+        ],
+    ] {
+        let applied = checked(&zone, &updates, AgingNow::Running(time(now)));
+        assert_eq!(at_h(&applied.zone), moved);
+        assert!(applied.change.changes_times_alone(&zone));
+    }
+}
+
+/// A new member joins an old group: an AAAA and a second A, past the interval, in both orders of
+/// the adds. Every timed member takes the same time, and the two changes are equal. Inside the
+/// interval only the new members take the time. Breaks: the snapshot after the adds; a new member
+/// that triggers nothing.
+#[test]
+fn a_new_member_joins_an_old_group() {
+    let zone = aged_with_lines(&format!(
+        "h A 192.0.2.5{}\nh DHCID AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA={}\n",
+        mark_at(0),
+        mark_at(0)
+    ));
+    let aaaa = || {
+        data(
+            "h",
+            Class::IN,
+            300,
+            RData::Aaaa(std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 5)),
+        )
+    };
+    let now = DAY_1 + 2 * DAY;
+    let one = checked(
+        &zone,
+        &[aaaa(), data("h", Class::IN, 300, a(6))],
+        AgingNow::Running(time(now)),
+    );
+    let other = checked(
+        &zone,
+        &[data("h", Class::IN, 300, a(6)), aaaa()],
+        AgingNow::Running(time(now)),
+    );
+    assert_eq!(one.change, other.change);
+    assert_eq!(
+        at_h(&one.zone),
+        [
+            format!("A 192.0.2.5 {now}"),
+            format!("A 192.0.2.6 {now}"),
+            format!("AAAA 2001:db8::5 {now}"),
+            format!("DHCID AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA= {now}"),
+        ]
+    );
+    let early = DAY_1 + DAY / 2;
+    let inside = checked(&zone, &[aaaa()], AgingNow::Running(time(early)));
+    assert_eq!(
+        at_h(&inside.zone),
+        [
+            format!("A 192.0.2.5 {DAY_1}"),
+            format!("AAAA 2001:db8::5 {early}"),
+            format!("DHCID AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA= {DAY_1}"),
+        ]
+    );
+}
+
+/// The renewal of RFC 4703 day by day over eight days: each day the client deletes the A set and
+/// adds its A again, with the condition that its DHCID exists. With a no-refresh interval of seven
+/// days, only the seventh day writes a transaction, a change of times alone, and the DHCID keeps
+/// pace with the A. Break: the DHCID out of the group.
+#[test]
+fn a_renewal_day_by_day_writes_one_transaction() {
+    let week = Duration::from_secs(7 * DAY);
+    let mut zone = aged_with_lines(&format!(
+        "h A 192.0.2.5{}\nh DHCID AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA={}\n",
+        mark_at(0),
+        mark_at(0)
+    ))
+    .with_policy(Some(policy(Some(Aging::new(week, week).unwrap()))));
+    let mut written = Vec::new();
+    for day in 1..=8 {
+        let bytes = message(
+            &[bare("h", RecordType::DHCID, Class::ANY)],
+            &[
+                bare("h", RecordType::A, Class::ANY),
+                data("h", Class::IN, 300, a(5)),
+            ],
+        );
+        let update = Update::parse(&bytes).unwrap();
+        let reading = AgingNow::Running(time(DAY_1 + day * DAY));
+        let applied = zone
+            .update_aged(&update, SerialScheme::Increment, now(), reading)
+            .unwrap();
+        if !applied.change.is_empty() {
+            assert!(applied.change.changes_times_alone(&zone));
+            written.push(day);
+        }
+        zone = applied.zone;
+    }
+    assert_eq!(written, [7]);
+    let seventh = DAY_1 + 7 * DAY;
+    assert_eq!(
+        at_h(&zone),
+        [
+            format!("A 192.0.2.5 {seventh}"),
+            format!("DHCID AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA= {seventh}"),
+        ]
+    );
+}
+
+/// Another type at the name refreshes alone, with its own record as its snapshot: a repeat add of
+/// an old TXT record at `h` moves the TXT and not the old A, and a repeat add of the A moves the A
+/// and not the TXT. Break: a group of the whole name.
+#[test]
+fn another_type_at_the_name_refreshes_alone() {
+    let zone = aged_with_lines(&format!(
+        "h A 192.0.2.5{}\nh TXT \"t\"{}\n",
+        mark_at(0),
+        mark_at(0)
+    ));
+    let now = DAY_1 + 2 * DAY;
+    let txt = data(
+        "h",
+        Class::IN,
+        300,
+        RData::Txt(TxtData::new(b"\x01t").unwrap()),
+    );
+    let applied = checked(&zone, &[txt], AgingNow::Running(time(now)));
+    assert_eq!(
+        at_h(&applied.zone),
+        [format!("A 192.0.2.5 {DAY_1}"), format!("TXT \"t\" {now}")]
+    );
+    let applied = checked(
+        &zone,
+        &[data("h", Class::IN, 300, a(5))],
+        AgingNow::Running(time(now)),
+    );
+    assert_eq!(
+        at_h(&applied.zone),
+        [format!("A 192.0.2.5 {now}"), format!("TXT \"t\" {DAY_1}")]
+    );
+}

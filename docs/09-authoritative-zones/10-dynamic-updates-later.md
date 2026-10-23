@@ -255,12 +255,13 @@ the design of each stays in `05-dynamic-updates.md`.
       refresh beside a change of records, and the count of keys for 1,000 refreshes at a name of
       50,000 records. A newest time plus an interval
       cannot overflow a u64 within the range of a mark, so no test reaches that check.
-- [ ] Aging, A3a3: the groups of RFC 4703 at one name (A, AAAA, PTR and DHCID), which a refresh or
-      a new member moves together. The gate reads one snapshot of the group, after the removals and
-      before the adds, and a static member is a trigger. Tests: the scenarios of aging in
-      `05-dynamic-updates.md`, two clients at one name, a new member joining an old group in both
-      orders, a delete and an add inside the no-refresh interval, a time in the future, and the
-      DHCP renewal of RFC 4703 day by day.
+- [x] Aging, A3a3: the groups of RFC 4703 at one name (A, AAAA, PTR and DHCID), which a refresh or
+      a new member moves together, through `group_of` of the sweep. The gate reads one snapshot of
+      the group, after the removals and before the adds, and a static member is a trigger. Tests:
+      two clients at one name, an old A and a DHCID beside a fresh A that the update deletes, a
+      static A beside an old DHCID by a repeat add and by a delete and an add, a new member joining
+      an old group in both orders and inside the interval, the DHCP renewal of RFC 4703 day by day
+      over eight days, and another type at the name.
 - [ ] Aging, A3a4: the fuzz of `zone_update` with aging, with a model of its own of the times after
       each update for each reading.
 - [x] Aging, A4a: the stale groups of a zone and their protection, judged on the zone before the
