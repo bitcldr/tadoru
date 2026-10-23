@@ -6,6 +6,7 @@
 //! failed update gives no zone at all, so a caller cannot serve half of one.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::net::IpAddr;
 use std::time::SystemTime;
 
 use dns_proto::{
@@ -249,15 +250,19 @@ impl Change {
     /// zone serves as written, none of them the SOA. Each add is then a set or a clear of a time.
     /// Review found another class read as one (B3C-001).
     pub fn changes_times_alone(&self, zone: &Zone) -> bool {
-        self.removed.is_empty()
-            && self.off_removed.is_empty()
-            && self.off_added.is_empty()
-            && !self.added.is_empty()
-            && self.added.iter().all(|record| {
-                record.class == Class::IN
-                    && record.record_type() != RecordType::SOA
-                    && zone.serves_as_written(record)
-            })
+        if !self.removed.is_empty()
+            || !self.off_removed.is_empty()
+            || !self.off_added.is_empty()
+            || self.added.is_empty()
+        {
+            return false;
+        }
+        let served = zone.served_as_written(self.added.iter());
+        self.added.iter().all(|record| {
+            record.class == Class::IN
+                && record.record_type() != RecordType::SOA
+                && served.contains(&identity(record))
+        })
     }
 
     /// Whether the change changes nothing.
@@ -306,6 +311,7 @@ impl Change {
             .collect();
         // Each record changes its time once in a change, as the replay holds (B1C-003).
         let mut once: HashSet<Identity> = HashSet::new();
+        let served = zone.served_as_written(self.added.iter());
         for record in &self.added {
             let on = turned_on.contains(&record_key(record));
             let time = match on {
@@ -315,7 +321,7 @@ impl Change {
             let retimed = !on
                 && record.record_type() != RecordType::SOA
                 && !removed.contains(&identity(record))
-                && zone.serves_as_written(record);
+                && served.contains(&identity(record));
             if retimed {
                 let first = once.insert(identity(record));
                 debug_assert!(first, "a change that retimes one record twice");
@@ -504,26 +510,39 @@ impl Zone {
         self.update_as(update, scheme, now, Mode::Rfc2136, None)
     }
 
-    /// [`Zone::update`] of a client, with `reading`, the clock of aging read once for this update
-    /// (ADR-156 points 1 and 9). In a zone whose policy has `[update.aging]`, each record that the
-    /// update adds new, and that the zone before did not serve by its identity, takes the time of
-    /// `reading`: the time of [`AgingNow::Running`] or [`AgingNow::Held`], and none for
-    /// [`AgingNow::Unavailable`], where the record stays static and the update still applies
-    /// (ADR-165). A refresh of a timed record past its no-refresh interval moves its time to a
-    /// running reading. Where it moves the time of a record that the change does not add, the
-    /// record joins `added` as the zone serves it, a time change, so an update that changes no
-    /// record gives a change of times alone at the serial of the zone. An add that a rule ignores
-    /// adds nothing and takes nothing. In a zone without aging it is [`Zone::update`]. ACME calls
-    /// [`Zone::update`] and the API calls `Zone::edit`, and neither ages a record. Review found the
-    /// API named as a caller of [`Zone::update_strict`] (A3C-004).
+    /// [`Zone::update`] of a client at `sender`, over UDP where `udp` says so, with `reading`, the
+    /// clock of aging read once for this update (ADR-156 points 1, 7 and 9). In a zone whose policy
+    /// has `[update.aging]`, each record that the update adds new, and that the zone before did not
+    /// serve by its identity, takes the time of `reading`: the time of [`AgingNow::Running`] or
+    /// [`AgingNow::Held`], and none for [`AgingNow::Unavailable`], where the record stays static
+    /// and the update still applies (ADR-165).
+    ///
+    /// A refresh is the group of a record that the update adds and still serves after it, a repeat
+    /// add, a delete and an add, or a new member: the A, AAAA, PTR and DHCID records of its name,
+    /// or the record alone for another type. Where the reading runs, and the newest time of the
+    /// timed members of the group, after the removals and before the adds, is out of the
+    /// no-refresh interval, or the group has no timed member, each timed member of the group that a
+    /// rule of the sender covers at that name, by its type, moves to the reading (ADR-167). Where
+    /// it moves the time of a record that the change does not add, the record joins `added` as the
+    /// zone serves it, a time change after the record adds, so an update that changes no record
+    /// gives a change of times alone at the serial of the zone. An add that a rule ignores adds
+    /// nothing and takes nothing. In a zone without aging it is [`Zone::update`]. ACME calls
+    /// [`Zone::update`] and the API calls `Zone::edit`, and neither ages a record.
     pub fn update_aged(
         &self,
         update: &Update<'_>,
         scheme: SerialScheme,
         now: SystemTime,
         reading: AgingNow,
+        sender: IpAddr,
+        udp: bool,
     ) -> Result<Applied, UpdateError> {
-        self.update_as(update, scheme, now, Mode::Rfc2136, Some(reading))
+        let client = Client {
+            reading,
+            sender,
+            udp,
+        };
+        self.update_as(update, scheme, now, Mode::Rfc2136, Some(client))
     }
 
     /// [`Zone::update`] in strict mode: a change of the update section that RFC 2136 ignores, or a
@@ -546,21 +565,22 @@ impl Zone {
         self.update_as(update, scheme, now, Mode::Strict, None)
     }
 
-    /// [`Zone::update`] in `mode`, with the clock of aging where `reading` gives it.
+    /// [`Zone::update`] in `mode`, with the clock of aging and the sender where `client` gives
+    /// them.
     fn update_as(
         &self,
         update: &Update<'_>,
         scheme: SerialScheme,
         now: SystemTime,
         mode: Mode,
-        reading: Option<AgingNow>,
+        client: Option<Client>,
     ) -> Result<Applied, UpdateError> {
         let working = self.worked(update, scheme, now, mode)?;
         let mut change = working.change();
         change.carry_times(self);
         let aging = self.policy.as_ref().and_then(UpdatePolicy::aging).copied();
-        if let (Some(reading), Some(aging)) = (reading, aging) {
-            self.age(&working, &mut change, reading, &aging);
+        if let (Some(client), Some(aging)) = (client, aging) {
+            self.age(&working, &mut change, client, &aging);
         }
         self.applied(working, change)
     }
@@ -596,8 +616,8 @@ impl Zone {
     /// and that the change does not add joins the change as the zone serves it, a time change, so
     /// an update that changes no record is a change of times alone at the serial of the zone
     /// (ADR-156 point 3).
-    fn age(&self, working: &Working, change: &mut Change, reading: AgingNow, aging: &Aging) {
-        let (stamp, running) = match reading {
+    fn age(&self, working: &Working, change: &mut Change, client: Client, aging: &Aging) {
+        let (stamp, running) = match client.reading {
             AgingNow::Running(time) => (time, true),
             AgingNow::Held(time) => (time, false),
             AgingNow::Unavailable => return,
@@ -675,8 +695,19 @@ impl Zone {
                         .checked_add(interval)
                         .is_some_and(|due| stamp.get() >= due),
                 };
+                // Each member that a rule of the sender covers at its name, by its type, and no
+                // other: a refresh by one client moves no time of a set that it may not change
+                // (ADR-167). Review found a refresh of the A that kept a DHCID of another policy
+                // alive (A3R-001).
                 if open {
-                    moved.extend(snapshot.into_iter().map(|(key, _, held)| (key, held)));
+                    moved.extend(
+                        snapshot
+                            .into_iter()
+                            .filter(|(key, _, held)| {
+                                self.sender_covers(client.sender, client.udp, &held.name, key.1)
+                            })
+                            .map(|(key, _, held)| (key, held)),
+                    );
                 }
             }
             moved.sort_by(|(_, one), (_, other)| crate::canonical_order(one, other));
@@ -1689,6 +1720,15 @@ impl Replaying {
             .collect();
         (records, self.times)
     }
+}
+
+/// The client of an aged update: the reading of the clock of aging, and the sender and transport
+/// whose rules a refresh of a group is held to (ADR-167).
+#[derive(Debug, Clone, Copy)]
+struct Client {
+    reading: AgingNow,
+    sender: IpAddr,
+    udp: bool,
 }
 
 /// How an update reads the changes that RFC 2136 ignores.

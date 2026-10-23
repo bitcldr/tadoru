@@ -57,6 +57,29 @@ impl Zone {
         })
     }
 
+    /// Whether a rule of `sender`, over UDP where `udp` says so, covers the set of `name` and
+    /// `rtype`, as [`Zone::allows`] reads an add: a refresh of aging moves only such a member of a
+    /// group (ADR-167). A zone without a policy covers nothing.
+    pub(crate) fn sender_covers(
+        &self,
+        sender: IpAddr,
+        udp: bool,
+        name: &Name<'_>,
+        rtype: RecordType,
+    ) -> bool {
+        let Some(policy) = &self.policy else {
+            return false;
+        };
+        let sender = sender.to_canonical();
+        !self.apex_only(name, rtype)
+            && policy.rules.iter().any(|rule| {
+                rule.covers_sender(sender)
+                    && (rule.udp || !udp)
+                    && rule.covers_name(name)
+                    && rule.types.covers(rtype)
+            })
+    }
+
     /// Whether `rules` cover one record of the update section.
     fn covers_change(&self, change: &UpdateRecord<'_>, rules: &[&UpdateRule]) -> bool {
         let set = |name: &Name<'_>, rtype: RecordType| {
