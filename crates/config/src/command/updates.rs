@@ -4624,11 +4624,7 @@ pub(super) enum Append {
     /// A write to the disk failed: the transaction can be whole on the disk, short, or not
     /// there. `stage` says whether the write or the sync failed (ADR-095 Decision 5): after a sync
     /// that failed, a read can find the frame in the cache and not on the disk.
-    Io {
-        #[cfg_attr(not(test), expect(dead_code, reason = "task 6b4 reads it"))]
-        stage: AppendStage,
-        reason: String,
-    },
+    Io { stage: AppendStage, reason: String },
     /// Refused before anything was written.
     Refused(String),
 }
@@ -4651,7 +4647,6 @@ fn append_error(error: crate::journal::JournalFileError) -> Append {
 
 impl OpenJournal {
     /// The journal as it stands before an append, under the revision `revision`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "task 6b4 calls it"))]
     pub(super) fn before(&self, revision: u64) -> Before {
         Before(JournalAt {
             place: self.place(),

@@ -284,9 +284,16 @@ impl ConfigManager {
     /// revision as the last keeps what the last read of the record of the revision gave, where
     /// that read worked. A read that failed is tried again by the next writer.
     pub(super) fn publish_view(&self) {
-        let Some(live) = self.live() else {
-            return;
-        };
+        if let Some(view) = self.built_view() {
+            self.view.store(Some(view));
+        }
+    }
+
+    /// The view of the zones as they stand now, built where something moved since the last one,
+    /// and else the last one, but not stored. A writer under the lock reads it for the version
+    /// after its change. `None` where no live pointer is published.
+    pub(super) fn built_view(&self) -> Option<Arc<ZoneView>> {
+        let live = self.live()?;
         let snapshot = live.snapshot();
         // Counted before the maps are read, so a change after the count builds again next time.
         let built = Built {
@@ -299,7 +306,7 @@ impl ConfigManager {
             && last.zones.is_ok()
             && Arc::ptr_eq(&last.snapshot, &snapshot)
         {
-            return;
+            return Some(Arc::clone(last));
         }
         let listed = match last.as_ref().and_then(|last| last.listed.clone()) {
             Some(listed)
@@ -318,14 +325,14 @@ impl ConfigManager {
             Ok(listed) => self.version_heads(snapshot.revision, listed),
             Err(_) => BTreeMap::new(),
         };
-        self.view.store(Some(Arc::new(ZoneView {
+        Some(Arc::new(ZoneView {
             snapshot,
             zones,
             listed: listed.ok(),
             built: Some(built),
             identity,
             heads,
-        })));
+        }))
     }
 
     /// The zones that the record of `revision` lists at their files, or why it does not read.
