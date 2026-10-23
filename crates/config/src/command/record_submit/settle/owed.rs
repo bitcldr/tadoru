@@ -68,6 +68,14 @@ thread_local! {
     /// The reason of the last of those warnings.
     pub(super) static LAST_WARNING: std::cell::Cell<Option<Owing>> =
         const { std::cell::Cell::new(None) };
+    /// What a test runs once in a try of a change with no version known, after its first read of
+    /// the row and before the settlement.
+    pub(super) static AFTER_ROW_READ: std::cell::RefCell<Option<super::super::BeforeAdmission>> =
+        const { std::cell::RefCell::new(None) };
+    /// What a test runs once in a try of a change with no version known, after the version and
+    /// before the ledger.
+    pub(super) static AFTER_TRY_VERSION: std::cell::RefCell<Option<super::super::BeforeAdmission>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -104,8 +112,9 @@ impl ConfigManager {
     /// A change served with no version known gets its version first, from the files of the
     /// revision of its row and at the head that the try would put back, with no head set (task
     /// 7a2b). Where the revision that runs is another, or the zone is stopped, the version is not
-    /// known, and the result stays owed with no call of the ledger and no read of the clock. A
-    /// version that is known holds the result until its settlement (task 7a2b2).
+    /// known, and the result stays owed with no call of the ledger and no read of the clock. The
+    /// row of the key is then read and compared, the clock is read, and the settlement `applied`
+    /// is built from the outcomes of the row that the ledger holds.
     ///
     /// A result of a zone that no longer holds the journal of the result, because a generation
     /// deleted the zone, made it again, or serves it at its files, settles the ledger alone (task
@@ -157,12 +166,27 @@ impl ConfigManager {
                 body: body.clone(),
             },
             OwedKind::Landed { served } => {
-                // A version that is known, and a zone gone, hold the result until its settlement
-                // (task 7a2b2).
-                if gone || self.version_at(id, served.head()).is_some() {
-                    return held();
+                // A zone that a generation deleted has no version to give: the change settles
+                // `applied` with none, as a recovery whose revision does not read settles it.
+                let version = match gone {
+                    true => None,
+                    false => match self.version_at(id, result.restore()) {
+                        Some(version) => Some(version),
+                        None => return self.still_owed(id, result, Owing::Unversioned),
+                    },
+                };
+                #[cfg(test)]
+                if let Some(after) = AFTER_TRY_VERSION.with(|hook| hook.borrow_mut().take()) {
+                    after(self);
                 }
-                return self.still_owed(id, result, Owing::Unversioned);
+                // The clock is read once, and only where the row lets the settlement be tried.
+                let sampled = std::cell::OnceCell::new();
+                let now = || *sampled.get_or_init(clock);
+                let found = match self.try_landed(result, *served, version.as_deref(), &now) {
+                    Found::Unsure => self.try_landed(result, *served, version.as_deref(), &now),
+                    found => found,
+                };
+                return self.tried(id, result, gone, found);
             }
             OwedKind::Append { .. } => return held(),
         };
@@ -242,6 +266,79 @@ impl ConfigManager {
     /// run, or the view gives none.
     fn version_at(&self, id: &zone::ZoneId, head: Head) -> Option<String> {
         self.built_view()?.records_version_at(id, head)
+    }
+
+    /// One try of the settlement `applied` of the change `served` of `result`, whose version is
+    /// `version`. The row of the key is read first: a pending row, or a row settled `applied`, of
+    /// the place and the revision of the change goes on; a row of another place or another
+    /// revision, and a row settled another way, disagree; a key with no row of the command reads
+    /// as the audit took it. Then `now` is read, and the settlement is built from the outcomes of
+    /// the row that the ledger passes, so a row settled `applied` before is done only where it
+    /// holds that same version and body.
+    fn try_landed(
+        &self,
+        result: &OwedResult,
+        served: super::super::super::updates::Served,
+        version: Option<&str>,
+        now: &dyn Fn() -> i64,
+    ) -> Found {
+        let row = match self.control.record_change_of(&result.key) {
+            Ok(Some(row)) if *row.command() == result.command => row,
+            Ok(_) => return self.found(result, Ok(state::SettledRecordChange::Gone)),
+            Err(_) => return Found::Unsure,
+        };
+        let bound =
+            row.revision() == served.revision() && super::row_place(&row) == Some(served.place());
+        let read = match (outcomes_of(&row), bound) {
+            (Some(outcomes), true) => outcomes.clone(),
+            (_, _) if matches!(row.result(), state::RecordResult::Pending { .. }) => {
+                return Found::Disagrees(String::from(
+                    "the row of the change names another place or another revision",
+                ));
+            }
+            (_, _) => {
+                return Found::Disagrees(format!(
+                    "the ledger holds it {}",
+                    super::settled_words(&row)
+                ));
+            }
+        };
+        let version = match version {
+            Some(text) => match super::super::version_octets(text) {
+                Some(octets) => Some((text, state::RecordsVersion::new(octets))),
+                None => return Found::Unsure,
+            },
+            None => None,
+        };
+        let body_of = |outcomes: &state::RecordOutcomes| {
+            state::AnswerBody::new(super::super::super::record_answer::change_body(
+                &result.command,
+                super::super::super::record_answer::ChangeResult::Applied {
+                    version: version.map(|(text, _)| text),
+                },
+                outcomes,
+            ))
+        };
+        let Some(read_body) = body_of(&read) else {
+            return Found::Unsure;
+        };
+        #[cfg(test)]
+        if let Some(after) = AFTER_ROW_READ.with(|hook| hook.borrow_mut().take()) {
+            after(self);
+        }
+        let at = now();
+        if ledger_call().is_err() {
+            return Found::Unsure;
+        }
+        let settled = self
+            .control
+            .settle_record_change(&result.key, &result.command, at, |row| {
+                state::RecordSettlement::Applied {
+                    version: version.map(|(_, octets)| octets),
+                    body: outcomes_of(row).and_then(body_of).unwrap_or(read_body),
+                }
+            });
+        self.found(result, settled)
     }
 
     /// What the answer `settled` of the ledger to the settlement of `result` says. A key with no
@@ -435,6 +532,18 @@ fn owing_words(owing: Owing) -> &'static str {
              revision that runs, so the zone takes no change of its journal until a start settles \
              it"
         }
+    }
+}
+
+/// The outcomes that `row` holds, pending or settled `applied`.
+fn outcomes_of(row: &state::RecordChange) -> Option<&state::RecordOutcomes> {
+    match row.result() {
+        state::RecordResult::Pending { outcomes, .. }
+        | state::RecordResult::Settled {
+            settled: state::RecordSettled::Applied { outcomes, .. },
+            ..
+        } => Some(outcomes),
+        state::RecordResult::Settled { .. } => None,
     }
 }
 
@@ -1161,8 +1270,8 @@ mod tests {
     }
 
     /// A zone whose change the try serves with no version known, as `served`, or at the change
-    /// that `at` gives in place of it.
-    fn landing(at: impl FnOnce(Served) -> Served) -> (Pending, Served) {
+    /// that `at` gives in place of it, and the outcomes of its pending row.
+    fn landing(at: impl FnOnce(Served) -> Served) -> (Pending, Served, state::RecordOutcomes) {
         let row = pending_row(false);
         let served = at(row.land());
         {
@@ -1180,7 +1289,28 @@ mod tests {
                 known: served.place()
             })
         );
-        (row, served)
+        let stored = row
+            .manager
+            .control
+            .record_change_of(&row.sent.key())
+            .unwrap()
+            .unwrap();
+        let outcomes = outcomes_of(&stored).unwrap().clone();
+        (row, served, outcomes)
+    }
+
+    /// The body of the answer `applied` of the change of `row`, with `version` and `outcomes`, as
+    /// the landing builds it.
+    fn applied_body(
+        row: &Pending,
+        version: Option<&str>,
+        outcomes: &state::RecordOutcomes,
+    ) -> Vec<u8> {
+        crate::command::record_answer::change_body(
+            &row.command,
+            crate::command::record_answer::ChangeResult::Applied { version },
+            outcomes,
+        )
     }
 
     /// The version and the body of the settlement `applied` of the row of `row`, where it holds
@@ -1217,6 +1347,80 @@ mod tests {
             .and_then(|view| view.records_version(&row.id))
     }
 
+    /// A change served with no version known settles at a try (task 7a2b). The try reads the
+    /// version at the head that it puts back, and no reader sees it before the ledger takes the
+    /// settlement: the view built and the view published give none at that point. The row then
+    /// holds that version, at the one time that the clock gave, with the body built from its
+    /// outcomes byte for byte, and its outcomes as they were. The head goes back to the change,
+    /// and the view gives the same version.
+    #[test]
+    fn a_change_with_no_version_known_settles_at_a_try() {
+        let (row, served, outcomes) = landing(|served| served);
+        assert_eq!(version_now(&row), None);
+        let seen = std::rc::Rc::new(std::cell::Cell::new(false));
+        let hook_seen = std::rc::Rc::clone(&seen);
+        let id = row.id.clone();
+        AFTER_TRY_VERSION.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |manager: &ConfigManager| {
+                hook_seen.set(true);
+                assert_eq!(
+                    manager
+                        .built_view()
+                        .and_then(|view| view.records_version(&id)),
+                    None
+                );
+                assert_eq!(
+                    manager
+                        .zone_view()
+                        .and_then(|view| view.records_version(&id)),
+                    None
+                );
+                assert!(matches!(manager.head(&id), Some(Head::Unsettled { .. })));
+            }));
+        });
+        let (tried, given) = try_counted(&row);
+        assert!(seen.get(), "the hook ran");
+        assert_eq!(tried, Tried::Settled);
+        assert_eq!(given, [1000]);
+        assert_eq!(settled_at(&row), Some(1000));
+        let (version, body) = settled_applied(&row).expect("applied");
+        let version = version.expect("a version");
+        assert_eq!(body, applied_body(&row, Some(&version), &outcomes));
+        let stored = row
+            .manager
+            .control
+            .record_change_of(&row.sent.key())
+            .unwrap()
+            .unwrap();
+        assert_eq!(outcomes_of(&stored), Some(&outcomes));
+        assert_eq!(row.manager.head(&row.id), Some(served.head()));
+        assert_eq!(version_now(&row), Some(version));
+        assert!(row.owed().is_none());
+    }
+
+    /// A ledger that fails twice leaves a change with no version known owed, and no reader sees a
+    /// version: the head stays `Unsettled`. A later try settles it.
+    #[test]
+    fn a_change_with_no_version_known_stays_owed_where_the_ledger_fails() {
+        let (row, served, _) = landing(|served| served);
+        LEDGER_FAILS.with(|fails| fails.set(2));
+        let tried = try_at(&row, 130);
+        assert!(
+            matches!(&tried, Tried::Owed { reason, .. } if reason.contains("with no version known")),
+            "{tried:?}"
+        );
+        assert_eq!(
+            row.manager.head(&row.id),
+            Some(Head::Unsettled {
+                known: served.place()
+            })
+        );
+        assert_eq!(version_now(&row), None);
+        assert!(settled_applied(&row).is_none());
+        assert_eq!(try_at(&row, 140), Tried::Settled);
+        assert!(version_now(&row).is_some());
+    }
+
     /// A change with no version known whose version is not known yet stays owed, with no call of
     /// the ledger, no read of the clock and one warning of its own: a zone stopped, a restore of
     /// another revision, and a generation that replays the zone under another revision (ADR-095
@@ -1224,7 +1428,7 @@ mod tests {
     #[test]
     fn a_change_with_no_version_known_waits_for_its_revision() {
         for case in ["stopped", "another revision", "generation"] {
-            let (row, _) = landing(|served| match case {
+            let (row, _, _) = landing(|served| match case {
                 "another revision" => {
                     let Head::At {
                         place,
@@ -1275,7 +1479,7 @@ mod tests {
     /// is set, and none is given before.
     #[test]
     fn the_version_at_a_head_is_the_version_once_the_head_is_set() {
-        let (row, served) = landing(|served| served);
+        let (row, served, _) = landing(|served| served);
         let at = row
             .manager
             .built_view()
@@ -1291,7 +1495,7 @@ mod tests {
     /// version, with no call of the ledger and no read of the clock.
     #[test]
     fn a_change_with_no_version_known_of_a_zone_held_stopped_stays_owed() {
-        let (row, served) = landing(|served| served);
+        let (row, served, _) = landing(|served| served);
         row.manager.stop_zone(&row.id, "a test stops the zone");
         crate::command::updates::tests::generation(
             &row.manager,
@@ -1332,6 +1536,49 @@ mod tests {
              revision that runs, so the zone takes no change of its journal until a start settles \
              it"
         );
+    }
+
+    /// The body of the settlement is built from the row that the ledger passes to it: a row
+    /// whose outcomes changed after the first read gives the body of the outcomes it holds then.
+    #[test]
+    fn the_body_of_a_change_with_no_version_known_comes_from_the_row_of_the_ledger() {
+        let (row, _, _) = landing(|served| served);
+        let command = row.command.as_str().to_owned();
+        AFTER_ROW_READ.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |manager: &ConfigManager| {
+                manager
+                    .control
+                    .lock_for_tests()
+                    .execute_batch(&format!(
+                        "DROP TRIGGER record_change_settles_once;
+                         UPDATE record_changes SET serial = serial + 40 WHERE command = '{command}';"
+                    ))
+                    .unwrap();
+            }));
+        });
+        assert_eq!(try_at(&row, 130), Tried::Settled);
+        let stored = row
+            .manager
+            .control
+            .record_change_of(&row.sent.key())
+            .unwrap()
+            .unwrap();
+        let outcomes = outcomes_of(&stored).unwrap().clone();
+        let (version, body) = settled_applied(&row).expect("applied");
+        assert_eq!(body, applied_body(&row, version.as_deref(), &outcomes));
+        assert!(String::from_utf8(body).unwrap().contains("\"serial\":42"));
+    }
+
+    /// A settlement whose first call fails after the clock is read settles at the second call, at
+    /// the one time that the clock gave.
+    #[test]
+    fn a_change_with_no_version_known_reads_the_clock_once_across_the_retry() {
+        let (row, _, _) = landing(|served| served);
+        LEDGER_FAILS.with(|fails| fails.set(1));
+        let (tried, given) = try_counted(&row);
+        assert_eq!(tried, Tried::Settled);
+        assert_eq!(given, [1000]);
+        assert_eq!(settled_at(&row), Some(1000));
     }
 
     /// A try a day later still finds the row: the settlement reads it with no window.
