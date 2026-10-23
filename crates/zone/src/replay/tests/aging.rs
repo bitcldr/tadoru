@@ -72,10 +72,11 @@ fn times(zone: &Zone) -> Vec<String> {
         .into_iter()
         .map(|(record, time)| {
             format!(
-                "{} {} {} {time}",
+                "{} {} {} {}",
                 record.name.to_string().to_ascii_lowercase(),
                 record.record_type(),
-                record.rdata
+                record.rdata,
+                time.get()
             )
         })
         .collect()
@@ -578,7 +579,7 @@ fn a_lifetime_change_keeps_its_time_over_a_restart() {
     assert_eq!(times(&one), [alias_at(MARKED_AT), www_at(MARKED_AT)]);
     let at_600 = record("www 600 IN A 192.0.2.80");
     assert!(one.holds().any(|held| identity(held) == identity(&at_600)));
-    assert_eq!(one.time_of(&at_600), NonZeroU64::new(MARKED_AT));
+    assert_eq!(one.time_of(&at_600), Refreshed::new(MARKED_AT));
 }
 
 /// A run of three frames, a time set alone, a change of records with a time, and a time cleared
@@ -652,18 +653,6 @@ fn seeds_of_aging_for_the_replay_fold_target() {
     }
 }
 
-/// The last time that the replay takes is the last moment that the reader of a mark reads,
-/// 9999-12-31T23:59:59Z, so a zone never holds a time that its file cannot keep (A1N-005). Break:
-/// move `LAST_TIME` by one second.
-#[test]
-fn the_last_time_is_the_last_moment_of_a_mark() {
-    assert_eq!(
-        crate::civil::moment_of("9999-12-31T23:59:59Z"),
-        Some(LAST_TIME)
-    );
-    assert_eq!(LAST_TIME, 253_402_300_799);
-}
-
 /// `Zone::onto` holds the range of a time on its own, for a caller that skips `Zone::alone`: a time
 /// past the last moment of a mark, on a time change of a served record and on a new record, is
 /// refused with `TimeRange`, and the sets keep no such time. Break: the refused set of the time
@@ -676,9 +665,11 @@ fn the_replay_onto_the_sets_refuses_a_time_past_the_range() {
         ("a new record", "new IN A 192.0.2.30"),
     ] {
         let mut frame = moving(&zone, Change::default());
-        frame
-            .added
-            .push(add(line, NonZeroU64::new(LAST_TIME + 1), Addition::New));
+        frame.added.push(add(
+            line,
+            NonZeroU64::new(Refreshed::MAX + 1),
+            Addition::New,
+        ));
         let (mut sets, mut off) = (Replaying::of_zone(&zone), Off::of(zone.turned_off()));
         let refused = Zone::onto(&frame, &mut sets, &mut off).unwrap_err();
         let held = record(line);
@@ -688,7 +679,7 @@ fn the_replay_onto_the_sets_refuses_a_time_past_the_range() {
                 sequence: 1,
                 name: held.name.clone(),
                 rtype: RecordType::A,
-                time: LAST_TIME + 1,
+                time: Refreshed::MAX + 1,
             },
             "{label}"
         );

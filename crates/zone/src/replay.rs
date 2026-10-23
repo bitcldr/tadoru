@@ -20,7 +20,7 @@ use crate::journal::{Addition, Kind, Removal, Transaction};
 use crate::master::not_record_data;
 use crate::serial::is_ahead;
 use crate::update::Replaying;
-use crate::{Origin, RecordKey, Zone, ZoneError, made_by_a_signer, record_key};
+use crate::{Origin, RecordKey, Refreshed, Zone, ZoneError, made_by_a_signer, record_key};
 
 /// Why a transaction of the journal does not replay onto a zone.
 ///
@@ -385,7 +385,7 @@ impl Zone {
                     rtype,
                 });
             }
-            if time.get() > LAST_TIME {
+            if Refreshed::new(time.get()).is_none() {
                 return Err(ReplayError::TimeRange {
                     sequence,
                     name,
@@ -514,6 +514,16 @@ impl Zone {
             let key = record_key(record);
             match added.how {
                 Addition::New => {
+                    // The time of the add as a `Refreshed`. `alone` refused a time out of range
+                    // already, and this refuses it again where a caller skips `alone`, rather than
+                    // read it as a clear (review B1N-005, B2N-008).
+                    let time = match added.refreshed {
+                        None => None,
+                        Some(raw) => Some(
+                            Refreshed::new(raw.get())
+                                .ok_or_else(|| time_range(sequence, record, added.refreshed))?,
+                        ),
+                    };
                     // The SOA never ages, so an add of it is never a time change. The check comes
                     // before the set or the clear, so a frame at an equal serial cannot clear
                     // the time of the SOA. Review found it read as one (A1P-006).
@@ -552,12 +562,8 @@ impl Zone {
                     // An add of a record that the zone serves, the same as written with its
                     // lifetime, is a time change: a time sets it, none clears it. The removals of
                     // the frame came first, so a record that it removes and adds again is new.
-                    // `Zone::alone` checks the range of a time, and the setter holds it too, so a
-                    // caller that skips `alone` is refused the same way (review B2N-008).
                     if !soa && replaying.serves_as_written(record) {
-                        if !replaying.set_time(record, added.refreshed) {
-                            return Err(time_range(sequence, record, added.refreshed));
-                        }
+                        replaying.set_time(record, time);
                         continue;
                     }
                     if times_alone {
@@ -566,9 +572,7 @@ impl Zone {
                     if !replaying.insert_new(record.clone()) {
                         return Err(held(sequence, record));
                     }
-                    if !replaying.set_time(record, added.refreshed) {
-                        return Err(time_range(sequence, record, added.refreshed));
-                    }
+                    replaying.set_time(record, time);
                     brought.insert(key);
                     continue;
                 }
@@ -717,10 +721,6 @@ fn held(sequence: u64, record: &Record<'static>) -> ReplayError {
         rtype: record.record_type(),
     }
 }
-
-/// The last moment that a `;refreshed=` mark can hold, 9999-12-31T23:59:59Z, in seconds since 1970
-/// (ADR-156 point 5).
-pub(crate) const LAST_TIME: u64 = 253_402_300_799;
 
 /// Whether a zone file holds records of `rtype`, by the rules of the reader of a zone file: not
 /// OPT, a meta or reserved type, or a type that a signer makes.

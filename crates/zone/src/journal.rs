@@ -229,7 +229,7 @@ impl Transaction {
         let times: std::collections::HashMap<crate::update::Identity, NonZeroU64> = change
             .times
             .iter()
-            .map(|(record, time)| (crate::update::identity(record), *time))
+            .map(|(record, time)| (crate::update::identity(record), NonZeroU64::from(*time)))
             .collect();
         let removals = change
             .removed

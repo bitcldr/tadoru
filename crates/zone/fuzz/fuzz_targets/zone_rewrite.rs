@@ -48,10 +48,11 @@
 //! - the text that `apply` wrote reads back with the same times, but for a record of a new
 //!   lifetime whose change gives no time over a line with a mark: rule 6 keeps that mark until
 //!   A2b-4 gives the checkpoint every time, so the text holds the time of the file there;
-//! - a set of a time past 9999-12-31T23:59:59Z (third and fourth bytes 0xFF), and a set on the SOA,
-//!   give `Rewrite::Canonical`. The replay refuses the frame of a time past the range with
-//!   `ReplayError::TimeRange`. Every change of this target moves the serial, so it builds no frame
-//!   of times alone at an equal serial: those come with A3;
+//! - a set of a time past 9999-12-31T23:59:59Z (third and fourth bytes 0xFF) builds no change,
+//!   because no `Refreshed` holds such a time, and the target checks that. The replay tests hold a
+//!   raw frame with such a time to `ReplayError::TimeRange`. A set on the SOA gives
+//!   `Rewrite::Canonical`. Every change of this target moves the serial, so it
+//!   builds no frame of times alone at an equal serial: those come with A3;
 //! - a valid change of times gives a text, but where it gives a time to the record of a line whose
 //!   comment has no mark and a later word starting `;refreshed=`, as the reader cuts the comment
 //!   and as a space, a tab or a CR delimit its words. A mark there would make that word a second
@@ -61,12 +62,10 @@
 
 use std::collections::HashMap;
 
-use std::num::NonZeroU64;
-
 use dns_proto::{Name, RData, Record, RecordType, Ttl, TxtData};
 use libfuzzer_sys::fuzz_target;
 use zone::journal::Transaction;
-use zone::{Change, Files, ReplayError, Rewrite, Zone, ZoneId, marks_for_fuzzing};
+use zone::{Change, Files, Refreshed, Rewrite, Zone, ZoneId, marks_for_fuzzing};
 
 /// The steps of one change at most, so an input of any length costs a bounded change.
 const MAX_STEPS: usize = 16;
@@ -263,15 +262,15 @@ fn with_times(mut change: Change, zone: &Zone, after: &[Record<'static>], times:
     for record in after {
         let wanted = times.get(&key(record)).copied();
         if added.contains(&identity(record)) {
-            if let Some(time) = wanted.and_then(NonZeroU64::new) {
+            if let Some(time) = wanted.and_then(Refreshed::new) {
                 set.push((record.clone(), time));
             }
             continue;
         }
-        let had = zone.time_of(record).map(NonZeroU64::get);
+        let had = zone.time_of(record).map(Refreshed::get);
         if had != wanted {
             more.push(record.clone());
-            if let Some(time) = wanted.and_then(NonZeroU64::new) {
+            if let Some(time) = wanted.and_then(Refreshed::new) {
                 set.push((record.clone(), time));
             }
         }
@@ -513,9 +512,18 @@ fuzz_target!(|data: &[u8]| {
             }
             let clear = step[0] & 0x40 != 0;
             let time = time_of_step(step[2], step[3]);
-            if !clear && (time > LAST_TIME || chosen.record_type() == RecordType::SOA) {
-                // A time that no line can hold: `apply` gives `Canonical`, and the replay refuses
-                // a frame with a time past the range for that range alone. The change is the one of
+            // A time past the range of a mark is no `Refreshed`, so no change carries it, and the
+            // replay refuses it in a frame (`ReplayError::TimeRange`, a test of `Zone::onto`).
+            if !clear && time > LAST_TIME {
+                assert_eq!(
+                    Refreshed::new(time),
+                    None,
+                    "a time past the range of a mark"
+                );
+                continue;
+            }
+            if !clear && chosen.record_type() == RecordType::SOA {
+                // A time that no line can hold: `apply` gives `Canonical`. The change is the one of
                 // the steps so far, with the time of the model set, as any step of time builds it.
                 // The SOA of the change is the one with the serial moved on.
                 let after = with_serial(&records, serial, by);
@@ -535,14 +543,6 @@ fuzz_target!(|data: &[u8]| {
                     Err(Rewrite::Canonical),
                     "a time that no line can hold took a text: {change:?}"
                 );
-                if time > LAST_TIME {
-                    let tx = transaction(&change, serial, serial.wrapping_add(by));
-                    let refused = zone.replay(&tx);
-                    assert!(
-                        matches!(refused, Err(ReplayError::TimeRange { .. })),
-                        "the replay of a time past the range gave {refused:?}: {tx:?}"
-                    );
-                }
                 continue;
             }
             let mut candidate_times = times.clone();

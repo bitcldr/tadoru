@@ -43,10 +43,11 @@ fn times(zone: &Zone) -> Vec<String> {
         .into_iter()
         .map(|(record, time)| {
             format!(
-                "{} {} {} {time}",
+                "{} {} {} {}",
                 record.name.to_string().to_ascii_lowercase(),
                 record.record_type(),
-                record.rdata
+                record.rdata,
+                time.get()
             )
         })
         .collect()
@@ -93,7 +94,7 @@ fn the_marks_of_the_files_are_the_times_of_their_records() {
     let www = Record::new(at("WWW"), Class::IN, Ttl::new(600).unwrap(), a(80));
     assert_eq!(
         zone.time_of(&www),
-        NonZeroU64::new(DAY_1),
+        Refreshed::new(DAY_1),
         "by identity, whatever the case and the lifetime"
     );
     let mail = Record::new(at("mail"), Class::IN, Ttl::new(300).unwrap(), a(25));
@@ -338,7 +339,7 @@ fn a_zone_keeps_only_the_times_of_the_records_it_serves() {
             Ttl::new(300).unwrap(),
             a(77),
         )),
-        NonZeroU64::new(DAY_1).unwrap(),
+        Refreshed::new(DAY_1).unwrap(),
     );
     assert!(!stray.times_are_held());
 }
@@ -355,11 +356,12 @@ fn a_replacement_carries_its_time() {
     let delete = |owner: &str, rdata: RData<'static>| data(owner, Class::NONE, 0, rdata);
     let applied = update(&[delete("www", a(80)), data("www", Class::IN, 600, a(80))]);
     let www_600 = Record::new(at("www"), Class::IN, Ttl::new(600).unwrap(), a(80));
-    let day_1 = NonZeroU64::new(DAY_1).unwrap();
+    let day_1 = Refreshed::new(DAY_1).unwrap();
     assert_eq!(applied.change.times, [(www_600.clone(), day_1)]);
     let frame = transaction_of(&marked(), &applied);
     for added in &frame.added {
-        let want = (identity(&added.record) == identity(&www_600)).then_some(day_1);
+        let want =
+            (identity(&added.record) == identity(&www_600)).then_some(NonZeroU64::from(day_1));
         assert_eq!(added.refreshed, want, "{:?}", added.record);
     }
     assert_eq!(marked().replay(&frame).unwrap(), applied.zone);
@@ -382,7 +384,7 @@ fn a_replacement_carries_its_time() {
         Ttl::new(60).unwrap(),
         target("MAIL"),
     );
-    assert_eq!(applied.zone.time_of(&alias), NonZeroU64::new(1_791_331_200));
+    assert_eq!(applied.zone.time_of(&alias), Refreshed::new(1_791_331_200));
     assert_eq!(
         with_alias
             .replay(&transaction_of(&with_alias, &applied))
@@ -467,58 +469,53 @@ fn a_removal_drops_the_time_in_the_sets_it_replays() {
     assert_eq!(times.len(), 6);
 }
 
-/// The setter of a time holds the range of a mark: the last moment that a `;refreshed=` mark can
-/// hold, 9999-12-31T23:59:59Z, is taken, and the second after it is refused with nothing changed, so
-/// no zone holds a time that its file and its export cannot write (A2b-1, ADR-156 point 5). Break:
-/// the setter that takes any time.
+/// The last step of `Zone::update`, `applied`, takes a time at the last moment of a mark. A time
+/// one second past it is no `Refreshed`, so no change carries it, and the start replays every
+/// change that `applied` takes. Break: a range one second short in `Refreshed::new`.
 #[test]
-fn the_setter_of_a_time_holds_the_range_of_a_mark() {
+fn an_update_takes_a_time_at_the_last_moment_of_a_mark() {
     let zone = marked();
     let www = zone
         .holds()
         .find(|record| record.name == at("www"))
         .unwrap()
         .clone();
-    let mut replaying = Replaying::of_zone(&zone);
-    let last = crate::replay::LAST_TIME;
-    assert!(replaying.set_time(&www, NonZeroU64::new(last)));
-    assert!(!replaying.set_time(&www, NonZeroU64::new(last + 1)));
-    let (_, times) = replaying.into_parts();
-    assert_eq!(
-        times.get(&crate::record_key(&www)).map(|time| time.get()),
-        Some(last)
-    );
+    let last = Refreshed::MAX;
+    assert_eq!(Refreshed::new(last + 1), None);
+    let working = Working::of(zone.holds(), HashSet::new(), zone.soa().serial);
+    let change = Change {
+        times: vec![(www.clone(), Refreshed::new(last).unwrap())],
+        ..working.change()
+    };
+    let applied = zone.applied(working, change).unwrap();
+    assert_eq!(applied.zone.time_of(&www).map(Refreshed::get), Some(last));
 }
 
-/// An update whose `Change` gives a time past the last moment of a mark fails with `Unreplayable`,
-/// and gives no zone, because the start could not replay its frame (`ReplayError::TimeRange`). No
-/// update of this build brings such a time, since `carry_times` copies the times of the zone, so
-/// the test builds the `Change` itself and runs the last step of `Zone::update`, `applied`, on it.
-/// The same change at the last moment gives the zone with that time. Break: the failed set of the
-/// time thrown away (review B2C-005).
+/// Every constructor of a zone keeps a time only for a record that it serves and that is no SOA,
+/// which never ages. A time on the SOA and one on a record that left the zone both go. Review found
+/// the SOA let through (A1BP-003). Breaks: keep the SOA in `Zone::keep_times`, or keep every key.
 #[test]
-fn an_update_with_a_time_past_the_range_of_a_mark_is_unreplayable() {
+fn a_zone_keeps_no_time_on_the_soa_or_on_a_record_it_does_not_serve() {
     let zone = marked();
-    let www = zone
+    let soa = zone
         .holds()
-        .find(|record| record.name == at("www"))
+        .find(|record| record.record_type() == RecordType::SOA)
         .unwrap()
         .clone();
-    let last = crate::replay::LAST_TIME;
-    let step = |time: u64| {
-        let working = Working::of(zone.holds(), HashSet::new(), zone.soa().serial);
-        let change = Change {
-            times: vec![(www.clone(), NonZeroU64::new(time).unwrap())],
-            ..working.change()
-        };
-        zone.applied(working, change)
-    };
-    match step(last + 1) {
-        Err(UpdateError::Unreplayable { name, rtype }) => {
-            assert_eq!((name, rtype), (www.name.clone(), www.record_type()));
-        }
-        other => panic!("a time past the range: {other:?}"),
-    }
-    let applied = step(last).unwrap();
-    assert_eq!(applied.zone.time_of(&www).map(NonZeroU64::get), Some(last));
+    let gone = Record::new(at("gone"), Class::IN, Ttl::new(300).unwrap(), a(77));
+    let mut given = zone.times.clone();
+    given.insert(record_key(&soa), Refreshed::new(DAY_2).unwrap());
+    given.insert(record_key(&gone), Refreshed::new(DAY_3).unwrap());
+    let records: Vec<Record<'static>> = zone.holds().cloned().collect();
+    let built = zone
+        .with_records_and_off(records, zone.turned_off().to_vec(), given)
+        .unwrap();
+    assert_eq!(times(&built), marked_but(&[]));
+    assert_eq!(built.time_of(&soa), None);
+    assert!(built.times_are_held());
+    let mut on_soa = zone.clone();
+    on_soa
+        .times
+        .insert(record_key(&soa), Refreshed::new(DAY_2).unwrap());
+    assert!(!on_soa.times_are_held());
 }

@@ -167,20 +167,17 @@ pub enum Rewrite {
 const MARK: &str = ";off ";
 
 /// The time of each added record of `change`, by its identity. A time of a record that `change`
-/// does not add, a time on a SOA, and a time past the last moment of a mark give
-/// [`Rewrite::Canonical`]: no line can hold it (rule 5).
+/// does not add and a time on a SOA give [`Rewrite::Canonical`]: no line can hold it (rule 5). A
+/// time past the last moment of a mark is no `Refreshed`, so no change carries one.
 fn times_of(change: &Change) -> Result<HashMap<Identity, NonZeroU64>, Rewrite> {
     let added: std::collections::HashSet<Identity> = change.added.iter().map(identity).collect();
     let mut times = HashMap::with_capacity(change.times.len());
     for (record, time) in &change.times {
         let id = identity(record);
-        if !added.contains(&id)
-            || record.record_type() == dns_proto::RecordType::SOA
-            || time.get() > crate::replay::LAST_TIME
-        {
+        if !added.contains(&id) || record.record_type() == dns_proto::RecordType::SOA {
             return Err(Rewrite::Canonical);
         }
-        times.insert(id, *time);
+        times.insert(id, NonZeroU64::from(*time));
     }
     Ok(times)
 }
@@ -2322,8 +2319,8 @@ mod tests {
     const NEW_TIME: u64 = 1_792_627_200;
     const OLD_TIME: u64 = 1_577_836_800;
 
-    fn time(seconds: u64) -> NonZeroU64 {
-        NonZeroU64::new(seconds).unwrap()
+    fn time(seconds: u64) -> crate::Refreshed {
+        crate::Refreshed::new(seconds).unwrap()
     }
 
     /// The record of `text` at `owner` of `rtype`, as the file holds it, and its time there.
@@ -2648,11 +2645,9 @@ mod tests {
             applied(&text, retimed(&soa, Some(NEW_TIME))),
             Err(Rewrite::Canonical)
         );
-        let last = crate::replay::LAST_TIME;
-        assert_eq!(
-            applied(&text, retimed(&www, Some(last + 1))),
-            Err(Rewrite::Canonical)
-        );
+        // A time past the last moment of a mark is no `Refreshed`, so no change carries it.
+        let last = crate::Refreshed::MAX;
+        assert_eq!(crate::Refreshed::new(last + 1), None);
         let result = applied(&text, retimed(&www, Some(last))).unwrap();
         assert!(
             result.contains("www IN A 192.0.2.1 ;refreshed=9999-12-31T23:59:59Z\n"),

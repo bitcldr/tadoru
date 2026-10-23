@@ -81,7 +81,7 @@ fn times_in(live: &Live) -> Vec<String> {
     let mut times: Vec<String> = zone
         .times()
         .into_iter()
-        .map(|(record, time)| format!("{} {} {time}", record.name, record.ttl.seconds()))
+        .map(|(record, time)| format!("{} {} {}", record.name, record.ttl.seconds(), time.get()))
         .collect();
     times.sort();
     times
