@@ -1537,7 +1537,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
 - [ ] The record change of ADR-095, task 8b: `config`: `applied` after the replay of the start
       publishes the zone, a restore that lists the zone, and a recovered answer that is the live
       answer byte for byte.
-- [ ] The record change of ADR-095, task 9a1a: `config`: the rounds of the prunes of a tick,
+- [x] The record change of ADR-095, task 9a1a: `config`: the rounds of the prunes of a tick,
       `ConfigManager::prune_rounds`, by plan 2 of task 9. One budget of 10 batches and 50 ms for
       every arm, in the order window, audit, ledger, turned from tick to tick so each arm leads in
       its turn. The budget is taken and the queue of updates read before every batch. An arm is
