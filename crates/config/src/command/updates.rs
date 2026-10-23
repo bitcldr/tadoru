@@ -27452,6 +27452,7 @@ pub(super) mod tests {
     fn an_update_during_the_copy_comes_with_the_last_step() {
         let (dir, manager, live, _journal) = due_for_a_prune();
         super::super::journal_prune::WHOLE_UNDER_LOCK.with(|count| count.set(0));
+        crate::journal::rewrite::READ_UNDER_LOCK.with(|read| read.set(0));
         super::super::journal_prune::AFTER_COPY.with(|hook| {
             *hook.borrow_mut() = Some(Box::new(|manager: &ConfigManager| {
                 manager
@@ -27467,6 +27468,25 @@ pub(super) mod tests {
             super::super::journal_prune::WHOLE_UNDER_LOCK.with(std::cell::Cell::get),
             0,
             "a hold of the lock read a journal whole"
+        );
+        // The last hold reads the frame of the update three times: the delta, its append and the
+        // check of the append, and nothing more.
+        let frame = {
+            let bytes = std::fs::read(journal(&dir)).unwrap();
+            let reading = zone::journal::read(&bytes).unwrap();
+            let mut written = Vec::new();
+            reading
+                .transactions
+                .last()
+                .unwrap()
+                .0
+                .write(&mut written)
+                .unwrap();
+            u64::try_from(written.len()).unwrap()
+        };
+        assert_eq!(
+            crate::journal::rewrite::READ_UNDER_LOCK.with(std::cell::Cell::get),
+            3 * frame
         );
         assert_eq!(journal_frames(&dir), (5, vec![6, 7]));
         manager
@@ -27978,6 +27998,246 @@ pub(super) mod tests {
         assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
         assert!(serves(&live, "f"));
         assert_eq!(manager.control.journal(journal).unwrap().unwrap().base, 5);
+    }
+
+    /// After the rename, the prune checks that the journal is the copy that it read again before
+    /// the head moves (ADR-151 point 4 step 6). A journal that is another file with the same
+    /// octets, the same file cut to its header, or the same file with another header leaves the
+    /// head unsettled at its place and the cached bound where it was, and the zone takes no update,
+    /// though the prune is done and the ledger holds the new base (JFR-003).
+    #[test]
+    fn a_renamed_journal_that_is_not_the_copy_leaves_the_head_unsettled() {
+        let other_file = |path: &std::path::Path| {
+            let bytes = std::fs::read(path).unwrap();
+            let next = path.with_extension("other");
+            std::fs::write(&next, bytes).unwrap();
+            std::fs::rename(&next, path).unwrap();
+        };
+        let cut = |path: &std::path::Path| {
+            let bytes = std::fs::read(path).unwrap();
+            std::fs::write(path, &bytes[..zone::journal::Header::OCTETS]).unwrap();
+        };
+        let header = |path: &std::path::Path| {
+            let mut bytes = std::fs::read(path).unwrap();
+            bytes[20] ^= 1;
+            std::fs::write(path, bytes).unwrap();
+        };
+        for change in [other_file, cut, header] {
+            renamed_and_changed(Box::new(change));
+        }
+    }
+
+    /// A prune whose renamed journal `change` alters before the check of it.
+    fn renamed_and_changed(change: Box<dyn FnOnce(&std::path::Path)>) {
+        let (dir, manager, _live, journal) = due_for_a_prune();
+        let Some(Head::At { place, .. }) = manager.head(&example_test()) else {
+            panic!("a head");
+        };
+        let kept = manager.kept_history(&example_test());
+        crate::journal::rewrite::AFTER_RENAME.with(|hook| *hook.borrow_mut() = Some(change));
+        assert!(matches!(
+            prune_now(&manager),
+            Some(super::super::Pruned::Done { base: 5, .. })
+        ));
+        assert_eq!(
+            manager.head(&example_test()),
+            Some(Head::Unsettled { known: place })
+        );
+        assert_eq!(manager.kept_history(&example_test()), kept);
+        assert_eq!(manager.control.journal(journal).unwrap().unwrap().base, 5);
+        let refused = manager
+            .submit_update(command("u7", add("g", 7)), 500)
+            .unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains("did not settle, and the zone takes no further update"),
+            "{refused}"
+        );
+        assert!(!copy_of(&dir).exists());
+    }
+
+    /// A copy that does not read back as the copy wrote it gives the prune up before the rename:
+    /// the journal, the ledger and the head stay as they were, and no copy is left. The first
+    /// check reads the copy whole: a flipped last octet, a copy cut by its last frame, and octets
+    /// after its end each fail it. The check under the lock reads the frame of the update that
+    /// came during the copy, and a flipped last octet there fails it (JFF-001).
+    #[test]
+    fn a_copy_that_does_not_read_back_gives_the_prune_up() {
+        let flip = |path: &std::path::Path| {
+            let mut bytes = std::fs::read(path).unwrap();
+            let last = bytes.len() - 1;
+            bytes[last] ^= 1;
+            std::fs::write(path, bytes).unwrap();
+        };
+        let short = |path: &std::path::Path| {
+            let bytes = std::fs::read(path).unwrap();
+            let reading = zone::journal::read(&bytes).unwrap();
+            let (last, _) = reading.transactions.last().unwrap();
+            let mut written = Vec::new();
+            last.write(&mut written).unwrap();
+            std::fs::write(path, &bytes[..bytes.len() - written.len()]).unwrap();
+        };
+        let after = |path: &std::path::Path| {
+            let mut bytes = std::fs::read(path).unwrap();
+            bytes.extend_from_slice(&[0, 0, 0]);
+            std::fs::write(path, bytes).unwrap();
+        };
+        let changes: [(usize, crate::journal::rewrite::OnFile, bool); 4] = [
+            (0, Box::new(flip), false),
+            (0, Box::new(short), false),
+            (0, Box::new(after), false),
+            (1, Box::new(flip), true),
+        ];
+        for (at, change, during) in changes {
+            let (dir, manager, _live, journal) = due_for_a_prune();
+            if during {
+                super::super::journal_prune::AFTER_COPY.with(|hook| {
+                    *hook.borrow_mut() = Some(Box::new(|manager: &ConfigManager| {
+                        manager
+                            .submit_update(command("u7", add("g", 7)), 450)
+                            .unwrap();
+                    }));
+                });
+            }
+            crate::journal::rewrite::BEFORE_CHECK
+                .with(|hook| *hook.borrow_mut() = Some((at, change)));
+            super::super::journal_prune::DUE_AT_ONE.with(|due| due.set(true));
+            let ran = manager.run_one_due_prune(std::time::Instant::now(), false);
+            super::super::journal_prune::DUE_AT_ONE.with(|due| due.set(false));
+            let Some((zone, Err(error))) = ran else {
+                panic!("{at} {during}: a prune that fails: {ran:?}");
+            };
+            assert_eq!(zone, example_test());
+            assert!(
+                error.to_string().contains("read the copy of a prune again"),
+                "{error}"
+            );
+            let frames: Vec<u64> = (1..=if during { 7 } else { 6 }).collect();
+            assert_eq!(journal_frames(&dir), (0, frames), "{at} {during}");
+            assert_eq!(manager.control.journal(journal).unwrap().unwrap().base, 0);
+            let Some(Head::At { place, .. }) = manager.head(&example_test()) else {
+                panic!("{at} {during}: a head");
+            };
+            assert_eq!(place.sequence, if during { 7 } else { 6 });
+            assert!(!copy_of(&dir).exists(), "{at} {during}");
+        }
+    }
+
+    /// A tail past the bound of the last step that lands while the copy is checked is not read
+    /// under the lock of the applier. The last hold measures it, lets the lock go, and the round
+    /// after copies it outside. No hold of the lock reads an octet of a frame. The tail is one
+    /// frame of 17 records of 65,535 octets, about 1.1 MiB, past the 1 MiB of the last step
+    /// (JFG-001).
+    #[test]
+    fn a_tail_past_the_bound_is_not_read_under_the_lock() {
+        let (dir, manager, _live, _journal) = due_for_a_prune();
+        let path = journal(&dir);
+        crate::journal::rewrite::BEFORE_CHECK.with(|hook| {
+            *hook.borrow_mut() = Some((
+                0,
+                Box::new(move |_: &std::path::Path| {
+                    let mut bytes = std::fs::read(&path).unwrap();
+                    let reading = zone::journal::read(&bytes).unwrap();
+                    let mut large = reading.transactions.last().unwrap().0.clone();
+                    large.sequence += 1;
+                    let data: &'static [u8] = Box::leak(vec![7u8; 65_535].into_boxed_slice());
+                    let owner = dns_proto::Name::from_text("big.example.test").unwrap();
+                    large.added = Vec::new();
+                    large.removed = (0..17)
+                        .map(|_| zone::journal::Removed {
+                            record: dns_proto::Record::new(
+                                owner.clone(),
+                                dns_proto::Class::IN,
+                                dns_proto::Ttl::new(300).unwrap(),
+                                dns_proto::RData::Unknown(
+                                    dns_proto::UnknownRdata::new(
+                                        dns_proto::RecordType::new(65_280),
+                                        data,
+                                    )
+                                    .unwrap(),
+                                ),
+                            ),
+                            how: zone::journal::Removal::Deleted,
+                        })
+                        .collect();
+                    let before = bytes.len();
+                    large.write(&mut bytes).unwrap();
+                    assert!(bytes.len() - before > 1024 * 1024);
+                    std::fs::write(&path, bytes).unwrap();
+                }),
+            ));
+        });
+        crate::journal::rewrite::READ_UNDER_LOCK.with(|read| read.set(0));
+        let pruned = prune_now(&manager);
+        let read = crate::journal::rewrite::READ_UNDER_LOCK.with(std::cell::Cell::get);
+        assert!(
+            matches!(pruned, Some(super::super::Pruned::Done { base: 5, .. })),
+            "{pruned:?}"
+        );
+        assert_eq!(read, 0, "a hold of the lock read frames of the tail");
+        assert_eq!(journal_frames(&dir), (5, vec![6, 7]));
+    }
+
+    /// The first check of the copy reads it whole outside the lock of the applier: while it
+    /// waits, an update of another zone and one of the zone itself both go through, and the
+    /// second comes with the last step. No hold of the lock reads a journal or the copy whole
+    /// (JFF-001).
+    #[test]
+    fn an_update_goes_through_while_the_copy_is_checked() {
+        let (dir, manager, live, _journal) = due_for_a_prune();
+        add_other(&manager);
+        let checking = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let resume = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let (done, landed) = std::sync::mpsc::channel();
+        let pruned = std::thread::scope(|scope| {
+            let pruning = scope.spawn(|| {
+                let (checking, resume) = (checking.clone(), resume.clone());
+                crate::journal::rewrite::BEFORE_CHECK.with(|hook| {
+                    *hook.borrow_mut() = Some((
+                        0,
+                        Box::new(move |_: &std::path::Path| {
+                            checking.wait();
+                            resume.wait();
+                        }),
+                    ));
+                });
+                super::super::journal_prune::WHOLE_UNDER_LOCK.with(|count| count.set(0));
+                let pruned = prune_now(&manager);
+                let whole =
+                    super::super::journal_prune::WHOLE_UNDER_LOCK.with(std::cell::Cell::get);
+                (pruned, whole)
+            });
+            checking.wait();
+            scope.spawn(|| {
+                let address = [0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, 31];
+                let other = manager.submit_update(
+                    command_other("o1", update_in(OTHER, &address, b"\x02h1")),
+                    460,
+                );
+                let own = manager.submit_update(command("u7", add("g", 7)), 460);
+                let _ = done.send((other.is_ok(), own.is_ok()));
+            });
+            let during = landed.recv_timeout(std::time::Duration::from_secs(20));
+            resume.wait();
+            let pruned = pruning.join().expect("the prune");
+            (during, pruned)
+        });
+        assert_eq!(pruned.0, Ok((true, true)), "an update waited for the check");
+        assert!(matches!(
+            pruned.1.0,
+            Some(super::super::Pruned::Done { base: 5, .. })
+        ));
+        assert_eq!(
+            pruned.1.1, 0,
+            "a hold of the lock read a journal or the copy whole"
+        );
+        assert_eq!(journal_frames(&dir), (5, vec![6, 7]));
+        assert!(serves(&live, "g"));
+        manager
+            .submit_update(command("u8", add("h", 8)), 500)
+            .unwrap();
+        assert!(serves(&live, "h"));
     }
 
     /// A failed rename gives the copy up: the journal, the ledger and the head stay as they were,

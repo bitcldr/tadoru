@@ -134,7 +134,7 @@ the design of each stays in `05-dynamic-updates.md`.
       of the octets of a plan reads a frame at a time too.
 - [x] The frames, 8 of 9: a journal of the same id that ends before the served end, or holds another
       history there, lasts as damage does (`Lasting`), and so does not starve the other zones.
-- [ ] The frames, 9 of 9: the prune reads its copy again before the head moves: whole outside the
+- [x] The frames, 9 of 9: the prune reads its copy again before the head moves: whole outside the
       lock, and the frames of the last append under it. After the rename it checks that
       `updates.jnl` is that file, with its length and its header, and only then moves the head
       (ADR-151 point 4 step 6).
@@ -143,6 +143,13 @@ the design of each stays in `05-dynamic-updates.md`.
       short records decode to several times their octets. So one frame can take far more memory
       than its size (review JFF-002 of the frames). The reader before `Frames` decoded the whole
       journal, so the cost is older than it.
+- [ ] A gate of its own for the check of a pruned journal, apart from `Head::Unsettled`, so that
+      `held_replays` does not replay the zone: it refuses the updates of the zone while the whole
+      check of the renamed journal runs outside the lock, then checks the gate, the old head and
+      the name again under the lock before the head moves. Today a change of the content of the
+      same inode after the check of the copy, or a swap of the name after its open, passes the
+      check after the rename (review JFG-002 of the frames). The first build read nothing again,
+      so the gap is older than the check.
 - [x] The prune, 4 of 4: the restore takes `prune.lock` exclusive after the lock of the state root,
       and holds it until `mark_finished`. Where a backup holds it, the restore says so and waits.
       The restore keeps the file in place, and puts back nothing over it. `tadoru restore --yes`

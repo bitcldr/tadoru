@@ -69,6 +69,20 @@ pub struct Copy {
     path: PathBuf,
     /// Whether the copy took the place of the journal, so its drop keeps the file.
     renamed: bool,
+    /// What the last check of the copy read of its file, and how many checks ran.
+    checked: Option<Checked>,
+    checks: usize,
+}
+
+/// What the check of a copy read again of its own file ([`Copy::check`]): the octets up to the end
+/// of the last frame, and the identity of the file. The rename keeps both, so the check after the
+/// rename compares them alone ([`check_renamed`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Checked {
+    octets: u64,
+    sequence: u64,
+    history: [u8; 32],
+    file: (u64, u64),
 }
 
 /// The frames of the journal past the end of a copy, up to the length that its file had when they
@@ -149,7 +163,31 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
     /// How many copies this thread began, for a test that counts the reads of a journal.
     pub(crate) static MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Set by a test to run once on the renamed journal, before the check of it reads it.
+    pub(crate) static AFTER_RENAME: std::cell::RefCell<Option<OnFile>> =
+        const { std::cell::RefCell::new(None) };
+    /// Set by a test to run once on the copy, before the check of the copy with this index reads
+    /// it: 0 for the first check, which reads it whole.
+    pub(crate) static BEFORE_CHECK: std::cell::RefCell<Option<(usize, OnFile)>> =
+        const { std::cell::RefCell::new(None) };
+    /// Whether this thread holds the lock of the applier for a prune now, which the prune sets.
+    pub(crate) static LOCKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The octets of frames that the readers of this file read while this thread held the lock
+    /// of the applier for a prune: the delta, the append and the check of the copy.
+    pub(crate) static READ_UNDER_LOCK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
+
+/// Count `octets` of frames read, where the lock of the applier is held, for a test.
+#[cfg(test)]
+fn note_read(octets: u64) {
+    if LOCKED.with(std::cell::Cell::get) {
+        READ_UNDER_LOCK.with(|read| read.set(read.get() + octets));
+    }
+}
+
+/// What a test runs on a file of a prune, at its path.
+#[cfg(test)]
+pub(crate) type OnFile = Box<dyn FnOnce(&Path)>;
 
 /// Whether a test asked step `step` to fail, which takes the request.
 #[cfg(test)]
@@ -257,6 +295,8 @@ impl Copy {
             file,
             path,
             renamed: false,
+            checked: None,
+            checks: 0,
         };
         file_mode(&copy.file, &copy.path)?;
         let written = |source| io(&copy.path, "write the copy of a prune", source);
@@ -330,6 +370,18 @@ impl Copy {
     /// [`JournalFileError::Changed`]. A short frame after the new frames is no part of them, and a
     /// damaged one is [`JournalFileError::Damaged`].
     pub fn delta(&self) -> Result<Delta, JournalFileError> {
+        match self.delta_within(u64::MAX)? {
+            Some(delta) => Ok(delta),
+            None => Err(changed(&self.old, "holds more octets than a file can")),
+        }
+    }
+
+    /// [`Copy::delta`], or `None` where the file holds more than `most` octets past the end of
+    /// the copy when it is measured, before any frame of them is read. Under the lock of the
+    /// applier, the prune asks for [`DELTA_OCTETS`] at most, so its last hold parses no more.
+    /// Review found the last hold parsing a tail of any length before it checked the bound
+    /// (JFG-001).
+    pub fn delta_within(&self, most: u64) -> Result<Option<Delta>, JournalFileError> {
         let old = &self.old;
         let mut file = File::open(old).map_err(|source| io(old, "open the journal", source))?;
         let ceiling = file
@@ -356,6 +408,9 @@ impl Copy {
         if !holds_end {
             return Err(changed(old, "no longer holds the end of the copy"));
         }
+        if ceiling - self.end_offset > most {
+            return Ok(None);
+        }
         let mut frames =
             Frames::new(BufReader::new(file), self.end_offset, self.end.0).with_ceiling(ceiling);
         let (mut count, mut end) = (0, self.end);
@@ -363,15 +418,17 @@ impl Copy {
             count += 1;
             end = (frame.transaction.sequence, frame.checksum);
         }
+        #[cfg(test)]
+        note_read(frames.offset() - self.end_offset);
         if let Some(Stop::Damaged(why)) = frames.stopped() {
             return Err(damaged(old, frames.offset(), why));
         }
-        Ok(Delta {
+        Ok(Some(Delta {
             frames: count,
             octets: frames.offset() - self.end_offset,
             end,
             end_offset: frames.offset(),
-        })
+        }))
     }
 
     /// Append `delta` to the copy, with no sync: the copy then ends where the journal ended when
@@ -401,6 +458,8 @@ impl Copy {
             history = history_step(history, frame.transaction.sequence, &frame.checksum);
             end = (frame.transaction.sequence, frame.checksum);
         }
+        #[cfg(test)]
+        note_read(frames.offset() - self.end_offset);
         if let Some(Stop::Damaged(why)) = frames.stopped() {
             return Err(damaged(old, frames.offset(), why));
         }
@@ -414,6 +473,96 @@ impl Copy {
         drop(out);
         (self.end, self.end_offset, self.history) = (end, delta.end_offset, history);
         Ok(())
+    }
+
+    /// Read the copy again from its own file, and hold it to what the copy wrote: the header, then
+    /// each frame to the end of the copy with the history that the copy kept, and nothing after
+    /// (ADR-151 point 4 step 6). The first check reads the file whole, opened by `whole`, and the
+    /// caller runs it outside the lock of the applier. A check after an append reads only the
+    /// frames past the last check, so the check under the lock reads the last delta and no more. A
+    /// file that does not read so is an error, and the drop of the copy deletes it.
+    pub fn check(
+        &mut self,
+        whole: impl FnOnce(&Path) -> std::io::Result<File>,
+    ) -> Result<Checked, JournalFileError> {
+        let path = &self.path;
+        let unlike = |what: &str| {
+            io(
+                path,
+                "read the copy of a prune again",
+                std::io::Error::new(std::io::ErrorKind::InvalidData, what.to_string()),
+            )
+        };
+        #[cfg(test)]
+        if let Some(before) = BEFORE_CHECK.with(|hook| {
+            let mut hook = hook.borrow_mut();
+            match hook.as_ref() {
+                Some((at, _)) if *at == self.checks => hook.take().map(|(_, before)| before),
+                _ => None,
+            }
+        }) {
+            before(path);
+        }
+        self.checks += 1;
+        let identity = identity(
+            &self
+                .file
+                .metadata()
+                .map_err(|source| io(path, "measure the copy of a prune", source))?,
+        );
+        let (file, from) = match self.checked {
+            None => {
+                let file =
+                    whole(path).map_err(|source| io(path, "open the copy of a prune", source))?;
+                (file, None)
+            }
+            Some(checked) => {
+                let mut file = File::open(path)
+                    .map_err(|source| io(path, "open the copy of a prune", source))?;
+                file.seek(SeekFrom::Start(checked.octets))
+                    .map_err(|source| io(path, "read the copy of a prune again", source))?;
+                (file, Some(checked))
+            }
+        };
+        let opened = file
+            .metadata()
+            .map_err(|source| io(path, "measure the copy of a prune", source))?;
+        if self::identity(&opened) != identity {
+            return Err(unlike("is another file than the copy"));
+        }
+        let mut source = BufReader::new(file);
+        let (start, mut at) = match from {
+            Some(checked) => (checked.octets, (checked.sequence, checked.history)),
+            None => {
+                match Header::read_from(&mut source) {
+                    Ok(read) if read == self.header => {}
+                    _ => return Err(unlike("holds another header than the copy wrote")),
+                }
+                let start = (self.header.base, history_start(&self.header));
+                (offset(Header::OCTETS), start)
+            }
+        };
+        let mut frames = Frames::new(source, start, at.0);
+        while let Some(frame) = frames
+            .next_frame()
+            .map_err(|source| io(path, "read the copy of a prune again", source))?
+        {
+            let sequence = frame.transaction.sequence;
+            at = (sequence, history_step(at.1, sequence, &frame.checksum));
+        }
+        #[cfg(test)]
+        note_read(frames.offset() - start);
+        if frames.stopped() != Some(Stop::Whole) || at != (self.end.0, self.history) {
+            return Err(unlike("does not read as the copy wrote it"));
+        }
+        let checked = Checked {
+            octets: frames.offset(),
+            sequence: at.0,
+            history: at.1,
+            file: identity,
+        };
+        self.checked = Some(checked);
+        Ok(checked)
     }
 
     /// Sync the copy and the directory, and rename it over `updates.jnl`, then sync the directory
@@ -448,6 +597,52 @@ impl Copy {
             Ok(()) => Ok(Renamed::Committed),
             Err(error) => Ok(Renamed::Unsynced(error)),
         }
+    }
+}
+
+/// Check that `updates.jnl` of zone `zone` is the copy that a prune renamed over it, as its last
+/// check `checked` read it: the same file, with the length of that check, and the header `header`
+/// (ADR-151 point 4 step 6). It reads the header alone, so the last hold of the lock of the applier
+/// stays bounded by the last delta. [`Copy::check`] read the frames of the same file before.
+/// Another file, another length or another header changed.
+pub fn check_renamed(
+    zones: &Path,
+    zone: &ZoneId,
+    header: &Header,
+    checked: Checked,
+) -> Result<(), JournalFileError> {
+    let path = zones.join(zone.as_str()).join(FILE);
+    #[cfg(test)]
+    if let Some(after) = AFTER_RENAME.with(|hook| hook.borrow_mut().take()) {
+        after(&path);
+    }
+    let mut file = File::open(&path).map_err(|source| io(&path, "open the journal", source))?;
+    let metadata = file
+        .metadata()
+        .map_err(|source| io(&path, "measure the journal", source))?;
+    if identity(&metadata) != checked.file || metadata.len() != checked.octets {
+        return Err(changed(&path, "is not the copy that the prune read again"));
+    }
+    match Header::read_from(&mut file) {
+        Ok(read) if read == *header => Ok(()),
+        Ok(_) | Err(HeaderReadError::Header(_)) => {
+            Err(changed(&path, "holds another header after the rename"))
+        }
+        Err(HeaderReadError::Io(source)) => Err(read(&path, source)),
+    }
+}
+
+/// The device and the inode of a file, which a rename keeps.
+fn identity(metadata: &std::fs::Metadata) -> (u64, u64) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (metadata.dev(), metadata.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        (0, 0)
     }
 }
 

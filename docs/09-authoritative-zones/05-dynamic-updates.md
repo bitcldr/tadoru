@@ -1994,11 +1994,30 @@ for an hour while the file keeps its inode and holds no fewer octets, and each r
 damage warns. `manual/troubleshooting.md` names the warning. Review found a damaged zone that held
 off a zone that gave up, and a damaged journal read again at each tick. The frames at or below the
 end that a zone serves are synced and only grow while the journal keeps its id, so a file of that id
-that ends early or holds another history there lasts too (`Lasting`). A copy that a failure or a
-crash left is deleted by the copy itself, or by the next start, which sweeps the directory of every
-zone and never touches `updates.jnl.new`. The timer of the checkpoints runs the prune after its
-checkpoint, at most one zone a tick (`ConfigManager::run_one_due_prune`), and the server makes
-`prune.lock` at its start.
+that ends early or holds another history there lasts too (`Lasting`).
+
+The prune reads its copy again before the head moves to it (ADR-151 point 4 step 6). After the
+copy, outside the lock, it reads the copy whole, a frame at a time (`Copy::check`). Under the last
+hold, the delta measures the file first, and a tail past `DELTA_OCTETS` lets the lock go before any
+frame of it is read, so the round after copies it outside (`Copy::delta_within`). After the last
+append, the prune reads the frames of that append again, and no more. The copy must
+hold the header, the end and the history that it wrote, and nothing after them. Otherwise the prune
+gives the copy up, and a later tick tries again. After the rename and the record of the new base,
+the prune checks that `updates.jnl` is the file that it read, by its device, its inode and its
+length, and that it holds the header of the copy (`check_renamed`). Only then does the head move.
+Otherwise the head becomes unsettled at its place, and the cached bound stays. Review found the head
+moved on what the copy kept alone, then a read of the whole new journal under the lock, and then a
+tail of any length parsed under it. The check after the rename does not catch a change of the
+content of the same inode after the read, nor a swap of the name after its open. A gate of its own
+for that check is an open task of `10-dynamic-updates-later.md`. A head
+set unsettled for a read after the rename outside the lock was weighed and not taken: while a zone
+has an unsettled head, every update of another zone replays that zone from its files and its journal
+under the lock (`held_replays`), and its own updates answer SERVFAIL.
+
+A copy that a failure or a crash left is deleted
+by the copy itself, or by the next start, which sweeps the directory of every zone and never touches
+`updates.jnl.new`. The timer of the checkpoints runs the prune after its checkpoint, at most one
+zone a tick (`ConfigManager::run_one_due_prune`), and the server makes `prune.lock` at its start.
 
 ### Backup and restore
 
