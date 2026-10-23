@@ -610,8 +610,10 @@ impl Zone {
     /// PTR and DHCID records of one name, or a record of another type alone. Where the clock runs
     /// and the newest time of the timed members of the group, after the removals and before the
     /// adds, is out of the no-refresh interval of `aging`, as seconds with checked arithmetic, or
-    /// the group has no timed member, every timed member of the group moves to the reading. A time
-    /// in the future and a time whose interval overflows keep the gate closed. A static record
+    /// the group has no timed member, each timed member of the group that a rule of the sender
+    /// covers at that name, by its type, over the transport of the update, moves to the reading,
+    /// and no other (ADR-167). A time in the future and a time whose interval overflows keep the
+    /// gate closed. A static record
     /// stays static. A held clock and a clock with no time move nothing. A record whose time moves
     /// and that the change does not add joins the change as the zone serves it, a time change, so
     /// an update that changes no record is a change of times alone at the serial of the zone
@@ -655,6 +657,10 @@ impl Zone {
                 }
             }
             let mut moved: Vec<(RecordKey, Record<'static>)> = Vec::new();
+            // The rules of the sender over its transport, once for the update, as `Zone::allows`
+            // takes them, and the answer of each owner and type that a refresh asked.
+            let rules = self.rules_of(client.sender, client.udp);
+            let mut covers: HashMap<(Vec<u8>, RecordType), bool> = HashMap::new();
             for (group, traced) in triggered {
                 // The snapshot of the group: its timed members in the zone before that the sets
                 // still hold, each as the sets hold it after the changes. It is taken after the
@@ -698,16 +704,17 @@ impl Zone {
                 // Each member that a rule of the sender covers at its name, by its type, and no
                 // other: a refresh by one client moves no time of a set that it may not change
                 // (ADR-167). Review found a refresh of the A that kept a DHCID of another policy
-                // alive (A3R-001).
+                // alive (A3R-001). The answer is kept by owner and type, so a group of RFC 4703
+                // asks the rules four times at the most (A3F-001).
                 if open {
-                    moved.extend(
-                        snapshot
-                            .into_iter()
-                            .filter(|(key, _, held)| {
-                                self.sender_covers(client.sender, client.udp, &held.name, key.1)
-                            })
-                            .map(|(key, _, held)| (key, held)),
-                    );
+                    for (key, _, held) in snapshot {
+                        let covered = *covers
+                            .entry((key.0.clone(), key.1))
+                            .or_insert_with(|| self.rules_cover(&rules, &held.name, key.1));
+                        if covered {
+                            moved.push((key, held));
+                        }
+                    }
                 }
             }
             moved.sort_by(|(_, one), (_, other)| crate::canonical_order(one, other));

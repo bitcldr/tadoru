@@ -1074,3 +1074,112 @@ fn a_refresh_of_a_large_group_costs_the_group() {
     assert!(applied.change.changes_times_alone(&zone));
     assert!(keys < 10 * 51_000, "{keys} keys");
 }
+
+/// A rule of `from` for the types `types` at every name of the zone, over UDP where `udp` says so.
+fn rule_of(from: &str, types: UpdateTypes, udp: bool) -> UpdateRule {
+    UpdateRule::new(
+        vec![IpNet::parse(from).unwrap()],
+        vec![NamePattern::parse("*.home.arpa").unwrap()],
+        types,
+        udp,
+    )
+    .unwrap()
+}
+
+/// A refresh reads the rules of its own sender and its own transport (ADR-167). The sender has a
+/// rule for A over UDP and a rule for DHCID over TCP alone, and another sender has a DHCID rule
+/// over UDP. A renewal of the A over UDP moves the A and keeps the DHCID, over TCP it moves both,
+/// and an IPv4 sender written as an IPv6 address mapped from it reads as itself (A3F-002). Breaks:
+/// the sender of a rule not read; its transport not read.
+#[test]
+fn a_refresh_reads_the_rules_of_its_sender_and_its_transport() {
+    let rules = vec![
+        rule_of("192.0.2.1/32", UpdateTypes::Only(vec![RecordType::A]), true),
+        rule_of(
+            "192.0.2.1/32",
+            UpdateTypes::Only(vec![RecordType::DHCID]),
+            false,
+        ),
+        rule_of(
+            "198.51.100.1/32",
+            UpdateTypes::Only(vec![RecordType::DHCID]),
+            true,
+        ),
+    ];
+    let zone = aged_with_lines(&format!(
+        "h A 192.0.2.5{}\nh DHCID AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA={}\n",
+        mark_at(0),
+        mark_at(0)
+    ))
+    .with_policy(Some(
+        UpdatePolicy::new(rules)
+            .unwrap()
+            .with_aging(Some(intervals())),
+    ));
+    let dhcid = "DHCID AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA=";
+    let at = DAY_1 + 2 * DAY;
+    let bytes = update_message(&[data("h", Class::IN, 300, a(5))]);
+    let update = Update::parse(&bytes).unwrap();
+    let mapped: std::net::IpAddr = "::ffff:192.0.2.1".parse().unwrap();
+    for (sender, udp, moved) in [
+        (SENDER, true, false),
+        (SENDER, false, true),
+        (mapped, false, true),
+    ] {
+        let applied = zone
+            .update_aged(
+                &update,
+                SerialScheme::Increment,
+                now(),
+                AgingNow::Running(time(at)),
+                sender,
+                udp,
+            )
+            .unwrap();
+        let other = if moved { at } else { DAY_1 };
+        assert_eq!(
+            at_h(&applied.zone),
+            [format!("A 192.0.2.5 {at}"), format!("{dhcid} {other}")],
+            "{sender} over UDP {udp}"
+        );
+    }
+}
+
+/// The rules of the sender are read once for an update, and the answer of each owner and type is
+/// kept: a refresh of a group of 50,000 timed A records under a policy of 200 rules of the sender
+/// visits the rules a few hundred times, not 50,000 times 200 (A3F-001). Break: ask the rules for
+/// each member.
+#[test]
+fn a_refresh_reads_the_rules_once_for_each_owner_and_type() {
+    let mut rules: Vec<UpdateRule> = (0..199)
+        .map(|at| {
+            UpdateRule::new(
+                vec![IpNet::parse("192.0.2.0/24").unwrap()],
+                vec![NamePattern::parse(&format!("n{at}.home.arpa")).unwrap()],
+                UpdateTypes::Every,
+                true,
+            )
+            .unwrap()
+        })
+        .collect();
+    rules.push(rule_of("192.0.2.0/24", UpdateTypes::Every, true));
+    let zone = big(50_000).with_policy(Some(
+        UpdatePolicy::new(rules)
+            .unwrap()
+            .with_aging(Some(intervals())),
+    ));
+    crate::policy::RULE_VISITS.with(|visits| visits.set(0));
+    let applied = aged_update(
+        &zone,
+        &[data(
+            "big",
+            Class::IN,
+            300,
+            RData::A(Ipv4Addr::new(10, 0, 0, 0)),
+        )],
+        AgingNow::Running(time(DAY_1 + 2 * DAY)),
+    );
+    let visits = crate::policy::RULE_VISITS.with(core::cell::Cell::get);
+    assert_eq!(applied.change.times().len(), 50_000);
+    assert!(visits <= 1_000, "{visits} rules visited");
+}

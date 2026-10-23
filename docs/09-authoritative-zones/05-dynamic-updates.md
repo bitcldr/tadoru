@@ -2114,10 +2114,13 @@ As built so far (A1a2 to A4c2, and A3a1 to A3a3):
   zone before that the sets still hold, so it comes after the removals and before the adds, and the
   order of the adds changes nothing. Where the clock runs and the snapshot is empty or its newest
   time is out of the no-refresh interval, every timed member of the snapshot that a rule of the
-  sender covers at that name, by type, moves to the reading (ADR-167), and a static member stays
-  static. A group of RFC 4703 reads its name once per update, and the checks of a change of times
-  alone read each name once (`Zone::served_as_written`). One repeat add can move a whole group of
-  RFC 4703, so a frame of an update is bounded by the zone, not by the bound of the sweep.
+  sender covers at that name, by type, over the transport of the update, moves to the reading
+  (ADR-167), and a static member stays static. The rules of the sender are taken once for the
+  update, as `Zone::allows` takes them, and the answer of each owner and type is kept, so a group of
+  50,000 asks the rules four times at the most. A group of RFC 4703 reads its name once per update,
+  and the checks of a change of times alone read each name once (`Zone::served_as_written`). One
+  repeat add can move a whole group of RFC 4703, so a frame of an update is bounded by the zone, not
+  by the bound of the sweep.
 - A change of times alone passes the room of ADR-094 where it does not grow the bound, a new time
   or a clear, and its export after is no longer than the export before and still fits one master
   file and the set (A1b6, ADR-156 point 3). So a zone past a cap by its bound takes a refresh, and
