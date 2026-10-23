@@ -1547,7 +1547,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       why the rounds ended. Tests with arms of a test: the order, the turn, the budget, short and
       failed batches, the queue read before each batch, slow batches over three ticks, many ticks
       with three backlogs, and the start.
-- [ ] The record change of ADR-095, task 9a1b (needs 9a1a): `config`: a batch that panics ends the
+- [x] The record change of ADR-095, task 9a1b (needs 9a1a): `config`: a batch that panics ends the
       rounds. A panic before the store answers becomes the event of its batch,
       `PruneFailure::Panicked`, and a panic after the commit keeps the count of the batch. Either
       way the events before it reach the caller. Tests of a panic before and after a commit.

@@ -7,7 +7,7 @@
 //! Before every batch the rounds read whether an update waits, and stop the tick where one does,
 //! and they take the batch from the budget. An arm is out of the tick after a batch that was short
 //! or failed, and the audit after its one batch. The rounds end when every arm is out, the budget
-//! is spent, an update waits, or the applier is closed.
+//! is spent, an update waits, the applier is closed, or a batch panics.
 //!
 //! An arm takes part only where its batch is built ([`ConfigManager::batch_of`]), so the ledger
 //! cannot be turned on before L2 of `10-dynamic-updates-later.md` builds its batch.
@@ -61,6 +61,9 @@ pub enum PruneFailure {
     /// The store refused the batch, which rolled back.
     #[error("{0}")]
     Store(String),
+    /// The batch panicked; the lock of the applier went as it unwound.
+    #[error("the batch stopped: {0}")]
+    Panicked(String),
 }
 
 /// What one batch did: the rows that it deleted, after its commit, or why it deleted nothing.
@@ -81,6 +84,10 @@ pub enum RoundsEnd {
     Busy,
     /// The applier is closed, because the server stops.
     Closed,
+    /// A batch panicked, with what the panic said. A batch that panicked before its store answered
+    /// has an event of [`PruneFailure::Panicked`]. One that panicked after it, as the lock went,
+    /// keeps the event of what it committed (review F9-002).
+    Panicked(String),
 }
 
 /// The rounds of one tick: the events of their batches in the order that they ran, and why they
@@ -127,6 +134,15 @@ impl Budget {
         self.left -= 1;
         true
     }
+}
+
+/// What a panic says, for its event.
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|text| (*text).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| String::from("a panic with no text"))
 }
 
 impl ConfigManager {
@@ -210,8 +226,10 @@ impl ConfigManager {
         }
     }
 
-    /// Run `batch` of `kind`: its event with the size of its batch, or the end of the rounds where
-    /// the applier is closed.
+    /// Run `batch` of `kind`: its event with the size of its batch, and the end of the rounds
+    /// where the applier is closed or the batch panicked. A batch that panicked before its store
+    /// answered gives an event of the panic; one that panicked after it keeps the event of what it
+    /// committed. Either way the events before it reach the caller (reviews R9C-003, F9-002).
     fn run_batch(
         &self,
         kind: PruneKind,
@@ -219,10 +237,21 @@ impl ConfigManager {
         clock: &dyn Fn() -> i64,
     ) -> (Option<(PruneEvent, usize)>, Option<RoundsEnd>) {
         let mut done = None;
-        batch(self, clock, &mut done);
-        match done {
-            Some(Batch { outcome, size }) => (Some((PruneEvent { kind, outcome }, size)), None),
-            None => (None, Some(RoundsEnd::Closed)),
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            batch(self, clock, &mut done)
+        }));
+        let event = done.map(|Batch { outcome, size }| (PruneEvent { kind, outcome }, size));
+        match (ran, event) {
+            (Ok(()), Some(event)) => (Some(event), None),
+            (Ok(()), None) => (None, Some(RoundsEnd::Closed)),
+            (Err(payload), event) => {
+                let text = panic_text(payload.as_ref());
+                let event = event.unwrap_or_else(|| {
+                    let outcome = Err(PruneFailure::Panicked(text.clone()));
+                    (PruneEvent { kind, outcome }, 0)
+                });
+                (Some(event), Some(RoundsEnd::Panicked(text)))
+            }
         }
     }
 
@@ -260,6 +289,8 @@ mod tests {
         static RAN: RefCell<Vec<PruneKind>> = const { RefCell::new(Vec::new()) };
         static ROWS: Cell<[usize; 3]> = const { Cell::new([0; 3]) };
         static FAILS: Cell<Option<PruneKind>> = const { Cell::new(None) };
+        static PANICS: Cell<Option<PruneKind>> = const { Cell::new(None) };
+        static PANICS_AFTER: Cell<bool> = const { Cell::new(false) };
         static TICKS: Cell<u32> = const { Cell::new(0) };
     }
 
@@ -271,11 +302,15 @@ mod tests {
         }
     }
 
-    /// A batch of size 100 of `kind` that deletes what ROWS has left of it, at most 100, and fails
-    /// where FAILS names it.
+    /// A batch of size 100 of `kind` that deletes what ROWS has left of it, at most 100, fails
+    /// where FAILS names it, and panics where PANICS names it.
     fn fake(kind: PruneKind) -> Option<Batch> {
         RAN.with(|ran| ran.borrow_mut().push(kind));
         TICKS.with(|ticks| ticks.set(ticks.get() + 1));
+        if PANICS.with(Cell::get) == Some(kind) {
+            PANICS.with(|panics| panics.set(None));
+            panic!("a batch of a test");
+        }
         if FAILS.with(Cell::get) == Some(kind) {
             FAILS.with(|fails| fails.set(None));
             return Some(Batch {
@@ -297,8 +332,13 @@ mod tests {
         *done = fake(PruneKind::Window);
     }
 
+    /// The audit of a test, which panics after its batch is in the slot where PANICS_AFTER says
+    /// so, as a panic after the commit of the store does.
     fn audit(_: &ConfigManager, _: &dyn Fn() -> i64, done: &mut Option<Batch>) {
         *done = fake(PruneKind::Audit);
+        if PANICS_AFTER.with(|after| after.replace(false)) {
+            panic!("after the commit of a test");
+        }
     }
 
     fn ledger(_: &ConfigManager, _: &dyn Fn() -> i64, done: &mut Option<Batch>) {
@@ -412,6 +452,60 @@ mod tests {
                     outcome: Err(PruneFailure::Store(String::from("a test")))
                 },
             ]
+        );
+    }
+
+    /// A batch that panics ends the rounds with its event, and the events of the batches before
+    /// it reach the caller: a committed window batch, then a panicking audit batch (review
+    /// R9C-003). Break: the events kept in a list that the unwind drops.
+    #[test]
+    fn a_batch_that_panics_ends_the_rounds_and_keeps_the_events_before_it() {
+        PANICS.with(|panics| panics.set(Some(PruneKind::Audit)));
+        let (ran, rounds) = rounds_with(all_on, [10_000; 3], &|| false, 0);
+        assert_eq!(ran, [PruneKind::Window, PruneKind::Audit]);
+        assert_eq!(
+            rounds.end,
+            RoundsEnd::Panicked(String::from("a batch of a test"))
+        );
+        assert_eq!(
+            rounds.events,
+            [
+                PruneEvent {
+                    kind: PruneKind::Window,
+                    outcome: Ok(100)
+                },
+                PruneEvent {
+                    kind: PruneKind::Audit,
+                    outcome: Err(PruneFailure::Panicked(String::from("a batch of a test")))
+                },
+            ]
+        );
+    }
+
+    /// A batch that panics after its store committed keeps the event of its commit, and the
+    /// rounds end with the panic: the rows count, and no failure stands for them (review F9-002).
+    /// Break: the batch built after the lock goes, which loses the count.
+    #[test]
+    fn a_panic_after_the_commit_keeps_the_count_of_the_batch() {
+        PANICS_AFTER.with(|after| after.set(true));
+        let (ran, rounds) = rounds_with(all_on, [10_000; 3], &|| false, 0);
+        assert_eq!(ran, [PruneKind::Window, PruneKind::Audit]);
+        assert_eq!(
+            rounds.events,
+            [
+                PruneEvent {
+                    kind: PruneKind::Window,
+                    outcome: Ok(100)
+                },
+                PruneEvent {
+                    kind: PruneKind::Audit,
+                    outcome: Ok(100)
+                },
+            ]
+        );
+        assert_eq!(
+            rounds.end,
+            RoundsEnd::Panicked(String::from("after the commit of a test"))
         );
     }
 
