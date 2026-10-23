@@ -272,10 +272,13 @@ the design of each stays in `05-dynamic-updates.md`.
       future, which the first text of this line had dropped (A3N2-002).
 - [x] Aging, A3a4: the fuzz of `zone_update` with aging, with a model of its own of the times after
       each update for each reading. A line `;aging` of the text chooses the reading, the no-refresh
-      interval and the time, so the seeds and regressions of before keep their meaning. Seeds: a
-      renewal past the interval and inside it, a held clock, a clock with no time, a new member, a
-      static trigger, two TXT records, a repeat add and then a delete, a repeat add in another
-      case, and a fresh member that the update deletes.
+      interval and the time, so the seeds and regressions of before keep their meaning. The branch
+      runs under a policy of every type and under one that leaves DHCID and PTR out, over TCP and
+      over UDP, and for a sender that no rule names, and holds every moved time to the rules of
+      the sender (ADR-167). Seeds: a renewal past the interval and
+      inside it, a held clock, a clock with no time, a new member, a static trigger, two TXT
+      records, a repeat add and then a delete, a repeat add in another case, a fresh member that
+      the update deletes, and a PTR beside a DHCID.
 - [x] Aging, A4a: the stale groups of a zone and their protection, judged on the zone before the
       sweep. A group of RFC 4703 (A, AAAA, PTR and DHCID at one name), or a record of another type
       alone, is stale at the deadline of its newest timed member, protected members included, with

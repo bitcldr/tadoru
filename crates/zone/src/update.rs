@@ -3772,6 +3772,8 @@ a.b.deep A     192.0.2.60
                  g.dhcp A 192.0.2.32 ;refreshed=2026-10-01T00:00:00Z\n\
                  g.dhcp A 192.0.2.33 ;refreshed=2026-10-02T12:00:00Z\n\
                  g.dhcp TYPE49 \\# 4 00020163 ;refreshed=2026-10-01T00:00:00Z\n\
+                 p.dhcp PTR pc ;refreshed=2026-10-01T00:00:00Z\n\
+                 p.dhcp TYPE49 \\# 4 00020164 ;refreshed=2026-10-01T00:00:00Z\n\
                  ;aging {reading}\n"
             );
             bytes.splice(end..end, lines.bytes());
@@ -3829,6 +3831,10 @@ a.b.deep A     192.0.2.60
             (
                 "aged-case",
                 aged(past, &[], &[data("H.DHCP", IN, 300, a(30))]),
+            ),
+            (
+                "aged-ptr",
+                aged(past, &[], &[data("p.dhcp", IN, 300, RData::Ptr(at("pc")))]),
             ),
             (
                 "aged-snapshot",

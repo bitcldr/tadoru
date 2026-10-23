@@ -2125,8 +2125,10 @@ As built so far (A1a2 to A4c2, and A3a1 to A3a4):
   text of an input holds a line `;aging` with the reading, the hours of the no-refresh interval and
   the time. The model keeps the time of each record that the zone serves before and after by its
   identity, stamps a new record with a running or a held time, and moves the timed records of a
-  group that an add triggers where the newest of them is out of the interval. The target compares
-  the times exactly, and replays the frame of the aged change.
+  group that an add triggers where the newest of them is out of the interval, each that a rule of
+  the sender covers over its transport (ADR-167). The target compares the times exactly, holds
+  every moved time to a reading of the policy of its own, and replays the frame of the aged change
+  from its bytes.
 - A change of times alone passes the room of ADR-094 where it does not grow the bound, a new time
   or a clear, and its export after is no longer than the export before and still fits one master
   file and the set (A1b6, ADR-156 point 3). So a zone past a cap by its bound takes a refresh, and
