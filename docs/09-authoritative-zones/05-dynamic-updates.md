@@ -2003,7 +2003,7 @@ undo. `03-config-store-and-api/14-backup-restore.md` gets a note in the same com
 
 ADR-156 decides the design, and the aging tasks of `10-dynamic-updates-later.md` build it.
 
-As built so far (A1a2 to A4c2, and A3a1 to A3a3):
+As built so far (A1a2 to A4c2, and A3a1 to A3a4):
 
 - `Zone` keeps `times`, a map from the identity of each served record (`RecordKey`) to its time. The
   marks of the files give the times, each turned into the identity of its record before the compile
@@ -2121,6 +2121,12 @@ As built so far (A1a2 to A4c2, and A3a1 to A3a3):
   and the checks of a change of times alone read each name once (`Zone::served_as_written`). One
   repeat add can move a whole group of RFC 4703, so a frame of an update is bounded by the zone, not
   by the bound of the sweep.
+- The fuzz target `zone_update` holds `Zone::update_aged` to a model of its own (A3a4), where the
+  text of an input holds a line `;aging` with the reading, the hours of the no-refresh interval and
+  the time. The model keeps the time of each record that the zone serves before and after by its
+  identity, stamps a new record with a running or a held time, and moves the timed records of a
+  group that an add triggers where the newest of them is out of the interval. The target compares
+  the times exactly, and replays the frame of the aged change.
 - A change of times alone passes the room of ADR-094 where it does not grow the bound, a new time
   or a clear, and its export after is no longer than the export before and still fits one master
   file and the set (A1b6, ADR-156 point 3). So a zone past a cap by its bound takes a refresh, and

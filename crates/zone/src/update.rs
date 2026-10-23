@@ -3605,7 +3605,7 @@ a.b.deep A     192.0.2.60
             out.extend_from_slice(rdata);
             out
         };
-        let seeds = [
+        let mut seeds = vec![
             (
                 "dhcp-new-lease",
                 seed(
@@ -3757,6 +3757,91 @@ a.b.deep A     192.0.2.60
                 bytes
             }),
         ];
+        // The seeds of the aging branch (A3a4): timed records of a DHCP client and of TXT records,
+        // and a line `;aging` with the reading, the hours of the no-refresh interval and the time.
+        let aged = |reading: &str, prerequisites: &[Vec<u8>], updates: &[Vec<u8>]| {
+            let mut bytes = seed(prerequisites, updates);
+            let end = bytes.iter().position(|byte| *byte == 0).unwrap();
+            let lines = format!(
+                "h.dhcp A 192.0.2.30 ;refreshed=2026-10-01T00:00:00Z\n\
+                 h.dhcp TYPE49 \\# 4 00020161 ;refreshed=2026-10-01T00:00:00Z\n\
+                 f.dhcp A 192.0.2.31\n\
+                 f.dhcp TYPE49 \\# 4 00020162 ;refreshed=2026-10-01T00:00:00Z\n\
+                 t.dhcp TXT \"a\" ;refreshed=2026-10-01T00:00:00Z\n\
+                 t.dhcp TXT \"b\" ;refreshed=2026-10-02T12:00:00Z\n\
+                 g.dhcp A 192.0.2.32 ;refreshed=2026-10-01T00:00:00Z\n\
+                 g.dhcp A 192.0.2.33 ;refreshed=2026-10-02T12:00:00Z\n\
+                 g.dhcp TYPE49 \\# 4 00020163 ;refreshed=2026-10-01T00:00:00Z\n\
+                 ;aging {reading}\n"
+            );
+            bytes.splice(end..end, lines.bytes());
+            bytes
+        };
+        let renew = (
+            vec![bare("h.dhcp", RecordType::DHCID, ANY)],
+            vec![
+                bare("h.dhcp", RecordType::A, ANY),
+                data("h.dhcp", IN, 300, a(30)),
+            ],
+        );
+        let txt = |text: &'static [u8]| RData::Txt(dns_proto::TxtData::new(text).unwrap());
+        let new_and_longer = vec![
+            data("new.dhcp", IN, 300, a(40)),
+            data("h.dhcp", IN, 600, a(30)),
+        ];
+        let aaaa = RData::Aaaa(std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 30));
+        let past = "R 24 1790985600";
+        seeds.extend([
+            ("aged-renew", aged(past, &renew.0, &renew.1)),
+            ("aged-inside", aged("R 24 1790830800", &renew.0, &renew.1)),
+            ("aged-held", aged("H 24 1790985600", &[], &new_and_longer)),
+            ("aged-unavailable", aged("U 24 0", &[], &new_and_longer)),
+            (
+                "aged-new-member",
+                aged(past, &[], &[data("h.dhcp", IN, 300, aaaa)]),
+            ),
+            (
+                "aged-static-trigger",
+                aged(past, &[], &[data("f.dhcp", IN, 300, a(31))]),
+            ),
+            (
+                "aged-txt",
+                aged(
+                    past,
+                    &[],
+                    &[
+                        data("t.dhcp", IN, 300, txt(b"\x01a")),
+                        data("t.dhcp", IN, 300, txt(b"\x01b")),
+                    ],
+                ),
+            ),
+            (
+                "aged-delete-after",
+                aged(
+                    past,
+                    &[],
+                    &[
+                        data("h.dhcp", IN, 300, a(30)),
+                        data("h.dhcp", NONE, 0, a(30)),
+                    ],
+                ),
+            ),
+            (
+                "aged-case",
+                aged(past, &[], &[data("H.DHCP", IN, 300, a(30))]),
+            ),
+            (
+                "aged-snapshot",
+                aged(
+                    past,
+                    &[],
+                    &[
+                        bare("g.dhcp", RecordType::A, ANY),
+                        data("g.dhcp", IN, 300, a(32)),
+                    ],
+                ),
+            ),
+        ]);
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/zone_update");
         for (label, bytes) in seeds {
             if std::env::var_os("TADORU_WRITE_FUZZ_SEEDS").is_some() {
