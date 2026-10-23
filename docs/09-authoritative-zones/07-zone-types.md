@@ -1675,15 +1675,32 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       every head `Unsettled` with no version of the records, the barrier of either zone with no
       command, and a client update to either zone refused; and a try that holds the hold of every
       zone with no command.
-- [ ] The record change of ADR-095, task 7a2: `config`: the restore state of an owed result, bound
-      to the zone's journal, so a result of a zone that a generation deleted settles the ledger
-      alone and holds no zone made again; a generation that keeps that state; and the try of a
-      change with no version known by a private version and the row
-      (`ControlStore::record_change_of`, L-A3, which landed before 7a with no caller). A change with
-      no version of a deleted zone settles `applied` with no version, and
-      `manual/troubleshooting.md` says so. Tests: the version never seen before the settlement, a
-      generation and then a try, a zone made again, and a try after a prune that the audit itself
-      ran (task 9), where 7a1b deletes the row by hand.
+- [x] The record change of ADR-095, task 7a2a: `config`: an owed result bound to the journal of its
+      zone. A try puts the head back only under the revision of the row, as ADR-095 Decision 6 says,
+      so after a generation that replays the zone it writes the ledger alone, the head stays
+      `Unsettled`, and a start reads the zone again. The plan moved the restore to the head of each
+      generation; review found that against Decision 6, and the main agent kept the ADR as written.
+      The journal of the result (`OwedResult::restore`, from its kind) is the lineage of the zone
+      under ADR-079. A zone with no head of that journal settles the ledger alone: no head goes
+      back, no zone stops, a disagreement is logged, and the entry goes, so it holds no zone made
+      again. Each generation names the zones that it serves at their files
+      (`GenerationReplay::at_files`): the reading replayed no journal of them, and this process
+      holds none of them stopped. An owing zone among them, as after a rollback that lists it
+      unmarked or a delete and a create of its files in one generation, loses its head
+      (`detach_owed_at_files`), so no `Unsettled` head is left behind. A zone held stopped keeps its
+      head, and so does an append that did not settle, for 7b. A zone made again over the journal
+      that a generation kept is of the same lineage, but the generation lists it unmarked at its
+      files, so the try puts no head back. Tests: a head that moved, which stays; a generation and
+      then a try, for each kind, with the head left `Unsettled`; a head of another journal, left as
+      it is, with a disagreement that stops no zone; a rollback and a delete and a create in one
+      generation, for each kind, with the head dropped and the ledger settled alone; a zone held
+      stopped through a generation, for each kind, which keeps its head and its entry; a zone
+      deleted, made again over the kept journal and made again with another journal, each held until
+      the try; and a disagreement of a deleted zone.
+- [ ] The record change of ADR-095, task 7a2b1 and 7a2b2: `config`: the try of a change served
+      with no version known (`Landed`): its version from the files of the revision of its row,
+      and its settlement from the row read by its key (`ControlStore::record_change_of`, L-A3);
+      7a2c: its tests of the row, of the zones gone and of the prunes.
 - [ ] The record change of ADR-095, task 7a3: `config`: the try in every writer of a journal, right
       after each lock and before any read, in place of the refusal of 6b1: a client update and an
       ACME record before `wanted`, a change of records at step 1, a checkpoint by hand, the tick

@@ -57,6 +57,27 @@ enum OwedKind {
 }
 
 impl OwedResult {
+    /// The result `kind` of the row of `key` and `command`.
+    fn new(key: state::RecordKey, command: CommandId, kind: OwedKind) -> Self {
+        Self {
+            key,
+            command,
+            kind,
+            warned: false,
+        }
+    }
+
+    /// The head that a try that settles puts back, under the revision of the row (ADR-095
+    /// Decision 6): the change of an `applied` or of a change with no version known, or the
+    /// journal before a refused append or an append that did not settle. Its journal names the
+    /// life of the zone that owes the result (task 7a2a).
+    fn restore(&self) -> Head {
+        match &self.kind {
+            OwedKind::Append { before, .. } | OwedKind::Refused { before, .. } => before.head(),
+            OwedKind::Applied { served, .. } | OwedKind::Landed { served } => served.head(),
+        }
+    }
+
     /// An append of the row of `key` and `command`, at the place after `before`, that failed at
     /// `stage`.
     pub(super) fn append(
@@ -65,22 +86,12 @@ impl OwedResult {
         before: Before,
         stage: AppendStage,
     ) -> Self {
-        Self {
-            key,
-            command,
-            kind: OwedKind::Append { before, stage },
-            warned: false,
-        }
+        Self::new(key, command, OwedKind::Append { before, stage })
     }
 
     /// The change `served` of the row of `key` and `command`, whose version is not known.
     pub(super) fn landed(key: state::RecordKey, command: CommandId, served: Served) -> Self {
-        Self {
-            key,
-            command,
-            kind: OwedKind::Landed { served },
-            warned: false,
-        }
+        Self::new(key, command, OwedKind::Landed { served })
     }
 
     /// The command whose result is owed.
@@ -809,15 +820,7 @@ impl ConfigManager {
                 body,
             },
         };
-        self.owe(
-            of.zone,
-            OwedResult {
-                key: of.key,
-                command: of.command.clone(),
-                kind,
-                warned: false,
-            },
-        );
+        self.owe(of.zone, OwedResult::new(of.key, of.command.clone(), kind));
         Settled::Owed
     }
 
