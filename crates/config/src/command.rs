@@ -470,11 +470,20 @@ pub struct ConfigManager {
     /// The zones due for the prune of their journal, with the moment each became due
     /// (`command/journal_prune.rs`, ADR-151).
     prunes: Mutex<journal_prune::Prunes>,
-    /// The clock gate of the process, for the write-path refusal of a negative trust anchor.
+    /// The clock gate of the process, for the write-path refusal of a negative trust anchor, and
+    /// for the prune of the ledger, which runs only where it says `Synchronized`.
     ///
-    /// `None` where nobody handed one in, and then the refusal reads the bounds of `until` alone.
-    /// The binary hands in the gate the query path reads, so both agree on the clock.
+    /// `None` where nobody handed one in, and then the refusal reads the bounds of `until` alone,
+    /// and the ledger keeps every row. The binary hands in the gate the query path reads, so both
+    /// agree on the clock.
     clock: Option<Arc<tadoru_core::ClockGate>>,
+    /// The anchor of the ledger arm of the prunes (`command/ledger_prune.rs`), under the lock of
+    /// the applier.
+    #[allow(
+        dead_code,
+        reason = "L2b of 10-dynamic-updates-later.md gives the batch of the ledger to the rounds"
+    )]
+    ledger_anchor: Mutex<ledger_prune::LedgerAnchor>,
 }
 
 /// Run before the zones of an RFC 2136 update are published, to make them the ones being served.
@@ -599,6 +608,7 @@ impl ConfigManager {
             checkpoints: Mutex::default(),
             prunes: Mutex::default(),
             clock: None,
+            ledger_anchor: Mutex::default(),
         }
     }
 

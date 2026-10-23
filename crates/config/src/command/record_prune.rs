@@ -18,7 +18,12 @@ impl ConfigManager {
     /// `clock` gives right after the lock is held. The batch goes into `done` before the lock
     /// goes, so a panic as the view is published loses no count. `done` stays empty where the
     /// applier is closed.
-    pub(super) fn window_batch(&self, clock: &dyn Fn() -> i64, done: &mut Option<Batch>) {
+    pub(super) fn window_batch(
+        &self,
+        clock: &dyn Fn() -> i64,
+        _timer: &dyn Fn() -> std::time::Instant,
+        done: &mut Option<Batch>,
+    ) {
         let Ok(applying) = self.hold_applying() else {
             return;
         };
