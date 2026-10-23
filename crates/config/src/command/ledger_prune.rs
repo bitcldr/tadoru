@@ -97,6 +97,8 @@ impl ConfigManager {
 }
 
 #[cfg(test)]
+mod clocks;
+#[cfg(test)]
 mod journals;
 #[cfg(test)]
 mod reads;
