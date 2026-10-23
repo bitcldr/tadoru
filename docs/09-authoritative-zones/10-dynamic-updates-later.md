@@ -520,7 +520,7 @@ the design of each stays in `05-dynamic-updates.md`.
 - [x] The prune of the ledger, L2d4c: the gate and the step rule go, which nothing reads since
       L2d4b: `ClockHold`, `LedgerAnchor`, `LEDGER_STEP_SECONDS`, `PruneFailure::Clock`, the anchor
       field and its tests.
-- [ ] The prune of the ledger, L2d4d: the tests of L1b move to `ledger_batch`: the rows of ACME,
+- [x] The prune of the ledger, L2d4d: the tests of L1b move to `ledger_batch`: the rows of ACME,
       an abort at each delete, two stores of one file, and the batch without each index of 14. The
       cases of the matrix of L1a1 that the batch had not taken: `staged`, the origins
       `filesystem` and `cluster`, a held add that failed, a removal that goes with its zone and

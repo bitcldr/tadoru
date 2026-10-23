@@ -110,7 +110,9 @@ pub struct LedgerCounts {
 }
 
 /// The ids whose stamp is past the frame time `?1`, at most `?2`: stamps of an earlier process.
-/// Rows at `?1` are not taken.
+/// Rows at `?1` are not taken. The cap trusts that one process runs batches at a time, the server
+/// under the owner lock of the state root: a second process with a frame behind would lower the
+/// stamps of the first, which could then delete rows young in real time (review L2SN-007).
 pub(super) const LEDGER_CAP_IDS: &str = "
     SELECT c.id FROM commands AS c INDEXED BY commands_ledger_kept
      WHERE c.kept_from IS NOT NULL
@@ -290,5 +292,7 @@ mod bounds;
 mod failures;
 #[cfg(test)]
 mod rewrites;
+#[cfg(test)]
+mod rows;
 #[cfg(test)]
 mod tests;

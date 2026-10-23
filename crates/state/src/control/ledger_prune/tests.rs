@@ -350,6 +350,38 @@ fn without_its_index_the_prune_fails_and_writes_nothing() {
     assert_eq!(snapshot(&store.lock_for_tests()), before);
 }
 
+/// Without either of its indexes, the ledger batch fails and writes nothing: `INDEXED BY` refuses a
+/// plan with no index rather than scan the ledger (review LPP-006). Break: a query with no
+/// `INDEXED BY`.
+#[test]
+fn without_its_indexes_the_batch_fails_and_writes_nothing() {
+    for index in ["commands_ledger_kept", "commands_ledger_unstamped"] {
+        let (_dir, store) = fresh();
+        command(
+            &store,
+            "update:a",
+            ("dynamic-update", None, "activated", Some(OLD)),
+            1,
+        );
+        store
+            .lock_for_tests()
+            .execute_batch(&format!("DROP INDEX {index}"))
+            .unwrap();
+        let before = snapshot(&store.lock_for_tests());
+        let start = std::time::Instant::now();
+        let frame = super::LedgerFrame {
+            wall: NOW,
+            at: start,
+        };
+        let batch = store.ledger_batch(frame, &|| start);
+        assert!(
+            matches!(&batch, Err(StoreError::Failed { problem, .. }) if problem.contains(index)),
+            "{index}: {batch:?}"
+        );
+        assert_eq!(snapshot(&store.lock_for_tests()), before, "{index}");
+    }
+}
+
 /// Fill a ledger of the current schema with a row in every table, as a ledger that the server
 /// used holds them.
 pub(super) fn filled(store: &ControlStore) {
