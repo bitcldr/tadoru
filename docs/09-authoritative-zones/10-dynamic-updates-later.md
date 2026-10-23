@@ -109,7 +109,7 @@ the design of each stays in `05-dynamic-updates.md`.
       steps that the reader of a source shares. Tests of the writer at the cap and one octet past
       it, of a length past the cap that reads as before, of the ratio of wire to text of each type,
       and of a frame of sequence 0 behind a header base of `u64::MAX`.
-- [ ] The frames, 2 of 9: `zone::journal::Frames`, which reads the frames of a source from an offset
+- [x] The frames, 2 of 9: `zone::journal::Frames`, which reads the frames of a source from an offset
       after a sequence, one frame in memory, with a ceiling that it reads no octet past.
       `Header::read_from` reads a header from a source, with the errors of `Header::read`. Tests of
       a cut at every octet, reads of one or three octets, interrupted reads, a ceiling, damage and a
@@ -138,6 +138,11 @@ the design of each stays in `05-dynamic-updates.md`.
       lock, and the frames of the last append under it. After the rename it checks that
       `updates.jnl` is that file, with its length and its header, and only then moves the head
       (ADR-151 point 4 step 6).
+- [ ] A bound on the decoded size of one frame, or a check of its form that streams. The reader of
+      a frame holds the frame, the records that it decodes and the frame written again, and many
+      short records decode to several times their octets. So one frame can take far more memory
+      than its size (review JFF-002 of the frames). The reader before `Frames` decoded the whole
+      journal, so the cost is older than it.
 - [x] The prune, 4 of 4: the restore takes `prune.lock` exclusive after the lock of the state root,
       and holds it until `mark_finished`. Where a backup holds it, the restore says so and waits.
       The restore keeps the file in place, and puts back nothing over it. `tadoru restore --yes`
