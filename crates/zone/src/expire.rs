@@ -3,13 +3,71 @@
 //! `10-dynamic-updates-later.md`).
 //!
 //! Pure: the zone, the intervals of its aging and one time of the clock of aging in, the stale
-//! groups out. The clock, the graces and the writer of the sweep are other tasks (A6a to A6c).
+//! groups and the change of one sweep out ([`Zone::expire`]). The clock, the graces and the
+//! writer of the sweep are other tasks (A6a to A6c).
 
 use std::collections::{BTreeMap, HashMap};
+use std::time::SystemTime;
 
-use dns_proto::{Record, RecordType};
+use dns_proto::{RData, Record, RecordType};
 
-use crate::{Aging, RecordKey, Refreshed, Zone, canonical_order, key_of, record_key};
+use crate::update::Replaying;
+use crate::{
+    Aging, Change, Origin, RecordKey, Refreshed, SerialScheme, Zone, ZoneError, canonical_data,
+    canonical_order, key_of, record_key,
+};
+
+/// What one sweep of a zone does ([`Zone::expire`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Sweep {
+    pub outcome: SweepOutcome,
+    /// The stale records that the sweep keeps, by reason.
+    pub kept: Kept,
+}
+
+/// The change of a sweep, or why it has none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SweepOutcome {
+    /// No stale record that the sweep can remove.
+    Nothing,
+    /// The removals, with the SOA before and after, and the zone after them.
+    Removes { change: Change, zone: Box<Zone> },
+    /// The zone after the removals breaks a rule of a zone, so the sweep removes nothing (ADR-156
+    /// point 8, all or nothing). `change` is the change that it meant to make, the SOA before and
+    /// after included: the writer counts its other records as kept for the reason `rule`. Review
+    /// found the counts lost in an error (A4P-003), and a refusal that a test could not tell from
+    /// another (A4C-004).
+    Refused { error: ZoneError, change: Change },
+}
+
+/// The stale records that a sweep keeps, each in one reason (ADR-156 point 18,
+/// `dns_aging_kept`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Kept {
+    /// An NS record of the apex, or an address of a server that one names inside the zone.
+    pub ns_address: usize,
+    /// An NS record of a cut, or an address of a server that one names inside the zone.
+    pub glue: usize,
+}
+
+/// A zone that no sweep takes. The scheduler passes over each of these too (ADR-156 point 14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum NotSwept {
+    #[error("this server makes the zone itself, and it takes no sweep")]
+    BuiltIn,
+    #[error("the zone is turned off")]
+    Off,
+    #[error("the zone is stopped")]
+    Stopped,
+    #[error("the zone is frozen")]
+    Frozen,
+    /// The change of the sweep does not replay onto the zone: a removal or the SOA after does not
+    /// take. Every record comes from the zone, so this is a defect of this build, as
+    /// `UpdateError::Unreplayable` is for an update. Review found it caught by a debug assertion
+    /// alone (A4N-002).
+    #[error("the change of the sweep does not replay onto the zone, a defect of this build")]
+    Unreplayable,
+}
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -67,6 +125,108 @@ pub(crate) struct Stale {
 }
 
 impl Zone {
+    /// One sweep of aging of this zone at `now`, a time of the running clock of aging, with the
+    /// intervals of `aging` (ADR-156 point 8). The stale groups go whole. Their bound lands in
+    /// A4b2, and so does the public entry: a sweep with no bound could take a whole zone in one
+    /// frame (A4C-002).
+    ///
+    /// The change removes the SOA as the zone holds it and adds it with its serial moved once by
+    /// `scheme` at `serial_now`, then removes the records taken, in the order of the zone (the key
+    /// of the owner, the type, the canonical data), so the frame does not depend on their ages.
+    /// Where the zone after breaks a rule of a zone, the sweep removes nothing
+    /// ([`SweepOutcome::Refused`]). The graces, a held clock and the check across files are the
+    /// caller's (A6b).
+    pub(crate) fn expire(
+        &self,
+        aging: &Aging,
+        now: Refreshed,
+        scheme: SerialScheme,
+        serial_now: SystemTime,
+    ) -> Result<Sweep, NotSwept> {
+        if self.origin != Origin::Operator {
+            return Err(NotSwept::BuiltIn);
+        }
+        if !self.enabled {
+            return Err(NotSwept::Off);
+        }
+        if self.stopped.is_some() {
+            return Err(NotSwept::Stopped);
+        }
+        if self.frozen.is_some() {
+            return Err(NotSwept::Frozen);
+        }
+        let mut kept = Kept::default();
+        let mut taken: Vec<Record<'static>> = Vec::new();
+        for group in self.stale(aging, now) {
+            for (_, why) in &group.kept {
+                match why {
+                    Protection::NsAddress => kept.ns_address += 1,
+                    Protection::Glue => kept.glue += 1,
+                }
+            }
+            taken.extend(group.removes);
+        }
+        if taken.is_empty() {
+            return Ok(Sweep {
+                outcome: SweepOutcome::Nothing,
+                kept,
+            });
+        }
+        let Some(soa) = self
+            .holds()
+            .find(|record| record.record_type() == RecordType::SOA)
+            .cloned()
+        else {
+            return Ok(Sweep {
+                outcome: SweepOutcome::Nothing,
+                kept,
+            });
+        };
+        let mut after_soa = soa.clone();
+        if let RData::Soa(numbers) = &mut after_soa.rdata {
+            numbers.serial = scheme.next(numbers.serial, serial_now);
+        }
+        taken.sort_by(|one, other| {
+            (
+                key_of(&one.name),
+                one.record_type().value(),
+                canonical_data(&one.rdata),
+            )
+                .cmp(&(
+                    key_of(&other.name),
+                    other.record_type().value(),
+                    canonical_data(&other.rdata),
+                ))
+        });
+        let mut replaying = Replaying::of_zone(self);
+        let mut removed = vec![soa];
+        removed.extend(taken);
+        // Each record is one that the zone holds as written, so each removal takes, and the SOA
+        // after has another serial, so it is new. One that does not take is a defect.
+        for record in &removed {
+            if !replaying.remove_as_written(record) {
+                return Err(NotSwept::Unreplayable);
+            }
+        }
+        if !replaying.insert_new(after_soa.clone()) {
+            return Err(NotSwept::Unreplayable);
+        }
+        let (records, times) = replaying.into_parts();
+        let change = Change {
+            removed,
+            added: vec![after_soa],
+            ..Change::default()
+        };
+        let outcome = match self.with_records(records, times) {
+            Ok(zone) => SweepOutcome::Removes {
+                change,
+                zone: Box::new(zone),
+            },
+            Err(error) => SweepOutcome::Refused { error, change },
+        };
+        Ok(Sweep { outcome, kept })
+    }
+
     /// The protection of each record that a sweep never removes, by its identity, judged on this
     /// zone, the zone before the sweep (ADR-156 point 8). The SOA never has a time, so it needs no
     /// entry. The NS records of the apex, and the A and AAAA records at the owner of a server that

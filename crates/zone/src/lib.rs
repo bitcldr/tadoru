@@ -39,8 +39,8 @@
 mod civil;
 mod document;
 mod edit;
-// The sweep of aging. Its public entry, `Zone::expire`, lands with its bound in A4b2, and until
-// then only the tests read this module.
+// The sweep of aging. `Zone::expire` is public with its bound in A4b2, and until then only the
+// tests read it.
 #[allow(dead_code)]
 mod expire;
 mod export;

@@ -4,7 +4,7 @@
 use super::*;
 use crate::ZoneId;
 use dns_proto::Name;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// 2026-10-01T00:00:00Z and 2026-10-02T00:00:00Z, the old and the fresh mark of these tests.
 const OLD: u64 = 1_790_812_800;
@@ -260,4 +260,159 @@ fn the_ns_records_of_the_apex_stay() {
         swept(&zone, now()),
         (Vec::new(), vec!["home.arpa. NS NsAddress".to_owned()])
     );
+}
+
+/// One sweep of `zone` at `now`, with the scheme `Increment`.
+fn sweep(zone: &Zone, now: Refreshed) -> Sweep {
+    zone.expire(
+        &aging(),
+        now,
+        SerialScheme::Increment,
+        SystemTime::UNIX_EPOCH,
+    )
+    .unwrap()
+}
+
+/// The change and the zone after of a sweep that removes records.
+fn removes(sweep: &Sweep) -> (&Change, &Zone) {
+    match &sweep.outcome {
+        SweepOutcome::Removes { change, zone } => (change, &**zone),
+        other => panic!("a sweep that removes records: {other:?}"),
+    }
+}
+
+/// The owners of the records that a change removes, past its SOA, in the order of the change.
+fn owners(change: &Change) -> Vec<String> {
+    change.removed[1..]
+        .iter()
+        .map(|record| record.name.to_string().to_ascii_lowercase())
+        .collect()
+}
+
+/// A mark of the day `day` of October 2026.
+fn mark(day: u32) -> String {
+    format!(" ;refreshed=2026-10-{day:02}T00:00:00Z")
+}
+
+/// Ten days after the marks of these tests, so every mark of October up to the 9th is stale.
+fn later() -> Refreshed {
+    Refreshed::new(OLD + 10 * 86_400).unwrap()
+}
+
+/// The frame of a sweep is the SOA as the zone holds it, a SOA TTL of 300 with a minimum of 30 kept
+/// as written, then the SOA with its serial moved once, by the scheme and the time of the serial,
+/// not the time of the clock of aging (A4P-011, A4P-012). It replays onto the zone before to the
+/// zone after, and the bound of the text that it carries is the bound of the zone after. Breaks:
+/// the SOA of a negative answer; the serial from the time of the clock.
+#[test]
+fn a_sweep_writes_the_soa_as_held_and_moves_its_serial_once() {
+    let text = format!(
+        "$TTL 300\n@ 300 SOA ns admin 1 3600 600 604800 30\n@ NS ns\nns A 192.0.2.53{OLD_MARK}\n\
+         note TXT \"a\"{OLD_MARK}\n"
+    );
+    let zone = Zone::read(
+        ZoneId::new("home-arpa").unwrap(),
+        Name::from_text("home.arpa").unwrap(),
+        &text,
+    )
+    .unwrap();
+    let serial_now = SystemTime::UNIX_EPOCH + Duration::from_secs(2_000_000_000);
+    let swept = zone
+        .expire(&aging(), now(), SerialScheme::UnixTime, serial_now)
+        .unwrap();
+    let (change, after) = removes(&swept);
+    assert_eq!(change.removed[0].ttl.seconds(), 300);
+    assert_eq!(change.added.len(), 1);
+    assert_eq!(change.added[0].ttl.seconds(), 300);
+    assert_eq!(
+        swept.kept,
+        Kept {
+            ns_address: 1,
+            ..Kept::default()
+        }
+    );
+    assert_eq!(after.soa().serial, 2_000_000_000);
+    assert_eq!(owners(change), ["note.home.arpa."]);
+    let frame =
+        crate::journal::Transaction::change(1, (1, 2_000_000_000), 0, [0; 16], change).unwrap();
+    assert_eq!(&zone.replay(&frame).unwrap(), after);
+    assert_eq!(
+        change.text_bound_after(&zone, zone.text_bound()),
+        Some(after.text_bound())
+    );
+}
+
+/// The change lists the records that a sweep removes in the order of the zone: the owner, the
+/// type, the canonical data. The keys of the groups put the address group at `z` before the TXT
+/// records at `a` and `m`, and the order of the lines is another again. Break: the records in the
+/// order of the groups.
+#[test]
+fn a_sweep_removes_in_the_order_of_the_zone() {
+    let zone =
+        zone("z AAAA 2001:db8::1{old}\nm TXT \"m\"{old}\nz A 192.0.2.1{old}\na TXT \"a\"{old}\n");
+    let swept = sweep(&zone, now());
+    let (change, _) = removes(&swept);
+    assert_eq!(
+        owners(change),
+        [
+            "a.home.arpa.",
+            "m.home.arpa.",
+            "z.home.arpa.",
+            "z.home.arpa."
+        ]
+    );
+    assert_eq!(change.removed[3].record_type(), RecordType::A);
+}
+
+/// The sweep is all or nothing: where the zone after breaks a rule of a zone, it removes nothing
+/// and gives the change that it meant to make. An MX names `mail`, whose one A
+/// record is stale, and a wildcard CNAME covers `mail` once that record goes, so the MX names an
+/// alias (A4P-009). The kept counts stay those of the sweep. Break: return the zone after whatever
+/// its rules say.
+#[test]
+fn a_sweep_whose_zone_after_breaks_a_rule_removes_nothing() {
+    let zone = zone(&format!(
+        "@ MX 10 mail\nmail A 192.0.2.25{OLD_MARK}\n* CNAME elsewhere.example.\n\
+         lab NS ns.lab{OLD_MARK}\nns.lab A 192.0.2.53\n"
+    ));
+    let swept = sweep(&zone, now());
+    let SweepOutcome::Refused { error, change } = &swept.outcome else {
+        panic!("{:?}", swept.outcome);
+    };
+    assert!(matches!(error, ZoneError::TargetIsAlias { .. }), "{error}");
+    assert_eq!(owners(change), ["mail.home.arpa."]);
+    assert_eq!(swept.kept.glue, 1);
+}
+
+/// Nothing stale gives `Nothing` and no serial move, and a zone that no sweep takes is refused: a
+/// zone that this build makes itself, one turned off, one stopped and one frozen (A4P-010). Breaks:
+/// drop any of the four checks.
+#[test]
+fn a_zone_that_no_sweep_takes_is_refused() {
+    let fresh = zone("note TXT \"a\"{fresh}\n");
+    assert_eq!(sweep(&fresh, now()).outcome, SweepOutcome::Nothing);
+    let old = zone("note TXT \"a\"{old}\n");
+    let refused = |zone: &Zone| {
+        zone.expire(
+            &aging(),
+            now(),
+            SerialScheme::Increment,
+            SystemTime::UNIX_EPOCH,
+        )
+        .unwrap_err()
+    };
+    let mut built_in = old.clone();
+    built_in.origin = Origin::BuiltIn;
+    assert_eq!(refused(&built_in), NotSwept::BuiltIn);
+    assert_eq!(refused(&old.clone().with_enabled(false)), NotSwept::Off);
+    assert_eq!(
+        refused(&old.clone().with_stopped("damaged".into())),
+        NotSwept::Stopped
+    );
+    let frozen = old.clone().with_frozen(Some(crate::journal::Frozen {
+        sequence: 1,
+        serial: 1,
+        since: 0,
+    }));
+    assert_eq!(refused(&frozen), NotSwept::Frozen);
 }
