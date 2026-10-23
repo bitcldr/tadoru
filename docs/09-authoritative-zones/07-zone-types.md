@@ -1709,8 +1709,19 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       zone stopped, a restore of another revision, a generation, and a zone held stopped through a
       generation, each owed with no call of the ledger, no read of the clock and its own warning;
       and the words of each warning, whole.
-- [ ] The record change of ADR-095, task 7a2b2: `config`: the settlement of a change with no
-      version known, from the row that the ledger passes, at one time of the clock.
+- [x] The record change of ADR-095, task 7a2b2: `config`: the settlement of a change with no version
+      known. The row of the key is read with no window (`ControlStore::record_change_of`, L-A3) and
+      bound: a pending row, or a row settled `applied`, of the place and the revision of the change
+      goes on, and anything else disagrees. The clock is read once, after that, and the settlement
+      `applied` is built from the outcomes of the row that the ledger passes, so a row settled
+      before is done only where it holds the same version and body. A change with no version of a
+      zone whose head of the journal is gone settles `applied` with no version. The try is dormant
+      until 7a3, so `manual/troubleshooting.md` says so with 7a4. Tests: the version never seen
+      before the settlement, in the view built and the view published, then held by the row with its
+      body byte for byte and its outcomes as they were, at the one time of the clock, and given by
+      the view; a ledger that fails, with no version seen; the body of a row whose outcomes changed
+      after the first read; and a first call that fails after the clock, with one time read across
+      the retry.
 - [ ] The record change of ADR-095, task 7a2c: `config`: the tests of the row of a change with
       no version known, of the zones gone, and of the prunes.
 - [ ] The record change of ADR-095, task 7a3: `config`: the try in every writer of a journal, right
