@@ -163,10 +163,28 @@ the design of each stays in `05-dynamic-updates.md`.
 - [x] Aging, A1a5: tests in `config` of the times over a cut, a cut of the cut chain, restarts, the
       crash boundaries of a cut, a rollback and a restore. The journal holds five frames, each with
       an effect on the times, and a carry that takes a time that the journal set.
-- [ ] Aging, A1b: `Change.times` in canonical DNS order (the order of `Zone::times`), its frames, 32
-      octets of text for each timed record in the bound of ADR-094, and a transaction of time
-      changes alone that passes the room where it does not grow the export. Tests: a zone at the
-      bound, and two orders of one change that write the same bytes.
+- [x] Aging, A1b1 of ADR-156: the time of a record as a type, `zone::Refreshed`, from
+      1970-01-01T00:00:01Z to 9999-12-31T23:59:59Z, in `Zone` and `Change.times`. The journal reads
+      a time as a number, and the replay turns it into a `Refreshed` or refuses the frame. Every
+      constructor of a zone keeps only the times of records that it serves and that are no SOA. A1b
+      was one line here, and the plan pass split it into A1b1 to A1b6, each one commit (A1BP-003,
+      A1BP-011). Tests: the bounds of the range, and a zone built with a time on the SOA and on a
+      record that it does not serve.
+- [ ] Aging, A1b2: 32 octets of text for each timed record in the bound of ADR-094:
+      `Zone::text_bound`, `Zone::record_text_bound` with the time of the record, and
+      `Change::text_bound_after` from the zone before, which judges the adds after the removals and
+      counts a time change by its mark alone. Tests: a zone whose bound is counted by hand, and the
+      delta of each kind of change written out. `manual/troubleshooting.md` says what a mark counts.
+- [ ] Aging, A1b3: the bound after a change equals the bound of the zone after, in the fuzz targets
+      `zone_update`, `zone_edit` and `replay_fold`, and in the edit property test.
+- [ ] Aging, A1b4: `Change.times` as `zone::Times`, sorted in canonical DNS order (the order of
+      `Zone::times`), with one entry per record, and checked against the records that the change
+      adds as new (A1BP-004).
+- [ ] Aging, A1b5: `Zone::time_change`, the change of times alone and the zone after it, built with
+      no replay of records, and its frame at an equal serial. Tests: two orders of one change that
+      write the same bytes, and the replay of the frame as the oracle.
+- [ ] Aging, A1b6: a transaction of time changes alone passes the room of ADR-094 where it does not
+      grow the export, and its export after still fits. Tests: a zone at the bound.
 - [x] Aging, A2a1: the parser and the writer of a moment in `civil.rs`, which the learned stub
       shares. Tests: every date of a span of years reads where it exists, and reads back as its one
       text.
@@ -188,10 +206,11 @@ the design of each stays in `05-dynamic-updates.md`.
 - [x] Aging, A2b-1b: a removal and an add again of the same record as rule 5, a set or a clear;
       rule 6, rule 9 and rule 3 with the time of their added record, and rule 6 and rule 9 keeping
       the mark of the line where the change gives no time, until A2b-4. The setter of a time in a
-      zone refuses a time past 9999-12-31T23:59:59Z: an update with one fails with `Unreplayable`,
-      and the replay onto the sets refuses one with `TimeRange` on its own. Tests of the pair, a
-      clear included, of the rules that carry a time, of rule 3 at the end of the text, of the
-      setter at the edge of the range, of the last step of an update, and of the replay.
+      zone refused a time past 9999-12-31T23:59:59Z, and the replay onto the sets refuses one with
+      `TimeRange` on its own. Since A1b1 the range is the type's, `Refreshed`: no change or zone
+      can hold such a time, and only a raw frame can. Tests of the pair, a clear included, of the
+      rules that carry a time, of rule 3 at the end of the text, of the last step of an update, and
+      of the replay.
 - [x] Aging, A2b-2: the fuzz of rule 5: `zone_rewrite` with a format of its own for steps of time,
       an add alone that sets or clears the time of a record, a model of the times of its own that
       the replayed zone and the text both give, a branch of times that no line can hold, and new

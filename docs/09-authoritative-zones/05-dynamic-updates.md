@@ -2003,7 +2003,7 @@ undo. `03-config-store-and-api/14-backup-restore.md` gets a note in the same com
 
 ADR-156 decides the design, and the aging tasks of `10-dynamic-updates-later.md` build it.
 
-As built so far (A1a2 to A1a4):
+As built so far (A1a2 to A1b1):
 
 - `Zone` keeps `times`, a map from the identity of each served record (`RecordKey`) to its time. The
   marks of the files give the times, each turned into the identity of its record before the compile
@@ -2013,6 +2013,11 @@ As built so far (A1a2 to A1a4):
   `Zone::times` gives them in canonical DNS order: the owner by RFC 4034 section 6.1, then the type
   number, then the canonical data. That is not the order of the export. `Zone::time_of` reads one by
   identity.
+- A time is a `zone::Refreshed` (A1b1), whole seconds from 1970-01-01T00:00:01Z to
+  9999-12-31T23:59:59Z, the range of a mark, so no zone holds a time that its file cannot keep.
+  `Zone::keep_times`, which each constructor of a zone with times calls, keeps a time only for a
+  record that the zone serves and that is no SOA. The journal reads a time as a number, because a
+  frame of another build can hold any, and the replay refuses one out of range with `TimeRange`.
 - The replay and the fold read the times of a frame. An `Addition::New` of a record that the zone
   serves as written after the removals sets or clears its time, and one of any other record adds it,
   with its time or none. The SOA is never a time change. A time on `TurnedOn`, on `AddedOff`, on a

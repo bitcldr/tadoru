@@ -44,6 +44,7 @@ pub mod journal;
 mod learned_stub;
 mod master;
 mod policy;
+mod refreshed;
 mod replay;
 mod serial;
 mod served;
@@ -68,6 +69,7 @@ pub use learned_stub::{
 };
 pub use master::{Files, Problem, made_by_a_signer};
 pub use policy::{Aging, NamePattern, UpdatePolicy, UpdateRule, UpdateTypes};
+pub use refreshed::Refreshed;
 pub use replay::ReplayError;
 pub use serial::{SerialScheme, is_ahead};
 pub use stub::{
@@ -81,7 +83,6 @@ pub use update::{Applied, Change, Ignored, MAX_UPDATE_RECORDS, UpdateError};
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use dns_proto::{Name, RData, Record, RecordType, Soa, Ttl};
@@ -1401,7 +1402,7 @@ pub struct Zone {
     /// files give the times, and the journal changes them ([`Zone::replay`]). Every key is a record
     /// that [`Zone::holds`] gives: never a record turned off, an ANAME or the SOA. A map for lookup
     /// alone: [`Zone::times`] gives them in canonical DNS order.
-    times: HashMap<RecordKey, NonZeroU64>,
+    times: HashMap<RecordKey, Refreshed>,
 }
 
 /// The values that a zone's `zone.toml` sets in place of `[zones]` of `server.toml`
@@ -1495,15 +1496,20 @@ impl Zone {
     fn from_file(id: ZoneId, apex: Name<'static>, file: master::File) -> Result<Self, ZoneError> {
         // The marks name places in the records of the file, and the compile moves the records into
         // names, cuts and glue, so each place becomes the identity of its record first. The reader
-        // gives no mark on a record turned off, the SOA or an ANAME, and the compile keeps every
-        // record or refuses the zone, so each key is a record that the zone holds.
-        let times: HashMap<RecordKey, NonZeroU64> = file
+        // gives no mark on a record turned off, the SOA or an ANAME, and a mark in the range of
+        // `Refreshed` alone. The zone keeps the times through `keep_times` all the same.
+        let times: HashMap<RecordKey, Refreshed> = file
             .refreshed
             .iter()
-            .filter_map(|(at, time)| Some((record_key(file.records.get(*at)?), *time)))
+            .filter_map(|(at, time)| {
+                Some((
+                    record_key(file.records.get(*at)?),
+                    Refreshed::new(time.get())?,
+                ))
+            })
             .collect();
         let mut zone = Self::compile(id, apex, file.records, file.anames)?.with_off(file.off)?;
-        zone.times = times;
+        zone.keep_times(times);
         zone.split = file.split;
         let unread = file.unread.into_iter().map(|file| ZoneWarning::Unread {
             id: zone.id.clone(),
@@ -2545,20 +2551,40 @@ impl Zone {
         }
     }
 
-    /// Whether every time of this zone is the time of a record that it serves, the invariant of
-    /// [`Zone::times`]. The fuzz targets of the zone hold it.
+    /// Whether every time of this zone is the time of a record that it serves and that is no SOA,
+    /// the invariant of [`Zone::times`]. The fuzz targets of the zone hold it.
     pub fn times_are_held(&self) -> bool {
         if self.times.is_empty() {
             return true;
         }
         let held: HashSet<RecordKey> = self.holds().map(record_key).collect();
-        self.times.keys().all(|key| held.contains(key))
+        self.times
+            .keys()
+            .all(|key| key.1 != RecordType::SOA && held.contains(key))
+    }
+
+    /// Take `times` as the times of this zone, each one of a record that the zone serves and that
+    /// is no SOA, which never ages (ADR-156 point 1). The other keys go: every constructor of a
+    /// zone with times comes here, so no zone holds a time that no record of it can carry. Review
+    /// found the SOA let through (A1BP-003). The range needs no check, because [`Refreshed`] holds
+    /// it.
+    pub(crate) fn keep_times(&mut self, times: HashMap<RecordKey, Refreshed>) {
+        self.times = match times.is_empty() {
+            true => times,
+            false => {
+                let held: HashSet<RecordKey> = self.holds().map(record_key).collect();
+                times
+                    .into_iter()
+                    .filter(|(key, _)| key.1 != RecordType::SOA && held.contains(key))
+                    .collect()
+            }
+        };
     }
 
     /// The time of `record` in this zone (ADR-156), by its [`RecordKey`]: its owner in any case,
     /// its type and its canonical data, whatever its lifetime. `None` for a static record and for a
     /// record that the zone does not serve.
-    pub fn time_of(&self, record: &Record<'_>) -> Option<NonZeroU64> {
+    pub fn time_of(&self, record: &Record<'_>) -> Option<Refreshed> {
         self.times.get(&record_key(record)).copied()
     }
 
@@ -2567,11 +2593,11 @@ impl Zone {
     /// The order follows the records, never the history of the zone. It is not the order of the
     /// export, which puts the SOA and the NS set of an owner first and keeps each set as the zone
     /// holds it. Review found the two called one (A1C-002).
-    pub fn times(&self) -> Vec<(&Record<'static>, NonZeroU64)> {
+    pub fn times(&self) -> Vec<(&Record<'static>, Refreshed)> {
         if self.times.is_empty() {
             return Vec::new();
         }
-        let mut timed: Vec<(&Record<'static>, NonZeroU64)> = self
+        let mut timed: Vec<(&Record<'static>, Refreshed)> = self
             .holds()
             .filter_map(|record| Some((record, self.time_of(record)?)))
             .collect();

@@ -3,7 +3,7 @@
 //! Until A2b no checkpoint writes a time: a line that the layout rewrites keeps the mark of its
 //! file or loses it, and the whole export writes no mark, as the maintainer ordered on 2026-10-22.
 
-use std::num::NonZeroU64;
+use zone::Refreshed;
 
 use super::*;
 
@@ -83,10 +83,11 @@ fn times_of(live: &Live) -> Vec<String> {
         .into_iter()
         .map(|(record, time)| {
             format!(
-                "{} {} {} {time}",
+                "{} {} {} {}",
                 record.name.to_string().to_ascii_lowercase(),
                 record.record_type(),
-                record.rdata
+                record.rdata,
+                time.get()
             )
         })
         .collect()
@@ -104,7 +105,7 @@ fn host(label: &str, last: u8, ttl: u32) -> dns_proto::Record<'static> {
 
 /// The time of `record` in the zone that `live` serves, where the zone serves it as written, its
 /// lifetime included. `time_of` reads by identity, which leaves the lifetime out.
-fn time_in(live: &Live, record: &dns_proto::Record<'static>) -> Option<NonZeroU64> {
+fn time_in(live: &Live, record: &dns_proto::Record<'static>) -> Option<Refreshed> {
     let snapshot = live.load();
     let zone = snapshot
         .zones
@@ -145,7 +146,7 @@ fn a_carried_time_holds_over_a_crash_after_the_append_and_after_the_publication(
     let (_manager, live, _) = restarted(&dir);
     assert_eq!(
         time_in(&live, &host("www", 80, 600)),
-        NonZeroU64::new(DAY_1),
+        Refreshed::new(DAY_1),
         "after the append"
     );
 
@@ -153,21 +154,15 @@ fn a_carried_time_holds_over_a_crash_after_the_append_and_after_the_publication(
     manager
         .submit_update(command("u1", new_lifetime()), 200)
         .unwrap();
-    assert_eq!(
-        time_in(&live, &host("www", 80, 600)),
-        NonZeroU64::new(DAY_1)
-    );
+    assert_eq!(time_in(&live, &host("www", 80, 600)), Refreshed::new(DAY_1));
     drop(manager);
     let (_manager, live, _) = restarted(&dir);
     assert_eq!(
         time_in(&live, &host("www", 80, 600)),
-        NonZeroU64::new(DAY_1),
+        Refreshed::new(DAY_1),
         "after the publication"
     );
-    assert_eq!(
-        time_in(&live, &host("web", 81, 300)),
-        NonZeroU64::new(DAY_2)
-    );
+    assert_eq!(time_in(&live, &host("web", 81, 300)), Refreshed::new(DAY_2));
 }
 
 /// The text of `records.zone` of the revision of `applied`.

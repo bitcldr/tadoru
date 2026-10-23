@@ -679,7 +679,7 @@ fn a_mark_never_goes_before_a_later_word_of_a_mark() {
         .map(|(_, bytes)| bytes)
         .expect("the input a-mark-before-a-later-word");
     let (_, zone, document) = as_the_rewrite_reads(&bytes).expect("an input that reads");
-    let time = std::num::NonZeroU64::new(1_792_627_200).expect("a time");
+    let time = zone::Refreshed::new(1_792_627_200).expect("a time");
     let timed = |owner: &str, rtype: RecordType| {
         let name = Name::from_text(owner).expect("a name");
         let record = zone

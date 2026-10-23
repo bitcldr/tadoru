@@ -6,7 +6,6 @@
 //! failed update gives no zone at all, so a caller cannot serve half of one.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::num::NonZeroU64;
 use std::time::SystemTime;
 
 use dns_proto::{
@@ -15,7 +14,8 @@ use dns_proto::{
 
 use crate::serial::is_ahead;
 use crate::{
-    Aname, Origin, RecordKey, SerialScheme, Zone, ZoneError, ZoneWarning, key_of, record_key,
+    Aname, Origin, RecordKey, Refreshed, SerialScheme, Zone, ZoneError, ZoneWarning, key_of,
+    record_key,
 };
 
 /// WKS, which `dns-proto` names by number alone. An add of it replaces the record of the same
@@ -63,7 +63,7 @@ pub struct Change {
     pub added: Vec<Record<'static>>,
     pub off_removed: Vec<Record<'static>>,
     pub off_added: Vec<Record<'static>>,
-    pub times: Vec<(Record<'static>, NonZeroU64)>,
+    pub times: Vec<(Record<'static>, Refreshed)>,
 }
 
 impl Change {
@@ -412,12 +412,9 @@ impl Zone {
                 return Err(unreplayable(record));
             }
         }
-        // A time that no mark can hold is a change that the start could not replay, because the
-        // replay refuses it (`ReplayError::TimeRange`).
+        // Each time is a `Refreshed`, which holds the range of a mark, so the start replays it.
         for (record, time) in &change.times {
-            if !replaying.set_time(record, Some(*time)) {
-                return Err(unreplayable(record));
-            }
+            replaying.set_time(record, Some(*time));
         }
         let (records, times) = replaying.into_parts();
         let zone = self
@@ -460,7 +457,7 @@ impl Zone {
     pub(crate) fn with_records(
         &self,
         records: Vec<Record<'static>>,
-        times: HashMap<RecordKey, NonZeroU64>,
+        times: HashMap<RecordKey, Refreshed>,
     ) -> Result<Zone, ZoneError> {
         self.with_records_and_off(records, self.off.clone(), times)
     }
@@ -471,7 +468,7 @@ impl Zone {
         &self,
         records: Vec<Record<'static>>,
         off: Vec<Record<'static>>,
-        times: HashMap<RecordKey, NonZeroU64>,
+        times: HashMap<RecordKey, Refreshed>,
     ) -> Result<Zone, ZoneError> {
         if self.stopped.is_some() {
             return Ok(self.clone());
@@ -501,16 +498,7 @@ impl Zone {
         // Only the times of records that the zone after serves, as a guard: a time of a record
         // that left the zone would otherwise come back with a record of its identity. Review found
         // no such guard (A1C-001).
-        zone.times = match times.is_empty() {
-            true => times,
-            false => {
-                let held: HashSet<RecordKey> = zone.holds().map(record_key).collect();
-                times
-                    .into_iter()
-                    .filter(|(key, _)| held.contains(key))
-                    .collect()
-            }
-        };
+        zone.keep_times(times);
         zone.policy = self.policy.clone();
         zone.stopped = self.stopped.clone();
         zone.frozen = self.frozen;
@@ -1083,7 +1071,7 @@ pub(crate) struct Replaying {
     owners: BTreeMap<Vec<u8>, BTreeMap<u16, Set>>,
     /// The time of each record that has one, by its [`RecordKey`] (ADR-156). A removal drops the
     /// time of its record, and so does a turn off, which removes the record from its set.
-    times: HashMap<RecordKey, NonZeroU64>,
+    times: HashMap<RecordKey, Refreshed>,
 }
 
 impl Replaying {
@@ -1096,7 +1084,7 @@ impl Replaying {
     }
 
     /// These sets with `times`, the times of the zone that they were taken from.
-    pub(crate) fn with_times(self, times: HashMap<RecordKey, NonZeroU64>) -> Self {
+    pub(crate) fn with_times(self, times: HashMap<RecordKey, Refreshed>) -> Self {
         Self { times, ..self }
     }
 
@@ -1149,19 +1137,15 @@ impl Replaying {
             .is_some_and(|held| identity(held) == identity(record))
     }
 
-    /// Give `record`, which the sets hold, the time `time`, or clear its time for `None`. A time
-    /// past the last moment that a `;refreshed=` mark can hold is refused, and nothing changes: so
-    /// no zone holds a time that its file and its export cannot write (ADR-156 point 5). Whether
-    /// the time was taken.
-    #[must_use]
-    pub(crate) fn set_time(&mut self, record: &Record<'static>, time: Option<NonZeroU64>) -> bool {
+    /// Give `record`, which the sets hold, the time `time`, or clear its time for `None`. A
+    /// `Refreshed` is in the range of a mark, so no zone holds a time that its file and its export
+    /// cannot write (ADR-156 point 5), and the setter cannot fail.
+    pub(crate) fn set_time(&mut self, record: &Record<'static>, time: Option<Refreshed>) {
         let key = record_key(record);
         match time {
-            Some(time) if time.get() > crate::replay::LAST_TIME => return false,
             Some(time) => self.times.insert(key, time),
             None => self.times.remove(&key),
         };
-        true
     }
 
     /// The places that the sets hold, records and gaps, for the test that bounds a long fold.
@@ -1207,7 +1191,7 @@ impl Replaying {
 
     /// The records after the replay, owner by owner, type by type, each set in its order, and
     /// their times.
-    pub(crate) fn into_parts(self) -> (Vec<Record<'static>>, HashMap<RecordKey, NonZeroU64>) {
+    pub(crate) fn into_parts(self) -> (Vec<Record<'static>>, HashMap<RecordKey, Refreshed>) {
         let records = self
             .owners
             .into_values()
