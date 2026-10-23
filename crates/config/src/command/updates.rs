@@ -390,6 +390,8 @@ pub(super) struct AfterTry<'a> {
     applying: Applying<'a>,
     /// Whether the try that came with the lock still waits for its generation.
     fresh: bool,
+    /// Each zone that a try under this lock stopped, with the reason.
+    stopped: Vec<(zone::ZoneId, String)>,
 }
 
 /// The try of one generation, under the lock of the manager that it names. Only
@@ -405,10 +407,11 @@ impl<'a> Applying<'a> {
     /// that stays owed holds its zone through the generation, which goes on and does not wait.
     /// Private, so only the two ways to take the lock with the try call it.
     fn tried(self) -> AfterTry<'a> {
-        self.manager.try_every_owed();
+        let stopped = self.manager.try_every_owed();
         AfterTry {
             applying: self,
             fresh: true,
+            stopped,
         }
     }
 }
@@ -418,11 +421,18 @@ impl AfterTry<'_> {
     /// generation took it yet, or else a try again now.
     pub(super) fn generation(&mut self) -> Tried<'_> {
         if !std::mem::replace(&mut self.fresh, false) {
-            self.applying.manager.try_every_owed();
+            let stopped = self.applying.manager.try_every_owed();
+            self.stopped.extend(stopped);
         }
         Tried {
             manager: self.applying.manager,
         }
+    }
+
+    /// Each zone that a try under this lock stopped, with the reason, so a writer that would read
+    /// it next knows the stop first.
+    pub(super) fn stopped(&self) -> &[(zone::ZoneId, String)] {
+        &self.stopped
     }
 }
 
@@ -473,16 +483,23 @@ impl ConfigManager {
         Ok(self.hold_applying()?.tried())
     }
 
-    /// [`ConfigManager::hold_applying_tried`] for the checkpoint with the server stopped: right
-    /// after the lock, zone `id` is refused where it owes a result, so that checkpoint calls no
-    /// settlement for it (task 7a3b). That reads the map of what is owed and nothing else, and the
-    /// try follows. A manager that the command line opened owes no result of its own, so the try
-    /// finds only rows that a start left, and it holds them with no call of the ledger.
+    /// [`ConfigManager::hold_applying_tried`] for the checkpoint with the server stopped. Right
+    /// after the lock, and before anything is tried, it refuses a manager whose pointer `live` now
+    /// serves a server ([`ConfigManager::serving_refusal`]): a writer can publish while the
+    /// checkpoint waits for the lock. Then zone `id` is refused where it owes a result, so that
+    /// checkpoint calls no settlement for it (task 7a3b). Both read the pointer and the map of
+    /// what is owed and nothing else, and the try follows. A manager that the command line opened
+    /// owes no result of its own, so the try finds only rows that a start left, and it holds them
+    /// with no call of the ledger.
     pub(super) fn hold_applying_tried_for(
         &self,
         id: &zone::ZoneId,
+        live: &crate::live::Live,
     ) -> Result<AfterTry<'_>, super::CommandError> {
         let applying = self.hold_applying()?;
+        if let Some(refused) = self.serving_refusal(live) {
+            return Err(refused);
+        }
         self.owed_refusal(id)?;
         Ok(applying.tried())
     }

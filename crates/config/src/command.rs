@@ -1407,7 +1407,9 @@ impl ConfigManager {
         command: Command,
         now: i64,
     ) -> Result<Applied, CommandError> {
-        debug_assert!(
+        // Every build checks it: a generation of another manager would run with neither its lock
+        // nor its try.
+        assert!(
             tried.names(self),
             "the try of a generation was made under the lock of another manager"
         );
