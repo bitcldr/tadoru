@@ -1540,6 +1540,8 @@ pub enum Rewritten {
 /// [`zone::Document::apply`]. Where that gives [`zone::Rewrite::Canonical`], a text longer than
 /// `room` octets, or a text that does not read as `at_head` with the other files of the zone, the
 /// text is the export of `at_head`. `None` where the export does not read as `at_head` either.
+/// Reading as `at_head` takes its times too ([`same_checkpoint_state`]), so the text writes the time
+/// of each record.
 /// `root` is only what a refusal names. The room is what the writers of the zone counted for its
 /// checkpoint (ADR-094).
 pub fn checkpoint_text(
@@ -1550,11 +1552,7 @@ pub fn checkpoint_text(
     room: u64,
 ) -> Result<Option<Rewritten>, ConfigError> {
     let (at_files, document) = document_of(root, id, parts)?;
-    let reads_as_head = |text: &str| {
-        let mut changed = parts.clone();
-        changed.records = Some(text.to_string().into());
-        one(root, id, &changed).is_ok_and(|read| same_records(&read, at_head))
-    };
+    let reads_as_head = |text: &str| checkpoint_reads_as(root, id, parts, text, at_head);
     Ok(match document.apply(&change_between(&at_files, at_head)) {
         Ok(text)
             if u64::try_from(text.len()).is_ok_and(|length| length <= room)
@@ -1567,6 +1565,21 @@ pub fn checkpoint_text(
             reads_as_head(&export).then_some(Rewritten::Whole(export))
         }
     })
+}
+
+/// Whether `text`, as the `records.zone` of zone `id` beside the other files `parts`, reads as
+/// `at_head` for a checkpoint: the same records and the same time of each one
+/// ([`same_checkpoint_state`]). A text that keeps a mark whose time the head dropped does not.
+fn checkpoint_reads_as(
+    root: &Path,
+    id: &ZoneId,
+    parts: &Parts<'_>,
+    text: &str,
+    at_head: &Zone,
+) -> bool {
+    let mut changed = parts.clone();
+    changed.records = Some(text.to_string().into());
+    one(root, id, &changed).is_ok_and(|read| same_checkpoint_state(&read, at_head))
 }
 
 /// A record as [`zone::Change`] counts it: its owner as written, its type, its data and its
@@ -1583,9 +1596,16 @@ fn identity(record: &dns_proto::Record<'_>) -> (Vec<u8>, u16, Vec<u8>, u32) {
 }
 
 /// The change from the records of `before` to those of `after`: `removed` in the order of
-/// `before`, and `added` in the order of `after`, as [`zone::Change`] orders them. The records
+/// `before`, and `added` in the order of `after`, then the adds alone of the records whose time
+/// moved, in the order of `after`. Nothing reads that order: `zone::Times::new` sorts the times,
+/// and rule 5 of the document writes a mark in its own line. The records
 /// turned off go the same way, so a record turned off or on between the two is in both lists, and
 /// the text keeps it in its place (`07-zone-types.md`).
+///
+/// The times go with it, in the forms of the frames (ADR-156, A2b-4): each added record, a new one,
+/// one of a new lifetime or one turned on, with its time in `after` where it has one; and each
+/// record that both serve as written whose time differs, as an add alone with its time in `after`,
+/// or none for a clear. So the text of a checkpoint writes the time of each record of `after`.
 fn change_between(before: &Zone, after: &Zone) -> zone::Change {
     let ids = |records: &mut dyn Iterator<Item = &dns_proto::Record<'static>>| {
         records
@@ -1607,14 +1627,44 @@ fn change_between(before: &Zone, after: &Zone) -> zone::Change {
         before.holds().cloned().collect(),
         after.holds().cloned().collect(),
     );
-    // The text writes no time until A2b (ADR-156): a line that the layout rewrites keeps the mark
-    // of its file or loses it, and never takes another time. So the change has no times.
     let mut change = zone::Change::default();
     change.removed = gone(&served_before, &has);
     change.added = gone(&served_after, &had);
     change.off_removed = gone(before.turned_off(), &has_off);
     change.off_added = gone(after.turned_off(), &had_off);
-    change
+    // A record that both serve as written and whose time moved: the add alone of a frame.
+    let retimed: Vec<dns_proto::Record<'static>> = served_after
+        .iter()
+        .filter(|record| had.contains(&identity(record)))
+        .filter(|record| before.time_of(record) != after.time_of(record))
+        .cloned()
+        .collect();
+    change.added.extend(retimed);
+    let times: Vec<(dns_proto::Record<'static>, zone::Refreshed)> = change
+        .added
+        .iter()
+        .filter_map(|record| Some((record.clone(), after.time_of(record)?)))
+        .collect();
+    // Each added record is once in `added`, and `after` holds no time on its SOA, so the times
+    // hold to the rules of `with_times`. A change that they did not fit would write no time, and
+    // the text would then not read as `after`, so the checkpoint takes the export.
+    match zone::Times::new(times).and_then(|times| change.clone().with_times(times)) {
+        Ok(timed) => timed,
+        Err(_) => change,
+    }
+}
+
+/// Whether the text of a checkpoint holds `at_head`: the same records ([`same_records`]) and the
+/// same time of each served record, by its key (ADR-156, A2b-4). For the checkpoint alone: a thaw,
+/// a rollback and the warning of a serial that stays compare records, and a change of times alone
+/// is no change of records for them.
+pub(crate) fn same_checkpoint_state(one: &Zone, other: &Zone) -> bool {
+    let (ones, others) = (one.times(), other.times());
+    same_records(one, other)
+        && ones.len() == others.len()
+        && ones
+            .iter()
+            .all(|(record, time)| other.time_of(record) == Some(*time))
 }
 
 /// Whether two zones hold the same records and the same ANAME sets.
@@ -3660,5 +3710,198 @@ pub(crate) mod tests {
         };
         assert!(!text.contains("$INCLUDE"), "{text}");
         assert!(reads_as(&files, &text, &at_head), "{text}");
+    }
+
+    /// A zone of `example.test` read from `text`, for the tests of the times of a checkpoint.
+    fn timed(text: &str) -> zone::Zone {
+        let files = checkpoint_parts(text, &[]);
+        one(Path::new(""), &checkpoint_id(), &files).unwrap()
+    }
+
+    /// Each record of `records`, as `owner type data ttl`.
+    fn lines_of(records: &[dns_proto::Record<'static>]) -> Vec<String> {
+        records
+            .iter()
+            .map(|record| {
+                format!(
+                    "{} {} {} {}",
+                    record.name,
+                    record.record_type(),
+                    record.rdata,
+                    record.ttl.seconds()
+                )
+            })
+            .collect()
+    }
+
+    /// Each time of `change`, as `owner type data ttl seconds`.
+    fn times_of_change(change: &zone::Change) -> Vec<String> {
+        change
+            .times()
+            .iter()
+            .map(|(record, time)| {
+                format!(
+                    "{} {} {} {} {}",
+                    record.name,
+                    record.record_type(),
+                    record.rdata,
+                    record.ttl.seconds(),
+                    time.get()
+                )
+            })
+            .collect()
+    }
+
+    const TIMED_HEAD: &str = "$TTL 300\n\
+        @   IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+        @   IN NS  ns.example.test.\n\
+        ns  IN A   192.0.2.1\n";
+
+    /// `change_between` writes the times in the forms of the frames, each case with its lists
+    /// written out: a time set and one changed on a record that both serve are an add alone with
+    /// the time of the head; a clear is an add alone with no time; a new lifetime with a time is the
+    /// removal and the add with the time; a turn on with a time at the head is in `off_removed` and
+    /// `added` with the time; a record that both hold with one time adds nothing (A2b-4). Break:
+    /// `times` left empty, or the add alone of a record whose time moved left out.
+    #[test]
+    fn the_change_of_a_checkpoint_carries_the_times_of_the_head() {
+        let t1 = "2026-10-01T00:00:00Z";
+        let t2 = "2026-10-02T00:00:00Z";
+        let (one_day, two_days) = (1_790_812_800u64, 1_790_899_200u64);
+        let before = timed(&format!(
+            "{TIMED_HEAD}set IN A 192.0.2.10\nmoved IN A 192.0.2.11 ;refreshed={t1}\n\
+             gone IN A 192.0.2.12 ;refreshed={t1}\nlife 60 IN A 192.0.2.13\n\
+             same IN A 192.0.2.15 ;refreshed={t1}\n;off on IN A 192.0.2.14\n"
+        ));
+        let after = timed(&format!(
+            "{TIMED_HEAD}set IN A 192.0.2.10 ;refreshed={t1}\n\
+             moved IN A 192.0.2.11 ;refreshed={t2}\ngone IN A 192.0.2.12\n\
+             life 90 IN A 192.0.2.13 ;refreshed={t2}\nsame IN A 192.0.2.15 ;refreshed={t1}\n\
+             on IN A 192.0.2.14 ;refreshed={t1}\n"
+        ));
+        let change = change_between(&before, &after);
+        assert_eq!(
+            lines_of(&change.removed),
+            ["life.example.test. A 192.0.2.13 60"]
+        );
+        let mut added = lines_of(&change.added);
+        added.sort();
+        assert_eq!(
+            added,
+            [
+                "gone.example.test. A 192.0.2.12 300",
+                "life.example.test. A 192.0.2.13 90",
+                "moved.example.test. A 192.0.2.11 300",
+                "on.example.test. A 192.0.2.14 300",
+                "set.example.test. A 192.0.2.10 300",
+            ]
+        );
+        assert_eq!(
+            lines_of(&change.off_removed),
+            ["on.example.test. A 192.0.2.14 300"]
+        );
+        assert!(change.off_added.is_empty());
+        assert_eq!(
+            times_of_change(&change),
+            [
+                format!("life.example.test. A 192.0.2.13 90 {two_days}"),
+                format!("moved.example.test. A 192.0.2.11 300 {two_days}"),
+                format!("on.example.test. A 192.0.2.14 300 {one_day}"),
+                format!("set.example.test. A 192.0.2.10 300 {one_day}"),
+            ]
+        );
+    }
+
+    /// A text that keeps a mark whose time the head dropped is no checkpoint of the head, while
+    /// it holds the same records: so `checkpoint_text` takes the export there, never that text
+    /// (review B4N-001). Break: `same_records` in `checkpoint_reads_as`.
+    #[test]
+    fn a_text_with_a_stale_mark_is_no_checkpoint_of_the_head() {
+        let stale = format!("{TIMED_HEAD}www IN A 192.0.2.80 ;refreshed=2026-10-01T00:00:00Z\n");
+        let files = checkpoint_parts(&stale, &[]);
+        let head = timed(&format!("{TIMED_HEAD}www IN A 192.0.2.80\n"));
+        assert!(!checkpoint_reads_as(
+            Path::new(""),
+            &checkpoint_id(),
+            &files,
+            &stale,
+            &head
+        ));
+        assert!(same_records(&timed(&stale), &head));
+        let fresh = format!("{TIMED_HEAD}www IN A 192.0.2.80\n");
+        assert!(checkpoint_reads_as(
+            Path::new(""),
+            &checkpoint_id(),
+            &files,
+            &fresh,
+            &head
+        ));
+    }
+
+    /// Two zones of the same records with one time apart are not the same state of a checkpoint,
+    /// and they still hold the same records for the thaw, the rollback and the warning of a serial,
+    /// which compare records alone (A2BP-001). Break: the times compared in `same_records`.
+    #[test]
+    fn a_time_apart_is_another_checkpoint_and_the_same_records() {
+        let one = timed(&format!(
+            "{TIMED_HEAD}www IN A 192.0.2.80 ;refreshed=2026-10-01T00:00:00Z\n"
+        ));
+        let other = timed(&format!(
+            "{TIMED_HEAD}www IN A 192.0.2.80 ;refreshed=2026-10-02T00:00:00Z\n"
+        ));
+        let none = timed(&format!("{TIMED_HEAD}www IN A 192.0.2.80\n"));
+        assert!(same_records(&one, &other) && same_records(&one, &none));
+        assert!(!same_checkpoint_state(&one, &other));
+        assert!(!same_checkpoint_state(&one, &none));
+        assert!(!same_checkpoint_state(&none, &one));
+        assert!(same_checkpoint_state(&one, &one));
+    }
+
+    /// A checkpoint of a change of times alone keeps the layout: each line whose time moved takes
+    /// its mark in place, a cleared one loses it, and every other byte of the file stays, comments
+    /// and spacing included (A2b-4). Break: rule 5 giving `Canonical` for every edit, which writes
+    /// the export.
+    #[test]
+    fn a_checkpoint_of_times_keeps_every_other_byte() {
+        let files_text = String::from(
+            "$TTL 300\n; the house\n\
+             @   IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+             @   IN NS  ns.example.test.\n\
+             ns  IN A   192.0.2.1 ; the server\n\
+             nas IN A   192.0.2.10 ;refreshed=2026-10-01T00:00:00Z lease\n\
+             tv  IN A   192.0.2.11\n\
+             pc  IN A   192.0.2.12 ;refreshed=2026-10-01T00:00:00Z\n",
+        );
+        let head = "$TTL 300\n\
+             @   IN SOA ns.example.test. admin.example.test. ( 2 3600 600 604800 300 )\n\
+             @   IN NS  ns.example.test.\n\
+             ns  IN A   192.0.2.1\n\
+             nas IN A   192.0.2.10 ;refreshed=2026-10-05T00:00:00Z\n\
+             tv  IN A   192.0.2.11 ;refreshed=2026-10-06T00:00:00Z\n\
+             pc  IN A   192.0.2.12\n";
+        let files = checkpoint_parts(&files_text, &[]);
+        let (text, at_head) = rewrite(&files, head);
+        let Some(Rewritten::Kept(text)) = text else {
+            panic!("the layout is kept: {text:?}");
+        };
+        let want = files_text
+            .replace("( 1 3600", "( 2 3600")
+            .replace(
+                "192.0.2.10 ;refreshed=2026-10-01T00:00:00Z lease",
+                "192.0.2.10 ;refreshed=2026-10-05T00:00:00Z lease",
+            )
+            .replace(
+                "tv  IN A   192.0.2.11\n",
+                "tv  IN A   192.0.2.11 ;refreshed=2026-10-06T00:00:00Z\n",
+            )
+            .replace(
+                "192.0.2.12 ;refreshed=2026-10-01T00:00:00Z\n",
+                "192.0.2.12\n",
+            );
+        assert_eq!(text, want);
+        let mut written = files.clone();
+        written.records = Some(Cow::Owned(text));
+        let read = one(Path::new(""), &checkpoint_id(), &written).unwrap();
+        assert!(same_checkpoint_state(&read, &at_head));
     }
 }

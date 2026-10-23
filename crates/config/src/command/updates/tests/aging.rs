@@ -1,7 +1,7 @@
 //! The times of aging (ADR-156) through the applier: a time carried through a replacement over a
 //! crash and a restart, and a checkpoint after a carry (A1a4 of `10-dynamic-updates-later.md`).
-//! A line that the kept layout rewrites keeps the mark of its file or loses it until A2b-4, and the
-//! whole export writes the mark of every time since A2b-3.
+//! The kept layout and the whole export both write the time of each record of the head, since
+//! A2b-4 and A2b-3.
 
 use zone::Refreshed;
 
@@ -180,7 +180,7 @@ fn records_of(manager: &ConfigManager, applied: &crate::Applied) -> String {
 /// `Document::apply`, so the line of `www` is written anew without its mark, and the kept layout
 /// loses its time; an export that writes no mark, or the mark of one record on another line.
 #[test]
-fn a_checkpoint_after_a_carry_keeps_the_mark_of_the_file_or_none() {
+fn a_checkpoint_after_a_carry_keeps_the_time_of_the_carry() {
     let marked = vec![
         format!("web.example.test. A 192.0.2.81 {DAY_2}"),
         format!("www.example.test. A 192.0.2.80 {DAY_1}"),
@@ -221,12 +221,13 @@ fn a_checkpoint_after_a_carry_keeps_the_mark_of_the_file_or_none() {
 
 /// A delete of `www` and an add of the same record in a second update, then a checkpoint that
 /// keeps the layout. The add is a new record with no time, so the zone at the head serves `www`
-/// static. The checkpoint finds the same records as the file, keeps the line and its mark, and the
-/// zone after it and after a restart has the time of the mark again. This pins the behavior until
-/// A2b, whose checkpoint compares the times and writes the mark of each, and then this test flips.
-/// Break: compare the times in `same_records`, as A2b will, and the kept text is refused.
+/// static. The checkpoint compares the times (A2b-4): it writes the add alone of `www` with no
+/// time, so the kept line loses its mark, every other byte of the file stays, and the zone after
+/// it and after a restart keep `www` static. Before A2b-4 the kept line kept the mark, and the
+/// record took the time of the mark again (A2N-003). Breaks: `change_between` with no times, and
+/// the kept text keeps the mark; the comparison of the records alone, which takes that text.
 #[test]
-fn a_kept_checkpoint_keeps_a_mark_whose_time_the_zone_dropped_until_a2b() {
+fn a_kept_checkpoint_takes_away_a_mark_whose_time_the_zone_dropped() {
     let (dir, manager, live) = serving_marked(None);
     manager
         .submit_update(command("u1", update_of(&[www(254, 0)])), 200)
@@ -235,19 +236,22 @@ fn a_kept_checkpoint_keeps_a_mark_whose_time_the_zone_dropped_until_a2b() {
         .submit_update(command("u2", update_of(&[www(1, 60)])), 201)
         .unwrap();
     let web = format!("web.example.test. A 192.0.2.81 {DAY_2}");
-    let www = format!("www.example.test. A 192.0.2.80 {DAY_1}");
     assert!(serves_as_written(&live, &host("www", 80, 60)));
     assert_eq!(times_of(&live), std::slice::from_ref(&web), "the head");
     let applied = made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
     let text = records_of(&manager, &applied);
+    // The layout of the file, its own spacing and its `( ... )` SOA, with the mark of `www` gone.
+    assert!(text.contains("\nwww 60 IN A 192.0.2.80\n"), "{text}");
     assert!(
-        text.contains("192.0.2.80 ;refreshed=2026-10-01T00:00:00Z"),
+        text.contains("\nweb IN A   192.0.2.81 ;refreshed=2026-10-02T00:00:00Z\n"),
         "{text}"
     );
-    assert_eq!(times_of(&live), [web.clone(), www.clone()], "{text}");
+    assert!(text.contains("( 3 3600 600 604800 300 )"), "{text}");
+    assert_eq!(text.matches(";refreshed=").count(), 1, "{text}");
+    assert_eq!(times_of(&live), std::slice::from_ref(&web), "{text}");
     drop(manager);
     let (_manager, live, _) = restarted(&dir);
-    assert_eq!(times_of(&live), [web, www], "restarted");
+    assert_eq!(times_of(&live), [web], "restarted");
 }
 
 /// The zone `example.test` that `live` serves.
@@ -372,4 +376,48 @@ fn a_change_of_times_alone_that_grows_no_text_passes_a_zone_at_its_cap() {
     }
     assert!(change.changes_times_alone(&before));
     assert!(!other_class.changes_times_alone(&before));
+}
+
+/// A thaw of an edit of marks alone, with the serial as written, keeps the serial and refuses
+/// nothing: the records are those of the freeze, and a thaw compares records alone, never times
+/// (A2BP-001, review B4C-003). The zone after it serves the time of the new mark. Break: compare
+/// the times in the thaw (`same_checkpoint_state` in place of `same_records`), which refuses it as
+/// a change of records whose serial did not move.
+#[test]
+fn a_thaw_of_marks_alone_keeps_the_serial() {
+    let (dir, manager, live) = serving_marked(None);
+    let operator = || tadoru_core::ChangeOrigin::Api {
+        user: String::from("operator"),
+    };
+    assert!(matches!(
+        manager.freeze(&example_test(), id("freeze-1"), operator(), 200),
+        Ok(crate::command::Freeze::Made(_))
+    ));
+    let edited = MARKED.replace(
+        ";refreshed=2026-10-02T00:00:00Z",
+        ";refreshed=2026-10-05T00:00:00Z",
+    );
+    std::fs::write(
+        dir.path().join("config/zones/example-test/records.zone"),
+        edited,
+    )
+    .unwrap();
+    manager
+        .thaw(
+            &example_test(),
+            id("thaw-1"),
+            operator(),
+            300,
+            crate::ThawSerial::AsWritten,
+        )
+        .unwrap();
+    assert_eq!(served(&live).soa().serial, 1, "the serial as written");
+    let day_5 = 1_791_158_400;
+    assert_eq!(
+        times_of(&live),
+        [
+            format!("web.example.test. A 192.0.2.81 {day_5}"),
+            format!("www.example.test. A 192.0.2.80 {DAY_1}"),
+        ]
+    );
 }

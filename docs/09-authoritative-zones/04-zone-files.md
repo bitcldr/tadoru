@@ -252,10 +252,10 @@ impl Document {
    that add before rule 3, so it never writes a second line: the entry stays, and only its mark
    changes. A removal and an add again of the same record, with the same lifetime, is read the same
    way, and keeps the lifetime as written. A new lifetime (rule 6) and a record turned on in place
-   (rule 9) take the time of their added record where `Change.times` gives one, and keep the mark
-   as the line has it where it gives none, until the checkpoint gives every time (A2b-4 of
-   `10-dynamic-updates-later.md`). An added record (rule 3) with a time ends its line with the
-   mark. The edit, by what the line has:
+   (rule 9) take the time of their added record, and lose the mark of the line where
+   `Change.times` gives none, because the checkpoint gives every time of the zone at its head
+   (A2b-4 of `10-dynamic-updates-later.md`). An added record (rule 3) with a time ends its line
+   with the mark. The edit, by what the line has:
    - a mark: its time changes in place, or a clear takes it away as rule 9 does, the rest of the
      comment kept byte for byte;
    - a comment with no mark: `refreshed=<time>` goes right after the `;`. A blank goes after the
