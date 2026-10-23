@@ -2,6 +2,8 @@
 //! journal disagree, and the one settlement helper (ADR-095 Decision 6, tasks 6b3b to 6b3d of
 //! `07-zone-types.md`). The change that lands calls them from task 6b4 on.
 
+use std::sync::Arc;
+
 use tadoru_core::CommandId;
 
 use super::super::updates::{AppendStage, Before, Head, Served};
@@ -149,6 +151,36 @@ impl ConfigManager {
     }
 }
 
+impl ConfigManager {
+    /// Stop zone `id` in this process for `reason`, as the start stops a zone whose journal does
+    /// not read: it answers SERVFAIL, takes no change, and the health report names it, until the
+    /// process ends. The zone goes to the query path stopped, through its hook. The other zones go
+    /// on. Called under the lock of the applier, which holds every other publish back.
+    #[cfg_attr(not(test), expect(dead_code, reason = "task 6b4 calls it"))]
+    pub(super) fn stop_zone(&self, id: &zone::ZoneId, reason: &str) {
+        let reason: Arc<str> = Arc::from(reason);
+        tracing::error!(zone = %id, %reason, "the zone is stopped");
+        self.stopped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(id.clone(), Arc::clone(&reason));
+        if let Some(Head::At { place, .. }) = self.head(id) {
+            self.set_head(id, Head::Unsettled { known: place });
+        }
+        if let Some(live) = &self.live {
+            let published = live.snapshot();
+            live.publish_zones(
+                Arc::new(published.zones.with_stopped(&[(id.clone(), reason)])),
+                |zones| {
+                    if let Some(commit) = &self.zones_commit {
+                        commit(zones);
+                    }
+                },
+            );
+        }
+    }
+}
+
 /// A zone with a pending change of records whose change the test lands for real: appended,
 /// published and served, as the change that lands does it.
 #[cfg(test)]
@@ -172,7 +204,6 @@ mod fixture {
         pub(super) _dir: tempfile::TempDir,
         pub(super) manager: ConfigManager,
         pub(super) live: Arc<crate::live::Live>,
-        #[expect(dead_code, reason = "task 6b3c stops it")]
         pub(super) taken: Taken,
         pub(super) sent: RecordSubmission,
         pub(super) command: CommandId,
@@ -313,7 +344,6 @@ mod fixture {
                 .cloned()
         }
 
-        #[expect(dead_code, reason = "task 6b3c stops it")]
         pub(super) fn state(&self, id: &zone::ZoneId) -> Option<(ZoneState, String)> {
             self.manager
                 .zone_states(&self.live.snapshot())
@@ -396,5 +426,58 @@ mod owed_tests {
             );
             assert_eq!(row.manager.head(&row.id), held);
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod stop_tests {
+    use super::fixture::pending_row;
+    use super::*;
+    use crate::command::updates::ZoneState;
+    use crate::command::updates::tests::{add, command as update, other_command};
+
+    /// A stopped zone goes to the query path through its hook stopped, with no records, so it
+    /// answers SERVFAIL, the health report names it with its reason, and it takes no update. The
+    /// other zone keeps its records, is not named, and takes an update.
+    #[test]
+    fn a_stop_holds_back_its_zone_alone() {
+        let row = pending_row(true);
+        row.taken.lock().unwrap().clear();
+        {
+            let _held = row.manager.hold_applying().unwrap();
+            row.manager.stop_zone(&row.id, "a reason of the test");
+        }
+        let other = zone::ZoneId::new("other-test").unwrap();
+        let taken = row
+            .taken
+            .lock()
+            .unwrap()
+            .last()
+            .cloned()
+            .expect("the hook took the zones");
+        let of = |id: &zone::ZoneId| taken.iter().find(|zone| zone.id() == id).unwrap().clone();
+        let stopped = of(&row.id);
+        assert_eq!(stopped.stopped(), Some("a reason of the test"));
+        assert_eq!(stopped.records(), 0);
+        let served = of(&other);
+        assert!(served.stopped().is_none() && served.records() > 0);
+        assert_eq!(
+            row.state(&row.id),
+            Some((ZoneState::Stopped, String::from("a reason of the test")))
+        );
+        assert!(row.state(&other).is_none());
+        assert!(matches!(
+            row.manager.head(&row.id),
+            Some(Head::Unsettled { known }) if known == row.before.place()
+        ));
+        row.manager
+            .submit_update(other_command("o2", 8), 300)
+            .unwrap();
+        let refusal = row
+            .manager
+            .submit_update(update("u2", add("b", 2)), 310)
+            .expect_err("the zone is stopped");
+        assert!(refusal.to_string().contains("stopped"), "{refusal}");
     }
 }

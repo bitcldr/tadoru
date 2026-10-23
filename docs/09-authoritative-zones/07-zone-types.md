@@ -1540,7 +1540,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       most: a second is logged, and the first stays with its head. Tests: the owed append, the
       landed change of a change appended and published for real, the reason of the barrier word
       for word, and a second entry.
-- [ ] The record change of ADR-095, task 6b3c: `config`: the stop of a zone in this process
+- [x] The record change of ADR-095, task 6b3c: `config`: the stop of a zone in this process
       (`stop_zone`), dormant until 6b4a: it publishes the zone stopped through the hook of the
       query path, so it answers SERVFAIL while the other zones go on, and the health report gives
       its reason. Tests: a stop with two zones, through the hook, and an update of each.
