@@ -18,7 +18,7 @@ use std::time::Instant;
 use zone::journal::Header;
 
 use super::ConfigManager;
-use super::updates::{Head, ZoneState, history_start, history_step};
+use super::updates::{Head, ZoneState, history_start};
 use crate::journal::FILE;
 use crate::journal::JournalFileError;
 use crate::journal::chain::{Standing, named_by, recorded};
@@ -632,7 +632,7 @@ impl ConfigManager {
         }
         let mut rounds = 1;
         loop {
-            let delta = copy.delta(&zones)?;
+            let delta = copy.delta()?;
             if !delta.bounded() {
                 if rounds == ROUNDS {
                     return Ok(Pruned::GaveUp);
@@ -663,7 +663,7 @@ impl ConfigManager {
                 }) if same == journal && now >= base => {}
                 _ => return Ok(Pruned::Changed),
             }
-            let delta = copy.delta(&zones)?;
+            let delta = copy.delta()?;
             if !delta.bounded() {
                 drop(held);
                 if rounds == ROUNDS {
@@ -676,8 +676,7 @@ impl ConfigManager {
             copy.append(&delta)?;
             let checksum = copy.base_checksum();
             let new_header = copy.header().clone();
-            let frames = copy.frames().to_vec();
-            let end = copy.end();
+            let (end, history) = (copy.end(), copy.history());
             let old = self.head(id);
             match copy.rename(&zones)? {
                 Renamed::Unsynced(error) => {
@@ -697,7 +696,7 @@ impl ConfigManager {
             if let Err(error) = self.record_base(journal, base, checksum) {
                 tracing::warn!(zone = %id, %error, "the ledger does not take the base of a pruned journal, and the next start records it");
             }
-            self.move_head(id, old, &new_header, &frames);
+            self.move_head(id, old, &new_header, (end, history));
             drop(held);
             return Ok(Pruned::Done {
                 base,
@@ -724,15 +723,16 @@ impl ConfigManager {
     }
 
     /// Move the head `old` of zone `id` to the history of its pruned journal, whose header is
-    /// `header` and whose frames are `frames`, at the same place and revision, with the base of the
-    /// new header and the key of its cached text bound. It reads no file: the copy knows each
-    /// frame it wrote. Where the frames do not reach the place, the head becomes unsettled at it.
+    /// `header`, at the same place and revision, with the base of the new header and the key of
+    /// its cached text bound. `end` is the last frame of the copy with the history up to it. It
+    /// reads no file: the copy kept the history as it wrote. Where the place is neither that end
+    /// nor the new base, the head becomes unsettled at it.
     fn move_head(
         &self,
         id: &zone::ZoneId,
         old: Option<Head>,
         header: &Header,
-        frames: &[(u64, [u8; 32])],
+        end: (u64, [u8; 32]),
     ) {
         let Some(Head::At {
             place,
@@ -743,9 +743,12 @@ impl ConfigManager {
         else {
             return;
         };
-        let moved = (place.journal == header.id.octets())
-            .then(|| history_through(header, frames, place.sequence))
-            .flatten();
+        let moved = match place.sequence {
+            _ if place.journal != header.id.octets() => None,
+            sequence if sequence == end.0 => Some(end.1),
+            sequence if sequence == header.base => Some(history_start(header)),
+            _ => None,
+        };
         match moved {
             Some(moved) => {
                 self.set_head(
@@ -762,22 +765,6 @@ impl ConfigManager {
             None => self.set_head(id, Head::Unsettled { known: place }),
         }
     }
-}
-
-/// The history of a journal with `header` and `frames` up to `sequence`, or `None` where the
-/// frames do not reach it.
-fn history_through(header: &Header, frames: &[(u64, [u8; 32])], sequence: u64) -> Option<[u8; 32]> {
-    let mut history = history_start(header);
-    if sequence == header.base {
-        return Some(history);
-    }
-    for (at, checksum) in frames {
-        history = history_step(history, *at, checksum);
-        if *at == sequence {
-            return Some(history);
-        }
-    }
-    None
 }
 
 /// The standing of zone `id` in `generation`: marked with its base mark, listed, or neither.

@@ -786,9 +786,19 @@ pub enum JournalFileError {
     #[error("{path}: transaction {sequence} does not write the checksum that it comes with")]
     Copied { path: PathBuf, sequence: u64 },
     /// The journal changed under the copy of a prune, which gives the copy up (ADR-151): another
-    /// journal in place, a file cut below the end of the copy, or a damaged frame past it.
+    /// journal in place, a file cut below the end of the copy, or a file that ends before the end
+    /// that the zone serves.
     #[error("{path}: the journal {what}, so the prune gives its copy up")]
     Changed { path: PathBuf, what: String },
+    /// The copy of a prune found a damaged frame at `offset`, which no later tick reads otherwise.
+    #[error(
+        "{path}: the frame at octet {offset} is damaged ({why:?}), so the prune gives its copy up"
+    )]
+    Damaged {
+        path: PathBuf,
+        offset: u64,
+        why: zone::journal::Damage,
+    },
 }
 
 /// What follows the last whole transaction of the file.
@@ -1260,6 +1270,26 @@ fn io(path: &Path, doing: &'static str, source: std::io::Error) -> JournalFileEr
 /// A count of octets as a file offset. A file is never longer than `u64` counts.
 fn offset(octets: usize) -> u64 {
     u64::try_from(octets).unwrap_or(u64::MAX)
+}
+
+/// The first step of the digest of a journal, its history: the whole header as it is written,
+/// every field and its checksum.
+pub(crate) fn history_start(header: &Header) -> [u8; 32] {
+    let mut encoded = Vec::new();
+    header.write(&mut encoded);
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"tadoru journal history");
+    hasher.update(&encoded);
+    *hasher.finalize().as_bytes()
+}
+
+/// The step of the history of a journal over the transaction of `sequence` and `checksum`.
+pub(crate) fn history_step(history: [u8; 32], sequence: u64, checksum: &[u8; 32]) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&history);
+    hasher.update(&sequence.to_le_bytes());
+    hasher.update(checksum);
+    *hasher.finalize().as_bytes()
 }
 
 #[cfg(test)]
