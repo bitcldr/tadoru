@@ -5605,3 +5605,40 @@ back, the maintainer reads it again.
 - **Consequences:** with a backlog of every kind, the ledger takes about four batches of ten a
   tick, and more once the other arms are out. The line of L2 in `10-dynamic-updates-later.md`
   says so.
+
+## ADR-164: A sweep keeps every delegation whole, and a timed DS can age (supersedes ADR-156 point 8 for cuts)
+
+Decided 2026-10-23 by the main agent on the recommended option of the plan pass of A4 (A4P-001) and
+of its review (A4C-001), while the maintainer is away, with A4a of
+`09-authoritative-zones/10-dynamic-updates-later.md`. When the maintainer is back, the maintainer
+reads it again.
+
+- **Context:**
+  - ADR-156 point 8 keeps the A and AAAA records at the owner of an NS target of the apex inside
+    the zone, the glue that any delegation names, the NS records of the apex and the SOA. The rest
+    of a stale group goes, so a timed NS record of a cut can go.
+  - A sweep that removes the NS records of a cut leaves its glue below no cut, which the rules of a
+    zone refuse. Point 8 is all or nothing, so that sweep removes nothing, and so does every sweep
+    of the zone after it. A sweep that removes some NS records of a cut can leave a server of the
+    cut named by no record and its address with no reason to stay.
+  - The plan pass of A4 found it, and the review of A4 found that the stack left ADR-156 as it was.
+- **Decision:** for the records of a delegation, this replaces the first bullet of point 8.
+  1. A sweep never removes an NS record of a cut, timed or not.
+  2. It never removes the A or AAAA records at the owner of a server that an NS record of the apex
+     or of a cut names inside the zone, glue or not. The NS records of the apex and the SOA stay,
+     as point 8 says.
+  3. A timed DS record of a cut is no part of that rule. It ages as a lone record.
+  4. Nothing removes a cut on its own. A removal of a delegation by aging needs a design of its
+     own, and an ADR.
+  5. A record that both rules keep counts once in `dns_aging_kept`: as `ns-address` where the apex
+     names its server, else as `glue`.
+  6. The rest of point 8 stays: a group is stale by its newest member, before the protected members
+     leave it, and the rest of a stale group goes together.
+- **Why not let a cut age:** its removal breaks a rule of the zone, so with an all or nothing sweep
+  it stops every later sweep of the zone, which is worse than a delegation that stays.
+- **Consequences:**
+  - A delegation that a client added by an update stays until an operator or an update removes it.
+  - A stale DS of a cut can go while its NS records stay, so a signed parent then has a cut with no
+    DS, which is an insecure delegation. A client that adds a DS refreshes it.
+  - The as-built text of `05-dynamic-updates.md` and the A4a line of
+    `10-dynamic-updates-later.md` say so.

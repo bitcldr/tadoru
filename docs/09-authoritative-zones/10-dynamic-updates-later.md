@@ -240,10 +240,38 @@ the design of each stays in `05-dynamic-updates.md`.
       group, with the same times for both orders of the adds. Also a delete and an add of one
       record inside the no-refresh interval, a time in the future, and an ignored add. Fuzz:
       `zone_update`.
-- [ ] Aging, A4: `Zone::expire`: protection judged on the zone before the sweep, a group stale by
-      its newest member, the addresses of the NS targets of the apex and the glue never removed, a
-      bound of 1,000 records and 1 MiB oldest first, and a larger group alone. Tests: in-zone
-      targets, glue, cuts in a cycle, a group of 1,001 records, and a group past 1 MiB.
+- [x] Aging, A4a: the stale groups of a zone and their protection, judged on the zone before the
+      sweep. A group of RFC 4703 (A, AAAA, PTR and DHCID at one name), or a record of another type
+      alone, is stale at the deadline of its newest timed member, protected members included, with
+      checked arithmetic. A sweep never removes the NS records of the apex and the addresses of the
+      servers that they name inside the zone, nor the NS records of a cut and the addresses of their
+      servers inside the zone, glue or not. A DS record can age (ADR-164). The machinery is
+      private to the crate until A4b2. A4 was one line here. The plan pass split it into A4a to A4c,
+      and the bound of about 400 lines to a commit split A4b and A4c in two each. Tests: in-zone
+      targets, glue, A and AAAA servers, cuts in a cycle, a group with a protected member, a PTR in
+      a group, the deadline at its edge and past a u64.
+- [ ] Aging, A4b1: `Zone::expire`, one sweep before its bound, private to the crate: the zones
+      that no sweep takes, every stale group whole, the SOA as the zone holds it, with its serial
+      moved once by the scheme, and the records in the order of the zone. A rule that the zone after
+      breaks refuses the whole sweep, with the change that it meant to make and the counts of what
+      it kept. A removal that does not take is `NotSwept::Unreplayable`. Tests: the SOA of TTL 300
+      with a minimum of 30, the serial by the time of the serial, the order of the zone, a refused
+      rule, and each zone that no sweep takes.
+- [ ] Aging, A4b2: the bound of a sweep, and `Zone::expire` public: the groups oldest first, then
+      by the least record of the whole group in canonical order, up to 1,000 removed records and
+      1 MiB of the frame, both taken in. A group that the journal format cannot hold alone is kept
+      as `bound`, and the sweep goes on. A larger first group goes alone. Tests: a group of 1,001
+      records, a group past 1 MiB, the order where the bound takes part of the list, groups of one
+      age that a protected member orders, a frame of 1 MiB exactly and one octet more, the limit of
+      the format, and two zones read apart from one text past the bound.
+- [ ] Aging, A4c1: the fuzz target `zone_expire`, with a model of its own for the exact selection
+      and the kept counts, the change, its frame, its replay and the bound of its text. A refusal is
+      right only where the replay of the change of the model breaks a rule, with the same error.
+      Its seeds.
+- [ ] Aging, A4c2: generated lines in the inputs of `zone_expire`, of one age or of many and with
+      large TXT records, so a sweep passes both bounds, a second sweep of the zone after, and one
+      outcome for two reads of an input and for the other order of the lines. No input has failed
+      the target, so it has no regressions.
 - [x] Aging, A5: `[update.aging]` with `no_refresh_interval` and `refresh_interval`, 7 days each,
       from 1 hour to 365 days, the typed `Aging` of the policy, the refusal of any mark in a stub,
       and `manual/configuration.md` with the way back to an older build. `aging_since` moved to

@@ -2003,7 +2003,7 @@ undo. `03-config-store-and-api/14-backup-restore.md` gets a note in the same com
 
 ADR-156 decides the design, and the aging tasks of `10-dynamic-updates-later.md` build it.
 
-As built so far (A1a2 to A1b6):
+As built so far (A1a2 to A4a):
 
 - `Zone` keeps `times`, a map from the identity of each served record (`RecordKey`) to its time. The
   marks of the files give the times, each turned into the identity of its record before the compile
@@ -2046,6 +2046,17 @@ As built so far (A1a2 to A1b6):
   the same records, times and serial. The replay compiles the zone again, so the case of the name
   that a name keeps, where its records spell it in two cases, and the order of the glue of one
   owner, can differ. A3 writes it for a refresh.
+- The stale groups of a zone and their protection (A4a, `expire.rs`): one key of a group,
+  `group_of`, which A3 reads too, puts the A, AAAA, PTR and DHCID records of one name in a group and
+  every other record alone. A group is stale where the clock of aging is at or past the deadline of
+  its newest timed member, the protected members included, and the deadline is the time plus both
+  intervals, with checked arithmetic. A stale group removes its timed members that no protection
+  keeps, and a static member never ages. The protection is judged on the zone before the sweep: the
+  NS records of the apex and the addresses of the servers that they name inside the zone
+  (`ns-address`), and the NS records of each cut and the addresses of their servers inside the zone,
+  glue or not (`glue`), the first rule taking a record that both name. A DS record can age. A sweep
+  never removes an NS record of a cut, because that can leave its glue below no cut, which the zone
+  refuses: the removal of a delegation needs a design of its own. ADR-164 decides it (A4P-001).
 - A change of times alone passes the room of ADR-094 where it does not grow the bound, a new time
   or a clear, and its export after is no longer than the export before and still fits one master
   file and the set (A1b6, ADR-156 point 3). So a zone past a cap by its bound takes a refresh, and

@@ -39,6 +39,10 @@
 mod civil;
 mod document;
 mod edit;
+// The sweep of aging. Its public entry, `Zone::expire`, lands with its bound in A4b2, and until
+// then only the tests read this module.
+#[allow(dead_code)]
+mod expire;
 mod export;
 pub mod journal;
 mod learned_stub;
