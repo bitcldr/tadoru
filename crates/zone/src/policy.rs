@@ -14,6 +14,13 @@ use dns_proto::{IpNet, Name, Prerequisite, RecordType, Update, UpdateRecord};
 
 use crate::Zone;
 
+#[cfg(test)]
+thread_local! {
+    /// The rules that [`Zone::rules_cover`] read on this thread, which a test of the cost of a
+    /// refresh bounds (A3F-001).
+    pub(crate) static RULE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Zone {
     /// Whether the policy of the zone lets `sender` make `update`, which came over UDP where `udp`
     /// says so (`09-authoritative-zones/05-dynamic-updates.md`, ADR-071).
@@ -30,12 +37,7 @@ impl Zone {
         let Some(policy) = &self.policy else {
             return false;
         };
-        let sender = sender.to_canonical();
-        let rules: Vec<&UpdateRule> = policy
-            .rules
-            .iter()
-            .filter(|rule| rule.covers_sender(sender) && (rule.udp || !udp))
-            .collect();
+        let rules = policy.rules_of(sender, udp);
         if rules.is_empty() {
             return false;
         }
@@ -57,37 +59,35 @@ impl Zone {
         })
     }
 
-    /// Whether a rule of `sender`, over UDP where `udp` says so, covers the set of `name` and
-    /// `rtype`, as [`Zone::allows`] reads an add: a refresh of aging moves only such a member of a
-    /// group (ADR-167). A zone without a policy covers nothing.
-    pub(crate) fn sender_covers(
+    /// The rules of this zone of `sender`, over UDP where `udp` says so, the rules of an update of
+    /// that sender as [`Zone::allows`] reads them: none for a zone without a policy. A refresh of
+    /// aging takes them once for its update (ADR-167). Review found a refresh that read every rule
+    /// for each record that it moved (A3F-001).
+    pub(crate) fn rules_of(&self, sender: IpAddr, udp: bool) -> Vec<&UpdateRule> {
+        self.policy
+            .as_ref()
+            .map_or_else(Vec::new, |policy| policy.rules_of(sender, udp))
+    }
+
+    /// Whether `rules` cover the set of `name` and `rtype`, as [`Zone::allows`] reads an add: a
+    /// rule by address never covers the SOA or the NS set at the apex.
+    pub(crate) fn rules_cover(
         &self,
-        sender: IpAddr,
-        udp: bool,
+        rules: &[&UpdateRule],
         name: &Name<'_>,
         rtype: RecordType,
     ) -> bool {
-        let Some(policy) = &self.policy else {
-            return false;
-        };
-        let sender = sender.to_canonical();
         !self.apex_only(name, rtype)
-            && policy.rules.iter().any(|rule| {
-                rule.covers_sender(sender)
-                    && (rule.udp || !udp)
-                    && rule.covers_name(name)
-                    && rule.types.covers(rtype)
+            && rules.iter().any(|rule| {
+                #[cfg(test)]
+                RULE_VISITS.with(|visits| visits.set(visits.get() + 1));
+                rule.covers_name(name) && rule.types.covers(rtype)
             })
     }
 
     /// Whether `rules` cover one record of the update section.
     fn covers_change(&self, change: &UpdateRecord<'_>, rules: &[&UpdateRule]) -> bool {
-        let set = |name: &Name<'_>, rtype: RecordType| {
-            !self.apex_only(name, rtype)
-                && rules
-                    .iter()
-                    .any(|rule| rule.covers_name(name) && rule.types.covers(rtype))
-        };
+        let set = |name: &Name<'_>, rtype: RecordType| self.rules_cover(rules, name, rtype);
         match change {
             UpdateRecord::Add(record) | UpdateRecord::DeleteRecord(record) => {
                 set(&record.name, record.record_type())
@@ -136,6 +136,15 @@ impl UpdatePolicy {
     /// The same policy with `aging`, or with none for `None` (ADR-156).
     pub fn with_aging(self, aging: Option<Aging>) -> Self {
         Self { aging, ..self }
+    }
+
+    /// The rules of `sender`, over UDP where `udp` says so, in the order of `zone.toml`.
+    fn rules_of(&self, sender: IpAddr, udp: bool) -> Vec<&UpdateRule> {
+        let sender = sender.to_canonical();
+        self.rules
+            .iter()
+            .filter(|rule| rule.covers_sender(sender) && (rule.udp || !udp))
+            .collect()
     }
 
     pub fn rules(&self) -> &[UpdateRule] {
