@@ -12,6 +12,7 @@ use dns_proto::{
     Class, Name, Prerequisite, RData, Rcode, Record, RecordType, Ttl, Update, UpdateRecord,
 };
 
+use crate::export::TIME_SLACK;
 use crate::serial::is_ahead;
 use crate::{
     Aname, Origin, RecordKey, Refreshed, SerialScheme, Zone, ZoneError, ZoneWarning, key_of,
@@ -99,26 +100,71 @@ impl Change {
             && self.off_added.is_empty()
     }
 
-    /// [`Zone::text_bound`] of the zone after this change, from `before`, the bound of the zone
-    /// before it. The zone after is the change replayed onto the zone before, so the bound is
-    /// `before` less each record that leaves, served or turned off, plus each record that joins.
-    /// `None` where `before` is less than the records that leave, which no bound of the zone before
-    /// is: the bound given drifted from the zone. The change carries records alone, so a writer
-    /// that changes the ANAME sets of a zone carries their lines too.
-    pub fn text_bound_after(&self, before: u64) -> Option<u64> {
-        let sum = |records: &[Record<'static>]| {
-            records
-                .iter()
-                .map(Zone::record_text_bound)
-                .fold(0u64, u64::saturating_add)
+    /// [`Zone::text_bound`] of the zone after this change, from `zone`, the zone before it, and
+    /// `before`, its bound. The zone after is the change replayed onto the zone before, so the
+    /// bound is judged as the replay judges, the removals first (ADR-156 point 2):
+    ///
+    /// - each record that leaves, served or turned off, takes its line away, with its mark where
+    ///   the zone before gives it a time;
+    /// - an add of a record that the zone before serves as written, that the change neither
+    ///   removes as written nor turns on, and that is no SOA, is a time change. Its line stays, and
+    ///   only its mark comes or goes: a set on a static record adds [`TIME_SLACK`], a clear takes
+    ///   it away, and a new time changes nothing;
+    /// - each other record that joins adds its line, with its mark where `times` gives it a time.
+    ///   A record turned on has none.
+    ///
+    /// `None` where `before` is less than what leaves, which no bound of the zone before is: the
+    /// bound given drifted from the zone. The change carries records alone, so a writer that
+    /// changes the ANAME sets of a zone carries their lines too.
+    pub fn text_bound_after(&self, zone: &Zone, before: u64) -> Option<u64> {
+        let line = Zone::record_text_bound;
+        let mark = |time: Option<Refreshed>| match time {
+            Some(_) => TIME_SLACK,
+            None => 0,
         };
-        before
-            .checked_sub(sum(&self.removed))?
-            .checked_sub(sum(&self.off_removed))
-            .map(|kept| {
-                kept.saturating_add(sum(&self.added))
-                    .saturating_add(sum(&self.off_added))
-            })
+        let gone = self
+            .removed
+            .iter()
+            .map(|record| line(record, zone.time_of(record)))
+            .chain(self.off_removed.iter().map(|record| line(record, None)))
+            .fold(0u64, u64::saturating_add);
+        let mut after = before.checked_sub(gone)?;
+        let removed: HashSet<Identity> = self.removed.iter().map(identity).collect();
+        let turned_on: HashSet<RecordKey> = self.off_removed.iter().map(record_key).collect();
+        let times: HashMap<Identity, Refreshed> = self
+            .times
+            .iter()
+            .map(|(record, time)| (identity(record), *time))
+            .collect();
+        // Each record changes its time once in a change, as the replay holds (B1C-003).
+        let mut once: HashSet<Identity> = HashSet::new();
+        for record in &self.added {
+            let on = turned_on.contains(&record_key(record));
+            let time = match on {
+                true => None,
+                false => times.get(&identity(record)).copied(),
+            };
+            let retimed = !on
+                && record.record_type() != RecordType::SOA
+                && !removed.contains(&identity(record))
+                && zone.serves_as_written(record);
+            if retimed {
+                let first = once.insert(identity(record));
+                debug_assert!(first, "a change that retimes one record twice");
+            }
+            after = match retimed {
+                true => after
+                    .checked_sub(mark(zone.time_of(record)))?
+                    .saturating_add(mark(time)),
+                false => after.saturating_add(line(record, time)),
+            };
+        }
+        Some(
+            self.off_added
+                .iter()
+                .map(|record| line(record, None))
+                .fold(after, u64::saturating_add),
+        )
     }
 }
 
@@ -2214,14 +2260,14 @@ a.b.deep A     192.0.2.60
         for updates in updates {
             let applied = apply(&[], updates).unwrap();
             assert_eq!(
-                applied.change.text_bound_after(before),
+                applied.change.text_bound_after(&zone(), before),
                 Some(applied.zone.text_bound()),
                 "{:?}",
                 applied.change
             );
             // A bound less than the records that the change removes drifted from the zone.
             if !applied.change.removed.is_empty() {
-                assert_eq!(applied.change.text_bound_after(0), None);
+                assert_eq!(applied.change.text_bound_after(&zone(), 0), None);
             }
         }
     }

@@ -494,7 +494,7 @@ impl ConfigManager {
             _ => None,
         };
         let bound_before = self.text_bound_of(id, before, index.key(id, place));
-        let Some(bound_after) = change.text_bound_after(bound_before) else {
+        let Some(bound_after) = change.text_bound_after(before, bound_before) else {
             self.checkpoints
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)

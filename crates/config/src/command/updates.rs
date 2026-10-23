@@ -6615,7 +6615,7 @@ pub(super) mod tests {
             .unwrap();
         let bound = before.text_bound();
         assert!(
-            applied.change.text_bound_after(bound) < Some(bound),
+            applied.change.text_bound_after(&before, bound) < Some(bound),
             "the bound falls"
         );
         assert!(

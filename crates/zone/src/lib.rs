@@ -2581,6 +2581,14 @@ impl Zone {
         };
     }
 
+    /// Whether this zone serves `record` as written: its owner in its case, its type, its data and
+    /// its lifetime. An add of such a record is a change of its time (ADR-156 point 2).
+    pub(crate) fn serves_as_written(&self, record: &Record<'_>) -> bool {
+        let written = update::identity(record);
+        self.held_at(&record.name)
+            .any(|held| update::identity(held) == written)
+    }
+
     /// The time of `record` in this zone (ADR-156), by its [`RecordKey`]: its owner in any case,
     /// its type and its canonical data, whatever its lifetime. `None` for a static record and for a
     /// record that the zone does not serve.

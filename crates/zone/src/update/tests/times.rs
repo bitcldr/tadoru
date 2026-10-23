@@ -519,3 +519,267 @@ fn a_zone_keeps_no_time_on_the_soa_or_on_a_record_it_does_not_serve() {
         .insert(record_key(&soa), Refreshed::new(DAY_2).unwrap());
     assert!(!on_soa.times_are_held());
 }
+
+/// The bound of a zone of each kind of line, counted by hand from the master line of each record
+/// (`owner lifetime class type data`) and the slack of ADR-094, with 32 octets for the mark of the
+/// one timed record (ADR-156 point 5):
+///
+/// - the head: `home.arpa.` 10, and 25: 35
+/// - the SOA: `home.arpa. 300 IN SOA ns.home.arpa. admin.home.arpa. 1 3600 600 604800 300` 74,
+///   64 and 512: 650
+/// - the NS: `home.arpa. 300 IN NS ns.home.arpa.` 34 and 64: 98
+/// - `ns.home.arpa. 300 IN A 192.0.2.1` 32 and 64: 96
+/// - `www.home.arpa. 60 IN A 192.0.2.80` 33, 64 and 32 for its mark: 129
+/// - `web.home.arpa. 300 IN A 192.0.2.81` 34 and 64: 98, static
+/// - the off line `old.home.arpa. 60 IN A 192.0.2.9` 32 and 64: 96, with no mark
+/// - the ANAME: `alias.home.arpa.` 16, `www.home.arpa.` 14, and 80: 110
+///
+/// 1,312 in all. Breaks: count no mark in `Zone::text_bound` (1,280), or a mark on the off line
+/// (1,344).
+#[test]
+fn the_bound_of_a_zone_counts_the_mark_of_each_timed_record() {
+    let text = "$TTL 300
+@        SOA   ns admin 1 3600 600 604800 300
+@        NS    ns
+ns       A     192.0.2.1
+www  60  A     192.0.2.80 ;refreshed=2026-10-01T00:00:00Z
+web      A     192.0.2.81
+alias    ANAME www
+;off old 60 A 192.0.2.9
+";
+    let zone = Zone::read(ZoneId::new("home-arpa").unwrap(), name("home.arpa"), text).unwrap();
+    assert_eq!(zone.text_bound(), 1_312);
+}
+
+/// A change of times alone of `zone`: each record of `entries` added as written, with its time or
+/// none, and its frame at the equal serial of the zone.
+fn times_alone(
+    zone: &Zone,
+    entries: &[(Record<'static>, Option<u64>)],
+) -> (Change, crate::journal::Transaction) {
+    let change = Change {
+        added: entries.iter().map(|(record, _)| record.clone()).collect(),
+        times: entries
+            .iter()
+            .filter_map(|(record, time)| Some((record.clone(), Refreshed::new((*time)?)?)))
+            .collect(),
+        ..Change::default()
+    };
+    let serial = zone.soa().serial;
+    let frame = crate::journal::Transaction::change(1, (serial, serial), 1, [0; 16], &change);
+    (change, frame)
+}
+
+/// An edit of `zone` through the API, with the change it gives.
+fn edited(zone: &Zone, lists: Lists) -> Applied {
+    match zone
+        .edit(
+            &Edit::new(lists).unwrap(),
+            SerialScheme::Increment,
+            Ttl::new(300).unwrap(),
+            now(),
+        )
+        .unwrap()
+    {
+        crate::Edited::Applied { applied, .. } => *applied,
+        crate::Edited::Unchanged { .. } => panic!("unchanged"),
+    }
+}
+
+/// The bound after a change is the bound of the zone after, and moves by the octets of its lines
+/// and marks, written out for each kind of change of `marked` (ADR-094, ADR-156 point 5). The
+/// serial goes from 1 to 2, so the SOA keeps its length. `www` at 60 takes 97 octets and 32 for its
+/// mark, and `mail` 99 with no mark:
+///
+/// - a set of the time of `mail`, a static record, in a frame of times alone: +32
+/// - a new time of `www`: 0, and a clear of it: -32
+/// - a removal of `www`: -129
+/// - a turn off of `www`: its line of 129 out, its `;off` line of 97 in: -32
+/// - a turn on of `old`: its `;off` line of 96 out, its line of 96 in, with no mark: 0
+/// - a new lifetime of `www`, 600, which carries the time: one digit more, +1
+/// - a delete and an add of `www` as written in one update: 0
+/// - a new case of the owner, `WWW` at 60, which carries the time: 0
+/// - a frame that removes `www` and adds it as written with no time: 129 out, 97 in: -32
+/// - an add of `new` A 192.0.2.30, with every timed record untouched: +98
+/// - the CNAME at a marked `alias` to `web` in place of `mail`: 140 out, 107 in: -33
+/// - the same CNAME to `MAIL`, another case of a name in its data, which carries the time: 0
+///
+/// Breaks: count the line of a time change again in `Change::text_bound_after` (the set and the
+/// clear rows); judge the adds before the removals (the frame that removes and adds `www`); take
+/// the old time of a removed record as none (the removal row); compare the identity by its key
+/// and its lifetime in `Zone::serves_as_written`, which reads a new case as a time change (the two
+/// rows of a case). Review found no row of a case (B1N-003).
+#[test]
+fn the_bound_after_a_change_moves_by_its_lines_and_marks() {
+    let zone = marked();
+    let before = zone.text_bound();
+    let delete = |owner: &str, rdata: RData<'static>| data(owner, Class::NONE, 0, rdata);
+    let record = |owner: &str, ttl: u32, last: u8| {
+        Record::new(at(owner), Class::IN, Ttl::new(ttl).unwrap(), a(last))
+    };
+    let mut rows: Vec<(&str, Zone, Change, i64)> = Vec::new();
+    for (label, entries, delta) in [
+        ("a set", vec![(record("mail", 300, 25), Some(DAY_6))], 32),
+        ("a new time", vec![(record("www", 60, 80), Some(DAY_6))], 0),
+        ("a clear", vec![(record("www", 60, 80), None)], -32),
+    ] {
+        let (change, frame) = times_alone(&zone, &entries);
+        rows.push((label, zone.replay(&frame).unwrap(), change, delta));
+    }
+    // A frame that removes `www` and adds it again as written, with no time: the add is judged
+    // after the removal, so it is a new record and static, not a time change: 129 out, 97 in.
+    let soa = zone
+        .holds()
+        .find(|held| held.record_type() == RecordType::SOA)
+        .unwrap()
+        .clone();
+    let mut next = soa.clone();
+    if let RData::Soa(numbers) = &mut next.rdata {
+        numbers.serial = 2;
+    }
+    let again = Change {
+        removed: vec![soa, record("www", 60, 80)],
+        added: vec![next, record("www", 60, 80)],
+        ..Change::default()
+    };
+    let frame = crate::journal::Transaction::change(1, (1, 2), 1, [0; 16], &again);
+    rows.push((
+        "a removal and an add as written",
+        zone.replay(&frame).unwrap(),
+        again,
+        -32,
+    ));
+    for (label, updates, delta) in [
+        ("a removal", vec![delete("www", a(80))], -129),
+        (
+            "a new lifetime",
+            vec![delete("www", a(80)), data("www", Class::IN, 600, a(80))],
+            1,
+        ),
+        (
+            "a delete and an add",
+            vec![delete("www", a(80)), data("www", Class::IN, 60, a(80))],
+            0,
+        ),
+        ("a new record", vec![data("new", Class::IN, 300, a(30))], 98),
+        (
+            "a new case of the owner",
+            vec![delete("www", a(80)), data("WWW", Class::IN, 60, a(80))],
+            0,
+        ),
+    ] {
+        let applied = update(&updates);
+        rows.push((label, applied.zone, applied.change, delta));
+    }
+    for (label, lists, delta) in [
+        (
+            "a turn off",
+            Lists {
+                turn_off: vec![sent(Item::new(at("www"), a(80)))],
+                ..Lists::default()
+            },
+            -32,
+        ),
+        (
+            "a turn on",
+            Lists {
+                turn_on: vec![sent(Item::new(at("old"), a(9)))],
+                ..Lists::default()
+            },
+            0,
+        ),
+    ] {
+        let applied = edited(&zone, lists);
+        rows.push((label, applied.zone, applied.change, delta));
+    }
+    for (label, after, change, delta) in rows {
+        let bound = after.text_bound();
+        assert_eq!(
+            change.text_bound_after(&zone, before),
+            Some(bound),
+            "{label}"
+        );
+        assert_eq!(
+            i64::try_from(bound).unwrap() - i64::try_from(before).unwrap(),
+            delta,
+            "{label}"
+        );
+    }
+
+    let text = format!("{MARKED}alias 60 CNAME mail ;refreshed=2026-10-07T00:00:00Z\n");
+    let with_alias =
+        Zone::read(ZoneId::new("home-arpa").unwrap(), name("home.arpa"), &text).unwrap();
+    let applied = update_of(
+        &with_alias,
+        &[data("alias", Class::IN, 60, RData::Cname(at("web")))],
+    );
+    let before = with_alias.text_bound();
+    let bound = applied.zone.text_bound();
+    assert_eq!(
+        applied.change.text_bound_after(&with_alias, before),
+        Some(bound)
+    );
+    assert_eq!(before - bound, 33);
+    let applied = update_of(
+        &with_alias,
+        &[
+            delete("alias", RData::Cname(at("mail"))),
+            data("alias", Class::IN, 60, RData::Cname(at("MAIL"))),
+        ],
+    );
+    assert_eq!(
+        applied.change.text_bound_after(&with_alias, before),
+        Some(applied.zone.text_bound())
+    );
+    assert_eq!(
+        applied.zone.text_bound(),
+        before,
+        "a new case of a name in the data"
+    );
+}
+
+/// The same zone with and without marks: five timed records of five types, an address, the NS and
+/// the DS of a cut, a TXT record and a record of a type in the generic form, and beside them the
+/// SOA, an ANAME and a record turned off, which take no mark. The marked zone counts 160 octets
+/// more, 32 for each timed record whatever its type. Review found every row of the bound on an
+/// address or an alias (B1C-001). Break: give a DS no mark in `Zone::record_text_bound`.
+#[test]
+fn a_mark_counts_the_same_on_each_type_of_record() {
+    let text = |mark: &str| {
+        format!(
+            "$TTL 300
+@        SOA   ns admin 1 3600 600 604800 300
+@        NS    ns
+ns       A     192.0.2.1
+www  60  A     192.0.2.80{mark}
+lab      NS    ns.lab{mark}
+lab      DS    12345 13 2 0000000000000000000000000000000000000000000000000000000000000000{mark}
+ns.lab   A     192.0.2.53
+note     TXT   \"a note\"{mark}
+odd      TYPE65280 \\# 2 0102{mark}
+alias    ANAME www
+;off old 60 A 192.0.2.9
+"
+        )
+    };
+    let read = |text: &str| {
+        Zone::read(ZoneId::new("home-arpa").unwrap(), name("home.arpa"), text).unwrap()
+    };
+    let plain = read(&text(""));
+    let marked = read(&text(" ;refreshed=2026-10-01T00:00:00Z"));
+    assert_eq!(times(&plain).len(), 0);
+    assert_eq!(times(&marked).len(), 5);
+    assert_eq!(marked.text_bound() - plain.text_bound(), 160);
+}
+
+/// A bound that holds less than a time change takes away drifted from its zone, as one that holds
+/// less than the records that a change removes (ADR-094 point 5): a clear of the mark of `www`
+/// needs 32 octets. Break: saturate the mark of a time change in `Change::text_bound_after`.
+#[test]
+fn a_bound_below_the_mark_that_a_clear_takes_drifted() {
+    let zone = marked();
+    let www = Record::new(at("www"), Class::IN, Ttl::new(60).unwrap(), a(80));
+    let (change, _) = times_alone(&zone, &[(www, None)]);
+    assert_eq!(change.text_bound_after(&zone, 31), None);
+    assert_eq!(change.text_bound_after(&zone, 32), Some(0));
+}

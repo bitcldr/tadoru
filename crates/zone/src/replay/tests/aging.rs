@@ -522,6 +522,33 @@ fn by_hand() -> Vec<(&'static str, Transaction, Want)> {
             }),
         ));
     }
+    // A second time change of one record in a frame is refused, as a second add is (B1C-003): two
+    // sets, two clears, and a set and a clear.
+    for (label, first, second) in [
+        (
+            "two sets of one record",
+            time(),
+            NonZeroU64::new(1_790_000_001),
+        ),
+        ("two clears of one record", None, None),
+        ("a set and a clear of one record", time(), None),
+    ] {
+        cases.push((
+            label,
+            times_alone(
+                &zone,
+                vec![
+                    add("www 60 IN A 192.0.2.80", first, Addition::New),
+                    add("www 60 IN A 192.0.2.80", second, Addition::New),
+                ],
+            ),
+            Want::Error(ReplayError::Held {
+                sequence: 1,
+                name: name("www.home.arpa"),
+                rtype: RecordType::A,
+            }),
+        ));
+    }
     cases
 }
 

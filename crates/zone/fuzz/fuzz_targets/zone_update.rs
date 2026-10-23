@@ -1192,7 +1192,7 @@ fuzz_target!(|data: &[u8]| {
     replay_explained(&zone, after, change);
     // The bound of the text after is the bound before, carried by the change (ADR-094).
     assert_eq!(
-        change.text_bound_after(zone.text_bound()),
+        change.text_bound_after(&zone, zone.text_bound()),
         Some(after.text_bound()),
         "the change carries another bound of the text"
     );
