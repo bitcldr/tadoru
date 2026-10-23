@@ -439,7 +439,8 @@ the design of each stays in `05-dynamic-updates.md`.
       while the zone was frozen 6 days later, and the same after a step of the wall clock of 8
       days in a minute, which holds the arm. A removal that finished 3 days after its add answers
       its repeat from its row after the prune took the add. Breaks: a prune that deletes
-      `journal_highest`, a held add taken, and an arm that trusts a step.
+      `journal_highest`, a held add taken, and an arm that trusts a step. (History: L2d4b of
+      ADR-166 runs these cases past the start hold, with a frame in place of the step rule.)
 - [x] The prune of the ledger, L2b1: the ledger arm in the rounds of the prunes with real rows of
       every arm, through the real batches that a test gives the rounds. Tests: with 600 rows of
       the window, 200 commands of the audit and 4,500 updates, a tick runs window, audit, ledger,
@@ -447,6 +448,8 @@ the design of each stays in `05-dynamic-updates.md`.
       the window and the audit are out, the ledger takes the batches left until a short one; the
       start deletes exactly 1,000 of 4,500; a row 604,801 s old goes at a tick and one 604,800 s
       old stays. Breaks: a batch of the ledger past 1,000 rows, and the cutoff taken as closed.
+      (History: L2d4b of ADR-166 makes the batch delete 100 rows by stamp, and the start stamp
+      and delete nothing.)
 - [x] The prune of the ledger, L2d1 of ADR-166: migration 14 adds `commands.kept_from`, null on
       every row, with the partial index `commands_ledger_kept` by `(kept_from, id)` for the rows
       of the prune that have a stamp and `commands_ledger_unstamped` by `id` for those that have
@@ -500,7 +503,7 @@ the design of each stays in `05-dynamic-updates.md`.
       Tests: an arm that deletes nothing stays while its batch says more, with its marks in each
       event. Breaks: the window that never says more, an arm kept by its deleted rows, and the
       marks dropped.
-- [ ] The prune of the ledger, L2d4b: config: the frame of the process, set at its first ledger
+- [x] The prune of the ledger, L2d4b: config: the frame of the process, set at its first ledger
       batch from the wall clock and the instant, whatever the clock gate says; the batch through
       `ControlStore::ledger_batch`, which reads the instant again after the writer lock, with its
       deletes, its marks and `full` as `more`. The gate stays in the code, read by nothing, until
@@ -545,14 +548,15 @@ the design of each stays in `05-dynamic-updates.md`.
 - [ ] The prune of the ledger, L2b2: `batch_of` gives the ledger batch, so the arm takes part in
       the rounds of the prunes and shares the budget of a tick, 10 batches and 50 ms, with the
       window and the audit of the record changes (ADR-163, which supersedes ADR-157 point 6). The
-      binary of task 9b counts its events: `dns_ledger_rows_pruned_total` after a commit alone,
-      `dns_ledger_prune_failures_total`, and a warning at most once an hour that starts again
-      after a batch commits. A clock hold is not a failure: the gauge `dns_ledger_prune_clock_held`
-      shows it, with a warning an hour that names the reason. `manual/observability.md`,
-      `manual/troubleshooting.md` (a node with no clock witness file never prunes its ledger) and
-      `manual/backup.md`. Tests with real rounds and a real store failure: the counters after a
-      commit alone and none after a rollback; one warning an hour, again after a commit of no
-      rows; the gauge at a clock hold and after it.
+      binary of task 9b counts its events after a commit alone: the rows deleted
+      (`dns_ledger_rows_pruned_total`), stamped and capped, and `dns_ledger_prune_failures_total`,
+      with a warning at most once an hour that starts again after a batch commits. The start hold
+      is not a failure: the gauge `dns_ledger_prune_start_hold` reads 1 while it lasts (ADR-166).
+      `manual/observability.md`, `manual/troubleshooting.md` (a node that restarts more often than
+      every 7 days and 1 hour never prunes its ledger) and `manual/backup.md`. Tests with real
+      rounds and a real store failure: the counters after a commit alone and none after a
+      rollback; one warning an hour, again after a commit of no rows; the gauge in the hold and
+      after it. (Reworked by plan 3 of L2d: the clock gate no longer holds the ledger.)
 - [ ] The prune of the ledger, L2c: a restore of an archive whose ledger is at migration 12, with
       an old update, a held add, a removal and commands with a revision: the start migrates, runs
       the recovery and the replay before its one batch, the next ticks take the rest, and the held

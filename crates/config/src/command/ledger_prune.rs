@@ -1,32 +1,28 @@
-//! The ledger arm of the rounds of the prunes (ADR-157, ADR-163; tasks L2a1a and L2a1b of
-//! `09-authoritative-zones/10-dynamic-updates-later.md`).
+//! The ledger arm of the rounds of the prunes (ADR-157, ADR-163, ADR-166; tasks L2a1a, L2a1b and
+//! L2d4 of `09-authoritative-zones/10-dynamic-updates-later.md`).
 //!
 //! A row of the ledger answers a repeat of its id while it stands, and an ACME add retries with
-//! the same id, so a row must stay 7 days of real time after it finishes (ADR-157 point 5). Two
-//! rules keep that guarantee where the wall clock is wrong:
+//! the same id, so a row must stay 7 days of real time after it finishes (ADR-157 point 5). The
+//! store keeps that guarantee with a stamp of its own (ADR-166): each batch stamps the rows that
+//! finished with the frame time of this process, and deletes a row once the frame time is 7 days
+//! and 1 hour past its stamp. The frame is the wall time and the instant of the first batch of
+//! the process. Every stamp and cutoff of one process holds the same wall time, so its error
+//! cancels, and no row goes in the first 7 days and 1 hour of a process (the start hold).
 //!
-//! - The clock gate. The batch prunes only where the gate says `Synchronized`, that is, a time
-//!   client set the clock. At `Wrong`, `Unconfirmed` and `Assumed`, and with no gate, it deletes
-//!   nothing.
-//! - The step. The gate sees no step forward, so the arm keeps an anchor of its own: the wall time
-//!   and the instant of its first batch that the gate let through. A wall clock more than
-//!   [`LEDGER_STEP_SECONDS`] ahead of the anchor plus the time that passed since holds the arm
-//!   until a restart. Below that, the cutoff takes the earlier of the two times, so no step
-//!   forward moves it past 7 days of real time since the anchor.
-//!
-//! A step forward before the process starts, with the witness file there, is not seen. A suspend
-//! of the host reads as a step forward, because an `Instant` does not count it.
+//! The guarantee assumes a monotonic clock within 500 ppm of real time. A suspend of the host
+//! stops it, which keeps rows longer.
 
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 use super::ConfigManager;
 use super::prune_rounds::{Batch, Marked, PruneFailure};
 
-/// How far the wall clock can run ahead of the anchor of the arm before it holds the arm, in
-/// seconds: 5 minutes, as ADR-156 measures a step of the clock of aging.
+/// How far the wall clock could run ahead of the anchor of the arm before it held the arm, in
+/// seconds: the step rule that ADR-166 replaced. Read by nothing; L2d4c deletes it.
 pub const LEDGER_STEP_SECONDS: i64 = 300;
 
-/// Why the ledger arm deletes nothing at a batch: it waits for a clock that it trusts.
+/// Why the ledger arm of the step rule deleted nothing at a batch. Read by nothing since ADR-166;
+/// L2d4c deletes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ClockHold {
     /// The manager has no clock gate, as in a test or a command line that hands in none.
@@ -44,19 +40,13 @@ pub enum ClockHold {
 /// The anchor of the ledger arm, under the lock of the applier: the wall time and the instant of
 /// its first batch that the gate let through, and the step that holds it, once one is seen.
 #[derive(Debug, Default)]
-#[allow(
-    dead_code,
-    reason = "L2b2 of 10-dynamic-updates-later.md gives the batch of the ledger to the rounds"
-)]
+#[allow(dead_code, reason = "L2d4c of 10-dynamic-updates-later.md deletes it")]
 pub(super) struct LedgerAnchor {
     at: Option<(i64, Instant)>,
     stepped: Option<i64>,
 }
 
-#[allow(
-    dead_code,
-    reason = "L2b2 of 10-dynamic-updates-later.md gives the batch of the ledger to the rounds"
-)]
+#[allow(dead_code, reason = "L2d4c of 10-dynamic-updates-later.md deletes it")]
 impl LedgerAnchor {
     /// The time that the prune can take at `wall` and `now`: the wall time where no anchor is set
     /// yet, which becomes the anchor, and otherwise the earlier of the wall time and the anchor
@@ -86,9 +76,7 @@ impl LedgerAnchor {
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum LedgerPoint {
-    /// Right after the clock is read.
-    Clock,
-    /// Right before the store is called.
+    /// Right after the frame is read, before the store is called.
     BeforeStore,
     /// Right after the batch is in its slot, with the lock still held.
     AfterStore,
@@ -117,10 +105,12 @@ fn at_point(manager: &ConfigManager, point: LedgerPoint) {
     reason = "L2b2 of 10-dynamic-updates-later.md gives the batch of the ledger to the rounds"
 )]
 impl ConfigManager {
-    /// One batch of the prune of the ledger, under the lock of the applier, at the wall time that
-    /// `clock` gives and the instant that `timer` gives right after the lock is held. The batch
-    /// goes into `done` before the lock goes, so a panic after the commit loses no count. `done`
-    /// stays empty where the applier is closed.
+    /// One batch of the prune of the ledger, under the lock of the applier
+    /// ([`state::ControlStore::ledger_batch`]). The first batch of the process sets its frame from
+    /// the wall time that `clock` gives and the instant that `timer` gives. The store reads `timer`
+    /// again once it holds the writer lock of SQLite. The batch goes into `done` before the lock
+    /// goes, so a panic after the commit loses no count. `done` stays empty where the applier is
+    /// closed.
     pub(super) fn ledger_batch(
         &self,
         clock: &dyn Fn() -> i64,
@@ -130,47 +120,34 @@ impl ConfigManager {
         let Ok(applying) = self.hold_applying() else {
             return;
         };
-        let (wall, now) = (clock(), timer());
+        let frame = *self
+            .ledger_frame
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_or_insert_with(|| state::LedgerFrame {
+                wall: clock(),
+                at: timer(),
+            });
         #[cfg(test)]
-        at_point(self, LedgerPoint::Clock);
-        let outcome = self.ledger_held(wall, now);
-        let more = matches!(outcome, Ok(rows) if rows >= state::LEDGER_BATCH);
-        *done = Some(Batch {
-            outcome,
-            marked: Marked::default(),
-            more,
+        at_point(self, LedgerPoint::BeforeStore);
+        *done = Some(match self.control.ledger_batch(frame, timer) {
+            Ok(counts) => Batch {
+                outcome: Ok(counts.deleted),
+                marked: Marked {
+                    stamped: counts.stamped,
+                    capped: counts.capped,
+                },
+                more: counts.full,
+            },
+            Err(error) => Batch {
+                outcome: Err(PruneFailure::Store(error.to_string())),
+                marked: Marked::default(),
+                more: false,
+            },
         });
         #[cfg(test)]
         at_point(self, LedgerPoint::AfterStore);
         drop(applying);
-    }
-
-    /// The clock rules and the delete of [`ConfigManager::ledger_batch`], with the lock held.
-    fn ledger_held(&self, wall: i64, now: Instant) -> Result<usize, PruneFailure> {
-        let time = self.ledger_time(wall, now).map_err(PruneFailure::Clock)?;
-        #[cfg(test)]
-        at_point(self, LedgerPoint::BeforeStore);
-        self.control
-            .prune_journal_commands(time, state::LEDGER_BATCH)
-            .map_err(|error| PruneFailure::Store(error.to_string()))
-    }
-
-    /// The time of the cutoff, by the gate and then by the anchor of the arm.
-    fn ledger_time(&self, wall: i64, now: Instant) -> Result<i64, ClockHold> {
-        let gate = self.clock.as_ref().ok_or(ClockHold::NoGate)?;
-        // A time before 1970 reads as 1970, which is below every floor, so the gate says `Wrong`.
-        let at = u64::try_from(wall)
-            .ok()
-            .and_then(|seconds| UNIX_EPOCH.checked_add(std::time::Duration::from_secs(seconds)))
-            .unwrap_or(SystemTime::UNIX_EPOCH);
-        match gate.clock(at, now) {
-            tadoru_core::Clock::Synchronized => {}
-            other => return Err(ClockHold::Gate(other)),
-        }
-        self.ledger_anchor
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .trusted(wall, now)
     }
 }
 
@@ -178,6 +155,8 @@ impl ConfigManager {
 mod anchor;
 #[cfg(test)]
 mod journals;
+#[cfg(test)]
+mod reads;
 #[cfg(test)]
 mod rounds;
 #[cfg(test)]

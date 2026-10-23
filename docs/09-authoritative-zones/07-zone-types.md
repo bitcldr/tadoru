@@ -920,9 +920,12 @@ triggers hold the rules of ADR-095 Decision 6 in the database:
   arm leads in its turn. Before each batch the rounds read the queue of updates, and stop where an
   update waits, and they take the batch from the budget. An arm is out after a batch that says
   no more rows wait, or a failed batch, and the audit after its one batch. A batch of the window
-  says more where it took a whole batch (L2d4a of `10-dynamic-updates-later.md`). Each batch
-  holds the lock of the applier for itself, and reads the clock right after it takes the lock, as
-  a request reads its own after its barrier (ADR-161). The audit builds the bases of the running revision (`journal_bases`) in the same hold
+  says more where it took a whole batch (L2d4a of `10-dynamic-updates-later.md`), and one of the
+  ledger where it spent its allowance of 1,000 rows or its 100 deletes, though it may stamp and
+  delete nothing (L2d4b). Each batch holds the lock of the applier for itself, and reads the
+  clock right after it takes the lock, as a request reads its own after its barrier (ADR-161).
+  The ledger reads the wall clock once a process, for its frame (ADR-166 point 2), and the store
+  reads the instant after the writer lock. The audit builds the bases of the running revision (`journal_bases`) in the same hold
   as its delete, and deletes nothing where they do not read. A batch keeps its count before the
   lock goes, so a panic after its commit keeps the count. A panic before it becomes the event of
   its batch. Either ends the rounds. The rounds give their events in order, and why they ended, and the binary

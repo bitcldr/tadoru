@@ -64,8 +64,8 @@ pub enum PruneFailure {
     /// The batch panicked; the lock of the applier went as it unwound.
     #[error("the batch stopped: {0}")]
     Panicked(String),
-    /// The ledger waits for a clock that it trusts, and its batch deleted nothing
-    /// ([`super::ClockHold`]). Not a failure of the store.
+    /// The ledger of the step rule waited for a clock that it trusted ([`super::ClockHold`]). Read
+    /// by nothing since ADR-166; L2d4c deletes it.
     #[error("the prune of the ledger waits for a trusted clock: {0}")]
     Clock(super::ClockHold),
 }
@@ -123,8 +123,9 @@ pub(super) struct Batch {
 /// One batch of an arm. It takes the lock of the applier, reads the clock right after it, and puts
 /// its batch into the slot right after the store answers, before the lock goes and the view is
 /// published, so a panic after the commit loses no count. The slot stays empty where the applier
-/// is closed. The second clock is the instant of the rounds, which the ledger reads for a step of
-/// the wall clock.
+/// is closed. The second clock is the instant of the rounds, which also times the budget. The
+/// ledger reads both once for the frame of its process, and its store reads the instant again
+/// after the writer lock (ADR-166 point 2).
 pub(super) type BatchFn =
     fn(&ConfigManager, &dyn Fn() -> i64, &dyn Fn() -> Instant, &mut Option<Batch>);
 

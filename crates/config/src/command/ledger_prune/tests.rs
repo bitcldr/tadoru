@@ -4,37 +4,20 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use tadoru_core::{Clock, ClockGate};
+use tadoru_core::ClockGate;
 
 use super::super::prune_rounds::{BatchFn, FAKE_ARMS, PruneEvent, PruneKind, RoundsEnd};
 use super::*;
 
 const DAY: i64 = 24 * 60 * 60;
-const KEEP: i64 = state::LEDGER_KEEP_SECONDS;
 const NOW: i64 = 1_800_000_000;
 
-/// A manager whose gate says `clock` at `NOW` and `start`, or that has no gate.
-fn gated(clock: Option<Clock>, start: Instant) -> (tempfile::TempDir, ConfigManager) {
-    let (dir, manager) = super::super::tests::manager();
-    let Some(clock) = clock else {
-        return (dir, manager);
-    };
-    let floor = match clock {
-        Clock::Wrong => UNIX_EPOCH + Duration::from_secs(NOW.unsigned_abs() + DAY.unsigned_abs()),
-        _ => UNIX_EPOCH,
-    };
-    let window = match clock {
-        Clock::Unconfirmed => Duration::from_secs(3_600),
-        _ => Duration::ZERO,
-    };
-    let gate = ClockGate::new(floor, start, window);
-    if clock == Clock::Synchronized {
-        gate.witness();
-    }
-    (dir, manager.with_clock(Arc::new(gate)))
+/// The instant one second past the start hold of a frame set at `start`.
+pub(super) fn past_hold(start: Instant) -> Instant {
+    start + state::LEDGER_HOLD + Duration::from_secs(1)
 }
 
-/// `count` finished updates with no revision that finished at `finished`.
+/// `count` finished updates with no revision and no stamp, that finished at `finished`.
 fn updates(manager: &ConfigManager, count: usize, finished: i64) {
     let connection = manager.control.lock_for_tests();
     for index in 0..count {
@@ -60,118 +43,133 @@ fn left(manager: &ConfigManager) -> i64 {
         .unwrap()
 }
 
-fn batch(manager: &ConfigManager, wall: i64, at: Instant) -> Result<usize, PruneFailure> {
-    manager
-        .one_batch_at(ConfigManager::ledger_batch, &|| wall, &|| at)
-        .unwrap()
-        .outcome
+/// The stamps of the updates, sorted.
+fn stamps(manager: &ConfigManager) -> Vec<Option<i64>> {
+    let connection = manager.control.lock_for_tests();
+    let mut statement = connection
+        .prepare("SELECT kept_from FROM commands WHERE origin = 'dynamic-update' ORDER BY 1")
+        .unwrap();
+    let rows = statement.query_map([], |row| row.get(0)).unwrap();
+    rows.collect::<Result<_, _>>().unwrap()
 }
 
-/// The ledger prunes only where the clock gate says `Synchronized`. At `Wrong`, `Unconfirmed`
-/// and `Assumed`, and with no gate, its batch deletes nothing and its event names the state
-/// (D8 of plan 2). Break: a gate read that lets `Assumed` through.
-#[test]
-fn the_ledger_prunes_only_where_the_gate_says_synchronized() {
-    let start = Instant::now();
-    for (clock, hold) in [
-        (Some(Clock::Wrong), Some(ClockHold::Gate(Clock::Wrong))),
-        (
-            Some(Clock::Unconfirmed),
-            Some(ClockHold::Gate(Clock::Unconfirmed)),
-        ),
-        (Some(Clock::Assumed), Some(ClockHold::Gate(Clock::Assumed))),
-        (None, Some(ClockHold::NoGate)),
-        (Some(Clock::Synchronized), None),
-    ] {
-        let (_dir, manager) = gated(clock, start);
-        updates(&manager, 3, NOW - KEEP - 1);
-        let outcome = batch(&manager, NOW, start);
-        match hold {
-            Some(hold) => {
-                assert_eq!(outcome, Err(PruneFailure::Clock(hold)), "{clock:?}");
-                assert_eq!(left(&manager), 3, "{clock:?}");
-            }
-            None => {
-                assert_eq!(outcome, Ok(3));
-                assert_eq!(left(&manager), 0);
-            }
-        }
+/// One ledger batch at the wall time `wall` and the instant `at`: the event and `more`.
+fn batch(manager: &ConfigManager, wall: i64, at: Instant) -> (PruneEvent, bool) {
+    let done = manager
+        .one_batch_at(ConfigManager::ledger_batch, &|| wall, &|| at)
+        .unwrap();
+    let event = PruneEvent {
+        kind: PruneKind::Ledger,
+        outcome: done.outcome,
+        marked: done.marked,
+    };
+    (event, done.more)
+}
+
+fn ledger(deleted: usize, stamped: usize) -> PruneEvent {
+    PruneEvent {
+        kind: PruneKind::Ledger,
+        outcome: Ok(deleted),
+        marked: Marked { stamped, capped: 0 },
     }
 }
 
-/// A wall clock that steps 8 days ahead while a minute passes holds the arm: nothing goes, and
-/// the hold stays at the next batch, though the wall clock moves on with the time. A restart
-/// anchors again and prunes (3.6 of plan 2). Break: an arm that trusts the wall clock alone.
+/// The first batch of a process sets its frame from the wall clock and the instant of that batch,
+/// and stamps the rows that finished, whatever their time of finish. Within the start hold no row
+/// goes; past it, a row stamped at the first batch goes. Later wall times play no part: a row that
+/// finishes 60 s later is stamped 60 s after the frame by the instant, though the wall clock reads
+/// 8 days ahead (ADR-166 points 2 and 4). Breaks: a frame set again at each batch, and the stamp
+/// taken from the wall clock.
 #[test]
-fn a_step_forward_holds_the_arm_until_a_restart() {
+fn the_first_batch_sets_the_frame_and_the_hold_keeps_every_row() {
     let start = Instant::now();
-    let (dir, manager) = gated(Some(Clock::Synchronized), start);
-    updates(&manager, 2, NOW - DAY);
-    assert_eq!(batch(&manager, NOW, start), Ok(0));
-    let stepped = NOW + 8 * DAY;
-    let ahead = 8 * DAY - 60;
-    let held = Err(PruneFailure::Clock(ClockHold::Stepped { ahead }));
+    let (_dir, manager) = super::super::tests::manager();
+    updates(&manager, 3, 100);
+    assert_eq!(batch(&manager, NOW, start), (ledger(0, 3), false));
+    assert_eq!(stamps(&manager), [Some(NOW); 3]);
+    updates(&manager, 1, NOW + 8 * DAY);
+    let minute = start + Duration::from_secs(60);
     assert_eq!(
-        batch(&manager, stepped, start + Duration::from_secs(60)),
-        held
+        batch(&manager, NOW + 8 * DAY, minute),
+        (ledger(0, 1), false)
     );
-    let later = batch(&manager, stepped + 60, start + Duration::from_secs(120));
-    assert_eq!(later, held, "the hold stays");
-    assert_eq!(left(&manager), 2);
-    drop(manager);
-    let manager = ConfigManager::open(&super::super::tests::roots_of(&dir)).unwrap();
-    let gate = ClockGate::new(UNIX_EPOCH, start, Duration::ZERO);
-    gate.witness();
-    let manager = manager.with_clock(Arc::new(gate));
-    assert_eq!(batch(&manager, stepped, start), Ok(2));
+    assert_eq!(stamps(&manager)[3], Some(NOW + 60));
+    let held = start + state::LEDGER_HOLD - Duration::from_secs(1);
+    assert_eq!(batch(&manager, NOW - DAY, held), (ledger(0, 0), false));
+    assert_eq!(left(&manager), 4);
+    assert_eq!(
+        batch(&manager, NOW, past_hold(start)),
+        (ledger(3, 0), false)
+    );
+    assert_eq!(stamps(&manager), [Some(NOW + 60)]);
 }
 
-/// A step forward under the bound moves no cutoff past the real time since the anchor: a row
-/// that the wall clock would take 2 minutes after a step of 4 minutes stays, and goes once
-/// enough real time passes. A step back keeps a row longer (3.6 of plan 2). Breaks: the cutoff of
-/// the wall clock, and the cutoff of the anchor where the wall clock is behind it.
+/// The clock gate plays no part in the ledger (ADR-166, which drops the gate of plan 2): with no
+/// gate, and with a gate that says `Wrong` or `Synchronized`, a batch stamps, and past the hold
+/// it deletes. Break: a batch that still asks the gate.
 #[test]
-fn a_small_step_moves_the_cutoff_by_real_time_alone() {
+fn the_ledger_prunes_whatever_the_gate_says() {
     let start = Instant::now();
-    let (_dir, manager) = gated(Some(Clock::Synchronized), start);
-    assert_eq!(batch(&manager, NOW, start), Ok(0));
-    updates(&manager, 1, NOW - KEEP + 120);
-    assert_eq!(
-        batch(&manager, NOW + 240, start),
-        Ok(0),
-        "a step of 4 minutes"
-    );
-    assert_eq!(left(&manager), 1);
-    let real = start + Duration::from_secs(180);
-    assert_eq!(batch(&manager, NOW + 420, real), Ok(1), "3 minutes later");
-
-    updates(&manager, 1, NOW - KEEP - 10);
-    let back = batch(&manager, NOW - DAY, start + Duration::from_secs(200));
-    assert_eq!(back, Ok(0), "a step back of a day");
-    assert_eq!(left(&manager), 1);
+    for gate in [None, Some(false), Some(true)] {
+        let (_dir, manager) = super::super::tests::manager();
+        let manager = match gate {
+            None => manager,
+            Some(witnessed) => {
+                let floor = UNIX_EPOCH + Duration::from_secs((NOW + DAY).unsigned_abs());
+                let gate = ClockGate::new(
+                    if witnessed { UNIX_EPOCH } else { floor },
+                    start,
+                    Duration::ZERO,
+                );
+                if witnessed {
+                    gate.witness();
+                }
+                manager.with_clock(Arc::new(gate))
+            }
+        };
+        updates(&manager, 2, 100);
+        assert_eq!(
+            batch(&manager, NOW, start),
+            (ledger(0, 2), false),
+            "{gate:?}"
+        );
+        assert_eq!(
+            batch(&manager, NOW, past_hold(start)),
+            (ledger(2, 0), false),
+            "{gate:?}"
+        );
+        assert_eq!(left(&manager), 0, "{gate:?}");
+    }
 }
 
-/// A batch at `Unconfirmed` sets no anchor: after the witness, a batch 8 days later by the wall
-/// clock and 60 s later by the instant anchors there, and is no step (review L2N-007a). Break: the
-/// anchor read before the gate, which anchors at the first batch and holds the second.
+/// A failure of the store is an event of the ledger with no marks and no more to do, and it
+/// writes nothing: here the index of the stamps is gone, so the query of the cap fails. Break: a
+/// failed batch with marks.
 #[test]
-fn a_batch_that_the_gate_holds_sets_no_anchor() {
+fn a_failure_of_the_store_is_an_event_with_no_marks() {
     let start = Instant::now();
-    let (_dir, manager) = gated(Some(Clock::Unconfirmed), start);
-    let held = Err(PruneFailure::Clock(ClockHold::Gate(Clock::Unconfirmed)));
-    assert_eq!(batch(&manager, NOW, start), held);
-    manager.clock.as_ref().unwrap().witness();
-    let later = start + Duration::from_secs(60);
-    assert_eq!(batch(&manager, NOW + 8 * DAY, later), Ok(0));
+    let (_dir, manager) = super::super::tests::manager();
+    updates(&manager, 2, 100);
+    manager
+        .control
+        .lock_for_tests()
+        .execute_batch("DROP INDEX commands_ledger_kept")
+        .unwrap();
+    let (event, more) = batch(&manager, NOW, start);
+    assert!(
+        matches!(&event.outcome, Err(PruneFailure::Store(problem)) if problem.contains("commands_ledger_kept")),
+        "{event:?}"
+    );
+    assert_eq!((event.marked, more), (Marked::default(), false));
+    assert_eq!(stamps(&manager), [None, None]);
 }
 
 thread_local! {
     static POINTS: RefCell<Vec<(LedgerPoint, bool)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// The lock of the applier is held where the clock is read, right before the store, and right
-/// after the batch is in its slot; a batch held by the clock never reaches the store (review
-/// LPP-007). Break: the lock dropped before the store.
+/// The lock of the applier is held right before the store and right after the batch is in its
+/// slot (review LPP-007). Break: the lock dropped before the store.
 #[test]
 fn the_lock_is_held_at_each_point_of_a_batch() {
     let start = Instant::now();
@@ -181,27 +179,17 @@ fn the_lock_is_held_at_each_point_of_a_batch() {
             POINTS.with(|points| points.borrow_mut().push((point, held)));
         }));
     });
-    for (clock, points) in [
-        (
-            Some(Clock::Synchronized),
-            vec![
-                (LedgerPoint::Clock, true),
-                (LedgerPoint::BeforeStore, true),
-                (LedgerPoint::AfterStore, true),
-            ],
-        ),
-        (
-            Some(Clock::Assumed),
-            vec![(LedgerPoint::Clock, true), (LedgerPoint::AfterStore, true)],
-        ),
-    ] {
-        POINTS.with(|seen| seen.borrow_mut().clear());
-        let (_dir, manager) = gated(clock, start);
-        updates(&manager, 1, NOW - KEEP - 1);
-        batch(&manager, NOW, start).ok();
-        assert_eq!(POINTS.with(|seen| seen.borrow().clone()), points);
-    }
+    let (_dir, manager) = super::super::tests::manager();
+    updates(&manager, 1, 100);
+    batch(&manager, NOW, start);
     LEDGER_HOOK.with(|hook| hook.set(None));
+    assert_eq!(
+        POINTS.with(|seen| seen.borrow().clone()),
+        [
+            (LedgerPoint::BeforeStore, true),
+            (LedgerPoint::AfterStore, true)
+        ]
+    );
 }
 
 /// A batch that panics after its commit, with the lock still held, keeps the count of its rows in
@@ -210,8 +198,9 @@ fn the_lock_is_held_at_each_point_of_a_batch() {
 #[test]
 fn a_panic_after_the_commit_keeps_the_count_of_the_ledger() {
     let start = Instant::now();
-    let (_dir, manager) = gated(Some(Clock::Synchronized), start);
-    updates(&manager, 4, NOW - KEEP - 1);
+    let (_dir, manager) = super::super::tests::manager();
+    updates(&manager, 4, 100);
+    assert_eq!(batch(&manager, NOW, start).0, ledger(0, 4));
     fn ledger_alone(kind: PruneKind) -> Option<BatchFn> {
         (kind == PruneKind::Ledger).then_some(ConfigManager::ledger_batch as BatchFn)
     }
@@ -223,17 +212,10 @@ fn a_panic_after_the_commit_keeps_the_count_of_the_ledger() {
             }
         }));
     });
-    let rounds = manager.prune_rounds(&|| NOW, &|| false, &|| start, 0);
+    let rounds = manager.prune_rounds(&|| NOW, &|| false, &|| past_hold(start), 0);
     LEDGER_HOOK.with(|hook| hook.set(None));
     FAKE_ARMS.with(|fake| fake.set(None));
-    assert_eq!(
-        rounds.events,
-        [PruneEvent {
-            kind: PruneKind::Ledger,
-            outcome: Ok(4),
-            marked: Marked::default(),
-        }]
-    );
+    assert_eq!(rounds.events, [ledger(4, 0)]);
     assert_eq!(
         rounds.end,
         RoundsEnd::Panicked(String::from("after the commit of the ledger"))
