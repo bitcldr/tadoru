@@ -712,3 +712,102 @@ fn the_replay_onto_the_sets_refuses_a_time_past_the_range() {
         );
     }
 }
+
+/// The seeds of the fuzz target `replay_fold` for its check of the bound of the text: frames whose
+/// change the target reads in order, by identity, as the replay does (B1C-002, B1N-001). A record
+/// beside a line turned off of its owner and type, a removal of a line turned off and an add of it,
+/// a turn on in another case and at another lifetime, an add of a record held off and then a new
+/// record, a turn off and then an add of the same record, and an add off and then an add of it.
+/// Each replays, so the target checks its bound.
+#[test]
+fn seeds_of_the_bound_for_the_replay_fold_target() {
+    let zone = marked();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/replay_fold");
+    let off = || record("old 60 IN A 192.0.2.9");
+    let raw = |removed: Vec<Removed>, added: Vec<Added>| {
+        let mut frame = moving(&zone, Change::default());
+        frame.removed.extend(removed);
+        frame.added.extend(added);
+        frame
+    };
+    let frames = [
+        (
+            "bound-beside-a-line-off",
+            moving(
+                &zone,
+                Change {
+                    added: vec![record("old 60 IN A 192.0.2.10")],
+                    ..Change::default()
+                },
+            ),
+        ),
+        (
+            "bound-delete-off-then-add",
+            raw(
+                vec![Removed {
+                    record: off(),
+                    how: Removal::DeletedWhileOff,
+                }],
+                vec![add("old 60 IN A 192.0.2.9", None, Addition::New)],
+            ),
+        ),
+        (
+            "bound-turn-on-in-another-case",
+            moving(
+                &zone,
+                Change {
+                    added: vec![record("OLD 600 IN A 192.0.2.9")],
+                    off_removed: vec![off()],
+                    ..Change::default()
+                },
+            ),
+        ),
+        (
+            "bound-add-held-off-then-new",
+            raw(
+                Vec::new(),
+                vec![
+                    add("old 60 IN A 192.0.2.9", None, Addition::New),
+                    add("new IN A 192.0.2.30", None, Addition::New),
+                ],
+            ),
+        ),
+        (
+            "bound-turn-off-then-add",
+            raw(
+                vec![Removed {
+                    record: record("www 60 IN A 192.0.2.80"),
+                    how: Removal::TurnedOff,
+                }],
+                vec![add("www 60 IN A 192.0.2.80", None, Addition::New)],
+            ),
+        ),
+        (
+            "bound-add-off-then-add",
+            raw(
+                Vec::new(),
+                vec![
+                    add("x IN A 192.0.2.40", None, Addition::AddedOff),
+                    add("x IN A 192.0.2.40", None, Addition::New),
+                ],
+            ),
+        ),
+    ];
+    for (label, frame) in frames {
+        assert!(
+            zone.replay(&frame).is_ok(),
+            "{label}: {:?}",
+            zone.replay(&frame)
+        );
+        let bytes = fold_input(MARKED, std::slice::from_ref(&frame));
+        if std::env::var_os("TADORU_WRITE_FUZZ_SEEDS").is_some() {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(label), &bytes).unwrap();
+        }
+        assert_eq!(
+            std::fs::read(dir.join(label)).unwrap(),
+            bytes,
+            "{label} is stale: TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds"
+        );
+    }
+}

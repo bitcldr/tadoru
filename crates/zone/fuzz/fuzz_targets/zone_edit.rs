@@ -19,7 +19,9 @@
 //! - A request whose every line is in effect is unchanged, with the serial of the zone.
 //! - A change that holds something moves the serial once by the scheme in use, its replay onto
 //!   the zone before gives the zone after whole, and the same request again on the zone after is
-//!   unchanged: one outcome per line, each in effect, and the serial of the zone after.
+//!   unchanged: one outcome per line, each in effect, and the serial of the zone after. The
+//!   change carries the bound of the text: from the zone before and its bound, the bound of the
+//!   zone after, with the mark of each timed record (ADR-094, ADR-156 point 5).
 
 #![no_main]
 
@@ -261,6 +263,15 @@ fuzz_target!(|data: &[u8]| {
                 "a time of a record that the zone lacks"
             );
             assert_eq!(replayed, applied.zone, "the replay");
+            // The bound of the text after is the bound before, carried by the change, with the
+            // mark of each timed record (ADR-094, ADR-156 point 5).
+            assert_eq!(
+                applied
+                    .change
+                    .text_bound_after(&before, before.text_bound()),
+                Some(applied.zone.text_bound()),
+                "the change carries another bound of the text"
+            );
             let again = edit_of(&applied.zone, &edit);
             let Ok(Edited::Unchanged {
                 outcomes: again,

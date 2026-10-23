@@ -286,6 +286,15 @@ fn a_record_change_gives_one_result_in_every_order_and_holds_again() {
                 // turned off and every state of the zone (RZ7-005).
                 let replayed = before.replay(&transaction).unwrap();
                 assert_eq!(replayed, applied.zone, "seed {seed}");
+                // The bound of the text after is the bound before, carried by the change, with
+                // the mark of each timed record (ADR-094, ADR-156 point 5).
+                assert_eq!(
+                    applied
+                        .change
+                        .text_bound_after(&before, before.text_bound()),
+                    Some(applied.zone.text_bound()),
+                    "seed {seed}"
+                );
                 // Every time of the zone after is the time of a record that it serves (A1a2).
                 assert_eq!(
                     applied.zone.times.len(),
