@@ -665,7 +665,7 @@ the design of each stays in `05-dynamic-updates.md`.
       does not set the gauge first, a start that sets it after its batches, a commit of no rows that
       clears no warning, and a warning at each failure. (Reworked by plan 3 of L2d: the clock gate
       no longer holds the ledger.)
-- [ ] The prune of the ledger, L2b2c: the start runs its batch of the prunes. A test of the built
+- [x] The prune of the ledger, L2b2c: the start runs its batch of the prunes. A test of the built
       binary starts a server, puts a finished row with no stamp in its ledger, and starts it again
       with a directory where it writes the setup token. That start stops after its prunes and before
       the timer of the ticks, and the row has its stamp (review L2B-002). Break: a start without its
