@@ -24,8 +24,12 @@ pub(in crate::command) enum Tried {
     Stopped { reason: String },
     /// A result that this try does not decide: a row that a start left, a command that the start
     /// could not tell, the hold of every zone, an append that did not settle (task 7b), or a
-    /// change with no version known (task 7a2).
-    Held { command: CommandId, reason: String },
+    /// change with no version known (task 7a2). The command is not known where the row of the key
+    /// does not read.
+    Held {
+        command: Option<CommandId>,
+        reason: String,
+    },
 }
 
 impl Tried {
@@ -112,7 +116,7 @@ impl ConfigManager {
         let held = || {
             let (command, reason) = self.owed_barrier(id).unwrap_or_else(|| {
                 (
-                    entry.command().clone(),
+                    entry.command().cloned(),
                     format!("zone {id} owes the result of a change of records"),
                 )
             });
@@ -186,13 +190,14 @@ impl ConfigManager {
             }
             Found::Unsure => {
                 self.warn_once(id, &result.command);
-                let (command, reason) = self.owed_barrier(id).unwrap_or_else(|| {
-                    (
-                        result.command.clone(),
-                        format!("zone {id} owes the result of a change of records"),
-                    )
-                });
-                Tried::Owed { command, reason }
+                let reason = self.owed_barrier(id).map_or_else(
+                    || format!("zone {id} owes the result of a change of records"),
+                    |(_, reason)| reason,
+                );
+                Tried::Owed {
+                    command: result.command.clone(),
+                    reason,
+                }
             }
         }
     }
@@ -288,7 +293,7 @@ impl ConfigManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if owed
             .get(&Some(id.clone()))
-            .is_some_and(|entry| entry.command() == command)
+            .is_some_and(|entry| entry.command() == Some(command))
         {
             owed.remove(&Some(id.clone()));
         }
@@ -787,8 +792,9 @@ mod tests {
     /// A row that a start left, a command that the start could not tell, the hold of every zone,
     /// an append that did not settle and a change with no version known are held, with no call of
     /// the ledger and no read of the clock, and the row stays pending. So is a result of the zone's
-    /// own while an entry holds every zone, whose head stays `Unsettled`. A zone that owes nothing
-    /// is clear, with no read of the clock.
+    /// own while an entry holds every zone, whose head stays `Unsettled`, and the hold of every zone
+    /// for a row that does not read, which names no command. A zone that owes nothing is clear,
+    /// with no read of the clock.
     #[test]
     fn a_try_holds_what_it_does_not_decide() {
         for case in [
@@ -796,6 +802,7 @@ mod tests {
             "undecided",
             "every",
             "own and every",
+            "unread",
             "append",
             "landed",
         ] {
@@ -811,6 +818,12 @@ mod tests {
                 "started" => (Some(row.id.clone()), Owed::Started { command }),
                 "undecided" => (Some(row.id.clone()), Owed::Undecided { command }),
                 "every" | "own and every" => (None, Owed::Started { command }),
+                "unread" => (
+                    None,
+                    Owed::Unread {
+                        row: String::from("6b31"),
+                    },
+                ),
                 "append" => (
                     Some(row.id.clone()),
                     Owed::Result(Box::new(OwedResult::append(
@@ -838,7 +851,8 @@ mod tests {
             LEDGER_CALLS.with(|calls| calls.set(0));
             let tried = try_unclocked(&row);
             assert!(
-                matches!(&tried, Tried::Held { command, .. } if *command == row.command),
+                matches!(&tried, Tried::Held { command, .. }
+                    if *command == (case != "unread").then(|| row.command.clone())),
                 "{case}: {tried:?}"
             );
             assert!(!tried.goes_on());

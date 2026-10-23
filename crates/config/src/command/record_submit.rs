@@ -497,6 +497,12 @@ impl ConfigManager {
         // Before the lock: a settled row answers, and a pending one, of this request or another,
         // waits for the lookup under the lock, which holds its zone.
         match lookup(clock()) {
+            // A row of the key that does not read waits for the lookup under the lock, which holds
+            // every zone for it.
+            Err(state::StoreError::Unreadable {
+                table: "record_changes",
+                ..
+            }) => {}
             Err(error) => return answered(ledger(&error)),
             Ok(row) => {
                 let pending = row
@@ -522,7 +528,7 @@ impl ConfigManager {
                 rule: Some("unsettled"),
                 detail: reason,
                 retry_after: None,
-                command: Some(command),
+                command,
             });
         }
         // The one time of every step under the lock after the barrier.
@@ -533,7 +539,7 @@ impl ConfigManager {
         }
         // Step 3.
         match lookup(now) {
-            Err(error) => return answered(ledger(&error)),
+            Err(error) => return answered(self.locked_ledger(&error)),
             Ok(row) => {
                 if let Some(answer) = self.locked_repeat(row.as_ref(), submission) {
                     return answered(answer);
@@ -887,7 +893,7 @@ impl ConfigManager {
                 }
                 Some(bound_answer(bound, change.zone()))
             }
-            Err(error) => Some(ledger(&error)),
+            Err(error) => Some(self.locked_ledger(&error)),
         }
     }
 
@@ -1013,6 +1019,10 @@ impl ConfigManager {
             Ok(bases) => bases,
             Err(answer) => return answer,
         };
+        #[cfg(test)]
+        if let Some(before) = BEFORE_ADMISSION.with(|hook| hook.borrow_mut().take()) {
+            before(self);
+        }
         let started = self
             .control
             .start_record_change(&request, limits, &bases, now, |command| {
@@ -1021,7 +1031,7 @@ impl ConfigManager {
                 make(body)
             });
         match started {
-            Err(error) => ledger(&error),
+            Err(error) => self.locked_ledger(&error),
             Ok(state::RecordStarted::New(_)) => match kept.into_inner() {
                 Some(body) => RecordChangeAnswer::Stored(Stored {
                     status,
@@ -1039,6 +1049,22 @@ impl ConfigManager {
 }
 
 impl ConfigManager {
+    /// The answer of a failure of the ledger under the lock. A row of `record_changes` that does
+    /// not read can be a pending change that another writer left, and nothing says which journal
+    /// it can change, so every zone is held for it (`Owed::Unread`, task 6b4d), and the answer
+    /// stays `500` `ledger-unread`.
+    fn locked_ledger(&self, error: &state::StoreError) -> RecordChangeAnswer {
+        if let state::StoreError::Unreadable {
+            table: "record_changes",
+            id,
+            ..
+        } = error
+        {
+            self.hold_unread(id);
+        }
+        ledger(error)
+    }
+
     /// The answer of a repeat of `row` under the lock, for the change of `submission`, where the
     /// request does not go on. A pending row, of this request or of another under the same key,
     /// which another writer of the ledger started, holds its zone as owing its result
@@ -1137,7 +1163,8 @@ thread_local! {
     /// made of the settings before the append.
     static PLANNED: std::cell::RefCell<Option<zone::Zone>> = const { std::cell::RefCell::new(None) };
     /// What a test runs once under the lock, after the bases of the journals and before the
-    /// admission of the row, as another writer of the ledger would.
+    /// admission of the row, or before the start of a row that writes no journal, as another
+    /// writer of the ledger would.
     static BEFORE_ADMISSION: std::cell::RefCell<Option<BeforeAdmission>> =
         const { std::cell::RefCell::new(None) };
 }
@@ -4474,7 +4501,7 @@ mod tests {
             // zone's journal meets the barrier with no row, and the other zone goes on.
             let id = zone::ZoneId::new("example-test").unwrap();
             let (owner, _) = manager.owed_barrier(&id).expect("the zone owes the result");
-            assert_eq!(owner, command);
+            assert_eq!(owner, Some(command.clone()));
             let refused = manager
                 .submit_update(update("u1", add("a", 1)), 210)
                 .expect_err("the zone owes a result");

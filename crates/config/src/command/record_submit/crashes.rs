@@ -279,11 +279,125 @@ fn an_applied_row_with_no_frame_stops_the_zone() {
     manager.submit_update(other_command("o1", 7), 340).unwrap();
 }
 
+/// Every zone held for a row of a change of records that does not read (task 6b4d): the one
+/// entry of every zone, `Owed::Unread`, each head `Unsettled`, no version of the records of either
+/// zone in the view, the barrier of each zone with no command, and a client update to each zone
+/// refused.
+fn every_zone_held_unread(manager: &ConfigManager, case: &str) {
+    use crate::command::updates::tests::{add, command as update, other_command};
+    let owed = manager.owed.lock().unwrap().clone();
+    assert!(
+        matches!(
+            owed.iter().collect::<Vec<_>>().as_slice(),
+            [(None, crate::command::Owed::Unread { row })] if !row.is_empty()
+        ),
+        "{case}: {owed:?}"
+    );
+    let heads = manager.heads.lock().unwrap().clone();
+    assert_eq!(heads.len(), 2, "{case}: {heads:?}");
+    assert!(
+        heads
+            .values()
+            .all(|head| matches!(head, Head::Unsettled { .. })),
+        "{case}: {heads:?}"
+    );
+    let view = manager.zone_view().unwrap();
+    for zone in ["example-test", "other-test"] {
+        let zone_id = zone::ZoneId::new(zone).unwrap();
+        assert_eq!(view.records_version(&zone_id), None, "{case}, {zone}");
+        let (command, reason) = manager.owed_barrier(&zone_id).unwrap();
+        assert_eq!(command, None, "{case}, {zone}");
+        assert!(reason.contains("does not read"), "{case}, {zone}: {reason}");
+    }
+    for (zone, refused) in [
+        (
+            "example-test",
+            manager.submit_update(update("u9", add("y", 8)), 310),
+        ),
+        (
+            "other-test",
+            manager.submit_update(other_command("o1", 7), 300),
+        ),
+    ] {
+        let refused = refused.expect_err("every zone is held");
+        assert!(
+            refused.to_string().contains("does not read"),
+            "{case}, {zone}: {refused}"
+        );
+    }
+}
+
+/// A row of the key that turns unreadable after the lookup of step 3, as another writer of the
+/// ledger leaves it, holds every zone where the lock meets it, and the answer is `500`
+/// `ledger-unread`: at the admission of a row that writes a journal, at the start of a row that
+/// writes none (a refusal of the precondition), and at the start of a pending row (task 6b4d).
+#[test]
+fn a_row_that_turns_unreadable_under_the_lock_holds_every_zone() {
+    use crate::command::updates::tests::{add, add_room_zone, command as update, other_command};
+    for case in ["admission", "settled", "start"] {
+        let (dir, manager, _live) = serving();
+        add_room_zone(&manager);
+        manager
+            .submit_update(update("u0", add("z", 9)), 100)
+            .unwrap();
+        manager.submit_update(other_command("o0", 6), 101).unwrap();
+        let path = dir
+            .path()
+            .join("state")
+            .join(crate::zones::DIR)
+            .join("example-test")
+            .join(crate::journal::FILE);
+        let journal = super::tests::made_journal(&path);
+        let sent = match case {
+            "settled" => submission("example-test", "k1", Some("\"not-the-version\""), "op"),
+            _ => submission("example-test", "k1", None, "op"),
+        };
+        let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+        let hook: super::BeforeAdmission = {
+            let (sent, ran) = (sent.clone(), std::rc::Rc::clone(&ran));
+            Box::new(move |manager: &ConfigManager| {
+                ran.set(true);
+                let state::RecordStarted::New(command) =
+                    super::tests::start(manager, &sent, 150, |_| super::tests::pending_at(journal))
+                else {
+                    panic!("a new row");
+                };
+                manager
+                    .control
+                    .lock_for_tests()
+                    .execute_batch(&format!(
+                        "DROP TRIGGER record_change_zone_stays_on_delete;
+                         DELETE FROM command_zones WHERE command = '{command}';"
+                    ))
+                    .unwrap();
+            })
+        };
+        match case {
+            "start" => super::settle::BEFORE_START.with(|before| *before.borrow_mut() = Some(hook)),
+            _ => super::BEFORE_ADMISSION.with(|before| *before.borrow_mut() = Some(hook)),
+        }
+        let answered = answer(&manager, &sent, 200);
+        assert!(ran.get(), "{case}: the hook ran");
+        assert!(
+            matches!(
+                &answered,
+                RecordChangeAnswer::Internal {
+                    rule: "ledger-unread",
+                    ..
+                }
+            ),
+            "{case}: {answered:?}"
+        );
+        every_zone_held_unread(&manager, case);
+    }
+}
+
 /// The zone that a pending row of another writer holds is the one of its journal, as the start
 /// decides it (FB-005): where the ledger gives exactly that zone for its command, that zone
 /// alone, so a request of another zone under the key holds the row's zone and not its own. A
 /// journal of another zone, and a zone that is no zone id, hold every zone. A row whose command has
-/// no zone, or two, does not read in `state` at all: the request answers `500` `ledger-unread`.
+/// no zone, or two, does not read in `state` at all: the request answers `500` `ledger-unread`, and
+/// as nothing says which journal the row can change, every zone is held (task 6b4d).
 #[test]
 fn the_zone_that_a_pending_row_holds_is_the_one_of_its_journal() {
     use crate::command::updates::tests::{add, add_room_zone, command as update, other_command};
@@ -355,6 +469,7 @@ fn the_zone_that_a_pending_row_holds_is_the_one_of_its_journal() {
                 ),
                 "{case}: {answered:?}"
             );
+            every_zone_held_unread(&manager, case);
             continue;
         }
         assert!(
