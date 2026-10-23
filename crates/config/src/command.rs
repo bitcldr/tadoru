@@ -3921,20 +3921,24 @@ pub struct Recovered {
 /// A result of a change of records that the ledger does not hold yet, which holds its zone back
 /// from every writer of its journal (ADR-095 Decision 6).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Owed {
+pub(in crate::command) enum Owed {
     /// A pending row that a start left. Only the recovery of a start of a later build decides it.
     Started { command: CommandId },
     /// A command at `received` that the start could not tell from a change of records, because
     /// the ledger did not say which commands its rows name. A start that reads the ledger decides
     /// it.
     Undecided { command: CommandId },
+    /// A result of a change of records of this process, which only the steps of the change make
+    /// ([`record_submit::OwedResult`]).
+    Result(Box<record_submit::OwedResult>),
 }
 
 impl Owed {
     /// The command whose result is owed.
-    fn command(&self) -> &CommandId {
+    pub(in crate::command) fn command(&self) -> &CommandId {
         match self {
             Owed::Started { command } | Owed::Undecided { command } => command,
+            Owed::Result(result) => result.command(),
         }
     }
 }
@@ -3963,6 +3967,11 @@ impl ConfigManager {
                 "zone {id} waits for command {command}, which the start could not tell from a \
                  change of records because the ledger did not say, so the zone takes no change \
                  of its journal until a start reads the ledger"
+            ),
+            Owed::Result(result) => format!(
+                "zone {id} owes the result of the change of records {command}, {}, so the zone \
+                 takes no change of its journal until the recovery of a later build settles it",
+                result.what()
             ),
         };
         Some((command, reason))
