@@ -5495,3 +5495,113 @@ Decided 2026-10-22 by the maintainer, with task 5a of the record change in
   - A client that sends one `If-Match` line meets the same bound as before. A client that sends
     several lines has two octets fewer for each line past the first.
   - The rest of Decision 4 stays as it is.
+
+## ADR-161: A pruned record change ends its window for good, whatever the clock does after (amends ADR-095 Decision 10)
+
+Decided 2026-10-22 by the maintainer, with task 9 of the record change in
+`09-authoritative-zones/07-zone-types.md`. The review of task 9a sharpened the text on the same day,
+with the rule as approved. When the maintainer is back, the maintainer reads that text again.
+
+- **Context:**
+  - The key of a record change answers for 24 hours from the settlement of its row, by the wall
+    clock (`answers_at`). ADR-095 Decision 10 says: "A repeat lookup and every quota count ignore a
+    row whose settlement is past 24 hours, whether or not the prune has run. The prune is
+    housekeeping."
+  - The as-built text of `07-zone-types.md` adds that a clock that steps back makes a row answer
+    longer, because the ledger keeps no watermark of the clock.
+  - The prune deletes the rows that no longer answer at its `now`. A forward step of the clock
+    makes it delete rows early. When the clock comes back, `answers_at` puts such a row back in its
+    window by its time, but it is gone, and nothing can bring it back.
+  - A forward step is not always an operator's correction. NTP has no authentication (ADR-053), and
+    ADR-156 names a clock that jumps a month forward as a real event.
+  - A durable clock that never moves back closes that gap. It costs a new field of the ledger,
+    read by each lookup, quota and prune, and a rule for a restore.
+- **Decision:**
+  1. Once the prune deletes a row of `record_changes`, its window is over, whatever the clock does
+     after. A repeat of its key then starts a new change, as for a key past its window.
+  2. A new change of that kind is guarded against a later writer only where it sends a concrete
+     version in `If-Match`. `If-Match` is optional, and `*` compares no version. So a repeat with
+     neither, after its row was pruned, can undo the change of a writer that came between. This
+     build accepts that risk. A client that needs the guard sends the version that it read.
+  3. The prune and a request read the clock under the lock of the applier, a request after its
+     barrier, so the two see the clock in the order of the lock. A repeat that answers before the
+     lock reads its row in one read of the store. That read comes wholly before or wholly after
+     the transaction of a batch of the prune. So it answers the row, or finds it gone.
+  4. A row that the prune has not deleted keeps the rule of the as-built text: a clock that steps
+     back makes it answer longer.
+  5. `manual/api.md` says that a large correction of the clock can end windows early, with the
+     route of the record change (task 10).
+- **Why not a durable clock:** the gap opens only after a forward step and a prune, and it closes
+  at the end that the window had by the true clock. A client that sends a concrete `If-Match` keeps
+  its guard.
+- **Consequences:**
+  - The sentence of ADR-095 Decision 10 "whether or not the prune has run ... The prune is
+    housekeeping" no longer holds after a step back: whether the prune ran decides the repeat
+    lookup and the quota count of such a row. Before a step back, nothing changes.
+  - After a forward step past 90 days, the prune of the audit can delete, by their age, old
+    commands that no journal pins: at most 100 a batch, one batch a tick, and only those that its
+    walk reaches, so commands that stay can hold others back. What it deletes stays deleted.
+    Refusals leave the audit with them, which ADR-095 keeps as audit. This build accepts that loss
+    of history. A hold of the age rule while the clock is not trusted is a later choice of the
+    maintainer.
+  - Rows that settle at a time past the true clock answer, and count against the quotas, until the
+    true clock passes their window. That is the other half of the same step, and stays as it is.
+  - No migration and no new field. The as-built text of `07-zone-types.md` changes with task 9.
+
+## ADR-162: A zone listed with no anchor pins every journal of its own from 0 (amends ADR-095 Decision 10)
+
+Decided 2026-10-22 by the main agent on the recommended option, while the maintainer is away, with
+task 9a of the record change in `09-authoritative-zones/07-zone-types.md`. When the maintainer is
+back, the maintainer reads it again.
+
+- **Context:**
+  - ADR-095 Decision 10 pins a place where a reading still needs it: the place wrote a journal, and
+    the base of its zone in the running revision is not past it. The as-built text of
+    `07-zone-types.md` says that a journal of an archive after a restore is not named, and its
+    places pin nothing.
+  - A rollback or a restore can leave a zone that the running revision lists with no anchor: it
+    serves its files, and no mark of the revision places them against a journal (ADR-079). Task 6b
+    reads no chain for such a zone. Its bases pin every journal of the zone that the ledger or the
+    header of its file names, from sequence 0. The maintainer chose that safe side over no span.
+- **Decision:**
+  1. A zone that the running revision lists with no anchor pins every journal of its own from 0:
+     each that the ledger knows for the zone, and the one that the header of its file names.
+  2. That holds after a restore too, for the journals that the restored ledger knows. It replaces,
+     for such a zone, the as-built rule that a journal of an archive after a restore pins nothing.
+  3. Every other zone keeps the rule of ADR-095: a journal that no reading of the running revision
+     needs pins nothing.
+- **Why not pin nothing:** a span that reads too little lets the prune of the audit take a command
+  whose place a later reading of the zone still needs. Pinning too much costs rows and room, never
+  history.
+- **Consequences:**
+  - After a restore or a rollback that lists a zone, its old commands stay in the audit and count
+    against the bounds of pinned commands and of the audit, which hold for the whole server. So one
+    such zone can make a change of records of another zone meet `PinnedServer`, and every new
+    change meet `audit-full`, until a checkpoint gives the zone an anchor and folds its journal.
+  - The as-built text of `07-zone-types.md` says this in both of its places.
+
+## ADR-163: The prune of the ledger is an arm of the rounds of the prunes of a tick (supersedes ADR-157 point 6)
+
+Decided 2026-10-22 by the main agent on the recommended option, while the maintainer is away, with
+task 9a of the record change in `09-authoritative-zones/07-zone-types.md`. When the maintainer is
+back, the maintainer reads it again.
+
+- **Context:** ADR-157 point 6 gives the prune of the ledger a runner of its own,
+  `ConfigManager::prune_ledger`, with the lock of the store and no lock of the applier, and a
+  budget of its own of 10 batches or 50 ms a tick. Task 9a builds the rounds of the prunes of a
+  tick, `ConfigManager::prune_rounds`, for the window and the audit of the record changes, under
+  one budget of the same size.
+- **Decision:** point 6 of ADR-157 is replaced by this.
+  1. The prune of the ledger is the ledger arm of `prune_rounds`. L2 builds its batch.
+  2. Its batch takes the lock of the applier, as the other arms do, and reads the clock right
+     after it.
+  3. It shares the budget of a tick, 10 batches and 50 ms, with the window and the audit, and it
+     takes part in the turn of the order from tick to tick.
+  4. A start runs one batch of it, with the other arms, after the recovery and the replay.
+  5. The rest of ADR-157 stays: a batch is one transaction of at most 1,000 rows, in the order of
+     `finished_at` and the id, over its partial index.
+- **Why one budget:** two budgets let a tick hold the applier and the store for twice the time that
+  ADR-157 meant to bound. One coordinator gives the queue of updates one place to give way.
+- **Consequences:** with a backlog of every kind, the ledger takes about four batches of ten a
+  tick, and more once the other arms are out. The line of L2 in `10-dynamic-updates-later.md`
+  says so.

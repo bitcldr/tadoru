@@ -295,18 +295,22 @@ the design of each stays in `05-dynamic-updates.md`.
       a ledger of the migration before it; and the plan of the query names the index. Breaks: a
       row at `received` taken, a held add taken, `acme_records` deleted after its command, the
       cutoff taken as closed, and the `aging` origin left out of the query.
-- [ ] The prune of the ledger, L2: `ConfigManager::prune_ledger` at the tick, after the checkpoint
-      and the prune of the journal, starting no batch after 10 batches or 50 ms, and one batch at a
-      start after the recovery and the replay. `dns_ledger_rows_pruned_total` after a commit alone,
-      `dns_ledger_prune_failures_total`, and a warning at most once an hour that starts again after
-      a batch commits. `manual/backup.md` and `manual/observability.md`. Tests: 30 days of renewals
-      with a clock in the test keep about 7 days of rows; a row past the cutoff goes within one tick
-      and at a start; the batch at a start comes after the recovery; a batch that overruns 50 ms
-      starts no other; a tick of ten fast full batches leaves the rest of its work; a start with a
+- [ ] The prune of the ledger, L2 (needs task 9a3 of `07-zone-types.md`): the ledger arm of the
+      rounds of the prunes, `ConfigManager::prune_rounds`. L2 builds the batch of the arm
+      (`batch_of` of `prune_rounds.rs` gives none for the ledger until then), so it takes part.
+      Its batch takes the lock of the applier and reads the clock right after it. The arm shares the budget of a tick, 10 batches and 50 ms, with the window and the audit of
+      the record changes (ADR-163, which supersedes ADR-157 point 6), and the rounds turn
+      their order from tick to tick. The binary of task 9b counts its events:
+      `dns_ledger_rows_pruned_total` after a commit alone, `dns_ledger_prune_failures_total`, and a
+      warning at most once an hour that starts again after a batch commits. The start runs one
+      batch of it after the recovery and the replay, as for the other arms. `manual/backup.md` and
+      `manual/observability.md`. Tests: 30 days of renewals with a clock in the test keep about 7
+      days of rows; a row past the cutoff goes within one tick and at a start; with a backlog of
+      every kind, the ledger takes its share of a tick (four batches of ten where all three arms
+      have a backlog, with the order not turned) and more once the others are out; a start with a
       backlog deletes exactly one batch; the counters move after a commit alone; one warning an
-      hour while it fails, and again after a success. Breaks: the batch at a start before the
-      recovery, a counter moved before the commit, an eleventh batch in a tick, and a second batch
-      at a start.
+      hour while it fails, and again after a success. Breaks: a counter moved before the commit,
+      a ledger arm that takes the whole budget, and a second batch at a start.
 - [ ] The restore replaces and removes journals, with the note in
       `03-config-store-and-api/14-backup-restore.md`. The restore records the marks of its
       generation, which clears the zones it lists. Until then, a journal from after the backup

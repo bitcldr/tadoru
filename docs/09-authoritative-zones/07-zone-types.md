@@ -810,7 +810,8 @@ triggers hold the rules of ADR-095 Decision 6 in the database:
   So the settlement, and the recovery at a start, build the answer list by list from the row.
 - A settled row answers while the wall clock is before its settlement plus 24 hours, as Decision
   10 has it, and a settlement past the clock answers too, as after the clock steps back. That
-  fails safe: it brings back the first answer of the same key, and applies no change twice. A
+  fails safe: it brings back the first answer of the same key, and applies no change twice. A row
+  that the prune deleted answers no more, whatever the clock does after (ADR-161). A
   settlement so late that its time plus 24 hours passes the largest time that the ledger holds
   answers at every time, because its window has no end that the ledger can hold. The read, the
   insert, the quotas and the prune take this one rule of the window (`answers_at`).
@@ -934,8 +935,10 @@ triggers hold the rules of ADR-095 Decision 6 in the database:
   replaced its cut point. A cut keeps the sequences, so such a journal is read from the base of
   the chain through its cut point, and the next from there on. A journal that no revision that
   runs reads, one that a remake replaced, one of a deleted zone, or one of an archive after a
-  restore, is not named, and its places pin nothing. A place that does not read pins its
-  command.
+  restore, is not named, and its places pin nothing. A zone that the running revision lists with
+  no anchor, as a rollback or a restore leaves it, is the exception: every journal of its own that
+  the ledger or the header of its file names pins from 0 (ADR-162). A place that does not read
+  pins its command.
 - The start holds the bounds of the audit after the quotas, as Decision 5 orders them, in its
   transaction, from the `JournalBases` of the revision that its request read; bases of another
   revision are refused. A journal start counts the pinned commands of its zone and of the server,
@@ -963,9 +966,12 @@ triggers hold the rules of ADR-095 Decision 6 in the database:
   reads the column of the command alone, by its unique index, so a row whose other columns do not
   read is found too. The start of the server decides by it which command of a record change at
   `received` a row holds (task 6b).
-- The ledger keeps no watermark of the clock. A clock that steps back makes a row answer longer,
-  and one that steps forward makes it expire sooner. A change is a desired-state edit, so a repeat
-  that applies again lands the same state.
+- The ledger keeps no watermark of the clock. A clock that steps back makes a row that the prune
+  has not deleted answer longer, and one that steps forward makes it expire sooner. Once the prune
+  deletes a row, it answers no more, whatever the clock does after, and a repeat of its key starts
+  a new change (ADR-161). That change is guarded against a writer that came between only where it
+  sends a concrete version in `If-Match`. Without one, or with `*`, it can undo that writer's
+  change.
 
 As built in `config`, `record_answer.rs` writes the answers of a change by hand, and each class
 keeps its fields in one order:
@@ -998,7 +1004,7 @@ keeps its fields in one order:
   chain reads, from the floor of the chain: the current one to its end, and each that a cut
   replaced through its cut point, until one reads nothing below the floor. A journal behind a
   remake, of a deleted zone or of an archive is named by none. A zone that the revision lists with
-  no anchor pins its journals from 0, which is the safe error. The header of the journal of each
+  no anchor pins its journals from 0, which is the safe error (ADR-162). The header of the journal of each
   zone is read under the lock and given to the chain, as the update path gives it, so a current
   journal that only its header names is read too (ADR-079), and the fallback from 0 takes it as
   well. Only a journal file proven missing is no journal. A record, a chain or a header that does
@@ -1531,13 +1537,47 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
 - [ ] The record change of ADR-095, task 8b: `config`: `applied` after the replay of the start
       publishes the zone, a restore that lists the zone, and a recovered answer that is the live
       answer byte for byte.
-- [ ] The record change of ADR-095, task 9: `config` and `tadoru`: the prune at the tick and at the
-      start, with its tests. The prune and a start of one request take the same `now`. The tick
-      passes a small fixed batch, and holds one budget of batches and time beside the ledger
-      prune of ADR-157.
+- [ ] The record change of ADR-095, task 9a1a: `config`: the rounds of the prunes of a tick,
+      `ConfigManager::prune_rounds`, by plan 2 of task 9. One budget of 10 batches and 50 ms for
+      every arm, in the order window, audit, ledger, turned from tick to tick so each arm leads in
+      its turn. The budget is taken and the queue of updates read before every batch. An arm is
+      out after a short or a failed batch, and the audit after one batch. An arm takes part only
+      where its batch is built, so the ledger stays out until L2 of `10-dynamic-updates-later.md`.
+      An arm puts its batch in a slot before its lock goes. `Rounds` gives the ordered events and
+      why the rounds ended. Tests with arms of a test: the order, the turn, the budget, short and
+      failed batches, the queue read before each batch, slow batches over three ticks, many ticks
+      with three backlogs, and the start.
+- [ ] The record change of ADR-095, task 9a1b (needs 9a1a): `config`: a batch that panics ends the
+      rounds. A panic before the store answers becomes the event of its batch,
+      `PruneFailure::Panicked`, and a panic after the commit keeps the count of the batch. Either
+      way the events before it reach the caller. Tests of a panic before and after a commit.
+- [ ] The record change of ADR-095, task 9a2 (needs 9a1b): `config`: the window arm, by ADR-161:
+      batches of 100, the clock read under the lock of the applier. Tests of the clock under the
+      lock, of the order of a prune and a writer of the lock, of a failed batch, of a closed
+      applier, and of a pruned key that is new again through `submit_record_change` with the
+      clock stepped back.
+- [ ] The record change of ADR-095, task 9a3 (needs 9a2): `config`: the audit arm, by ADR-162: one
+      batch a tick, its bases built in the same hold of the lock as its transaction, and a batch
+      that deletes nothing where they do not read. Tests of the lock before and after the delete,
+      of one build of the bases a tick, of a zone that a rollback lists, of a zone that an
+      adoption lists after its journal is lost, of bases that do not read, and of a panic.
+- [ ] The record change of ADR-095, task 9b (needs 9a3): `tadoru`: the rounds at the tick, in a
+      blocking task of their own after the checkpoint, with the turn of the order counted by the
+      tick, and one batch of each arm at the start, right after `replay_and_publish`.
+      `dns_record_changes_pruned_total{kind}` for rows pruned and
+      `dns_record_changes_prune_failures_total{kind}` for failed batches, kind `window` or
+      `audit`, after a commit alone, and a warning at most once an hour per kind that names the
+      error and starts again after a commit, shared by the start and the timer. A tick that ran no
+      batch says why at debug, and a batch that panicked logs an error. The start names its steps
+      at debug of target `tadoru::start`. `manual/observability.md`. Tests of the start after the
+      recovery and the replay, of the order of the steps of a real start, of 30 days of rows, of
+      the counters, of the warning, and of the lines of a tick.
 - [ ] The record change of ADR-095, task 10 (needs 8a and 8b): `api`: the route, its problems, `If-Match`, the quotas
       with `Retry-After`, and the socket rule. `manual/api.md` and `manual/troubleshooting.md`.
-      Per RFC 9110 `#entity-tag`, an `If-Match` field that is present but an empty list matches
+      `manual/api.md` says, with the route, that a large correction of the clock can end the
+      window of a key early, and that a repeat after it is guarded only by a concrete `If-Match`
+      (ADR-161, moved here from 9b: the page is generated from the routes, and the route comes
+      here). Per RFC 9110 `#entity-tag`, an `If-Match` field that is present but an empty list matches
       no version, so it is a stored `409` `version-moved`, not a `400`. The state bounds must keep
       that joined value. The route answers `StoreError::IdsTaken` of `start_record_change` with `503` by name, and a
       `Refused` of the start with `500`, because the route checks the request first. A test holds
