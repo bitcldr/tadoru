@@ -51,6 +51,18 @@
 //!   both transports, whether the update applies or not. [`WHOLE`] covers every name at or below
 //!   the apex, and [`HOLED`] leaves names out, splits the types of one name over two rules, takes
 //!   UDP in some rules and holds a rule of another sender.
+//! - Aging (A3a4 of `10-dynamic-updates-later.md`, ADR-156 and ADR-165): where the text holds a
+//!   line `;aging <R|H|U> <hours> <seconds>`, the same update of the zone with `[update.aging]`
+//!   and a policy of every type ([`EVERY`])
+//!   goes through `Zone::update_aged` at a running, a held or an unavailable reading of that time,
+//!   with a no-refresh interval of those hours. It refuses as `Zone::update` refuses. Where it
+//!   applies, it holds the same records and serial, its change is the change of `Zone::update`
+//!   then time changes of records served as written before and after, and its times are exactly
+//!   those of a model of its own: a kept record keeps its time, a new record takes the time of a
+//!   running or a held reading, and a running reading moves every timed record of a group that an
+//!   add triggers, where the newest of them is out of the interval. The group is the A, AAAA, PTR
+//!   and DHCID records of a name, or a record alone. Its frame replays to its zone, times
+//!   included, with its bound, and a refresh alone is a change of times alone.
 //! - The policy covers what the update changes. The zone carries [`WHOLE`], and where its sender
 //!   is let in, each record that the change removes or adds is one that a rule covers: a type of
 //!   [`BELOW`] below the apex, or a type at the apex except the NS set. No record of the update
@@ -60,13 +72,13 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use dns_proto::{Name, Prerequisite, RData, Rcode, Record, RecordType, Update, UpdateRecord};
 use libfuzzer_sys::fuzz_target;
 use zone::{
-    Change, MAX_RECORDS, MAX_TEXT_BYTES, NamePattern, SerialScheme, UpdateError, UpdatePolicy,
-    UpdateRule, UpdateTypes, Zone, ZoneId,
+    Aging, AgingNow, Change, MAX_RECORDS, MAX_TEXT_BYTES, NamePattern, Refreshed, SerialScheme,
+    UpdateError, UpdatePolicy, UpdateRule, UpdateTypes, Zone, ZoneId,
 };
 
 /// The apex of the zone, which the zone section of every update names.
@@ -102,6 +114,23 @@ const WHOLE: [Written; 2] = [
         from: "192.0.2.1",
         name: "*.home.arpa",
         types: Some(&BELOW),
+        udp: false,
+    },
+    Written {
+        from: "192.0.2.1",
+        name: APEX,
+        types: None,
+        udp: false,
+    },
+];
+
+/// Every type at every name of the zone, for the aging branch, so a refresh of a group may move
+/// each of its members (ADR-167).
+const EVERY: [Written; 2] = [
+    Written {
+        from: "192.0.2.1",
+        name: "*.home.arpa",
+        types: None,
         udp: false,
     },
     Written {
@@ -1045,6 +1074,277 @@ fn ahead(new: u32, old: u32) -> bool {
     new != old && new.wrapping_sub(old) < 1 << 31
 }
 
+/// The no-refresh interval, the reading of the clock of aging, and the refresh interval of the
+/// aging branch, from the first line of the text that starts `;aging `: a kind `R`, `H` or `U`, the
+/// hours of the no-refresh interval, and the seconds of the reading.
+struct AgingChoice {
+    reading: AgingNow,
+    no_refresh: u64,
+    aging: Aging,
+}
+
+fn aging_choice(text: &str) -> Option<AgingChoice> {
+    let line = text
+        .lines()
+        .find_map(|line| line.trim_start().strip_prefix(";aging "))?;
+    let mut words = line.split_whitespace();
+    let kind = words.next()?;
+    let hours: u64 = words.next()?.parse().ok()?;
+    let seconds: u64 = words.next()?.parse().ok()?;
+    let no_refresh = hours.checked_mul(3_600)?;
+    let aging = Aging::new(
+        Duration::from_secs(no_refresh),
+        Duration::from_secs(7 * 86_400),
+    )?;
+    let reading = match kind {
+        "R" => AgingNow::Running(Refreshed::new(seconds)?),
+        "H" => AgingNow::Held(Refreshed::new(seconds)?),
+        "U" => AgingNow::Unavailable,
+        _ => return None,
+    };
+    Some(AgingChoice {
+        reading,
+        no_refresh,
+        aging,
+    })
+}
+
+/// A record by its identity for aging: the owner without case, the type, and the canonical data.
+type Keyed = (Vec<u8>, u16, Vec<u8>);
+
+fn keyed(record: &Record<'_>) -> Keyed {
+    (
+        key(&record.name),
+        record.record_type().value(),
+        canonical(&record.rdata),
+    )
+}
+
+/// The group that a record ages with (RFC 4703): the owner for A, AAAA, PTR and DHCID, else the
+/// record alone.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum AgingGroup {
+    Owner(Vec<u8>),
+    Alone(Keyed),
+}
+
+fn aging_group(record: &Keyed) -> AgingGroup {
+    match record.1 {
+        1 | 28 | 12 | 49 => AgingGroup::Owner(record.0.clone()),
+        _ => AgingGroup::Alone(record.clone()),
+    }
+}
+
+/// The times after an update of a zone with aging, by a reading of ADR-156 points 1, 6, 7 and 9
+/// and ADR-165 that shares no code with `Zone::update_aged`. A record that the zone after serves
+/// and the zone before served by its identity keeps the time it had. A new record takes the time
+/// of a running or a held reading, and none where the reading has no time. The SOA never ages.
+/// Where the reading runs, each add of the section, but a SOA and an add of a record held off,
+/// whose record the zone after serves, triggers its group. The snapshot of a group is its timed
+/// records of the zone before that the zone after still serves. Where it is empty or its newest
+/// time plus the no-refresh interval is at or before the reading, every record of the snapshot
+/// takes the reading.
+fn expected_times(
+    before: &Zone,
+    after: &Zone,
+    update: &Update<'_>,
+    off: &HashSet<Identified>,
+    choice: &AgingChoice,
+) -> HashMap<Keyed, u64> {
+    let soa = RecordType::SOA.value();
+    let before_times: HashMap<Keyed, u64> = before
+        .times()
+        .into_iter()
+        .map(|(record, time)| (keyed(record), time.get()))
+        .collect();
+    let served_before: HashSet<Keyed> = before.holds().map(keyed).collect();
+    let served_after: HashSet<Keyed> = after.holds().map(keyed).collect();
+    let (stamp, running) = match choice.reading {
+        AgingNow::Running(time) => (Some(time.get()), true),
+        AgingNow::Held(time) => (Some(time.get()), false),
+        AgingNow::Unavailable => (None, false),
+    };
+    let mut times: HashMap<Keyed, u64> = HashMap::new();
+    for record in &served_after {
+        if served_before.contains(record) {
+            if let Some(time) = before_times.get(record) {
+                times.insert(record.clone(), *time);
+            }
+        } else if let Some(time) = stamp
+            && record.1 != soa
+        {
+            times.insert(record.clone(), time);
+        }
+    }
+    if let (true, Some(now)) = (running, stamp) {
+        let triggered: BTreeSet<AgingGroup> = update
+            .updates()
+            .iter()
+            .filter(|change| !turned_off(off, change))
+            .filter_map(|change| match change {
+                UpdateRecord::Add(record) if record.record_type() != RecordType::SOA => {
+                    Some(keyed(record))
+                }
+                _ => None,
+            })
+            .filter(|record| served_after.contains(record))
+            .map(|record| aging_group(&record))
+            .collect();
+        for group in triggered {
+            let snapshot: Vec<(&Keyed, u64)> = before_times
+                .iter()
+                .filter(|(record, _)| {
+                    aging_group(record) == group && served_after.contains(*record)
+                })
+                .map(|(record, time)| (record, *time))
+                .collect();
+            let open = match snapshot.iter().map(|(_, time)| *time).max() {
+                None => true,
+                Some(newest) => newest
+                    .checked_add(choice.no_refresh)
+                    .is_some_and(|due| now >= due),
+            };
+            if open {
+                for (record, _) in snapshot {
+                    times.insert(record.clone(), now);
+                }
+            }
+        }
+    }
+    times
+}
+
+/// The aging branch (A3a4 of `10-dynamic-updates-later.md`): the same update of the zone with
+/// `[update.aging]` through `Zone::update_aged`, at the reading of `choice`. It refuses where
+/// `Zone::update` refuses, with the same error. Where it applies, it holds the same records and
+/// the same serial, its change removes what the change of `Zone::update` removes and adds what it
+/// adds, then time changes of records that the zone serves as written before and after, and its
+/// times are those of [`expected_times`]. Its frame replays onto the zone before to its zone after,
+/// times included, with the bound of the text that it carries, and a change of times alone keeps
+/// the serial.
+fn aging_explained(
+    zone: &Zone,
+    update: &Update<'_>,
+    rfc: &Result<zone::Applied, UpdateError>,
+    choice: &AgingChoice,
+) {
+    let aged_zone = zone
+        .clone()
+        .with_policy(policy(&EVERY).map(|policy| policy.with_aging(Some(choice.aging))));
+    let aged = aged_zone.update_aged(
+        update,
+        SerialScheme::Increment,
+        NOW,
+        choice.reading,
+        SENDER,
+        false,
+    );
+    let (applied, aged) = match (rfc, aged) {
+        (Err(rfc), Err(aged)) => {
+            assert_eq!(&aged, rfc, "the aged update refused another way");
+            return;
+        }
+        (Ok(applied), Ok(aged)) => (applied, aged),
+        (rfc, aged) => panic!(
+            "the aged update gave {:?} where the update gave {:?}",
+            aged.err(),
+            rfc.as_ref().err()
+        ),
+    };
+    assert_eq!(
+        counted(aged.zone.holds()),
+        counted(applied.zone.holds()),
+        "the aged update holds other records"
+    );
+    assert_eq!(
+        aged.zone.soa().serial,
+        applied.zone.soa().serial,
+        "the aged update moved the serial another way"
+    );
+    let change = &aged.change;
+    assert_eq!(
+        change.removed, applied.change.removed,
+        "the aged update removed other records"
+    );
+    let (records, retimed) = change
+        .added
+        .split_at(applied.change.added.len().min(change.added.len()));
+    assert_eq!(
+        records,
+        applied.change.added.as_slice(),
+        "the aged update added other records"
+    );
+    for record in retimed {
+        assert!(
+            zone.holds().any(|held| identity(held) == identity(record))
+                && applied
+                    .zone
+                    .holds()
+                    .any(|held| identity(held) == identity(record)),
+            "a time change of {record}, which the zone does not serve as written before and after"
+        );
+        assert!(
+            change
+                .times()
+                .iter()
+                .any(|(timed, _)| identity(timed) == identity(record)),
+            "a time change of {record} with no time"
+        );
+    }
+    let off = off_identities(zone);
+    let found: HashMap<Keyed, u64> = aged
+        .zone
+        .times()
+        .into_iter()
+        .map(|(record, time)| (keyed(record), time.get()))
+        .collect();
+    let wanted = expected_times(zone, &applied.zone, update, &off, choice);
+    assert_eq!(found, wanted, "the times after the aged update");
+    if !change.is_empty() {
+        let transaction = zone::journal::Transaction::change(
+            1,
+            (zone.soa().serial, aged.zone.soa().serial),
+            0,
+            [0; 16],
+            change,
+        )
+        .expect("the change of an aged update makes a frame");
+        let replayed = zone
+            .replay(&transaction)
+            .expect("the frame of an aged update replays");
+        assert_eq!(
+            sets(&replayed),
+            sets(&aged.zone),
+            "the replay of the aged frame holds other records"
+        );
+        let times = |zone: &Zone| -> Vec<(Identity, u64)> {
+            let mut all: Vec<(Identity, u64)> = zone
+                .times()
+                .into_iter()
+                .map(|(record, time)| (identity(record), time.get()))
+                .collect();
+            all.sort();
+            all
+        };
+        assert_eq!(
+            times(&replayed),
+            times(&aged.zone),
+            "the replay of the aged times"
+        );
+        assert_eq!(
+            change.text_bound_after(zone, zone.text_bound()),
+            Some(aged.zone.text_bound()),
+            "the aged change carries another bound of the text"
+        );
+        if applied.change.is_empty() {
+            assert!(
+                change.changes_times_alone(zone),
+                "a refresh alone that is no change of times alone"
+            );
+        }
+    }
+}
+
 fuzz_target!(|data: &[u8]| {
     let split = data
         .iter()
@@ -1135,6 +1435,10 @@ fuzz_target!(|data: &[u8]| {
                 );
             }
         }
+    }
+    // The aging branch, where the text names a reading of the clock of aging (A3a4).
+    if let Some(choice) = aging_choice(&String::from_utf8_lossy(text)) {
+        aging_explained(&zone, &update, &rfc, &choice);
     }
     let applied = match rfc {
         Ok(applied) => applied,
