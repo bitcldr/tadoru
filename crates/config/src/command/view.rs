@@ -140,6 +140,43 @@ fn inputs_of(record: &crate::ConfigGeneration) -> BTreeMap<zone::ZoneId, Inputs>
     inputs
 }
 
+/// What the version of the records of zone `id` names of its head `head`, a head `At`, under the
+/// running revision `revision` and the record `listed` of it, as
+/// [`ConfigManager::version_heads`] says. `None` for a head that is not `At`.
+fn version_head(
+    revision: u64,
+    listed: &Listed,
+    id: &zone::ZoneId,
+    head: Head,
+) -> Option<VersionHead> {
+    let Head::At {
+        place,
+        history,
+        revision: at,
+        header_base,
+    } = head
+    else {
+        return None;
+    };
+    let marked = listed
+        .inputs
+        .get(id)
+        .and_then(|inputs| inputs.marked)
+        .filter(|(journal, _)| *journal == place.journal)
+        .map(|(_, base)| base);
+    let files = at < revision
+        || listed.zones.iter().any(|(listed, _)| listed == id)
+        || marked == Some(place.sequence);
+    Some(match files {
+        true => VersionHead::Files,
+        false => VersionHead::Journal {
+            place,
+            base: marked.unwrap_or(header_base),
+            history,
+        },
+    })
+}
+
 /// What a view says after a writer that panicked under the lock.
 const LOST: &str = "a writer of the configuration failed while it held the zones, so their state \
                     is not known until the next writer builds it again";
@@ -186,6 +223,33 @@ impl ZoneView {
             },
             ZoneHead::Unsettled => return None,
         };
+        self.version_of(id, head)
+    }
+
+    /// The version of the records of zone `id` in this view, were its head `head`, a head `At`
+    /// under the revision of the snapshot: the version that [`ZoneView::records_version`] gives
+    /// once the head is `head`. It sets no head, so a try of a change with no version known reads
+    /// the version before the ledger takes it, and no reader sees it until then (task 7a2b).
+    /// `None` where the states do not read, the snapshot holds the zone stopped, the head is of
+    /// another revision or is not `At`, or the view lacks an input.
+    pub(super) fn records_version_at(&self, id: &zone::ZoneId, head: Head) -> Option<String> {
+        let status = self.zones.as_ref().ok()?.get(id)?;
+        if status.stopped {
+            return None;
+        }
+        let Head::At { revision, .. } = head else {
+            return None;
+        };
+        if revision != self.snapshot.revision {
+            return None;
+        }
+        let version_head = version_head(self.snapshot.revision, self.listed.as_ref()?, id, head)?;
+        self.version_of(id, version_head)
+    }
+
+    /// The version of the records of zone `id`, with the files of its directory in the running
+    /// revision and `head`.
+    fn version_of(&self, id: &zone::ZoneId, head: VersionHead) -> Option<String> {
         let files = &self.listed.as_ref()?.inputs.get(id)?.files;
         let field = |hasher: &mut sha2::Sha256, bytes: &[u8]| {
             hasher.update(u64::try_from(bytes.len()).unwrap_or(u64::MAX).to_le_bytes());
@@ -373,35 +437,7 @@ impl ConfigManager {
         let heads = self.heads.lock().unwrap_or_else(PoisonError::into_inner);
         heads
             .iter()
-            .filter_map(|(id, head)| {
-                let Head::At {
-                    place,
-                    history,
-                    revision: at,
-                    header_base,
-                } = *head
-                else {
-                    return None;
-                };
-                let marked = listed
-                    .inputs
-                    .get(id)
-                    .and_then(|inputs| inputs.marked)
-                    .filter(|(journal, _)| *journal == place.journal)
-                    .map(|(_, base)| base);
-                let files = at < revision
-                    || listed.zones.iter().any(|(listed, _)| listed == id)
-                    || marked == Some(place.sequence);
-                let head = match files {
-                    true => VersionHead::Files,
-                    false => VersionHead::Journal {
-                        place,
-                        base: marked.unwrap_or(header_base),
-                        history,
-                    },
-                };
-                Some((id.clone(), head))
-            })
+            .filter_map(|(id, head)| Some((id.clone(), version_head(revision, listed, id, *head)?)))
             .collect()
     }
 

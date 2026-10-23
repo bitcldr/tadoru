@@ -1,4 +1,4 @@
-//! The try of an owed result of a change of records (ADR-095 Decision 6, tasks 7a1a and 7a1b of
+//! The try of an owed result of a change of records (ADR-095 Decision 6, tasks 7a1a to 7a2b of
 //! `07-zone-types.md`): a settlement that this process decided and the ledger did not take is
 //! written again, where the zone owes it, before a writer of its journal goes on. Each writer
 //! calls it from task 7a3 on.
@@ -18,14 +18,14 @@ pub(in crate::command) enum Tried {
     Clear,
     /// The try settled the result that the zone owed.
     Settled,
-    /// The result is still owed: the ledger did not take it.
+    /// The result is still owed: the ledger did not take it, or the version of a change served
+    /// with no version known is not known in the revision that runs.
     Owed { command: CommandId, reason: String },
     /// The ledger and this process disagree, so the zone is stopped.
     Stopped { reason: String },
     /// A result that this try does not decide: a row that a start left, a command that the start
-    /// could not tell, the hold of every zone, an append that did not settle (task 7b), or a
-    /// change with no version known (task 7a2). The command is not known where the row of the key
-    /// does not read.
+    /// could not tell, the hold of every zone, or an append that did not settle (task 7b). The
+    /// command is not known where the row of the key does not read.
     Held {
         command: Option<CommandId>,
         reason: String,
@@ -65,6 +65,9 @@ thread_local! {
     pub(super) static PLACES_FAILS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many warnings that a result stays owed the tries of this thread logged.
     pub(super) static WARNINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The reason of the last of those warnings.
+    pub(super) static LAST_WARNING: std::cell::Cell<Option<Owing>> =
+        const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
@@ -94,9 +97,15 @@ impl ConfigManager {
     /// is written again: `clock` gives its time, sampled once and only here. Where the ledger
     /// takes it, the head goes back to the change where it is still the head that the failure
     /// left under the revision that runs, and the entry goes last. Where the ledger disagrees, the
-    /// zone stops first, and then the entry goes. A row that a start left, an append that did not
-    /// settle and a change with no version known are not tried here, and neither is the zone's own
-    /// result while an entry holds every zone: that entry holds its head too.
+    /// zone stops first, and then the entry goes. A row that a start left and an append that did
+    /// not settle are not tried here, and neither is the zone's own result while an entry holds
+    /// every zone: that entry holds its head too.
+    ///
+    /// A change served with no version known gets its version first, from the files of the
+    /// revision of its row and at the head that the try would put back, with no head set (task
+    /// 7a2b). Where the revision that runs is another, or the zone is stopped, the version is not
+    /// known, and the result stays owed with no call of the ledger and no read of the clock. A
+    /// version that is known holds the result until its settlement (task 7a2b2).
     ///
     /// A result of a zone that no longer holds the journal of the result, because a generation
     /// deleted the zone, made it again, or serves it at its files, settles the ledger alone (task
@@ -131,6 +140,7 @@ impl ConfigManager {
             Owed::Result(result) if own => result,
             _ => return held(),
         };
+        let gone = self.is_gone(id, result);
         let ledger = match &result.kind {
             OwedKind::Applied { version, body, .. } => state::RecordSettlement::Applied {
                 version: Some(*version),
@@ -146,18 +156,19 @@ impl ConfigManager {
                 problem: problem.clone(),
                 body: body.clone(),
             },
-            OwedKind::Append { .. } | OwedKind::Landed { .. } => return held(),
+            OwedKind::Landed { served } => {
+                // A version that is known, and a zone gone, hold the result until its settlement
+                // (task 7a2b2).
+                if gone || self.version_at(id, served.head()).is_some() {
+                    return held();
+                }
+                return self.still_owed(id, result, Owing::Unversioned);
+            }
+            OwedKind::Append { .. } => return held(),
         };
-        let gone = self.is_gone(id, result);
         let now = clock();
         let call = || {
-            #[cfg(test)]
-            {
-                LEDGER_CALLS.with(|calls| calls.set(calls.get() + 1));
-                if LEDGER_FAILS.with(|fails| fails.replace(fails.get().saturating_sub(1))) > 0 {
-                    return Err(super::fault_error());
-                }
-            }
+            ledger_call()?;
             self.control
                 .settle_record_change(&result.key, &result.command, now, |_| ledger.clone())
         };
@@ -165,6 +176,13 @@ impl ConfigManager {
             Found::Unsure => self.found(result, call()),
             found => found,
         };
+        self.tried(id, result, gone, found)
+    }
+
+    /// What the try of `result` of zone `id` comes to where the ledger said `found`: the steps
+    /// after the ledger, in their order. `gone` says that the zone no longer holds the journal of
+    /// the result.
+    fn tried(&self, id: &zone::ZoneId, result: &OwedResult, gone: bool, found: Found) -> Tried {
         match found {
             Found::Done => {
                 tracing::info!(zone = %id, command = %result.command, gone, "settled an owed change of records");
@@ -201,18 +219,29 @@ impl ConfigManager {
                 self.forget_owed(id, &result.command);
                 Tried::Stopped { reason }
             }
-            Found::Unsure => {
-                self.warn_once(id, &result.command);
-                let reason = self.owed_barrier(id).map_or_else(
-                    || format!("zone {id} owes the result of a change of records"),
-                    |(_, reason)| reason,
-                );
-                Tried::Owed {
-                    command: result.command.clone(),
-                    reason,
-                }
-            }
+            Found::Unsure => self.still_owed(id, result, Owing::Ledger),
         }
+    }
+
+    /// The result of zone `id` still owed after a try, for the reason `owing`, warned once.
+    fn still_owed(&self, id: &zone::ZoneId, result: &OwedResult, owing: Owing) -> Tried {
+        self.warn_once(id, &result.command, owing);
+        let reason = self.owed_barrier(id).map_or_else(
+            || format!("zone {id} owes the result of a change of records"),
+            |(_, reason)| reason,
+        );
+        Tried::Owed {
+            command: result.command.clone(),
+            reason,
+        }
+    }
+
+    /// The version of the records of zone `id` were its head `head`, as the view of the zones as
+    /// they stand now gives it, with no head set and no view stored. `None` where the revision
+    /// that runs is not the one of `head`, so the files of that revision are not the files that
+    /// run, or the view gives none.
+    fn version_at(&self, id: &zone::ZoneId, head: Head) -> Option<String> {
+        self.built_view()?.records_version_at(id, head)
     }
 
     /// What the answer `settled` of the ledger to the settlement of `result` says. A key with no
@@ -238,7 +267,7 @@ impl ConfigManager {
                 Ok(None) => Found::Done,
                 Ok(Some(command)) => {
                     let ended = match &result.kind {
-                        OwedKind::Applied { served, .. } => {
+                        OwedKind::Applied { served, .. } | OwedKind::Landed { served } => {
                             let Ok(places) = self.places_of(&result.command) else {
                                 return Found::Unsure;
                             };
@@ -249,7 +278,7 @@ impl ConfigManager {
                             command.state == CommandState::Failed
                                 && command.problem.as_deref() == Some(kept_problem(problem))
                         }
-                        OwedKind::Append { .. } | OwedKind::Landed { .. } => false,
+                        OwedKind::Append { .. } => false,
                     };
                     match ended {
                         true => Found::Done,
@@ -356,8 +385,8 @@ impl ConfigManager {
         }
     }
 
-    /// Log once, for the entry of `command`, that a try left it owed.
-    fn warn_once(&self, id: &zone::ZoneId, command: &CommandId) {
+    /// Log once, for the entry of `command`, that a try left it owed for the reason `owing`.
+    fn warn_once(&self, id: &zone::ZoneId, command: &CommandId, owing: Owing) {
         let mut owed = self
             .owed
             .lock()
@@ -367,17 +396,58 @@ impl ConfigManager {
             && !result.warned
         {
             result.warned = true;
-            warn_owed(id, command);
+            warn_owed(id, command, owing);
         }
     }
 }
 
-/// Log that a try left the result of `command` owed in zone `id`. The one place that logs the
-/// warning counts it for the tests too, so the count cannot leave the log behind.
-fn warn_owed(id: &zone::ZoneId, command: &CommandId) {
+/// Why a try left a result owed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Owing {
+    /// The ledger did not answer twice.
+    Ledger,
+    /// The version of a change served with no version known is not known in the revision that
+    /// runs, or for a zone stopped.
+    Unversioned,
+}
+
+/// Log that a try left the result of `command` owed in zone `id`, for the reason `owing`. The one
+/// place that logs the warning counts it for the tests too, so the count cannot leave the log
+/// behind.
+fn warn_owed(id: &zone::ZoneId, command: &CommandId, owing: Owing) {
     #[cfg(test)]
-    WARNINGS.with(|warnings| warnings.set(warnings.get() + 1));
-    tracing::warn!(zone = %id, %command, "the ledger did not take the owed result of a change of records, and the zone takes no change of its journal until it does");
+    {
+        WARNINGS.with(|warnings| warnings.set(warnings.get() + 1));
+        LAST_WARNING.with(|last| last.set(Some(owing)));
+    }
+    tracing::warn!(zone = %id, %command, "{}", owing_words(owing));
+}
+
+/// The words of the warning that a try left a result owed, for the reason `owing`.
+fn owing_words(owing: Owing) -> &'static str {
+    match owing {
+        Owing::Ledger => {
+            "the ledger did not take the owed result of a change of records, and the zone takes no \
+             change of its journal until it does"
+        }
+        Owing::Unversioned => {
+            "the version of the records after an owed change of records is not known in the \
+             revision that runs, so the zone takes no change of its journal until a start settles \
+             it"
+        }
+    }
+}
+
+/// A call of a try to the ledger, which a test counts and makes fail.
+fn ledger_call() -> Result<(), state::StoreError> {
+    #[cfg(test)]
+    {
+        LEDGER_CALLS.with(|calls| calls.set(calls.get() + 1));
+        if LEDGER_FAILS.with(|fails| fails.replace(fails.get().saturating_sub(1))) > 0 {
+            return Err(super::fault_error());
+        }
+    }
+    Ok(())
 }
 
 /// The problem of a command as the ledger keeps it: cut to [`state::MAX_TEXT`] bytes at a
@@ -890,6 +960,7 @@ mod tests {
             assert!(owed_result(&row).warned);
         }
         assert_eq!(WARNINGS.with(std::cell::Cell::get), 1);
+        assert_eq!(LAST_WARNING.with(std::cell::Cell::get), Some(Owing::Ledger));
         assert_eq!(try_at(&row, 140), Tried::Settled);
         assert_eq!(WARNINGS.with(std::cell::Cell::get), 1);
     }
@@ -1089,6 +1160,180 @@ mod tests {
         }
     }
 
+    /// A zone whose change the try serves with no version known, as `served`, or at the change
+    /// that `at` gives in place of it.
+    fn landing(at: impl FnOnce(Served) -> Served) -> (Pending, Served) {
+        let row = pending_row(false);
+        let served = at(row.land());
+        {
+            // Under the lock, as the landing owes it, so the view published as the lock goes
+            // holds the zone with no version.
+            let _held = row.manager.hold_applying().unwrap();
+            row.manager.owe(
+                &row.id,
+                OwedResult::landed(row.sent.key(), row.command.clone(), served),
+            );
+        }
+        assert_eq!(
+            row.manager.head(&row.id),
+            Some(Head::Unsettled {
+                known: served.place()
+            })
+        );
+        (row, served)
+    }
+
+    /// The version and the body of the settlement `applied` of the row of `row`, where it holds
+    /// one.
+    fn settled_applied(row: &Pending) -> Option<(Option<String>, Vec<u8>)> {
+        let stored = row
+            .manager
+            .control
+            .stored_record_change(&row.sent.key(), 2000)
+            .unwrap()
+            .unwrap();
+        match stored.result() {
+            state::RecordResult::Settled {
+                settled: state::RecordSettled::Applied { version, .. },
+                body,
+                ..
+            } => Some((
+                version.map(|version| {
+                    version
+                        .octets()
+                        .iter()
+                        .map(|octet| format!("{octet:02x}"))
+                        .collect()
+                }),
+                body.as_bytes().to_vec(),
+            )),
+            _ => None,
+        }
+    }
+
+    fn version_now(row: &Pending) -> Option<String> {
+        row.manager
+            .built_view()
+            .and_then(|view| view.records_version(&row.id))
+    }
+
+    /// A change with no version known whose version is not known yet stays owed, with no call of
+    /// the ledger, no read of the clock and one warning of its own: a zone stopped, a restore of
+    /// another revision, and a generation that replays the zone under another revision (ADR-095
+    /// Decision 6: the version comes from the files of the revision of the row).
+    #[test]
+    fn a_change_with_no_version_known_waits_for_its_revision() {
+        for case in ["stopped", "another revision", "generation"] {
+            let (row, _) = landing(|served| match case {
+                "another revision" => {
+                    let Head::At {
+                        place,
+                        history,
+                        revision,
+                        header_base,
+                    } = served.head()
+                    else {
+                        panic!("a head At");
+                    };
+                    Served::forged(Head::At {
+                        place,
+                        history,
+                        revision: revision + 1,
+                        header_base,
+                    })
+                }
+                _ => served,
+            });
+            match case {
+                "stopped" => row.manager.stop_zone(&row.id, "a test stops the zone"),
+                "generation" => crate::command::updates::tests::generation(
+                    &row.manager,
+                    "note",
+                    crate::command::updates::tests::note(),
+                    125,
+                ),
+                _ => {}
+            }
+            LEDGER_CALLS.with(|calls| calls.set(0));
+            WARNINGS.with(|warnings| warnings.set(0));
+            let tried = try_unclocked(&row);
+            assert!(matches!(tried, Tried::Owed { .. }), "{case}: {tried:?}");
+            assert_eq!(LEDGER_CALLS.with(std::cell::Cell::get), 0, "{case}");
+            assert_eq!(WARNINGS.with(std::cell::Cell::get), 1, "{case}");
+            assert_eq!(
+                LAST_WARNING.with(std::cell::Cell::get),
+                Some(Owing::Unversioned),
+                "{case}"
+            );
+            assert!(row.owed().is_some(), "{case}");
+            assert!(settled_applied(&row).is_none(), "{case}");
+            assert_eq!(version_now(&row), None, "{case}");
+        }
+    }
+
+    /// The version that the try reads at a head is the version that the view gives once the head
+    /// is set, and none is given before.
+    #[test]
+    fn the_version_at_a_head_is_the_version_once_the_head_is_set() {
+        let (row, served) = landing(|served| served);
+        let at = row
+            .manager
+            .built_view()
+            .and_then(|view| view.records_version_at(&row.id, served.head()));
+        assert!(at.is_some());
+        assert_eq!(version_now(&row), None);
+        row.manager.set_head(&row.id, served.head());
+        assert_eq!(version_now(&row), at);
+    }
+
+    /// A change with no version known of a zone that this process holds stopped, through a
+    /// generation: the head and the entry stay, and the try leaves the result owed for its
+    /// version, with no call of the ledger and no read of the clock.
+    #[test]
+    fn a_change_with_no_version_known_of_a_zone_held_stopped_stays_owed() {
+        let (row, served) = landing(|served| served);
+        row.manager.stop_zone(&row.id, "a test stops the zone");
+        crate::command::updates::tests::generation(
+            &row.manager,
+            "note",
+            crate::command::updates::tests::note(),
+            125,
+        );
+        assert_eq!(
+            row.manager.head(&row.id),
+            Some(Head::Unsettled {
+                known: served.place()
+            })
+        );
+        LEDGER_CALLS.with(|calls| calls.set(0));
+        LAST_WARNING.with(|last| last.set(None));
+        let tried = try_unclocked(&row);
+        assert!(matches!(tried, Tried::Owed { .. }), "{tried:?}");
+        assert_eq!(LEDGER_CALLS.with(std::cell::Cell::get), 0);
+        assert_eq!(
+            LAST_WARNING.with(std::cell::Cell::get),
+            Some(Owing::Unversioned)
+        );
+        assert!(row.owed().is_some());
+        assert!(settled_applied(&row).is_none());
+    }
+
+    /// The words of each warning that a result stays owed, whole.
+    #[test]
+    fn each_warning_of_a_result_owed_has_its_words() {
+        assert_eq!(
+            owing_words(Owing::Ledger),
+            "the ledger did not take the owed result of a change of records, and the zone takes no \
+             change of its journal until it does"
+        );
+        assert_eq!(
+            owing_words(Owing::Unversioned),
+            "the version of the records after an owed change of records is not known in the \
+             revision that runs, so the zone takes no change of its journal until a start settles \
+             it"
+        );
+    }
+
     /// A try a day later still finds the row: the settlement reads it with no window.
     #[test]
     fn a_try_past_the_window_settles() {
@@ -1100,12 +1345,12 @@ mod tests {
         assert!(row.owed().is_none());
     }
 
-    /// A row that a start left, a command that the start could not tell, the hold of every zone,
-    /// an append that did not settle and a change with no version known are held, with no call of
-    /// the ledger and no read of the clock, and the row stays pending. So is a result of the zone's
-    /// own while an entry holds every zone, whose head stays `Unsettled`, and the hold of every zone
-    /// for a row that does not read, which names no command. A zone that owes nothing is clear,
-    /// with no read of the clock.
+    /// A row that a start left, a command that the start could not tell, the hold of every zone
+    /// and an append that did not settle are held, with no call of the ledger and no read of the
+    /// clock, and the row stays pending. So is a result of the zone's own while an entry holds
+    /// every zone, whose head stays `Unsettled`, and the hold of every zone for a row that does not
+    /// read, which names no command. A zone that owes nothing is clear, with no read of the
+    /// clock.
     #[test]
     fn a_try_holds_what_it_does_not_decide() {
         for case in [
@@ -1115,7 +1360,6 @@ mod tests {
             "own and every",
             "unread",
             "append",
-            "landed",
         ] {
             let (row, served) = match case {
                 "own and every" => owing(Kind::Unwitnessed),
@@ -1135,7 +1379,7 @@ mod tests {
                         row: String::from("6b31"),
                     },
                 ),
-                "append" => (
+                _ => (
                     Some(row.id.clone()),
                     Owed::Result(Box::new(OwedResult::append(
                         row.sent.key(),
@@ -1144,17 +1388,6 @@ mod tests {
                         crate::command::updates::AppendStage::Sync,
                     ))),
                 ),
-                _ => {
-                    let served = row.land();
-                    (
-                        Some(row.id.clone()),
-                        Owed::Result(Box::new(OwedResult::landed(
-                            row.sent.key(),
-                            command,
-                            served,
-                        ))),
-                    )
-                }
             };
             row.manager.owed.lock().unwrap().insert(key, entry);
             row.manager.hold_owed_heads();
