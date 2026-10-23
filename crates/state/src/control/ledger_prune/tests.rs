@@ -469,74 +469,235 @@ fn schema(connection: &rusqlite::Connection) -> Vec<String> {
         .collect()
 }
 
-/// Migration 13 adds the index of the prune and changes no row of any table (reviews LPP-005,
-/// L1C-001, L1C-005). The ledger holds a row in every table, a staged command, a settled and a
-/// pending record change in era 2, and the count of their audit. Taken back to version 12, its
-/// schema is the one that migrations 1 to 12 make on a new file, SQL and all. After the open,
-/// every table reads the same, `schema_version` gains 13 alone, and `sqlite_schema` gains one
-/// object: the index with the condition of the query. Breaks: a migration that deletes the
-/// record changes, and an index with no condition.
-#[test]
-fn migration_13_adds_the_index_alone() {
-    let dir = tempfile::tempdir().unwrap();
-    let (rows, objects) = {
-        let store = ControlStore::open(dir.path()).unwrap();
-        filled(&store);
-        let id = tadoru_core::CommandId::new("fs:2").unwrap();
-        let origin = tadoru_core::ChangeOrigin::Filesystem;
-        store.record(&id, &origin, "a change", NOW).unwrap();
-        store.stage(&id, b"a generation").unwrap();
-        with_record_changes(&store);
-        let connection = store.lock_for_tests();
-        let counted: i64 = connection
-            .query_row(
-                "SELECT count(*) FROM record_changes WHERE era = 2",
-                [],
-                |row| row.get(0),
+/// A ledger that the server used: a row in every table, a staged command, a settled and a
+/// pending record change in era 2, and the count of their audit.
+fn used(dir: &std::path::Path) -> ControlStore {
+    let store = ControlStore::open(dir).unwrap();
+    filled(&store);
+    let id = tadoru_core::CommandId::new("fs:2").unwrap();
+    let origin = tadoru_core::ChangeOrigin::Filesystem;
+    store.record(&id, &origin, "a change", NOW).unwrap();
+    store.stage(&id, b"a generation").unwrap();
+    with_record_changes(&store);
+    let counted: i64 = store
+        .lock_for_tests()
+        .query_row(
+            "SELECT count(*) FROM record_changes WHERE era = 2",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(counted, 2);
+    store
+}
+
+/// What undoes each migration of the prune, newest first, to take a ledger back to `version`.
+fn back_to(connection: &rusqlite::Connection, version: usize) {
+    if version < 14 {
+        connection
+            .execute_batch(
+                "DROP TRIGGER ledger_stamp_goes_with_a_state;
+                 DROP TRIGGER ledger_stamp_starts_null;
+                 DROP INDEX commands_ledger_kept;
+                 DROP INDEX commands_ledger_unstamped;
+                 ALTER TABLE commands DROP COLUMN kept_from;
+                 DELETE FROM schema_version WHERE version = 14;",
             )
             .unwrap();
-        assert_eq!(counted, 2);
+    }
+    if version < 13 {
         connection
             .execute_batch(
                 "DROP INDEX commands_ledger_prune;
                  DELETE FROM schema_version WHERE version = 13;",
             )
             .unwrap();
-        (snapshot(&connection), schema(&connection))
-    };
+    }
+}
+
+/// The schema of a new file made by the first `version` migrations.
+fn schema_of_version(version: usize) -> Vec<String> {
     let other = tempfile::tempdir().unwrap();
-    let twelve = super::super::open(
-        &other.path().join("twelve.sqlite"),
+    let connection = super::super::open(
+        &other.path().join("old.sqlite"),
         super::super::Durability::Flush,
-        &super::super::MIGRATIONS[..12],
+        &super::super::MIGRATIONS[..version],
     )
     .unwrap();
-    assert_eq!(schema(&twelve), objects, "the ledger is at version 12");
+    schema(&connection)
+}
 
-    let store = ControlStore::open(dir.path()).unwrap();
-    let connection = store.lock_for_tests();
-    assert_eq!(snapshot(&connection), rows);
-    // Written out, not read from the migration, so an index with another condition fails.
-    let index = "CREATE INDEX commands_ledger_prune ON commands (finished_at, id) \
-                 WHERE revision IS NULL AND origin IN ('dynamic-update', 'acme', 'aging') \
-                 AND state IN ('activated', 'failed')";
-    let mut grown = objects;
-    grown.push(format!(
-        "index commands_ledger_prune commands {:?}",
-        Some(index.split_whitespace().collect::<Vec<_>>().join(" "))
-    ));
-    grown.sort();
-    let mut after = schema(&connection);
-    after.sort();
-    assert_eq!(after, grown);
-    let versions: Vec<i64> = connection
+fn versions(connection: &rusqlite::Connection) -> Vec<i64> {
+    connection
         .prepare("SELECT version FROM schema_version ORDER BY version")
         .unwrap()
         .query_map([], |row| row.get(0))
         .unwrap()
         .map(Result::unwrap)
+        .collect()
+}
+
+/// An index of `sqlite_schema` as [`schema`] gives it, from SQL written out in the test.
+fn index_entry(name: &str, sql: &str) -> String {
+    format!(
+        "index {name} commands {:?}",
+        Some(sql.split_whitespace().collect::<Vec<_>>().join(" "))
+    )
+}
+
+/// Migration 13 adds the index of the prune and changes no row of any table (reviews LPP-005,
+/// L1C-001, L1C-005). Taken back to version 12, the used ledger has the schema that migrations 1
+/// to 12 make on a new file, SQL and all. After migration 13, every table reads the same,
+/// `schema_version` gains 13 alone, and `sqlite_schema` gains one object: the index with the
+/// condition of the query. Breaks: a migration that deletes the record changes, and an index with
+/// no condition.
+#[test]
+fn migration_13_adds_the_index_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rows, objects) = {
+        let store = used(dir.path());
+        let connection = store.lock_for_tests();
+        back_to(&connection, 12);
+        (snapshot(&connection), schema(&connection))
+    };
+    assert_eq!(
+        schema_of_version(12),
+        objects,
+        "the ledger is at version 12"
+    );
+    let connection = super::super::open(
+        &dir.path().join(FILE),
+        super::super::Durability::Flush,
+        &super::super::MIGRATIONS[..13],
+    )
+    .unwrap();
+    assert_eq!(snapshot(&connection), rows);
+    // Written out, not read from the migration, so an index with another condition fails.
+    let mut grown = objects;
+    grown.push(index_entry(
+        "commands_ledger_prune",
+        "CREATE INDEX commands_ledger_prune ON commands (finished_at, id) \
+         WHERE revision IS NULL AND origin IN ('dynamic-update', 'acme', 'aging') \
+         AND state IN ('activated', 'failed')",
+    ));
+    grown.sort();
+    let mut after = schema(&connection);
+    after.sort();
+    assert_eq!(after, grown);
+    assert_eq!(versions(&connection), (1..=13).collect::<Vec<i64>>());
+}
+
+/// Migration 14 adds the column `kept_from`, null on every row, and its two partial indexes, and
+/// changes nothing else (ADR-166, task L2d1). Taken back to version 13, the used ledger has the
+/// schema of migrations 1 to 13. After migration 14, every table but `commands` reads the same,
+/// each row of `commands` reads the same with a null `kept_from` after it, and `sqlite_schema`
+/// gains the two indexes with their literal SQL and the two triggers that hold the stamp to the
+/// state (review L2R-001). Breaks: an index with another condition, a column with a default, and a
+/// migration that stamps rows.
+#[test]
+fn migration_14_adds_the_stamp_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rows, objects) = {
+        let store = used(dir.path());
+        let connection = store.lock_for_tests();
+        back_to(&connection, 13);
+        (snapshot(&connection), schema(&connection))
+    };
+    assert_eq!(
+        schema_of_version(13),
+        objects,
+        "the ledger is at version 13"
+    );
+    let store = ControlStore::open(dir.path()).unwrap();
+    let connection = store.lock_for_tests();
+    let expected: Vec<(String, Vec<String>)> = rows
+        .into_iter()
+        .map(|(table, rows)| {
+            let rows = match table.as_str() {
+                "commands" => {
+                    let mut rows: Vec<String> = rows
+                        .into_iter()
+                        .map(|row| format!("{}, Null]", row.trim_end_matches(']')))
+                        .collect();
+                    rows.sort();
+                    rows
+                }
+                _ => rows,
+            };
+            (table, rows)
+        })
         .collect();
-    assert_eq!(versions, (1..=13).collect::<Vec<i64>>());
+    assert_eq!(snapshot(&connection), expected);
+    let after = schema(&connection);
+    let added: Vec<&String> = after
+        .iter()
+        .filter(|entry| !objects.contains(entry))
+        .collect();
+    let gone: Vec<&String> = objects
+        .iter()
+        .filter(|entry| !after.contains(entry))
+        .collect();
+    let kept = index_entry(
+        "commands_ledger_kept",
+        "CREATE INDEX commands_ledger_kept ON commands (kept_from, id) \
+         WHERE kept_from IS NOT NULL AND revision IS NULL \
+         AND origin IN ('dynamic-update', 'acme', 'aging') AND state IN ('activated', 'failed')",
+    );
+    let unstamped = index_entry(
+        "commands_ledger_unstamped",
+        "CREATE INDEX commands_ledger_unstamped ON commands (id) \
+         WHERE kept_from IS NULL AND revision IS NULL \
+         AND origin IN ('dynamic-update', 'acme', 'aging') AND state IN ('activated', 'failed')",
+    );
+    // The table of commands is the fifth: its SQL gains the column.
+    assert_eq!(added.len(), 5, "{added:?}");
+    for trigger in [
+        "trigger ledger_stamp_goes_with_a_state commands",
+        "trigger ledger_stamp_starts_null commands",
+    ] {
+        assert!(
+            added.iter().any(|entry| entry.starts_with(trigger)),
+            "{trigger}: {added:?}"
+        );
+    }
+    assert!(
+        added.contains(&&kept) && added.contains(&&unstamped),
+        "{added:?}"
+    );
+    assert!(
+        added
+            .iter()
+            .any(|entry| entry.starts_with("table commands commands")
+                && entry.contains("kept_from INTEGER")),
+        "{added:?}"
+    );
+    assert_eq!(gone.len(), 1, "{gone:?}");
+    assert!(gone[0].starts_with("table commands commands"), "{gone:?}");
+    assert_eq!(versions(&connection), (1..=14).collect::<Vec<i64>>());
+}
+
+/// A build that knows migration 13 alone refuses a ledger at 14, so no older binary misreads the
+/// column of the stamp (L2K-010).
+#[test]
+fn a_build_before_14_refuses_a_ledger_at_14() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(ControlStore::open(dir.path()).unwrap());
+    let refused = super::super::open(
+        &dir.path().join(FILE),
+        super::super::Durability::Flush,
+        &super::super::MIGRATIONS[..13],
+    );
+    assert!(
+        matches!(
+            refused,
+            Err(StoreError::SchemaFromTheFuture {
+                found: 14,
+                known: 13,
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
 }
 
 /// The time of migration 13 on a large ledger, and the disk and the memory it takes for a while

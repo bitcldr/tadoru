@@ -1183,6 +1183,8 @@ pub(super) mod tests {
         };
         let expected = [
             "acme_removal_settles",
+            "ledger_stamp_goes_with_a_state",
+            "ledger_stamp_starts_null",
             "record_audit_on_delete",
             "record_audit_on_insert",
             "record_audit_starts_once",
