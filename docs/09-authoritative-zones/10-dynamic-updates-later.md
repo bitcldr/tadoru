@@ -114,7 +114,7 @@ the design of each stays in `05-dynamic-updates.md`.
       `Header::read_from` reads a header from a source, with the errors of `Header::read`. Tests of
       a cut at every octet, reads of one or three octets, interrupted reads, a ceiling, damage and a
       source that fails. Its buffer grows to the frame and no further.
-- [ ] The frames, 3 of 9: the fuzz target `journal_read` drives `Frames` over reads of sizes that
+- [x] The frames, 3 of 9: the fuzz target `journal_read` drives `Frames` over reads of sizes that
       the input picks, with interrupted reads, from any whole frame, with a ceiling or a failure of
       the source at any offset, against its own second reading of the layout.
 - [ ] The frames, 4 of 9: the copy of a prune reads the journal with `Frames` and writes each frame
