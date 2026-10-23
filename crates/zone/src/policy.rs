@@ -166,6 +166,21 @@ impl Aging {
     }
 }
 
+/// One reading of the clock of aging (ADR-156 point 9), for one update. The applier reads it once,
+/// under its lock, for a client update of a zone with `[update.aging]`, and hands it to
+/// [`Zone::update_aged`]. The clock that gives it is A6a's (`10-dynamic-updates-later.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgingNow {
+    /// The clock runs: a new record takes this time, and an open gate moves times to it.
+    Running(crate::Refreshed),
+    /// The clock is held after a step: a new record takes this time, and no time moves.
+    Held(crate::Refreshed),
+    /// No safe time: aging.clock fails closed with no time, or the time is outside the range of a
+    /// mark. A new record takes no time and stays static, and no time moves. The update still
+    /// changes its records.
+    Unavailable,
+}
+
 /// One `[[update.allow]]` of `zone.toml`: the networks a sender can come from, the names and the
 /// types they can change, and whether the update can come over UDP.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -230,16 +230,33 @@ the design of each stays in `05-dynamic-updates.md`.
       `a_kept_checkpoint_keeps_a_mark_whose_time_the_zone_dropped_until_a2b` flips, as
       `a_kept_checkpoint_takes_away_a_mark_whose_time_the_zone_dropped`. 05, 04 and
       `manual/zones.md`.
-- [ ] Aging, A3 (needs A2b): its refreshes write frames of times alone. Such a frame sets or clears
-      a mark that a checkpoint keeps only once A2b writes the marks and compares them, so A3 lands
-      after A2b, as the maintainer ordered on 2026-10-22. `Zone::update` with aging: the trace of the
-      adds that took effect, the time of a new record, the no-refresh interval with checked arithmetic, and the groups of RFC 4703 at one
-      name (A, AAAA, PTR and DHCID), which a refresh or a new member with a time moves. The gate
-      reads one snapshot of the group, after the removals and before the adds. Tests: the scenarios
-      of aging in `05-dynamic-updates.md`, and two clients at one name. A new member joins an old
-      group, with the same times for both orders of the adds. Also a delete and an add of one
-      record inside the no-refresh interval, a time in the future, and an ignored add. Fuzz:
-      `zone_update`.
+- [ ] Aging, A3a1: the trace of the adds of an update, and the time of a new record.
+      `Working::add` keeps the identity of each add past its rules: one that takes effect, and a
+      repeat add that changes nothing. An add of a record held off never reaches it. `AgingNow` is
+      one reading of the clock of aging: `Running`, `Held` or `Unavailable`.
+      `Zone::update_aged` gives each record that a client update adds new, in a zone with
+      `[update.aging]`, the time of a running or a held reading, and none for `Unavailable`.
+      `Zone::update`, which ACME calls, and `Zone::update_strict`, which the API calls, give none.
+      `Zone::applied` takes an add of a record that it serves as written as a time change, as the
+      replay does. A3 was one line here. The plan pass split it into A3a1 to A3a4, the side of the
+      zone, and A3b, which wires the clock after A6a. A3 lands after A2b, as the maintainer ordered
+      on 2026-10-22. Tests: the trace of a repeat add, of the rules of an alias, of a SOA and of a
+      record held off, a new record by each reading, the writers that give no time, a replacement
+      and an add deleted again, and the replay of each frame. The trace and the stamp land in a
+      first commit, and the fixes of their review in a second, which ticks this line.
+- [ ] Aging, A3a2: the no-refresh gate of one record. A repeat add, or a delete and an add, of a
+      timed record past the no-refresh interval moves its time to a running reading, with checked
+      arithmetic, and a change of times alone keeps the serial. Tests: the gate one second before
+      the interval and at it, two TXT records at one owner with different times, an overflow, a
+      held clock and `Unavailable`.
+- [ ] Aging, A3a3: the groups of RFC 4703 at one name (A, AAAA, PTR and DHCID), which a refresh or
+      a new member moves together. The gate reads one snapshot of the group, after the removals and
+      before the adds, and a static member is a trigger. Tests: the scenarios of aging in
+      `05-dynamic-updates.md`, two clients at one name, a new member joining an old group in both
+      orders, a delete and an add inside the no-refresh interval, a time in the future, and the
+      DHCP renewal of RFC 4703 day by day.
+- [ ] Aging, A3a4: the fuzz of `zone_update` with aging, with a model of its own of the times after
+      each update for each reading.
 - [x] Aging, A4a: the stale groups of a zone and their protection, judged on the zone before the
       sweep. A group of RFC 4703 (A, AAAA, PTR and DHCID at one name), or a record of another type
       alone, is stale at the deadline of its newest timed member, protected members included, with
@@ -304,6 +321,26 @@ the design of each stays in `05-dynamic-updates.md`.
       mark. Also a crash between the mark and its operation, a restore with no readable file, an
       activation during a hold, a lost or damaged file with the full grace of its resume, a write
       that fails, and a suspend.
+      The reading of A3, `AgingNow`, comes from `AgingClock::now(&self)`, a concrete type. The
+      applier reads it once, under its lock, for a client update of a zone with `[update.aging]`,
+      before `Zone::update_aged`. It is `Running` only where the clock is not held. It is `Held`,
+      with the aging time of the clock, after a step, at a start with the running mark set, and
+      until the quiet hour or the resume. It is `Unavailable` where the clock has no time that it
+      may stamp: the file is missing, unreadable or of another version with no time to start from,
+      or the time is negative or past the range of a mark. The clock never makes a time up. A3 has
+      no fallback before A6a. Outages and graces end only on the durable transitions of ADR-156
+      point 11, which A6a writes under the lock of the applier before any sweep. A frame of a
+      refresh changes no state of the clock.
+- [ ] Aging, A3b (needs A6a): `apply_update` reads `AgingClock::now` for a client update of a zone
+      with `[update.aging]`, and calls `Zone::update_aged`. ACME and the API never age a record.
+      `manual/configuration.md` and `manual/zones.md` together say what a client update does with
+      a running, a held and an unavailable clock, that a new record added through the API or ACME
+      takes no time, and that no record is removed yet. Before an older build is installed, run
+      `tadoru zone checkpoint` for each zone that has or had `[update.aging]`, and for each zone
+      whose files hold a mark (ADR-156 point 4). Tests on one aged zone: a client add is timed, and
+      an ACME add and a record change of the API are not. Also a refresh alone that a restart
+      replays, a crash after its append, a held clock, `Unavailable`, and a zone at its cap that
+      takes a refresh.
 - [ ] Aging, A6b: the sweep as a writer of the journal, of origin `aging`, its change computed
       before its row, no row for an empty sweep, all or nothing with the checks across files, and an
       id of 128 random bits. Tests: each crash point and each injected failure.

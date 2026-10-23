@@ -2003,7 +2003,7 @@ undo. `03-config-store-and-api/14-backup-restore.md` gets a note in the same com
 
 ADR-156 decides the design, and the aging tasks of `10-dynamic-updates-later.md` build it.
 
-As built so far (A1a2 to A4c2):
+As built so far (A1a2 to A4c2, and A3a1):
 
 - `Zone` keeps `times`, a map from the identity of each served record (`RecordKey`) to its time. The
   marks of the files give the times, each turned into the identity of its record before the compile
@@ -2082,6 +2082,16 @@ As built so far (A1a2 to A4c2):
   error. Generated lines of one age or of many, and large TXT records, take a sweep past 1,000
   records and past 1 MiB. A second sweep of the zone after, two reads of one input and the other
   order of the lines hold it to one answer.
+- The time of a new record (A3a1, `update.rs`): `Working::add` keeps the identity of each add past
+  its rules, one that takes effect and a repeat add that changes nothing. A SOA, an add that a rule
+  of an alias ignores, and an add of a record held off are not in it. `Zone::update_aged` takes one
+  reading of the clock of aging, `AgingNow`. In a zone with `[update.aging]`, each record that the
+  change adds, that the update traced, and whose identity the zone before did not serve, takes the
+  time of a `Running` or a `Held` reading, and none for `Unavailable`. A replacement keeps its
+  carried time (A1a4). `Zone::update` and `Zone::update_strict` never age a record. `Zone::applied`
+  takes an add of a record that it serves as written after the removals as a time change, as the
+  replay does. Refreshes come with A3a2, and the wiring of the clock with A3b, so nothing an
+  operator sees changes yet.
 - A change of times alone passes the room of ADR-094 where it does not grow the bound, a new time
   or a clear, and its export after is no longer than the export before and still fits one master
   file and the set (A1b6, ADR-156 point 3). So a zone past a cap by its bound takes a refresh, and
