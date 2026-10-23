@@ -2003,7 +2003,7 @@ undo. `03-config-store-and-api/14-backup-restore.md` gets a note in the same com
 
 ADR-156 decides the design, and the aging tasks of `10-dynamic-updates-later.md` build it.
 
-As built so far (A1a2 to A4a):
+As built so far (A1a2 to A4b1):
 
 - `Zone` keeps `times`, a map from the identity of each served record (`RecordKey`) to its time. The
   marks of the files give the times, each turned into the identity of its record before the compile
@@ -2057,6 +2057,16 @@ As built so far (A1a2 to A4a):
   glue or not (`glue`), the first rule taking a record that both name. A DS record can age. A sweep
   never removes an NS record of a cut, because that can leave its glue below no cut, which the zone
   refuses: the removal of a delegation needs a design of its own. ADR-164 decides it (A4P-001).
+- One sweep of a zone (A4b1, `Zone::expire`, private to the crate) is pure: the zone, the
+  intervals, one time of the clock of aging, the serial scheme and the time of the serial in, a
+  `Sweep` out. A zone that this build makes itself, one turned off, one stopped and one frozen take
+  no sweep (`NotSwept`). Every stale group goes whole, and its bound lands in A4b2. The change
+  removes the SOA as the zone holds it, then the records taken in the order of the zone, and adds
+  the SOA with its serial moved once by the scheme at the time of the serial, not the time of the
+  clock of aging. Where the zone after breaks a rule of a zone, the sweep removes nothing and gives
+  the change that it meant to make (`SweepOutcome::Refused`). A removal that does not take is
+  `NotSwept::Unreplayable`. `Kept` counts the protected stale records. The clock, the graces and
+  the writer are A6a to A6c, so nothing an operator sees changes yet.
 - A change of times alone passes the room of ADR-094 where it does not grow the bound, a new time
   or a clear, and its export after is no longer than the export before and still fits one master
   file and the set (A1b6, ADR-156 point 3). So a zone past a cap by its bound takes a refresh, and

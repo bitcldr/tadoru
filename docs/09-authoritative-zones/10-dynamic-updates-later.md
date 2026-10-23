@@ -250,7 +250,7 @@ the design of each stays in `05-dynamic-updates.md`.
       and the bound of about 400 lines to a commit split A4b and A4c in two each. Tests: in-zone
       targets, glue, A and AAAA servers, cuts in a cycle, a group with a protected member, a PTR in
       a group, the deadline at its edge and past a u64.
-- [ ] Aging, A4b1: `Zone::expire`, one sweep before its bound, private to the crate: the zones
+- [x] Aging, A4b1: `Zone::expire`, one sweep before its bound, private to the crate: the zones
       that no sweep takes, every stale group whole, the SOA as the zone holds it, with its serial
       moved once by the scheme, and the records in the order of the zone. A rule that the zone after
       breaks refuses the whole sweep, with the change that it meant to make and the counts of what
