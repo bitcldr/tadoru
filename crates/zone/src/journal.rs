@@ -2261,7 +2261,9 @@ mod tests {
     /// octets of valid transactions to build, the fields of a header to seal, the header of a
     /// remake as it is and as fields to seal, a frozen journal, a thawed one, a change after a
     /// freeze, the fields of a freeze that holds a record or moves its serial, to seal, and a
-    /// change that holds each flag of a record turned off or on. Written with
+    /// change that holds each flag of a record turned off or on. Then journals for the reader of
+    /// frames, whose first octet also picks the frame it starts at, the sizes of its reads, and an
+    /// interrupted read, a ceiling or a failure of its source. Written with
     /// `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds`, and held to that writer here.
     #[test]
     fn seeds_for_the_journal_read_target() {
@@ -2370,6 +2372,39 @@ mod tests {
             ("sealed-freeze-moving", freeze_moving),
             ("flagged", raw(&flagged)),
             ("times-alone", raw(&times_alone)),
+            // From the second frame, by reads of 8 and 1 octets.
+            ("frames-chunked", [&[0x1c], &whole[..]].concat()),
+            // Reads of 2 and 98 octets, with an interrupted read every third call.
+            ("frames-interrupted", [&[0x24], &whole[..]].concat()),
+            ("frames-ceiling", [&[0x48], &whole[..]].concat()),
+            (
+                "frames-torn-ceiling",
+                [&[0x48], &whole[..starts[2] - 5]].concat(),
+            ),
+            // From the end, with reads of 4 and 389 octets, over a source that fails.
+            ("frames-failing", [&[0x8c], &whole[..]].concat()),
+            (
+                "frames-built-failing",
+                vec![0xce, 0, 41, 7, 9, 2, 1, 1, 200, 2, 3, 2, 4, 5],
+            ),
+            // A ceiling at the first frame, and a failure before it that no read reaches.
+            ("frames-ceiling-at-start", vec![0xf9]),
+            // A ceiling three octets into the first frame: its last two octets say 165.
+            (
+                "frames-ceiling-in-a-head",
+                [&[0x48], &whole[..], &[165, 0]].concat(),
+            ),
+            // The fields of a frame of sequence 0, which follow no base.
+            ("sealed-sequence-zero", {
+                let mut zero = Vec::new();
+                transaction(0).write(&mut zero).unwrap();
+                [&[1], &zero[layout::LENGTH..zero.len() - layout::CHECKSUM]].concat()
+            }),
+            // A length past the largest frame of the writer, with its check, which reads short.
+            ("frame-past-the-largest", {
+                let length = u32::MAX.to_be_bytes();
+                [&[0], &empty[..], &length, &length_check(u32::MAX)].concat()
+            }),
         ];
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/journal_read");
         for (label, bytes) in seeds {
