@@ -1825,6 +1825,14 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
 - [ ] The record change of ADR-095, task 7b: `config`: the decision in this process of an append
       that did not settle, with `Append::Io` naming the write or the sync, and its rules of sync.
       Tests: each outcome with no restart, and a sync that failed reads `unknown`.
+      (Parked on 2026-10-23 at the maintainer's call. A try that answers `unknown` needs the next
+      start to stop the zone where the change is on disk after all. The review found that the row
+      of the record change is the wrong place for that fact. A client that reuses its key after 24
+      hours deletes the row. The rows of a deleted zone never go, and they can fill the bound of
+      the audit. The way back is a small table of its own for each change that did not land, kept
+      until its journal no longer holds it. Until then, an append that did not settle holds its
+      zone until 8a and 8b let a start recover it. The plan, the code and the reviews are on the
+      branches `lanec-7b` and `lanec-7b-r1fix`.)
 - [ ] The record change of ADR-095, task 8a: `config`: the scan of the recovery in `recover`, of
       the rows that the start of 6b1 lists, and the check of each settled row with a journal place
       against the journal. A `failed` or `unknown` row with a frame of its command, and a frame of
