@@ -79,7 +79,9 @@ pub use stub_learn::{LearnError, Learned, Learning};
 pub use stub_set::{
     MAX_STUBS, StubInForce, StubSetError, StubSource, StubZone, Stubs, StubsInForce,
 };
-pub use update::{Applied, Change, Ignored, MAX_UPDATE_RECORDS, Times, TimesError, UpdateError};
+pub use update::{
+    Applied, Change, Ignored, MAX_UPDATE_RECORDS, TimeChangeError, Times, TimesError, UpdateError,
+};
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};

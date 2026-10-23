@@ -2003,7 +2003,7 @@ undo. `03-config-store-and-api/14-backup-restore.md` gets a note in the same com
 
 ADR-156 decides the design, and the aging tasks of `10-dynamic-updates-later.md` build it.
 
-As built so far (A1a2 to A1b4):
+As built so far (A1a2 to A1b5):
 
 - `Zone` keeps `times`, a map from the identity of each served record (`RecordKey`) to its time. The
   marks of the files give the times, each turned into the identity of its record before the compile
@@ -2035,6 +2035,16 @@ As built so far (A1a2 to A1b4):
   `JournalError::TimeUnwritten`, so no frame drops a time without a word, and `Zone::applied` sets
   a time only where the frame carries it. Review found the field open to any writer (B3C-002,
   B3C-003). `config` builds its changes with no time until A2b fills them.
+- `Zone::time_change` (A1b5) gives the change of times alone that sets or clears the time of each
+  record of a list, and the zone after it. It checks the whole list first: a zone that this build
+  serves itself, a record of another class than IN, a record that the zone does not serve as
+  written, the SOA, and a record named twice are refused. Then an entry that changes nothing goes,
+  and the rest go in canonical DNS order, so two orders of one list write the same frame. The zone
+  after is the zone with its times changed, with no replay or compile of its records, as ADR-156
+  point 3 asks. Its frame is `Transaction::change` at the serial of the zone, and its replay gives
+  the same records, times and serial. The replay compiles the zone again, so the case of the name
+  that a name keeps, where its records spell it in two cases, and the order of the glue of one
+  owner, can differ. A3 writes it for a refresh.
 - The replay and the fold read the times of a frame. An `Addition::New` of a record that the zone
   serves as written after the removals sets or clears its time, and one of any other record adds it,
   with its time or none. The SOA is never a time change. A time on `TurnedOn`, on `AddedOff`, on a

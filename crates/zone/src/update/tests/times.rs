@@ -925,3 +925,243 @@ fn the_carried_times_are_in_canonical_order() {
         .collect();
     assert_eq!(owners, ["ab.home.arpa.", "b.home.arpa."]);
 }
+
+/// A record of `marked` at `owner`, A 192.0.2.`last`, at `ttl`.
+fn host(owner: &str, ttl: u32, last: u8) -> Record<'static> {
+    Record::new(at(owner), Class::IN, Ttl::new(ttl).unwrap(), a(last))
+}
+
+/// A change of times alone sets the time of `mail`, a static record, clears the time of `www` and
+/// gives `WEB` another. The zone after holds those times, written out, and the same records and
+/// serial. The frame of the change at the serial of the zone replays, alone and in a fold, to the
+/// same zone. The change adds the three records in canonical DNS order, and a list in the other
+/// order gives the same change and the same bytes of its frame. Breaks: sort nothing in
+/// `Zone::time_change`; set no time on the zone after.
+#[test]
+fn a_change_of_times_alone_gives_its_zone_and_replays_to_it() {
+    let zone = marked();
+    let (mail, www) = (host("mail", 300, 25), host("www", 60, 80));
+    let web = host("WEB", 300, 81);
+    let entries = vec![
+        (www.clone(), None),
+        (mail.clone(), Refreshed::new(DAY_6)),
+        (web.clone(), Refreshed::new(DAY_5)),
+    ];
+    let (change, after) = zone.time_change(entries.clone()).unwrap();
+    assert_eq!(
+        times(&after),
+        [
+            format!("b.a.home.arpa. A 192.0.2.90 {DAY_3}"),
+            format!("a.b.home.arpa. A 192.0.2.91 {DAY_4}"),
+            format!("lab.home.arpa. NS ns.lab.home.arpa. {DAY_5}"),
+            format!(
+                "lab.home.arpa. DS 12345 13 2 \
+                 0000000000000000000000000000000000000000000000000000000000000000 {DAY_5}"
+            ),
+            format!("ns.lab.home.arpa. A 192.0.2.53 {DAY_6}"),
+            format!("mail.home.arpa. A 192.0.2.25 {DAY_6}"),
+            format!("web.home.arpa. A 192.0.2.81 {DAY_5}"),
+        ]
+    );
+    assert_eq!(after.soa().serial, zone.soa().serial);
+    assert_eq!(after.holds().count(), zone.holds().count());
+    assert_eq!(change.added, [mail.clone(), web.clone(), www]);
+    assert_eq!(
+        change.times.as_slice(),
+        [
+            (mail, Refreshed::new(DAY_6).unwrap()),
+            (web, Refreshed::new(DAY_5).unwrap())
+        ]
+    );
+    let serial = zone.soa().serial;
+    let frame_of = |change: &Change| {
+        crate::journal::Transaction::change(1, (serial, serial), 1, [0; 16], change).unwrap()
+    };
+    let frame = frame_of(&change);
+    assert_eq!(zone.replay(&frame).unwrap(), after);
+    assert_eq!(
+        zone.replay_all(std::slice::from_ref(&frame)).unwrap(),
+        after
+    );
+    assert_eq!(
+        change.text_bound_after(&zone, zone.text_bound()),
+        Some(after.text_bound())
+    );
+    let mut reversed = entries;
+    reversed.reverse();
+    let (again, _) = zone.time_change(reversed).unwrap();
+    assert_eq!(again, change);
+    let bytes = |frame: &crate::journal::Transaction| {
+        let mut out = Vec::new();
+        frame.write(&mut out).unwrap();
+        out
+    };
+    assert_eq!(bytes(&frame_of(&again)), bytes(&frame));
+}
+
+/// An entry that changes nothing goes: the time that the record holds, or a clear of a static
+/// record. A list of such entries alone gives the empty change, which writes no frame, and the
+/// zone as it was. Break: keep every entry in `Zone::time_change`.
+#[test]
+fn a_time_change_that_changes_nothing_is_the_empty_change() {
+    let zone = marked();
+    let (change, after) = zone
+        .time_change(vec![
+            (host("www", 60, 80), Refreshed::new(DAY_1)),
+            (host("mail", 300, 25), None),
+        ])
+        .unwrap();
+    assert!(change.is_empty(), "{change:?}");
+    assert_eq!(after, zone);
+}
+
+/// A change of times alone is refused for a record that the zone does not serve as written (at
+/// another lifetime, in another case of the owner, or not at all), for the SOA, and for a record
+/// named twice. The whole list is checked before an entry that changes nothing goes, so two
+/// entries of `www` that change nothing are refused too (A1BP-010). Breaks: check a record twice
+/// after the no-ops go; take the SOA; take a record that the zone serves at another lifetime.
+#[test]
+fn a_time_change_is_refused_for_a_record_not_served_the_soa_or_a_record_twice() {
+    let zone = marked();
+    let day_6 = Refreshed::new(DAY_6);
+    for record in [
+        host("www", 600, 80),
+        host("WWW", 60, 80),
+        host("gone", 300, 77),
+    ] {
+        assert_eq!(
+            zone.time_change(vec![(record.clone(), day_6)]),
+            Err(TimeChangeError::NotServed {
+                name: record.name.clone(),
+                rtype: RecordType::A,
+            })
+        );
+    }
+    let soa = zone
+        .holds()
+        .find(|record| record.record_type() == RecordType::SOA)
+        .unwrap()
+        .clone();
+    assert_eq!(
+        zone.time_change(vec![(soa, None)]),
+        Err(TimeChangeError::Soa)
+    );
+    let www = host("www", 60, 80);
+    for second in [None, day_6, Refreshed::new(DAY_1)] {
+        let first = Refreshed::new(DAY_1);
+        assert_eq!(
+            zone.time_change(vec![(www.clone(), first), (www.clone(), second)]),
+            Err(TimeChangeError::Twice {
+                name: at("www"),
+                rtype: RecordType::A,
+            })
+        );
+    }
+}
+
+/// A change of times alone of a zone that this build serves itself is refused, as `Zone::update`
+/// refuses one, and so is one with a record of another class than IN, which the replay of its
+/// frame would refuse. The same record in class IN passes (B3C-001, B3N-006). Breaks: take any
+/// class in `Zone::time_change`; take a built-in zone.
+#[test]
+fn a_time_change_is_refused_for_another_class_and_a_built_in_zone() {
+    let zone = marked();
+    let in_class = host("www", 60, 80);
+    let mut none = in_class.clone();
+    none.class = Class::NONE;
+    let time = Refreshed::new(DAY_6);
+    assert!(zone.time_change(vec![(in_class.clone(), time)]).is_ok());
+    assert_eq!(
+        zone.time_change(vec![(none, time)]),
+        Err(TimeChangeError::Class {
+            name: at("www"),
+            rtype: RecordType::A,
+        })
+    );
+    let mut built_in = zone.clone();
+    built_in.origin = crate::Origin::BuiltIn;
+    assert_eq!(
+        built_in.time_change(vec![(in_class, time)]),
+        Err(TimeChangeError::BuiltIn)
+    );
+}
+
+/// On drawn zones, a change of times alone gives the zone that the replay of its frame gives: the
+/// same records, the same times and the same serial, and the bound that the change carries. Each
+/// zone mixes the case of an owner, holds a cut with glue in two orders, an ANAME, records turned
+/// off and marks on drawn lines. The replay compiles the zone again, so the case that a name keeps
+/// and the order of the glue of one owner are not compared (B3N-004). Break: set no time on the
+/// zone after in `Zone::time_change`.
+#[test]
+fn a_time_change_gives_what_the_replay_of_its_frame_gives_on_drawn_zones() {
+    let identities = |zone: &Zone| {
+        let mut all: Vec<Identity> = zone.holds().map(identity).collect();
+        all.sort();
+        all
+    };
+    for seed in 1..=200u64 {
+        let mut draw = crate::testing::Draw(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let (_, text) = crate::testing::drawn_zone(&mut draw);
+        let mut marked = String::new();
+        for line in text.lines() {
+            marked += line;
+            if !line.starts_with(';')
+                && line.contains(" IN ")
+                && !line.contains(" SOA ")
+                && draw.below(3) == 0
+            {
+                marked += " ;refreshed=2026-10-01T00:00:00Z";
+            }
+            marked += "\n";
+        }
+        marked += "lab IN NS ns.lab\nns.lab IN A 192.0.2.54\nns.lab IN A 192.0.2.53\n\
+                   Www IN TXT \"x\"\nwww 60 IN A 192.0.2.80 ;refreshed=2026-10-02T00:00:00Z\n\
+                   alias IN ANAME www\n";
+        let zone = Zone::read(
+            ZoneId::new("home-arpa").unwrap(),
+            name("home.arpa"),
+            &marked,
+        )
+        .unwrap();
+        let held: Vec<Record<'static>> = zone
+            .holds()
+            .filter(|record| record.record_type() != RecordType::SOA)
+            .cloned()
+            .collect();
+        let mut seen = HashSet::new();
+        let mut entries = Vec::new();
+        for _ in 0..draw.below(6) + 1 {
+            let record = held[draw.below(held.len())].clone();
+            if !seen.insert(crate::record_key(&record)) {
+                continue;
+            }
+            let time = match draw.below(3) {
+                0 => None,
+                _ => {
+                    Refreshed::new(1_790_000_000 + 3_600 * u64::try_from(draw.below(100)).unwrap())
+                }
+            };
+            entries.push((record, time));
+        }
+        let (change, after) = zone.time_change(entries).unwrap();
+        // A change of nothing writes no frame, and leaves the zone as it was.
+        if change.is_empty() {
+            assert_eq!(after, zone, "seed {seed}");
+            continue;
+        }
+        let serial = zone.soa().serial;
+        let frame =
+            crate::journal::Transaction::change(1, (serial, serial), 1, [0; 16], &change).unwrap();
+        let replayed = zone
+            .replay(&frame)
+            .unwrap_or_else(|error| panic!("seed {seed}: {error} for {change:?}"));
+        assert_eq!(identities(&after), identities(&replayed), "seed {seed}");
+        assert_eq!(times(&after), times(&replayed), "seed {seed}");
+        assert_eq!(after.soa().serial, replayed.soa().serial, "seed {seed}");
+        assert_eq!(
+            change.text_bound_after(&zone, zone.text_bound()),
+            Some(after.text_bound()),
+            "seed {seed}"
+        );
+    }
+}

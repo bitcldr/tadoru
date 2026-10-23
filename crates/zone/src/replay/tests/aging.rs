@@ -811,3 +811,41 @@ fn seeds_of_the_bound_for_the_replay_fold_target() {
         );
     }
 }
+
+/// The seeds of the fuzz target `replay_fold` for the frames of `Zone::time_change`: a set on a
+/// static record, a clear, a new time, and all three at once, each at the serial of the zone.
+#[test]
+fn seeds_of_time_changes_for_the_replay_fold_target() {
+    let zone = marked();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/replay_fold");
+    let set = (
+        record("mail IN A 192.0.2.25"),
+        Refreshed::new(1_790_000_000),
+    );
+    let clear = (record("www 60 IN A 192.0.2.80"), None);
+    let again = (
+        record("alias 60 IN CNAME mail"),
+        Refreshed::new(1_790_000_000),
+    );
+    for (label, entries) in [
+        ("time-change-set", vec![set.clone()]),
+        ("time-change-clear", vec![clear.clone()]),
+        ("time-change-again", vec![again.clone()]),
+        ("time-change-all", vec![set, clear, again]),
+    ] {
+        let (change, after) = zone.time_change(entries).unwrap();
+        let serial = zone.soa().serial;
+        let frame = Transaction::change(1, (serial, serial), 1, [0; 16], &change).unwrap();
+        assert_eq!(zone.replay(&frame).unwrap(), after, "{label}");
+        let bytes = fold_input(MARKED, std::slice::from_ref(&frame));
+        if std::env::var_os("TADORU_WRITE_FUZZ_SEEDS").is_some() {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(label), &bytes).unwrap();
+        }
+        assert_eq!(
+            std::fs::read(dir.join(label)).unwrap(),
+            bytes,
+            "{label} is stale: TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds"
+        );
+    }
+}
