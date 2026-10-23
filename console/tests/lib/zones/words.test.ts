@@ -96,6 +96,7 @@ test("the page and the table use the keys of the table", () => {
     "zones.removeDescription",
     "zones.removed",
     "zones.thawFirst",
+    "zones.updatesOnServer",
     "zones.rowActions",
     "zones.actions",
     "zones.turnOff",

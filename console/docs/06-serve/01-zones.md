@@ -291,7 +291,8 @@ The code is `zoneMenu(zone, role)` in `lib/zones/view.ts`, `lib/zones/change.ts`
   it in `If-Match`. A read with no tag fails them with the `failed` toast, as the list does.
   "Freeze" and "Thaw" send a key and no tag.
 - `zoneMenu` gives the items by `enabled` and `state`, in this order: "Turn off" or "Turn on",
-  "Freeze", "Remove zone". A frozen zone gets "Thaw" and the disabled line "Thaw the zone first."
+  "Freeze", "Remove zone". "Replace records from a file" comes after "Freeze". See
+  `02-zone-files-and-stubs.md`. A frozen zone gets "Thaw" and the disabled line "Thaw the zone first."
   in place of
   the turn and the removal. The server refuses both for a frozen zone. A
   `viewer` and a stub get no items, so the page shows no menu.
@@ -303,7 +304,8 @@ The code is `zoneMenu(zone, role)` in `lib/zones/view.ts`, `lib/zones/change.ts`
   gives `gone` (a result of `zoneOutcome`, not a toast), which the page shows as the toast
   "{{name}} is gone. Another change removed it." and goes back to the list.
   A 422 of a thaw and an unknown thaw stay in the dialog, the second with the line
-  `zones.thawUnknown`. Every other 422 and unknown outcome shows the `failed` toast.
+  `zones.thawUnknown`. Every other 422 and unknown outcome shows the `failed` toast. The replace of a zone follows a thaw
+  here: see `02-zone-files-and-stubs.md`.
 - After a landed change the page reads the zone and its records again.
 - One change at a time: `useZoneChange` keeps a `busy` state from the send to the outcome. The
   menu button is off while a change or a read of the page is in flight, and a click that comes

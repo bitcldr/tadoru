@@ -441,7 +441,7 @@ These keys are new. The keys of `01-zones.md` stay as they are. Kind reuses `zon
 - [x] Add "From a zone file" to the Add dialog, with the shared field
       `components/zones/zone-file-field.tsx` and `lib/zones/import.ts` (`fileTooLarge`, `zoneText`,
       `nameFromFile`, `fileSize`, `importProblem`), with their tests. Update `manual/zones.md`.
-- [ ] Prepare the page of one zone for the replace: the new `dialog` step of `PageStep`, `replace`
+- [x] Prepare the page of one zone for the replace: the new `dialog` step of `PageStep`, `replace`
       in `outcome.ts` and in `pageStep`, and `replace` and `updatesOnServer` in `zoneMenu`. Adjust
       `components/zones/thaw-dialog.tsx` and `hooks/use-zone-change.ts` to the new step, with their
       tests.

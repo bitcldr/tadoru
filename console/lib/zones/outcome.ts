@@ -7,7 +7,7 @@ import type { Problem } from "../api/problem.ts"
 import type { Notice } from "../feedback/toast.ts"
 import type { SentOutcome } from "../settings/save.ts"
 
-export type ZoneAction = "add" | "remove" | "turnOff" | "turnOn" | "freeze" | "thaw"
+export type ZoneAction = "add" | "remove" | "turnOff" | "turnOn" | "freeze" | "thaw" | "replace"
 
 // The field of the Add dialog that the server names.
 export type ZoneField = "id"
@@ -18,7 +18,7 @@ export type ZoneResult =
   // The words of the server under the Id field of the Add dialog.
   | { kind: "field"; field: ZoneField; problem: Problem }
   // The words of the server above the fields of the Add dialog, or in the
-  // Thaw dialog.
+  // Thaw or the Replace dialog.
   | { kind: "form"; problem: Problem }
   // The line of a form. The same action sends the same key.
   | { kind: "unknown"; problem: Problem }
@@ -67,7 +67,7 @@ function toastFailed(problem: Problem): ZoneResult {
 
 // A 422, or the replay of a first refusal, which holds the first one.
 function refused(action: ZoneAction, problem: Problem): ZoneResult {
-  if (action === "add" || action === "thaw") return { kind: "form", problem }
+  if (action === "add" || action === "thaw" || action === "replace") return { kind: "form", problem }
   return toastFailed(problem)
 }
 
@@ -76,7 +76,7 @@ function failed(action: ZoneAction, problem: Problem, name: string): ZoneResult 
   if (action === "add") {
     return problem.type === ZONE_EXISTS ? { kind: "field", field: "id", problem } : { kind: "form", problem }
   }
-  const turn = action === "remove" || action === "turnOff" || action === "turnOn"
+  const turn = action === "remove" || action === "turnOff" || action === "turnOn" || action === "replace"
   if (turn && problem.status === 409 && problem.type === ZONE_FROZEN) {
     return {
       kind: "toast",

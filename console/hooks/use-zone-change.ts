@@ -158,7 +158,8 @@ export function useZoneChange({ id, name, tag, pendingRef, reload }: Options) {
     const step = pageStep("thaw", outcome, name)
     if (step.kind === "dialog") {
       setThawProblem(step.problem)
-      setThawUnknown(step.unknown)
+      setThawUnknown(step.line === "unknown")
+      if (step.reload) reload()
       return
     }
     setThawOpen(false)

@@ -89,14 +89,14 @@ test("a 422 of a thaw shows the words of the server in the dialog", () => {
 
 test("an unknown outcome of every action gives the line of a form", () => {
   const p = problem(503, "still-writing")
-  for (const action of ["remove", "turnOff", "turnOn", "freeze", "thaw"] as const satisfies ZoneAction[]) {
+  for (const action of ["remove", "turnOff", "turnOn", "freeze", "thaw", "replace"] as const satisfies ZoneAction[]) {
     assert.deepEqual(zoneOutcome(action, { kind: "unknown", problem: p }, NAME), { kind: "unknown", problem: p })
   }
 })
 
 test("a failure of every other action gives the failed toast with the words of the server", () => {
   const p = problem(500, "internal")
-  for (const action of ["remove", "turnOff", "turnOn", "freeze", "thaw"] as const satisfies ZoneAction[]) {
+  for (const action of ["remove", "turnOff", "turnOn", "freeze", "thaw", "replace"] as const satisfies ZoneAction[]) {
     assert.deepEqual(zoneOutcome(action, failed(p), NAME), {
       kind: "toast",
       notice: { kind: "failed", problem: p },
@@ -117,4 +117,15 @@ test("fieldOfZoneProblem of zone-exists", () => {
 test("fieldOfZoneProblem of an invalid-zone and a new-zone gives no field", () => {
   assert.equal(fieldOfZoneProblem(problem(422, "invalid-zone")), null)
   assert.equal(fieldOfZoneProblem(problem(422, "new-zone")), null)
+})
+
+test("a 422 of a replace shows in the dialog, and a frozen zone says to thaw first", () => {
+  const p = problem(422, "invalid-zone")
+  assert.deepEqual(zoneOutcome("replace", refused(p), NAME), { kind: "form", problem: p })
+  assert.deepEqual(zoneOutcome("replace", failed(problem(409, "zone-frozen")), NAME), {
+    kind: "toast",
+    notice: { kind: "failedPhrase", phrase: { key: "zones.thawFirst", values: {} } },
+    reload: false,
+  })
+  assert.deepEqual(zoneOutcome("replace", failed(problem(404, "not-found")), NAME).kind, "gone")
 })
