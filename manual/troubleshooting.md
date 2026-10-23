@@ -1426,12 +1426,18 @@ lock holds that file, and a new file under the name is another lock.
 ## A journal that its prune finds damaged
 
 The server prunes the journal of a zone, `updates.jnl`, by a copy that reads it a frame at a time.
-Where the copy finds a damaged frame, the log holds the warning `the journal of a zone holds a
-damaged frame, so its prune waits behind the other due zones`. Its fields are `zone`, `offset` and
-`why`.
+Where the copy finds damage that lasts, the log holds the warning `the copy of the journal of a
+zone meets damage that lasts, so its prune waits behind the other due zones`. Its fields are
+`zone`, `offset` and `why`.
 
-`offset` is the octet of the journal where the damaged frame starts. `why` is the kind of damage:
-`Length`, `Size`, `Checksum`, `Fields` or `Sequence`.
+`offset` is the octet of the journal where the damage is. `why` says what it is:
+
+- `holds a damaged frame`, with the kind of damage: `Length`, `Size`, `Checksum`, `Fields` or
+  `Sequence`.
+- `ends before the end that the zone serves`: the file is shorter than the updates that the zone
+  answered.
+- `holds another history at the end that the zone serves`: the frames of the file are not the ones
+  that the zone answered.
 
 The journal keeps every octet, and the prune leaves no copy. The zone waits behind every zone that
 is due for a prune and has no damage. The prune reads that journal again after an hour, or at once

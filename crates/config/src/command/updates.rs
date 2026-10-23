@@ -27565,6 +27565,76 @@ pub(super) mod tests {
         log.matches(text).count()
     }
 
+    /// A head At on another journal than the one of the plan gives the copy no end to reach: the
+    /// plans leave the zone as unsettled, and no copy begins (JFRN-007).
+    #[test]
+    fn a_head_on_another_journal_leaves_the_zone_unsettled() {
+        let (dir, manager, _live, _journal) = due_for_a_prune();
+        let Some(Head::At {
+            place,
+            history,
+            revision,
+            header_base,
+        }) = manager.head(&example_test())
+        else {
+            panic!("a head");
+        };
+        let elsewhere = state::JournalPlace {
+            journal: [9; 16],
+            ..place
+        };
+        manager.set_head(
+            &example_test(),
+            Head::At {
+                place: elsewhere,
+                history,
+                revision,
+                header_base,
+            },
+        );
+        assert!(manager.prune_leaves_for_tests(&example_test()));
+        let made = || crate::journal::rewrite::MADE.with(std::cell::Cell::get);
+        let before = made();
+        assert_eq!(prune_now(&manager), None);
+        assert_eq!(made(), before);
+        assert!(!copy_of(&dir).exists());
+    }
+
+    /// A head at the end of its journal with another history than the file holds there does not
+    /// pass with time, so it lasts as damage at the end, as a damaged frame does (JFRN-002).
+    #[test]
+    fn another_history_at_the_served_end_lasts_as_damage() {
+        let (dir, manager, _live, _journal) = due_for_a_prune();
+        let Some(Head::At {
+            place,
+            revision,
+            header_base,
+            ..
+        }) = manager.head(&example_test())
+        else {
+            panic!("a head");
+        };
+        manager.set_head(
+            &example_test(),
+            Head::At {
+                place,
+                history: [1; 32],
+                revision,
+                header_base,
+            },
+        );
+        let end = std::fs::metadata(journal(&dir)).unwrap().len();
+        assert_eq!(
+            prune_now(&manager),
+            Some(super::super::Pruned::Damaged {
+                offset: end,
+                why: crate::journal::Lasting::OtherHistory,
+            })
+        );
+        assert!(manager.prune_damaged_at(&example_test()).is_some());
+        assert!(!copy_of(&dir).exists());
+    }
+
     /// A journal with a damaged frame below the end that the zone serves is no change under the
     /// copy: the prune says where, keeps every octet and no copy, and puts the zone behind the
     /// zones with no damage. It does not copy the journal again within the hour while the file
@@ -27593,10 +27663,10 @@ pub(super) mod tests {
         };
         let damaged = Some(super::super::Pruned::Damaged {
             offset: u64::try_from(second).unwrap(),
-            why: super::super::journal_prune::Lasting::Frame(zone::journal::Damage::Checksum),
+            why: crate::journal::Lasting::Frame(zone::journal::Damage::Checksum),
         });
         let made = || crate::journal::rewrite::MADE.with(std::cell::Cell::get);
-        let text = "the journal of a zone holds a damaged frame";
+        let text = "meets damage that lasts";
         let hour = std::time::Duration::from_secs(3600);
         for (later, copies, warned, found) in [
             (0, 1, 1, at),
