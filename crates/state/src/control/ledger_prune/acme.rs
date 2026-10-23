@@ -1,15 +1,18 @@
-//! The rows of ACME before and after the prune of the ledger (ADR-082, ADR-157, task L1b): each
-//! row goes by its own rule, and every reader of `removes` reads a removal whose add went.
+//! The rows of ACME before and after the prune of the ledger (ADR-082, ADR-157, ADR-166, tasks
+//! L1b and L2d4): each row goes by its own rule, and every reader of `removes` reads a removal
+//! whose add went.
 
 #![allow(clippy::unwrap_used)]
+
+use std::time::Instant;
 
 use tadoru_core::{ChangeOrigin, CommandId, CommandState};
 
 use super::super::{AcmeAction, AcmeEntry, AcmeTxt, ControlStore, JournalPlace, Outcome};
+use super::batch::{KEEP, frame, later, past_hold};
 use super::tests::{fresh, snapshot};
 
-/// The time of every old row, and a prune 7 days of 86,400 s and a second past it, written out so
-/// a wrong keep fails.
+/// The time of finish of the old rows and of the later ones, which the prune does not read.
 const OLD: i64 = 1_000;
 const NOW: i64 = 605_801;
 const DIGEST: [u8; 32] = [7; 32];
@@ -108,7 +111,14 @@ fn each_acme_row_goes_by_its_own_rule() {
         .collect();
     assert_eq!(held, ["held", "kept", "placed", "waits"]);
 
-    assert_eq!(store.prune_journal_commands(NOW, 100).unwrap(), 6);
+    let start = Instant::now();
+    let stamped = store.ledger_batch(frame(start), &|| start).unwrap();
+    assert_eq!((stamped.stamped, stamped.deleted), (9, 0));
+    let past = past_hold(start).0;
+    assert_eq!(
+        store.ledger_batch(frame(start), &|| past).unwrap().deleted,
+        6
+    );
     assert_eq!(ids(&store), ["held", "kept", "placed", "waits"]);
     for gone in [
         "released",
@@ -135,16 +145,34 @@ fn each_acme_row_goes_by_its_own_rule() {
 /// A removal whose add went reads as before, and no reader follows `removes` to an error
 /// (review LPP-003): `acme_entry` and `acme_row` decode it, its repeat answers from its row, the
 /// trigger `acme_removal_settles` and `fail_releasing` find no add and change no row of another
-/// command, and `held_adds` is unchanged.
+/// command, and `held_adds` is unchanged. The removal finishes a minute after the add is stamped,
+/// and the batch runs 30 s after the add can go.
 #[test]
 fn a_removal_whose_add_went_reads_as_before() {
     let (_dir, store) = fresh();
+    let start = Instant::now();
     record(&store, "add", AcmeAction::Add, OLD);
     applied(&store, "add", OLD, 1);
+    assert_eq!(
+        store.ledger_batch(frame(start), &|| start).unwrap().stamped,
+        1
+    );
     let young = NOW - 60;
     record(&store, "removal", removal("add"), young);
     applied(&store, "removal", young, 2);
-    assert_eq!(store.prune_journal_commands(NOW, 100).unwrap(), 1);
+    let minute = later(start, 60);
+    assert_eq!(
+        store
+            .ledger_batch(frame(start), &|| minute)
+            .unwrap()
+            .stamped,
+        1
+    );
+    let past = later(start, KEEP.unsigned_abs() + 30);
+    assert_eq!(
+        store.ledger_batch(frame(start), &|| past).unwrap().deleted,
+        1
+    );
     assert_eq!(store.get(&id("add")).unwrap(), None);
 
     let (entry, held) = store.acme_entry(&id("removal")).unwrap().unwrap();
