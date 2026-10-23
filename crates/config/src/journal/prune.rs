@@ -228,6 +228,8 @@ pub struct Due<'a> {
     pub since: Instant,
     /// Its prune gave up a tick, because a stream of updates outran the copy.
     pub gave_up: bool,
+    /// Its copy found damage that lasts, so it goes behind every zone with none.
+    pub damaged: bool,
     /// The frames and the octets that its plan drops.
     pub frames: u64,
     pub octets: u64,
@@ -235,13 +237,14 @@ pub struct Due<'a> {
 
 /// The zone that the tick takes at `at`: in the fair order, the first that does not give way to
 /// waiting updates ([`gives_way`]), or `None` where each one gives way. The fair order takes the
-/// zones whose prune never gave up a tick before those that did, each part the one due longest
-/// first, and the name breaks a tie. So a zone that its updates outrun does not hold off the
-/// others, and the order does not depend on the order of the list. The checkpoint tick passes
+/// zones whose journal holds no damage before those that do, then the zones whose prune never gave
+/// up a tick before those that did, each part the one due longest first, and the name breaks a
+/// tie. So a damaged zone, or one that its updates outrun, does not hold off the others, and the
+/// order does not depend on the order of the list. The checkpoint tick passes
 /// over a zone that gives way the same way.
 pub fn next<'a>(due: &[Due<'a>], busy: bool, at: Instant) -> Option<Due<'a>> {
     let mut order: Vec<Due<'a>> = due.to_vec();
-    order.sort_by_key(|zone| (zone.gave_up, zone.since, zone.name));
+    order.sort_by_key(|zone| (zone.damaged, zone.gave_up, zone.since, zone.name));
     order.into_iter().find(|zone| {
         !gives_way(
             busy,
@@ -571,9 +574,32 @@ mod tests {
             name,
             since,
             gave_up,
+            damaged: false,
             frames,
             octets: 1,
         }
+    }
+
+    /// A zone whose journal holds damage goes behind every zone with none, those that gave up a
+    /// tick included: A is damaged and due first, B is due later and gave up, so the tick takes B.
+    /// Review found a damaged zone that held off a zone that gave up (JFRN-001).
+    #[test]
+    fn a_damaged_zone_goes_behind_a_zone_that_gave_up() {
+        let start = Instant::now();
+        let at = start + Duration::from_secs(60);
+        let damaged = Due {
+            damaged: true,
+            ..due("a-test", start, true, 1)
+        };
+        let list = [
+            damaged,
+            due("b-test", start + Duration::from_secs(5), true, 1),
+        ];
+        assert_eq!(next(&list, false, at).map(|zone| zone.name), Some("b-test"));
+        assert_eq!(
+            next(&list[..1], false, at).map(|zone| zone.name),
+            Some("a-test")
+        );
     }
 
     /// The tick takes the zone due longest, the name breaking a tie whatever the order of the

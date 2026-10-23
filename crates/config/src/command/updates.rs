@@ -27317,6 +27317,18 @@ pub(super) mod tests {
     fn a_due_journal_is_pruned_behind_its_kept_revisions() {
         let (dir, manager, _live, journal) = due_for_a_prune();
         assert_eq!(journal_frames(&dir), (0, vec![1, 2, 3, 4, 5, 6]));
+        // The octets of frames 1 to 5, which the prune drops, as the writer writes them.
+        let dropped: usize =
+            zone::journal::read(&std::fs::read(super::tests::journal(&dir)).unwrap())
+                .unwrap()
+                .transactions[..5]
+                .iter()
+                .map(|(transaction, _)| {
+                    let mut written = Vec::new();
+                    transaction.write(&mut written).unwrap();
+                    written.len()
+                })
+                .sum();
         let before = records_version(&manager).unwrap();
         let Some(super::super::Pruned::Done {
             base,
@@ -27327,7 +27339,7 @@ pub(super) mod tests {
             panic!("a prune");
         };
         assert_eq!((base, frames), (5, 5));
-        assert!(octets > 0);
+        assert_eq!(octets, u64::try_from(dropped).unwrap());
         assert_eq!(journal_frames(&dir), (5, vec![6]));
         assert_eq!(manager.control.journal(journal).unwrap().unwrap().base, 5);
         let Some(Head::At {
@@ -27516,6 +27528,207 @@ pub(super) mod tests {
         });
         assert_eq!(prune_now(&manager), Some(super::super::Pruned::Changed));
         assert!(!copy_of(&dir).exists());
+    }
+
+    /// The warnings of the log under `f` that hold `text`, at the warn level and above.
+    fn warnings(text: &str, f: impl FnOnce()) -> usize {
+        #[derive(Clone, Default)]
+        struct Kept(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Kept {
+            fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buffer);
+                Ok(buffer.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Kept {
+            type Writer = Self;
+            fn make_writer(&'a self) -> Self::Writer {
+                self.clone()
+            }
+        }
+        // A second dispatcher for the whole binary, as `zones.rs` says, so a callsite that another
+        // thread meets first still reads as wanted here.
+        static SECOND: std::sync::LazyLock<tracing::Dispatch> = std::sync::LazyLock::new(|| {
+            tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default())
+        });
+        std::sync::LazyLock::force(&SECOND);
+        let kept = Kept::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(kept.clone())
+            .with_max_level(tracing::Level::WARN)
+            .finish();
+        tracing::subscriber::with_default(subscriber, f);
+        let log = String::from_utf8_lossy(&kept.0.lock().unwrap()).into_owned();
+        log.matches(text).count()
+    }
+
+    /// A journal with a damaged frame below the end that the zone serves is no change under the
+    /// copy: the prune says where, keeps every octet and no copy, and puts the zone behind the
+    /// zones with no damage. It does not copy the journal again within the hour while the file
+    /// holds the same journal and no fewer octets, and each copy that finds the damage warns: at
+    /// 0 s, not at 60 s or 3,599 s, again at 3,600 s, and again at once after the file shrinks.
+    #[test]
+    fn a_damaged_journal_waits_behind_and_is_read_once_an_hour() {
+        let (dir, manager, _live, _journal) = due_for_a_prune();
+        let path = journal(&dir);
+        let mut bytes = std::fs::read(&path).unwrap();
+        let first = zone::journal::read(&bytes).unwrap().transactions[0]
+            .0
+            .clone();
+        let mut written = Vec::new();
+        first.write(&mut written).unwrap();
+        // An octet of the fields of the second frame, behind its length and check.
+        let second = zone::journal::Header::OCTETS + written.len();
+        bytes[second + 12] ^= 1;
+        std::fs::write(&path, &bytes).unwrap();
+        let at = std::time::Instant::now();
+        let prune_at = |at: std::time::Instant| {
+            super::super::journal_prune::DUE_AT_ONE.with(|due| due.set(true));
+            let ran = manager.run_one_due_prune(at, false);
+            super::super::journal_prune::DUE_AT_ONE.with(|due| due.set(false));
+            ran.map(|(_, outcome)| outcome.unwrap())
+        };
+        let damaged = Some(super::super::Pruned::Damaged {
+            offset: u64::try_from(second).unwrap(),
+            why: super::super::journal_prune::Lasting::Frame(zone::journal::Damage::Checksum),
+        });
+        let made = || crate::journal::rewrite::MADE.with(std::cell::Cell::get);
+        let text = "the journal of a zone holds a damaged frame";
+        let hour = std::time::Duration::from_secs(3600);
+        for (later, copies, warned, found) in [
+            (0, 1, 1, at),
+            (60, 0, 0, at),
+            (3599, 0, 0, at),
+            (3600, 1, 1, at + hour),
+        ] {
+            let now = at + std::time::Duration::from_secs(later);
+            let before = made();
+            let mut ran = None;
+            assert_eq!(warnings(text, || ran = prune_at(now)), warned, "{later}");
+            assert_eq!(ran, damaged, "{later}");
+            assert_eq!(made() - before, copies, "{later}");
+            assert_eq!(
+                manager.prune_damaged_at(&example_test()),
+                Some(found),
+                "{later}"
+            );
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert!(!copy_of(&dir).exists());
+        // A file with fewer octets is read again at once.
+        std::fs::write(&path, &bytes[..bytes.len() - 1]).unwrap();
+        let before = made();
+        let mut ran = None;
+        let now = at + hour + std::time::Duration::from_secs(1);
+        assert_eq!(warnings(text, || ran = prune_at(now)), 1);
+        assert_eq!((ran, made() - before), (damaged, 1));
+    }
+
+    /// Two zones due for a prune: `example.test` with a damaged second frame, and `other.test`,
+    /// each with five updates before a checkpoint, eleven generations, and one update after. The
+    /// prune of each drops five frames, where it reads.
+    fn two_zones_due_one_damaged() -> (tempfile::TempDir, ConfigManager) {
+        let (dir, manager, _live) = serving();
+        add_other(&manager);
+        for (name, label, last) in [
+            ("u1", "a", 1),
+            ("u2", "b", 2),
+            ("u3", "c", 3),
+            ("u4", "d", 4),
+            ("u5", "e", 5),
+        ] {
+            manager
+                .submit_update(command(name, add(label, last)), 200)
+                .unwrap();
+        }
+        let address = |last: u8| [0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, last];
+        for (name, owner, last) in [
+            ("o1", b"\x02h1", 11),
+            ("o2", b"\x02h2", 12),
+            ("o3", b"\x02h3", 13),
+            ("o4", b"\x02h4", 14),
+            ("o5", b"\x02h5", 15),
+        ] {
+            manager
+                .submit_update(
+                    command_other(name, update_in(OTHER, &address(last), owner)),
+                    200,
+                )
+                .unwrap();
+        }
+        made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
+        made(manager.checkpoint(&other_test(), crate::command::tests::by_hand(), 301));
+        generation(&manager, "note-0", note(), 310);
+        for turn in 1..11_i64 {
+            generation(
+                &manager,
+                &format!("note-{turn}"),
+                super::super::tests::replace("notes/a.md", &format!("{turn}\n")),
+                310 + turn,
+            );
+        }
+        manager
+            .submit_update(command("u6", add("f", 6)), 400)
+            .unwrap();
+        manager
+            .submit_update(
+                command_other("o6", update_in(OTHER, &address(16), b"\x02h6")),
+                400,
+            )
+            .unwrap();
+        state::prune_lock::PruneLock::make(&dir.path().join("state")).unwrap();
+        let path = journal(&dir);
+        let mut bytes = std::fs::read(&path).unwrap();
+        let first = zone::journal::read(&bytes).unwrap().transactions[0]
+            .0
+            .clone();
+        let mut written = Vec::new();
+        first.write(&mut written).unwrap();
+        bytes[zone::journal::Header::OCTETS + written.len() + 12] ^= 1;
+        std::fs::write(&path, &bytes).unwrap();
+        (dir, manager)
+    }
+
+    /// The order of the ticks over two due zones: the first tick takes `example.test`, first by
+    /// name, and finds its damage. The second takes `other.test`, which gives up its tick to a
+    /// stream of updates. The third takes `other.test` again, which gave up, before the damaged
+    /// zone, and prunes it. Review found the order held only by a test of `next`, with no tick
+    /// that reads the damage of a zone into it (JFF-005).
+    #[test]
+    fn a_tick_takes_a_zone_that_gave_up_before_a_damaged_one() {
+        let (_dir, manager) = two_zones_due_one_damaged();
+        let tick = |at: std::time::Instant, outrun: bool| {
+            super::super::journal_prune::DUE_AT_ONE.with(|due| due.set(true));
+            super::super::journal_prune::OUTRUN.with(|outruns| outruns.set(outrun));
+            let ran = manager.run_one_due_prune(at, false);
+            super::super::journal_prune::OUTRUN.with(|outruns| outruns.set(false));
+            super::super::journal_prune::DUE_AT_ONE.with(|due| due.set(false));
+            ran.map(|(zone, outcome)| (zone, outcome.unwrap()))
+        };
+        let at = std::time::Instant::now();
+        let first = tick(at, true);
+        assert!(
+            matches!(
+                &first,
+                Some((zone, super::super::Pruned::Damaged { .. })) if *zone == example_test()
+            ),
+            "{first:?}"
+        );
+        let second = tick(at + std::time::Duration::from_secs(60), true);
+        assert_eq!(second, Some((other_test(), super::super::Pruned::GaveUp)));
+        assert_eq!(manager.prune_waiting(&other_test()), Some((at, true)));
+        let third = tick(at + std::time::Duration::from_secs(120), false);
+        assert!(
+            matches!(
+                &third,
+                Some((zone, super::super::Pruned::Done { base: 5, .. })) if *zone == other_test()
+            ),
+            "{third:?}"
+        );
+        assert!(manager.prune_damaged_at(&example_test()).is_some());
     }
 
     /// A zone that owes the result of a change of records takes no prune, though its head is at

@@ -146,6 +146,8 @@ thread_local! {
     /// Set by a test to run once in the next delta of this thread, after it measured the file.
     pub(crate) static DURING_DELTA: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
+    /// How many copies this thread began, for a test that counts the reads of a journal.
+    pub(crate) static MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Whether a test asked step `step` to fail, which takes the request.
@@ -186,6 +188,8 @@ impl Copy {
         base: u64,
         served: Served,
     ) -> Result<Self, JournalFileError> {
+        #[cfg(test)]
+        MADE.with(|made| made.set(made.get() + 1));
         let directory = zones.join(zone.as_str());
         let old = directory.join(FILE);
         let mut source = BufReader::new(

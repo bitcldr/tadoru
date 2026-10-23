@@ -1423,6 +1423,30 @@ server makes it at its start, as its own user, with mode 0644. These refusals na
 Delete `prune.lock` only with no server, backup or restore running. A process that holds the
 lock holds that file, and a new file under the name is another lock.
 
+## A journal that its prune finds damaged
+
+The server prunes the journal of a zone, `updates.jnl`, by a copy that reads it a frame at a time.
+Where the copy finds a damaged frame, the log holds the warning `the journal of a zone holds a
+damaged frame, so its prune waits behind the other due zones`. Its fields are `zone`, `offset` and
+`why`.
+
+`offset` is the octet of the journal where the damaged frame starts. `why` is the kind of damage:
+`Length`, `Size`, `Checksum`, `Fields` or `Sequence`.
+
+The journal keeps every octet, and the prune leaves no copy. The zone waits behind every zone that
+is due for a prune and has no damage. The prune reads that journal again after an hour, or at once
+where the file is replaced or holds fewer octets, and each read that finds the damage warns again.
+The zone still serves what it served. The next start reads the same damage and stops the zone, so it
+answers SERVFAIL.
+
+1. Stop the server.
+2. Run `tadoru zone journal cut <zone-id>`. It keeps the whole updates before the damage, and drops
+   the rest ([the command line](cli.md)).
+3. Start the server.
+
+A cut drops the updates after the damage. To keep them, restore the state root from a backup that
+holds them instead ([Backup and restore](backup.md)).
+
 ## A restore that did not finish
 
 A start refuses a state root where a restore began and stopped. What is on disk is part
