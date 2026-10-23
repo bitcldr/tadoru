@@ -289,6 +289,20 @@ fn owners(change: &Change) -> Vec<String> {
         .collect()
 }
 
+/// `count` A records at `owner` with the time `mark`, one line each.
+fn addresses(owner: &str, count: usize, mark: &str) -> String {
+    (0..count)
+        .map(|at| {
+            format!(
+                "{owner} A 10.{}.{}.{}{mark}\n",
+                at / 65_536,
+                at / 256 % 256,
+                at % 256
+            )
+        })
+        .collect()
+}
+
 /// A mark of the day `day` of October 2026.
 fn mark(day: u32) -> String {
     format!(" ;refreshed=2026-10-{day:02}T00:00:00Z")
@@ -302,8 +316,10 @@ fn later() -> Refreshed {
 /// The frame of a sweep is the SOA as the zone holds it, a SOA TTL of 300 with a minimum of 30 kept
 /// as written, then the SOA with its serial moved once, by the scheme and the time of the serial,
 /// not the time of the clock of aging (A4P-011, A4P-012). It replays onto the zone before to the
-/// zone after, and the bound of the text that it carries is the bound of the zone after. Breaks:
-/// the SOA of a negative answer; the serial from the time of the clock.
+/// zone after, and the bound of the text that it carries is the bound of the zone after. The header
+/// that the sweep counts is the header that `Transaction::write` writes. Breaks: the SOA of a
+/// negative answer; the serial from the time of the clock; a header of another size. The count
+/// of each record is held by `the_bound_of_one_mib_counts_the_frame_exactly` (A4N-003).
 #[test]
 fn a_sweep_writes_the_soa_as_held_and_moves_its_serial_once() {
     let text = format!(
@@ -340,6 +356,20 @@ fn a_sweep_writes_the_soa_as_held_and_moves_its_serial_once() {
         change.text_bound_after(&zone, zone.text_bound()),
         Some(after.text_bound())
     );
+    let mut bytes = Vec::new();
+    frame.write(&mut bytes).unwrap();
+    let counted = FRAME_FIXED
+        + change
+            .removed
+            .iter()
+            .map(|record| record_octets(record).unwrap() + 1)
+            .sum::<u64>()
+        + change
+            .added
+            .iter()
+            .map(|record| record_octets(record).unwrap() + 9)
+            .sum::<u64>();
+    assert_eq!(counted, u64::try_from(bytes.len()).unwrap());
 }
 
 /// The change lists the records that a sweep removes in the order of the zone: the owner, the
@@ -362,6 +392,194 @@ fn a_sweep_removes_in_the_order_of_the_zone() {
         ]
     );
     assert_eq!(change.removed[3].record_type(), RecordType::A);
+}
+
+/// The bound of a sweep holds 1,000 removed records and a frame of 1 MiB, both taken in, and the
+/// journal format holds a count of a u32 and a length of a u32 (A4P-013). Breaks: `<` for `<=`; the
+/// hard limit one less.
+#[test]
+fn the_bounds_take_their_edges() {
+    assert!(LIMITS.within(1_000, 1 << 20));
+    assert!(!LIMITS.within(1_001, 1 << 20));
+    assert!(!LIMITS.within(1_000, (1 << 20) + 1));
+    let most = u64::from(u32::MAX);
+    assert!(LIMITS.representable(usize::try_from(u32::MAX).unwrap(), most + 8));
+    assert!(!LIMITS.representable(usize::try_from(u32::MAX).unwrap() + 1, 100));
+    assert!(!LIMITS.representable(1, most + 9));
+}
+
+/// A group that the journal format cannot hold, even in a frame of its own, is kept as `bound`, and
+/// the sweep goes on to the groups after it. A first group past the bound goes alone, and the rest
+/// waits. The limits of the format here are small, as no zone of this build reaches them (A4C-005,
+/// A4N-007). Breaks: the limit of the format judged after the bound; no first group alone; a group
+/// past the format taken.
+#[test]
+fn a_group_past_the_format_is_kept_and_the_sweep_goes_on() {
+    let small = Limits {
+        records: 1_000,
+        octets: 1_000,
+        format_records: 10,
+        format_length: 500,
+    };
+    let selection = |taken: Vec<usize>, bound: usize, left: usize| Selection { taken, bound, left };
+    assert_eq!(
+        select(&[(1, 10), (5, 1_000), (1, 10)], 100, small),
+        selection(vec![0, 2], 5, 0)
+    );
+    assert_eq!(
+        select(&[(10, 10), (1, 10)], 100, small),
+        selection(vec![1], 10, 0)
+    );
+    let few = Limits {
+        records: 2,
+        octets: 1_000,
+        format_records: 100,
+        format_length: 5_000,
+    };
+    assert_eq!(
+        select(&[(3, 10), (1, 10)], 100, few),
+        selection(vec![0], 0, 1)
+    );
+    assert_eq!(
+        select(&[(1, 10), (3, 10), (1, 10)], 100, few),
+        selection(vec![0], 0, 4)
+    );
+}
+
+/// `count` DHCID records at `owner`, each of its own data, with the time `mark`.
+fn dhcids(owner: &str, count: usize, mark: &str) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let base64 = |bytes: [u8; 3]| -> String {
+        let n = u32::from(bytes[0]) << 16 | u32::from(bytes[1]) << 8 | u32::from(bytes[2]);
+        (0..4)
+            .rev()
+            .map(|at| char::from(ALPHABET[usize::try_from(n >> (6 * at) & 63).unwrap()]))
+            .collect()
+    };
+    (0..count)
+        .map(|at| {
+            let [high, low] = u16::try_from(at).unwrap().to_be_bytes();
+            format!(
+                "{owner} DHCID {}{}{mark}\n",
+                base64([0, 2, 1]),
+                base64([high, low, 0])
+            )
+        })
+        .collect()
+}
+
+/// Groups of one age go by the least record of the whole group, its protected members included.
+/// The group of RFC 4703 at `ns` holds its protected A and 1,000 DHCID records, and a TXT record at
+/// `ns` is a group of its own. The A orders before the TXT, so the 1,000 DHCID records go and the
+/// TXT waits. Review found the least record that a group removes in that place, which took the TXT
+/// and left the 1,000 (A4C-003). Break: the least record that the group removes.
+#[test]
+fn groups_of_one_age_go_by_the_least_record_of_the_whole_group() {
+    let zone = zone(&format!(
+        "ns A 192.0.2.1{}\n{}ns TXT \"t\"{}\n",
+        mark(1),
+        dhcids("ns", 1_000, &mark(1)),
+        mark(1)
+    ));
+    let swept = sweep(&zone, later());
+    let (change, _) = removes(&swept);
+    assert_eq!(change.removed.len(), 1_001);
+    assert!(
+        change.removed[1..]
+            .iter()
+            .all(|record| record.record_type() == RecordType::DHCID)
+    );
+    assert_eq!(
+        swept.kept,
+        Kept {
+            ns_address: 1,
+            left: 1,
+            ..Kept::default()
+        }
+    );
+}
+
+/// Groups go whole and the oldest first, where the bound takes part of the list. A group of 999
+/// records at `z`, the oldest, goes with the lone TXT at `a`, and the TXT at `b`, the newest, waits
+/// (left 1), though the zone holds `a` and `b` before `z`. With all three of one age, and `b`
+/// written first, `a` and `b` go by canonical order and the group at `z` waits (left 999), where
+/// the order of the keys of the groups puts the group at `z` first. The frame lists the records in
+/// the order of the zone. Review found an order test that every order passed (A4P-005). Breaks:
+/// the zone order for the age order; the order of the keys of the groups for the canonical order;
+/// a group split at the bound; the frame in the order of the ages.
+#[test]
+fn groups_go_whole_and_oldest_first_within_the_bound() {
+    let by_age = zone(&format!(
+        "{}b TXT \"b\"{}\na TXT \"a\"{}\n",
+        addresses("z", 999, &mark(1)),
+        mark(3),
+        mark(2)
+    ));
+    let swept = sweep(&by_age, later());
+    let (change, _) = removes(&swept);
+    let taken = owners(change);
+    assert_eq!(taken.len(), 1_000);
+    assert_eq!(taken[0], "a.home.arpa.");
+    assert!(taken[1..].iter().all(|owner| owner == "z.home.arpa."));
+    assert_eq!(swept.kept.left, 1);
+    let same_age = zone(&format!(
+        "{}b TXT \"b\"{}\na TXT \"a\"{}\n",
+        addresses("z", 999, &mark(2)),
+        mark(2),
+        mark(2)
+    ));
+    let swept = sweep(&same_age, later());
+    assert_eq!(owners(removes(&swept).0), ["a.home.arpa.", "b.home.arpa."]);
+    assert_eq!(swept.kept.left, 999);
+    let together = zone(&format!(
+        "{}a TXT \"a\"{}\n",
+        addresses("z", 999, &mark(1)),
+        mark(2)
+    ));
+    let swept = sweep(&together, later());
+    assert_eq!(owners(removes(&swept).0).len(), 1_000);
+    assert_eq!(swept.kept.left, 0);
+}
+
+/// A group of 1,001 records goes alone in a sweep of its own where it is the first. Where an older
+/// record goes first, the group waits for the next sweep, and goes alone then. Breaks: take no
+/// group past the bound; split a group at the bound.
+#[test]
+fn a_group_of_1001_records_goes_alone() {
+    let big = zone(&addresses("z", 1_001, &mark(2)));
+    let swept = sweep(&big, later());
+    assert_eq!(owners(removes(&swept).0).len(), 1_001);
+    assert_eq!(swept.kept, Kept::default());
+    let behind = zone(&format!(
+        "{}a TXT \"a\"{}\n",
+        addresses("z", 1_001, &mark(2)),
+        mark(1)
+    ));
+    let swept = sweep(&behind, later());
+    let (change, after) = removes(&swept);
+    assert_eq!(owners(change), ["a.home.arpa."]);
+    assert_eq!(swept.kept.left, 1_001);
+    let next = sweep(after, later());
+    assert_eq!(owners(removes(&next).0).len(), 1_001);
+    assert_eq!(next.kept.left, 0);
+}
+
+/// A group past 1 MiB by its octets alone, twenty DHCID records of 60,000 octets at one name, goes
+/// alone where it is the first, and waits behind an older record. Break: the bound by records
+/// alone.
+#[test]
+fn a_group_past_one_mib_goes_alone() {
+    let dhcid = |at: usize| format!("{at:04}{}", "A".repeat(79_996));
+    let group: String = (0..20)
+        .map(|at| format!("h DHCID {}{}\n", dhcid(at), mark(2)))
+        .collect();
+    let first = zone(&group);
+    let swept = sweep(&first, later());
+    assert_eq!(owners(removes(&swept).0).len(), 20);
+    let behind = zone(&format!("{group}a TXT \"a\"{}\n", mark(1)));
+    let swept = sweep(&behind, later());
+    assert_eq!(owners(removes(&swept).0), ["a.home.arpa."]);
+    assert_eq!(swept.kept.left, 20);
 }
 
 /// The sweep is all or nothing: where the zone after breaks a rule of a zone, it removes nothing
@@ -415,4 +633,94 @@ fn a_zone_that_no_sweep_takes_is_refused() {
         since: 0,
     }));
     assert_eq!(refused(&frozen), NotSwept::Frozen);
+}
+
+/// A sweep gives one change for one text, whatever the zone value and the order of its lines: two
+/// zones read apart from one text, and from its lines in the other order, give the same change and
+/// the same frame (A4P-007). The bound takes part of the groups: 995 old A records at `z`, five old
+/// TXT records and five newer ones. The five old TXT records order before `z` and go with it, and
+/// the five newer wait. Review found a test of the order of the lines that no bound reached
+/// (A4N-003). Breaks: the sort of the groups dropped, which takes them in the order of their keys.
+#[test]
+fn a_sweep_gives_one_change_for_one_text() {
+    let lines: Vec<String> = addresses("z", 995, &mark(1))
+        .lines()
+        .map(|line| format!("{line}\n"))
+        .chain((0..10).map(|at| {
+            let day = if at < 5 { 2 } else { 1 };
+            format!("t{at} TXT \"x\"{}\n", mark(day))
+        }))
+        .collect();
+    let forward: String = lines.concat();
+    let backward: String = lines.iter().rev().cloned().collect();
+    let frame = |text: &str| {
+        let swept = sweep(&zone(text), later());
+        let (change, _) = removes(&swept);
+        let mut bytes = Vec::new();
+        crate::journal::Transaction::change(1, (1, 2), 0, [0; 16], change)
+            .unwrap()
+            .write(&mut bytes)
+            .unwrap();
+        (change.clone(), swept.kept, bytes)
+    };
+    let one = frame(&forward);
+    assert_eq!(one.0.removed.len(), 1_001);
+    let txt: Vec<String> = owners(&one.0)
+        .into_iter()
+        .filter(|owner| owner.starts_with('t'))
+        .collect();
+    assert_eq!(
+        txt,
+        ["t5", "t6", "t7", "t8", "t9"].map(|owner| format!("{owner}.home.arpa."))
+    );
+    assert_eq!(one.1.left, 5);
+    assert_eq!(frame(&forward), one);
+    assert_eq!(frame(&backward), one);
+}
+
+/// Seventeen TXT records of 58,880 octets each, and one at `zz` past them in canonical order whose
+/// strings carry `extra` octets more than one empty string, all of one age.
+fn near_one_mib(extra: usize) -> Zone {
+    let full = format!("\"{}\" ", "x".repeat(255)).repeat(230);
+    let mut lines: String = (0..17)
+        .map(|at| format!("t{at:02} TXT {full}{}\n", mark(1)))
+        .collect();
+    let (strings, rest) = (extra / 256, extra % 256);
+    let tail = format!("\"{}\" ", "y".repeat(255)).repeat(strings);
+    lines.push_str(&format!(
+        "zz TXT {tail}\"{}\"{}\n",
+        "z".repeat(rest),
+        mark(1)
+    ));
+    zone(&lines)
+}
+
+/// The frame of `change` as the journal writes it.
+fn frame_octets(change: &Change) -> usize {
+    let mut bytes = Vec::new();
+    crate::journal::Transaction::change(1, (1, 2), 0, [0; 16], change)
+        .unwrap()
+        .write(&mut bytes)
+        .unwrap();
+    bytes.len()
+}
+
+/// The bound of 1 MiB counts the frame as the journal writes it, octet for octet: a sweep whose
+/// frame is 1 MiB exactly takes the last record, and one octet more leaves it for a later sweep
+/// (A4P-013). Breaks: `<` for `<=`; one octet less or more per record, or in the header; the
+/// SOA after left out of the count.
+#[test]
+fn the_bound_of_one_mib_counts_the_frame_exactly() {
+    let small = sweep(&near_one_mib(0), later());
+    let (change, _) = removes(&small);
+    assert_eq!(change.removed.len(), 19);
+    let need = (1 << 20) - frame_octets(change);
+    let edge = sweep(&near_one_mib(need), later());
+    let (change, _) = removes(&edge);
+    assert_eq!(frame_octets(change), 1 << 20);
+    assert_eq!(edge.kept.left, 0);
+    let past = sweep(&near_one_mib(need + 1), later());
+    let (change, _) = removes(&past);
+    assert_eq!(change.removed.len(), 18);
+    assert_eq!(past.kept.left, 1);
 }
