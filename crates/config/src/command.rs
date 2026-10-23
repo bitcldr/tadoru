@@ -4108,7 +4108,7 @@ impl ConfigManager {
 
     /// Whether `journal` is a journal of zone `id`: by its row in the ledger, or, where the
     /// ledger gives it no zone, by the header of the journal file of the zone, which names both.
-    fn journal_is_of(&self, journal: [u8; 16], id: &zone::ZoneId) -> bool {
+    pub(in crate::command) fn journal_is_of(&self, journal: [u8; 16], id: &zone::ZoneId) -> bool {
         match self.control.journal(journal) {
             Ok(Some(state::JournalRow {
                 zone: Some(zone), ..
