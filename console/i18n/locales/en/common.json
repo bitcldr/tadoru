@@ -1288,8 +1288,7 @@
       "needed": "Choose a zone file.",
       "tooLarge": "{{file}} is {{size}}. The server takes a zone file of 16 MiB at most.",
       "notText": "{{file}} is not UTF-8 text. Save it as UTF-8, then choose it again.",
-      "unread": "The browser cannot read {{file}}. Choose it again.",
-      "refused": "{{file}}: {{detail}}"
+      "unread": "The browser cannot read {{file}}. Choose it again."
     },
     "replace": "Replace records from a file",
     "updatesOnServer": "Takes updates: replace its records on the server.",

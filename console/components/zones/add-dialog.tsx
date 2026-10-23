@@ -10,23 +10,29 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { Textarea } from "@/components/ui/textarea"
 import { KindBar } from "@/components/zones/kind-bar"
+import { RecordsChoice } from "@/components/zones/records-choice"
 import { addressesIdOf } from "@/components/zones/stub-servers"
 import { StubSource } from "@/components/zones/stub-source"
+import { ZoneFileField } from "@/components/zones/zone-file-field"
 import type { Problem } from "@/lib/api/problem"
-import { addZone } from "@/lib/api/zones"
+import { addZone, importZone } from "@/lib/api/zones"
 import { sendKeyed } from "@/lib/settings/save"
 import {
   type AddDraft,
   addBody,
   EMPTY_ADD,
+  importBody,
+  dropPending,
   keepPending,
   missingAddress,
   sentFor,
   startPending,
+  withFile,
   withId,
   withName,
   type ZonePending,
 } from "@/lib/zones/add"
+import { type FileError, fileTooLarge, importProblem, importText } from "@/lib/zones/import"
 import { zoneOutcome } from "@/lib/zones/outcome"
 import { needsAddresses } from "@/lib/zones/view"
 
@@ -47,11 +53,16 @@ type AddZoneProps = {
 // and, where the server needs them, its addresses. A stub takes its
 // primaries or the servers that the user lists. The form lives inside the dialog, so closing it drops what the
 // user typed. An unknown outcome keeps the dialog and the key.
-export function AddZoneDialog({ open, onOpenChange, ...rest }: AddZoneProps) {
+export function AddZoneDialog({ open, onOpenChange, pendingRef, ...rest }: AddZoneProps) {
   const { t } = useTranslation()
   const [busy, setBusy] = useState(false)
+  // A closed dialog drops its pending add, and with it the text of a file.
+  function close(next: boolean) {
+    if (!next) pendingRef.current = dropPending(pendingRef.current, "add", "")
+    onOpenChange(next)
+  }
   return (
-    <Dialog open={open} onOpenChange={(next) => (busy ? undefined : onOpenChange(next))}>
+    <Dialog open={open} onOpenChange={(next) => (busy ? undefined : close(next))}>
       <DialogContent
         showCloseButton={false}
         className="max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)] sm:max-w-lg"
@@ -59,7 +70,7 @@ export function AddZoneDialog({ open, onOpenChange, ...rest }: AddZoneProps) {
         <DialogHeader>
           <DialogTitle>{t("zones.addTitle")}</DialogTitle>
         </DialogHeader>
-        <AddZoneForm busy={busy} setBusy={setBusy} onClose={() => onOpenChange(false)} {...rest} />
+        <AddZoneForm busy={busy} setBusy={setBusy} onClose={() => close(false)} pendingRef={pendingRef} {...rest} />
       </DialogContent>
     </Dialog>
   )
@@ -88,6 +99,16 @@ function AddZoneForm({ busy, setBusy, onClose, pendingRef, onAdded, signal }: Fo
   const addressesId = useId()
   const idRef = useRef<HTMLInputElement>(null)
   const [refused, setRefused] = useState(0)
+  // The refusal of the zone file, and a count that moves the focus again.
+  const [fileError, setFileError] = useState<FileError | null>(null)
+  const [fileAttempt, setFileAttempt] = useState(0)
+  const working = useRef(false)
+  const fromFile = draft.kind === "primary" && draft.records === "file"
+
+  function refuseFile(error: FileError) {
+    setFileError(error)
+    setFileAttempt((count) => count + 1)
+  }
 
   // A refusal moves the focus: to Id for its own words, else to the lines
   // above the fields.
@@ -99,6 +120,7 @@ function AddZoneForm({ busy, setBusy, onClose, pendingRef, onAdded, signal }: Fo
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (working.current) return
     if (draft.kind === "stub" && draft.source === "listed") {
       const row = missingAddress(draft.servers, draft.name)
       if (row !== null) {
@@ -107,15 +129,35 @@ function AddZoneForm({ busy, setBusy, onClose, pendingRef, onAdded, signal }: Fo
         return
       }
     }
-    const body = addBody(draft)
+    // The busy flag comes before the read, so Cancel and a second click do
+    // nothing while the file is read.
+    working.current = true
+    setBusy(true)
+    let text = ""
+    if (fromFile) {
+      const read = await importText(draft.file)
+      if (!read.ok) {
+        working.current = false
+        setBusy(false)
+        return refuseFile(read.error)
+      }
+      text = read.text
+    }
+    const body = fromFile ? importBody(draft, text) : addBody(draft)
     const sent = sentFor(pendingRef.current, "add", "", body)
     pendingRef.current = startPending(pendingRef.current, "add", "", sent)
-    setBusy(true)
     setProblem(null)
     setIdError(null)
     setUnknown(false)
-    const outcome = await sendKeyed((guard) => addZone(body, guard), undefined, sent.key, { signal: signal() })
+    setFileError(null)
+    const outcome = await sendKeyed(
+      (guard) => (fromFile ? importZone(body.id, body.name, text, guard) : addZone(addBody(draft), guard)),
+      undefined,
+      sent.key,
+      { signal: signal() },
+    )
     pendingRef.current = keepPending(pendingRef.current, "add", "", sent, outcome)
+    working.current = false
     setBusy(false)
     if (outcome.kind === "saved") {
       onClose()
@@ -128,7 +170,7 @@ function AddZoneForm({ busy, setBusy, onClose, pendingRef, onAdded, signal }: Fo
         setIdError(result.problem.detail ?? result.problem.title)
         break
       case "form":
-        setProblem(result.problem)
+        setProblem(fromFile && draft.file ? importProblem(result.problem, draft.file.name) : result.problem)
         break
       case "unknown":
         setProblem(result.problem)
@@ -152,7 +194,13 @@ function AddZoneForm({ busy, setBusy, onClose, pendingRef, onAdded, signal }: Fo
           </p>
         ) : null}
         <fieldset disabled={busy} className="flex flex-col gap-4">
-          <KindBar value={draft.kind} onChange={(kind) => setDraft({ ...draft, kind })} />
+          <KindBar
+            value={draft.kind}
+            onChange={(kind) => {
+              setFileError(null)
+              setDraft({ ...draft, kind })
+            }}
+          />
           <TextField
             label="zones.name"
             value={draft.name}
@@ -174,29 +222,50 @@ function AddZoneForm({ busy, setBusy, onClose, pendingRef, onAdded, signal }: Fo
             <StubSource draft={draft} onDraft={setDraft} missing={missing} idPrefix={SERVER_ID} />
           ) : (
             <>
-              <TextField
-                label="zones.nameServer"
-                help="zones.nameServerHelp"
-                value={draft.nameServer}
-                onChange={(nameServer) => setDraft({ ...draft, nameServer })}
-                autoComplete="off"
+              <RecordsChoice
+                value={draft.records}
+                onChange={(records) => {
+                  setFileError(null)
+                  setDraft({ ...draft, records })
+                }}
               />
-              {needsAddresses(draft.name, draft.nameServer) ? (
-                <Field>
-                  <FieldLabel htmlFor={addressesId}>{t("zones.addresses")}</FieldLabel>
-                  <Textarea
-                    id={addressesId}
-                    value={draft.addresses}
-                    onChange={(event) => setDraft({ ...draft, addresses: event.target.value })}
-                    rows={3}
-                    spellCheck={false}
+              {fromFile ? (
+                <ZoneFileField
+                  file={draft.file}
+                  error={fileError}
+                  attempt={fileAttempt}
+                  onChange={(file) => {
+                    setFileError(fileTooLarge(file.size) ? "tooLarge" : null)
+                    setDraft(withFile(draft, file))
+                  }}
+                />
+              ) : (
+                <>
+                  <TextField
+                    label="zones.nameServer"
+                    help="zones.nameServerHelp"
+                    value={draft.nameServer}
+                    onChange={(nameServer) => setDraft({ ...draft, nameServer })}
                     autoComplete="off"
-                    className="font-mono"
-                    aria-describedby={`${addressesId}-help`}
                   />
-                  <FieldDescription id={`${addressesId}-help`}>{t("zones.addressesHelp")}</FieldDescription>
-                </Field>
-              ) : null}
+                  {needsAddresses(draft.name, draft.nameServer) ? (
+                    <Field>
+                      <FieldLabel htmlFor={addressesId}>{t("zones.addresses")}</FieldLabel>
+                      <Textarea
+                        id={addressesId}
+                        value={draft.addresses}
+                        onChange={(event) => setDraft({ ...draft, addresses: event.target.value })}
+                        rows={3}
+                        spellCheck={false}
+                        autoComplete="off"
+                        className="font-mono"
+                        aria-describedby={`${addressesId}-help`}
+                      />
+                      <FieldDescription id={`${addressesId}-help`}>{t("zones.addressesHelp")}</FieldDescription>
+                    </Field>
+                  ) : null}
+                </>
+              )}
             </>
           )}
         </fieldset>

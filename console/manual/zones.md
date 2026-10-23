@@ -81,6 +81,18 @@ These fields are for both kinds:
 
 These fields are for a primary zone:
 
+- "Records": where the records of the new zone come from. Pick one of two choices.
+  - "Start with an SOA and an NS record": the server makes a zone with these two records. The
+    fields "Name server" and "Addresses of the name server" show.
+  - "From a zone file": you give the records in a file. Those two fields hide, and the dialog does
+    not send them. The field "Zone file" shows.
+- "Zone file": click "Choose a file", then pick a master file on your computer. It is the kind of
+  file that "Download zone file" saves. The file must hold every record of the zone, the SOA and
+  NS records too. It must be UTF-8 text with no `$INCLUDE` line. It can be 16 MiB at most. The
+  dialog shows the name and the size of the file, such as `home.arpa.zone, 12 KiB`. Does the name
+  of the file end with `.zone`? Then the dialog fills "Name" with the rest, such as `home.arpa`.
+  Did you type a name before? Then the dialog keeps it. When you click "Add zone", the dialog
+  reads the file. It sends the file to this server and nowhere else.
 - "Name server": the name of the main name server of the zone. Leave it empty to use the name
   server of the DNS settings.
 - "Addresses of the name server": one address on each line, 16 at most. If "Name server" is empty
@@ -124,6 +136,19 @@ in the `zone.toml` of the zone on the server.
 
 Click "Add zone" in the dialog. The page then shows the toast "Zone home.arpa added" with "Show in
 History", closes the dialog and reads the list again.
+
+The field "Zone file" refuses these cases with a red line under it, and moves the focus to "Choose
+a file". The dialog sends nothing:
+
+- You did not choose a file: "Choose a zone file."
+- The file is over 16 MiB: the line gives its size and the limit. Choose a smaller file.
+- The file is not UTF-8 text. A file saved as UTF-16 is not. Save it as UTF-8, then choose it
+  again.
+- The browser cannot read the file. Choose it again.
+
+The server can find an error in the file. Then the dialog shows its words above the fields, with the name of the file, such
+as "home.arpa.zone: line 7: ...". Fix the file, then choose it again. A large file
+over a slow link can end in a time-out. Then run `tadoru zone import` on the server.
 
 If the id is in use, the words of the server show under "Id". If the server refuses something
 else, such as a name that is not valid, its words show above the fields. The dialog stays open,
