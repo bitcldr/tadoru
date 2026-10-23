@@ -1181,13 +1181,6 @@ impl ConfigManager {
     /// notes it, and so does a start. The other producers call it when they land: an API change of
     /// a record (`07-zone-types.md`), the removal of an ACME challenge record (`09-acme-dns01.md`),
     /// a rollback transaction, and a thaw (`06-freeze-thaw.md`).
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the producers of 06, 07 and 09 call it when they land"
-        )
-    )]
     pub(super) fn note_quiet(
         &self,
         zone: &zone::ZoneId,
@@ -1763,7 +1756,7 @@ impl ConfigManager {
 
     /// Whether the zone `zone` that this process serves now has an update policy. A zone that it
     /// does not serve counts as one with a policy, so it takes no quiet checkpoint.
-    fn has_policy(&self, zone: &zone::ZoneId) -> bool {
+    pub(super) fn has_policy(&self, zone: &zone::ZoneId) -> bool {
         self.live.as_ref().is_none_or(|live| {
             live.load()
                 .zones

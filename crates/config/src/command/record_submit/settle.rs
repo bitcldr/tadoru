@@ -533,6 +533,10 @@ impl ConfigManager {
             (landed, history),
             carried,
         );
+        // A zone with no update policy is checkpointed once it is quiet (Decision 1, point 5).
+        if !self.has_policy(id) {
+            self.note_quiet(id, landed, std::time::Instant::now());
+        }
         // Step 17: the view of the new head names the version after the change.
         // The view is built and not stored: the view that readers see is stored as the lock goes,
         // whole, so no reader sees a version that the end of this change does not show.
@@ -1807,5 +1811,112 @@ mod landing {
         assert_eq!(answered, owed_answer(&command_of(&manager, &sent)));
         assert_eq!(seen.borrow_mut().take(), Some(before), "the version before");
         assert_eq!(manager.zone_view().unwrap().records_version(&id()), None);
+    }
+
+    /// A change lands under each scheme of the serial, and a start serves the same serial: the
+    /// serial of the answer, the SOA served, the serials of the frame, the repeat, the version and
+    /// the serial after the start all agree.
+    #[test]
+    fn a_change_lands_under_each_scheme_of_the_serial() {
+        // 2027-01-15 in UTC.
+        let clock = 1_800_000_000;
+        for (extra, serial) in [
+            ("", 2),
+            ("serial = \"unixtime\"\n", 1_800_000_000),
+            ("serial = \"date\"\n", 2_027_011_500),
+        ] {
+            let (dir, manager, live) = serving();
+            if !extra.is_empty() {
+                crate::command::updates::tests::generation(
+                    &manager,
+                    "scheme",
+                    super::super::tests::meta(extra),
+                    100,
+                );
+            }
+            let sent = submission("example-test", "k1", None, "op");
+            let first = match manager.submit_record_change(&sent, &|| 200, &|| true, &|| clock) {
+                RecordChangeOutcome::Answered(answer) => answer,
+                RecordChangeOutcome::Abandoned => panic!("abandoned"),
+            };
+            assert!(landed(&first), "{extra}: {first:?}");
+            let first = stored(first);
+            let body: serde_json::Value = serde_json::from_slice(&first.body).unwrap();
+            assert_eq!(body["serial"], serial, "{extra}");
+            let served = |live: &crate::live::Live| {
+                let snapshot = live.snapshot();
+                snapshot
+                    .zones
+                    .iter()
+                    .find(|zone| zone.id() == &id())
+                    .unwrap()
+                    .soa()
+                    .serial
+            };
+            assert_eq!(served(&live), serial, "{extra}");
+            let bytes = std::fs::read(crate::command::updates::tests::journal(&dir)).unwrap();
+            let reading = zone::journal::read(&bytes).unwrap();
+            let (frame, _) = reading.transactions.last().unwrap();
+            assert_eq!(
+                (frame.serial_before, frame.serial_after),
+                (1, serial),
+                "{extra}"
+            );
+            assert_eq!(
+                stored(answer(&manager, &sent, 210)),
+                first,
+                "{extra}: a repeat"
+            );
+            let version = manager.zone_view().unwrap().records_version(&id());
+            assert_eq!(
+                first.etag,
+                version.as_ref().map(|version| format!("\"{version}\""))
+            );
+            drop(manager);
+            let (manager, live, _) = restarted(&dir);
+            assert_eq!(served(&live), serial, "{extra}: after a start");
+            assert_eq!(manager.zone_view().unwrap().records_version(&id()), version);
+        }
+    }
+
+    /// A zone with no update policy is noted quiet at the place of a change that lands, so the
+    /// tick checkpoints it once it is quiet; a zone with a policy is not (Decision 1, point 5).
+    #[test]
+    fn a_change_notes_a_zone_with_no_policy_quiet() {
+        for policy in [true, false] {
+            let (_dir, manager, _live) = serving();
+            if !policy {
+                crate::command::updates::tests::generation(
+                    &manager,
+                    "no-policy",
+                    crate::Payload::ReplaceFile {
+                        path: std::path::PathBuf::from("zones/example-test/zone.toml"),
+                        content: String::from("name = \"example.test\"\nkind = \"primary\"\n"),
+                    },
+                    100,
+                );
+            }
+            manager.checkpoints.lock().unwrap().due.clear();
+            let sent = submission("example-test", "k1", None, "op");
+            assert!(landed(&answer(&manager, &sent, 200)));
+            let place = manager
+                .control
+                .places_of(&command_of(&manager, &sent))
+                .unwrap()[0];
+            let due = manager
+                .checkpoints
+                .lock()
+                .unwrap()
+                .due
+                .get(&id())
+                .map(|due| (due.place, due.why));
+            match policy {
+                true => assert!(
+                    !matches!(due, Some((_, crate::command::checkpoint::Why::Quiet))),
+                    "{due:?}"
+                ),
+                false => assert_eq!(due, Some((place, crate::command::checkpoint::Why::Quiet))),
+            }
+        }
     }
 }
