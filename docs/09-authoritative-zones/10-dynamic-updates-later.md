@@ -529,7 +529,7 @@ the design of each stays in `05-dynamic-updates.md`.
       id, past 100 (reviews L2S-002, L2SN-003). The batch trusts the owner lock of the state root:
       one process runs batches (L2SN-007). Breaks: the held check after the limit, the order by
       id alone, and a held add of `failed` taken.
-- [ ] The prune of the ledger, L2d4e: `prune_journal_commands`, `LEDGER_PRUNE_IDS` and the rest of
+- [x] The prune of the ledger, L2d4e: `prune_journal_commands`, `LEDGER_PRUNE_IDS` and the rest of
       their tests of L1a1 and L1b go.
 - [ ] The prune of the ledger, L2d4f: migration 15 drops `commands_ledger_prune`. Tests:
       migration 15 drops that index alone, with every table as it was, and a build that knows 13
