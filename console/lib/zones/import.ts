@@ -55,6 +55,8 @@ export function nameFromFile(fileName: string): string | null {
 export function fileSize(bytes: number, lang: string, round: "nearest" | "up" = "nearest"): string {
   const number = new Intl.NumberFormat(lang, { maximumFractionDigits: 1 })
   const tenths = (value: number) => (round === "up" ? Math.ceil(value * 10) : Math.round(value * 10)) / 10
+  // A file under 1 KiB shows its bytes, so a small file never reads as 0 KiB.
+  if (bytes < 1024) return `${number.format(bytes)} B`
   const kib = bytes / 1024
   if (tenths(kib) < 1024) return `${number.format(tenths(kib))} KiB`
   return `${number.format(tenths(kib / 1024))} MiB`

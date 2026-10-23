@@ -272,7 +272,8 @@ id, name, text }`, which is the body that the key compares.
   in `server.toml`. A `PATCH` of `serial` after the add is a later feature, because no route reads
   the key.
 - `fileSize(bytes, lang)` gives the size in KiB or MiB, with one decimal at any size, by
-  `Intl.NumberFormat`. The units match the limit of the server. The line "too large" asks for
+  `Intl.NumberFormat`. A file under 1 KiB shows its bytes, such as "6 B", and never "0 KiB". The
+  units match the limit of the server. The line "too large" asks for
   rounding up, so a file one byte over 16 MiB reads "16.1 MiB" and never "16 MiB".
 - The key of the add holds the text of the file, so a resend of the same file keeps its key. The
   dialog drops the slot `add:` at its close. So the text does not stay in memory.

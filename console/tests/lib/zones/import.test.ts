@@ -51,7 +51,9 @@ test("nameFromFile takes the name of a .zone file", () => {
 test("fileSize gives KiB under 1 MiB and MiB over it", () => {
   assert.equal(fileSize(12 * 1024, "en"), "12 KiB")
   assert.equal(fileSize(1536, "en"), "1.5 KiB")
-  assert.equal(fileSize(0, "en"), "0 KiB")
+  assert.equal(fileSize(0, "en"), "0 B")
+  assert.equal(fileSize(6, "en"), "6 B")
+  assert.equal(fileSize(1023, "en"), "1,023 B")
   assert.equal(fileSize(1024 * 1024 - 1, "en"), "1 MiB")
   assert.equal(fileSize(Math.round(20.3 * 1024 * 1024), "en"), "20.3 MiB")
 })
