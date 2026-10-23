@@ -1327,7 +1327,8 @@ before the prune meets them.
 The drop itself takes about 0.1 s. The runner checks every foreign key after each migration, and
 that check takes about 2.2 s here with the page cache of the runner, so migration 15 adds about
 2.5 s to each chain. From 12, the open passes the bound of the plan of the prune, under 10 s, by
-0.45 s. The part of the peak that goes again stays under 15 percent of the file in each chain:
+0.45 s. The maintainer chose on 2026-10-23 to keep the check after every migration. A skip that
+is safe needs the authorizer hook of SQLite, for a gain of a few seconds once per upgrade. The part of the peak that goes again stays under 15 percent of the file in each chain:
 from 12, the three migrations keep 101.6 MB for good and take 53.9 MB more for a while, 11.6
 percent of the file. With the index gone, a batch that deletes 100 rows takes 0.03 s and leaves
 2.1 MB of WAL, and a batch that stamps 1,000 rows takes 0.10 s.

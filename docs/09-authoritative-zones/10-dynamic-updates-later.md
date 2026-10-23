@@ -617,10 +617,6 @@ the design of each stays in `05-dynamic-updates.md`.
       deletes nothing until a second past its hold and then every row. Breaks: the cap left out, the
       start hold left out, a migration 14 that stamps the rows of an old archive, and a restore that
       puts the staged ledger in place without migrating it.
-- [ ] The migration runner skips the check of every foreign key after a migration that changes no
-      table, as a choice of each store (decision 75): migration 15 of `control.sqlite` drops an
-      index alone, and its check takes about 2.2 s of the 10.45 s of an open from 12 on 1,000,000
-      commands.
 - [x] The prune of the ledger, L2b2a: what the binary of task 9b makes of the events of the ledger,
       with the arm still off. `LedgerFrame::holds_at` says whether the start hold is in force at an
       instant, and `LedgerCounts.held` says it for the instant of a batch. Every event of the
