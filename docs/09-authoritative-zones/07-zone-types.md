@@ -1786,7 +1786,15 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       prune at its first lock; a prune whose try stops the zone, with no read of its journal; no
       settlement at the checkpoint with the server stopped; and a stop at the try, answered exactly
       as a stop, with the keyed checkpoint, freeze and thaw keeping their refusal under the key.
-- [ ] The record change of ADR-095, task 7a3c: `config`: the try in the tick of the checkpoints.
+- [ ] The record change of ADR-095, task 7a3c: `config`: what the tick keeps of a zone that owes.
+      Since 7a4a the tick takes the lock and tries every owed result first, so the try itself is
+      done. Two gaps are left. A due zone whose try leaves the result owed becomes a failed
+      checkpoint, and it waits for the hour of a retry after the result settles. A note of the room
+      of the set on such a zone is lost, and a failed checkpoint keeps no reason, so a zone due for
+      room comes back as due for its limit. (Parked on 2026-10-23, while the maintainer was away.
+      Three rebuilds of a fair queue of owed zones each had Majors in review. A rebuild first makes a
+      small type of its own for the queue and its states, with tests of the order and of the merge
+      of the reasons, and then the tick uses it. Branch `lanec-7a3n` holds the last rebuild.)
 - [x] The record change of ADR-095, task 7a4a: `config`: the try in every generation, with the
       lock in one step. `hold_applying_tried` takes the lock and tries every owed result at the
       wall clock of the checkpoints, and each generation under it takes a `Tried` of its own, which
