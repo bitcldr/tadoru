@@ -381,18 +381,24 @@ the design of each stays in `05-dynamic-updates.md`.
       days in a minute, which holds the arm. A removal that finished 3 days after its add answers
       its repeat from its row after the prune took the add. Breaks: a prune that deletes
       `journal_highest`, a held add taken, and an arm that trusts a step.
-- [ ] The prune of the ledger, L2b: `batch_of` gives the ledger batch, so the arm takes part in the
-      rounds of the prunes and shares the budget of a tick, 10 batches and 50 ms, with the window
-      and the audit of the record changes (ADR-163, which supersedes ADR-157 point 6). The binary
-      of task 9b counts its events: `dns_ledger_rows_pruned_total` after a commit alone,
+- [x] The prune of the ledger, L2b1: the ledger arm in the rounds of the prunes with real rows of
+      every arm, through the real batches that a test gives the rounds. Tests: with 600 rows of
+      the window, 200 commands of the audit and 4,500 updates, a tick runs window, audit, ledger,
+      then window and ledger in turn for ten batches, and the ledger takes four of 1,000; once
+      the window and the audit are out, the ledger takes the batches left until a short one; the
+      start deletes exactly 1,000 of 4,500; a row 604,801 s old goes at a tick and one 604,800 s
+      old stays. Breaks: a batch of the ledger past 1,000 rows, and the cutoff taken as closed.
+- [ ] The prune of the ledger, L2b2: `batch_of` gives the ledger batch, so the arm takes part in
+      the rounds of the prunes and shares the budget of a tick, 10 batches and 50 ms, with the
+      window and the audit of the record changes (ADR-163, which supersedes ADR-157 point 6). The
+      binary of task 9b counts its events: `dns_ledger_rows_pruned_total` after a commit alone,
       `dns_ledger_prune_failures_total`, and a warning at most once an hour that starts again
-      after a batch commits. A clock hold is not a failure: the gauge
-      `dns_ledger_prune_clock_held` shows it, with a warning an hour that names the reason.
-      `manual/observability.md`, `manual/troubleshooting.md` (a node with no clock witness file
-      never prunes its ledger) and `manual/backup.md`. Tests with real rows: with 4,000 rows of
-      each arm, the ledger takes four batches of ten with the order not turned, and more once the
-      others are out; a start with a backlog deletes exactly one batch; the counters move after a
-      commit alone; one warning an hour, again after a commit of no rows; the rows at the cutoff.
+      after a batch commits. A clock hold is not a failure: the gauge `dns_ledger_prune_clock_held`
+      shows it, with a warning an hour that names the reason. `manual/observability.md`,
+      `manual/troubleshooting.md` (a node with no clock witness file never prunes its ledger) and
+      `manual/backup.md`. Tests with real rounds and a real store failure: the counters after a
+      commit alone and none after a rollback; one warning an hour, again after a commit of no
+      rows; the gauge at a clock hold and after it.
 - [ ] The prune of the ledger, L2c: a restore of an archive whose ledger is at migration 12, with
       an old update, a held add, a removal and commands with a revision: the start migrates, runs
       the recovery and the replay before its one batch, the next ticks take the rest, and the held
