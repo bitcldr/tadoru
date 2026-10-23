@@ -5642,3 +5642,35 @@ reads it again.
     DS, which is an insecure delegation. A client that adds a DS refreshes it.
   - The as-built text of `05-dynamic-updates.md` and the A4a line of
     `10-dynamic-updates-later.md` say so.
+
+## ADR-165: A client update with no safe time of aging gives a new record no time (amends ADR-156 points 7 and 9)
+
+Decided 2026-10-23 by the main agent on the recommended option of the plan of A3 (D6) and of its
+review (A3N-006), while the maintainer is away, with A3a1 of
+`09-authoritative-zones/10-dynamic-updates-later.md`. When the maintainer is back, the maintainer
+reads it again. A3b does not wire the reading before then.
+
+- **Context:**
+  - ADR-156 point 7 gives a record that an update adds as new the time now, and point 9 gives it
+    the time of the aging clock while a step holds the clock.
+  - Point 10 holds the clock where `aging.clock` fails closed: a file that is missing, unreadable or
+    of another version, or a time that is negative or past the range of a mark. Then the clock can
+    have no time at all that it may stamp. A made-up time could later remove a record that a client
+    still renews.
+- **Decision:** one reading of the clock of aging for one client update, `AgingNow`, is one of three:
+  1. `Running(time)`: the clock runs. A new record takes the time, and a refresh past the
+     no-refresh interval moves times to it (point 7).
+  2. `Held(time)`: the clock is held after a step, at a start with the running mark set, or until
+     the quiet hour or the resume. A new record takes the aging time of the clock, and no time moves
+     (point 9).
+  3. `Unavailable`: the clock has no time that it may stamp. A new record takes no time and stays
+     static, no time moves, and the update still changes its records. A record that the update
+     replaces at a new lifetime or in another case keeps its time (ADR-156 point 1).
+- **Why not refuse the update:** a DHCP server that cannot register a name breaks the network now.
+  A static record only waits for an operator.
+- **Consequences:**
+  - A record added while the reading is `Unavailable` stays static for good. A later repeat add
+    from the same client does not give it a time, because a static record stays static. Its removal
+    is the operator's, which is the safe side.
+  - The A6a line of `10-dynamic-updates-later.md` names when `AgingClock::now` gives each reading,
+    and `manual/zones.md` says it with A3b.

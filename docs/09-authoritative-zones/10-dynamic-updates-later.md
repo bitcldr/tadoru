@@ -230,20 +230,21 @@ the design of each stays in `05-dynamic-updates.md`.
       `a_kept_checkpoint_keeps_a_mark_whose_time_the_zone_dropped_until_a2b` flips, as
       `a_kept_checkpoint_takes_away_a_mark_whose_time_the_zone_dropped`. 05, 04 and
       `manual/zones.md`.
-- [ ] Aging, A3a1: the trace of the adds of an update, and the time of a new record.
-      `Working::add` keeps the identity of each add past its rules: one that takes effect, and a
-      repeat add that changes nothing. An add of a record held off never reaches it. `AgingNow` is
-      one reading of the clock of aging: `Running`, `Held` or `Unavailable`.
-      `Zone::update_aged` gives each record that a client update adds new, in a zone with
-      `[update.aging]`, the time of a running or a held reading, and none for `Unavailable`.
-      `Zone::update`, which ACME calls, and `Zone::update_strict`, which the API calls, give none.
-      `Zone::applied` takes an add of a record that it serves as written as a time change, as the
-      replay does. A3 was one line here. The plan pass split it into A3a1 to A3a4, the side of the
-      zone, and A3b, which wires the clock after A6a. A3 lands after A2b, as the maintainer ordered
-      on 2026-10-22. Tests: the trace of a repeat add, of the rules of an alias, of a SOA and of a
-      record held off, a new record by each reading, the writers that give no time, a replacement
-      and an add deleted again, and the replay of each frame. The trace and the stamp land in a
-      first commit, and the fixes of their review in a second, which ticks this line.
+- [x] Aging, A3a1: the trace of the adds of an update, and the time of a new record. `Working::add`
+      keeps the identity of each add past its rules: one that takes effect, and a repeat add that
+      changes nothing. An add of a record held off never reaches it. `AgingNow` is one reading of
+      the clock of aging: `Running`, `Held` or `Unavailable`. `Zone::update_aged` gives each record
+      that a client update adds new, in a zone with `[update.aging]`, the time of a running or a
+      held reading, and none for `Unavailable`. `Zone::update`, which ACME calls, and `Zone::edit`,
+      which the API calls, give none (ADR-165 for `Unavailable`). `Zone::applied` takes an add of a
+      record that it serves as written as a time change where the change gives it a time, as the
+      replay does, and refuses it otherwise. A3 was one line here. The plan pass split it into A3a1
+      to A3a4, the side of the zone, and A3b, which wires the clock after A6a. A3 lands after A2b,
+      as the maintainer ordered on 2026-10-22. Tests: the trace of a repeat add, of the rules of an
+      alias, of a SOA and of a record held off, a new record of each kind by each reading, the
+      writers that give no time, `Zone::edit` on an aged zone, a carried time with a held clock and
+      with none, a replacement and an add deleted again, the replay of each frame, an add as written
+      with no time, and the count of keys for 1,000 adds at a name of 50,000 records.
 - [ ] Aging, A3a2: the no-refresh gate of one record. A repeat add, or a delete and an add, of a
       timed record past the no-refresh interval moves its time to a running reading, with checked
       arithmetic, and a change of times alone keeps the serial. Tests: the gate one second before

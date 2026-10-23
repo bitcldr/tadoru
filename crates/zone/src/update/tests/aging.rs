@@ -12,7 +12,8 @@ use dns_proto::{IpNet, TxtData};
 const DAY_1: u64 = 1_790_812_800;
 const DAY: u64 = 86_400;
 
-/// A zone with a timed address, static records beside it, an alias and a record turned off.
+/// A zone with a timed address, static records beside it, an alias, a cut with its glue and a
+/// record turned off.
 const AGED: &str = "$TTL 300
 @        SOA   ns admin 1 3600 600 604800 300
 @        NS    ns
@@ -20,12 +21,15 @@ ns       A     192.0.2.1
 nas      A     192.0.2.10 ;refreshed=2026-10-01T00:00:00Z
 nas      TXT   \"storage\"
 files    CNAME nas
+lab      NS    ns.lab
+ns.lab   A     192.0.2.53
 ;off old 300 A 192.0.2.9
 ";
 
-/// The intervals of these tests: one day each.
+/// The intervals of these tests: a no-refresh interval of one day and a refresh interval of three,
+/// so a gate that reads the wrong one fails (A3N-005).
 fn intervals() -> Aging {
-    Aging::new(Duration::from_secs(DAY), Duration::from_secs(DAY)).unwrap()
+    Aging::new(Duration::from_secs(DAY), Duration::from_secs(3 * DAY)).unwrap()
 }
 
 /// A policy that lets every name of the zone change, with `aging`.
@@ -183,9 +187,9 @@ fn a_new_record_takes_the_time_of_the_reading() {
     }
 }
 
-/// `Zone::update` and `Zone::update_strict`, the writers of ACME and of the API, give a new record
-/// no time, and neither does `update_aged` in a zone without aging. Breaks: age in `update`; age a
-/// zone without `[update.aging]`.
+/// `Zone::update`, the writer of ACME, and `Zone::update_strict` give a new record no time, and
+/// neither does `update_aged` in a zone without aging. `Zone::edit`, the writer of the API, has a
+/// test of its own. Breaks: age in `update`; age a zone without `[update.aging]`.
 #[test]
 fn only_a_client_update_of_a_zone_with_aging_gives_a_time() {
     let updates = [data("printer", Class::IN, 300, a(40))];
@@ -227,4 +231,196 @@ fn a_replacement_or_an_add_deleted_again_takes_no_time() {
     assert!(applied.change.times().is_empty());
     let replayed = zone.replay(&transaction_of(&zone, &applied)).unwrap();
     assert_eq!(replayed, applied.zone);
+}
+
+/// The record of `line` as the zone of [`AGED`] reads it, for data that a test cannot build.
+fn record_of(line: &str) -> Record<'static> {
+    let text = format!("{AGED}{line}\n");
+    let zone = Zone::read(ZoneId::new("home-arpa").unwrap(), name("home.arpa"), &text).unwrap();
+    let wanted = Zone::read(ZoneId::new("home-arpa").unwrap(), name("home.arpa"), AGED).unwrap();
+    zone.holds()
+        .find(|record| {
+            !wanted
+                .holds()
+                .any(|held| identity(held) == identity(record))
+        })
+        .unwrap()
+        .clone()
+}
+
+/// A new record of any type takes the time: an alias at a new name, a TXT record, and a DS record
+/// at a cut, which can age (ADR-164). The frame carries each time and replays. Review found the
+/// stamp tested on A records alone (A3C-003). Break: stamp the A records alone.
+#[test]
+fn a_new_record_of_any_type_takes_the_time() {
+    let zone = aged();
+    let ds = record_of(
+        "lab DS 12345 13 2 0000000000000000000000000000000000000000000000000000000000000000",
+    );
+    let updates = [
+        data("alias", Class::IN, 300, RData::Cname(at("nas"))),
+        data(
+            "note",
+            Class::IN,
+            300,
+            RData::Txt(TxtData::new(b"\x01n").unwrap()),
+        ),
+        data("lab", Class::IN, 300, ds.rdata.clone()),
+    ];
+    let now = DAY_1 + 2 * DAY;
+    let applied = aged_update(&zone, &updates, AgingNow::Running(time(now)));
+    assert_eq!(applied.change.times().len(), 3);
+    assert_eq!(
+        times(&applied.zone),
+        [
+            format!("alias.home.arpa. CNAME nas.home.arpa. {now}"),
+            format!("lab.home.arpa. DS {} {now}", ds.rdata),
+            format!("nas.home.arpa. A 192.0.2.10 {DAY_1}"),
+            format!("note.home.arpa. TXT \"n\" {now}"),
+        ]
+    );
+    let replayed = zone.replay(&transaction_of(&zone, &applied)).unwrap();
+    assert_eq!(replayed, applied.zone);
+}
+
+/// A replacement of a timed record keeps its time with a held clock and with a clock that has no
+/// time: a new lifetime, and a delete and an add in another case. The change applies and replays
+/// from its frame (ADR-165). Review found no test of a carried time beside those readings
+/// (A3C-002). Break: clear the carried times where the reading gives no time.
+#[test]
+fn a_carried_time_stays_with_a_held_clock_or_none() {
+    let zone = aged();
+    let longer = vec![data("nas", Class::IN, 600, a(10))];
+    let other_case = vec![
+        data("nas", Class::NONE, 0, a(10)),
+        data("NAS", Class::IN, 300, a(10)),
+    ];
+    for updates in [longer, other_case] {
+        for reading in [AgingNow::Held(time(DAY_1 + 5 * DAY)), AgingNow::Unavailable] {
+            let applied = aged_update(&zone, &updates, reading);
+            assert_eq!(applied.change.removed.len(), 2, "{reading:?}");
+            assert_eq!(
+                times(&applied.zone),
+                [format!("nas.home.arpa. A 192.0.2.10 {DAY_1}")],
+                "{reading:?}"
+            );
+            let replayed = zone.replay(&transaction_of(&zone, &applied)).unwrap();
+            assert_eq!(replayed, applied.zone, "{reading:?}");
+        }
+    }
+}
+
+/// `Zone::edit`, the writer of the API, gives a new record no time in a zone with aging, and a new
+/// lifetime keeps the carried time. Review found the API named as a caller of
+/// `Zone::update_strict` (A3C-004). Break: age the adds of an edit.
+#[test]
+fn an_edit_of_the_api_gives_no_time() {
+    use crate::{Add, Edit, Item, Lists, Sent, SetTtl};
+    let sent = |item| Sent {
+        item,
+        text: String::from("line"),
+    };
+    let lists = Lists {
+        add: vec![sent(Add {
+            item: Item::new(at("printer"), a(40)),
+            lifetime: None,
+        })],
+        set_ttl: vec![SetTtl {
+            owner: at("nas"),
+            rtype: RecordType::A,
+            ttl: Ttl::new(600).unwrap(),
+        }],
+        ..Lists::default()
+    };
+    let edited = aged()
+        .edit(
+            &Edit::new(lists).unwrap(),
+            SerialScheme::Increment,
+            Ttl::new(300).unwrap(),
+            now(),
+        )
+        .unwrap();
+    let crate::Edited::Applied { applied, .. } = edited else {
+        panic!("an edit that changes the zone");
+    };
+    assert_eq!(set(&applied.zone, "printer", RecordType::A).len(), 1);
+    assert_eq!(
+        set(&applied.zone, "nas", RecordType::A)[0].ttl.seconds(),
+        600
+    );
+    assert_eq!(
+        times(&applied.zone),
+        [format!("nas.home.arpa. A 192.0.2.10 {DAY_1}")]
+    );
+}
+
+/// `Zone::applied` takes an add of a record that the zone serves as written as a time change only
+/// where the change gives it a time. Without one it is a defect of the change, `Unreplayable`,
+/// and never a silent clear (A3N-002). Break: read such an add as a clear.
+#[test]
+fn an_add_as_written_with_no_time_is_unreplayable() {
+    let zone = aged();
+    let nas = set(&zone, "nas", RecordType::A).remove(0);
+    let working = Working::of(zone.holds(), HashSet::new(), zone.soa().serial);
+    let change = Change {
+        added: vec![nas.clone()],
+        ..working.change()
+    };
+    assert!(matches!(
+        zone.applied(working, change),
+        Err(UpdateError::Unreplayable { .. })
+    ));
+    let working = Working::of(zone.holds(), HashSet::new(), zone.soa().serial);
+    let change = Change {
+        added: vec![nas.clone()],
+        ..working.change()
+    }
+    .with_times(Times::new(vec![(nas, time(DAY_1 + DAY))]).unwrap())
+    .unwrap();
+    let applied = zone.applied(working, change).unwrap();
+    assert_eq!(
+        times(&applied.zone),
+        [format!("nas.home.arpa. A 192.0.2.10 {}", DAY_1 + DAY)]
+    );
+}
+
+/// The records of a zone with `count` timed A records at `big`, from 2026-10-01.
+fn big(count: usize) -> Zone {
+    let mut text = String::from(AGED);
+    for at in 0..count {
+        text.push_str(&format!(
+            "big A 10.{}.{}.{} ;refreshed=2026-10-01T00:00:00Z\n",
+            at >> 16,
+            (at >> 8) & 255,
+            at & 255
+        ));
+    }
+    Zone::read(ZoneId::new("home-arpa").unwrap(), name("home.arpa"), &text)
+        .unwrap()
+        .with_policy(Some(policy(Some(intervals()))))
+}
+
+/// The keys that one aged update computes grow with its adds and the records it touches, not with
+/// their product: 1,000 new records at a name of 50,000, inside the no-refresh interval. The count
+/// holds the bound and a clock does not. Review found a scan of the name for each add, under the
+/// lock of the applier (A3N-001). Break: the scan of the name for each add.
+#[test]
+fn an_aged_update_costs_its_adds_and_not_their_product() {
+    let zone = big(50_000);
+    let updates: Vec<Vec<u8>> = (0..1_000u32)
+        .map(|at| {
+            let [_, _, high, low] = at.to_be_bytes();
+            data(
+                "big",
+                Class::IN,
+                300,
+                RData::A(Ipv4Addr::new(11, 0, high, low)),
+            )
+        })
+        .collect();
+    crate::RECORD_KEYS.with(|count| count.set(0));
+    let applied = aged_update(&zone, &updates, AgingNow::Running(time(DAY_1 + DAY / 2)));
+    let keys = crate::RECORD_KEYS.with(core::cell::Cell::get);
+    assert_eq!(applied.change.times().len(), 1_000);
+    assert!(keys < 10 * 51_000, "{keys} keys");
 }
