@@ -666,11 +666,18 @@ the design of each stays in `05-dynamic-updates.md`.
       with a directory where it writes the setup token. That start stops after its prunes and before
       the timer of the ticks, and the row has its stamp (review L2B-002). Break: a start without its
       batch of the prunes.
-- [ ] The prune of the ledger, L2c: a restore of an archive whose ledger is at migration 12, with
-      an old update, a held add, a removal and commands with a revision: the start migrates, runs
-      the recovery and the replay before its one batch, the next ticks take the rest, and the held
-      add and the revisions stay. And 30 days of renewals with a clock in the test keep the rows
-      of the last 7 days.
+- [x] The prune of the ledger, L2c: a restore of an archive whose ledger is at migration 12, with
+      old updates, a held add, an add let go with its removal, a sweep of aging with a revision, and
+      the commands of an adoption. The start batch stamps the first 1,000 and deletes none, and the
+      next ticks stamp the rest. Nothing goes during the hold, and each batch until its end is in
+      the hold. After it the old rows go, and the held add and the revisions stay. Thirty days of
+      renewals keep the rows of the last 7 days and 1 hour of frame time: the rows of day 23 stay
+      half an hour into the hour of the margin and go a second past it. The start step `recovered`
+      comes after the recovery and names what it finished, and the test of the start order reads it.
+      An archive at 12 is also seen in place, by a stop of the restore, at 15. Breaks: a batch past
+      1,000 rows, a held add taken, a hold that is never in force, a prune that takes a command with
+      a revision, the cutoff of 7 days alone, a margin of 2 hours, and the step of the recovery
+      after the prunes of the start. (Review L2c r1: L2CA-001 to L2CA-005, L2CA-S01.)
 - [ ] The restore replaces and removes journals, with the note in
       `03-config-store-and-api/14-backup-restore.md`. The restore records the marks of its
       generation, which clears the zones it lists. Until then, a journal from after the backup

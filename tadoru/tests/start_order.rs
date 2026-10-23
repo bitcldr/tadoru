@@ -1,6 +1,7 @@
-//! The order of the steps of a start that task 9b of `09-authoritative-zones/07-zone-types.md`
-//! places: the replay publishes the revision, then the prunes of the record changes run one batch
-//! of each arm, then the updates are answered, then the timer of the checkpoints starts. The start
+//! The order of the steps of a start that task 9b of `09-authoritative-zones/07-zone-types.md` and
+//! task L2c of `10-dynamic-updates-later.md` place: the recovery settles what the last run left,
+//! the replay publishes the revision, then the prunes run one batch of each arm, the ledger
+//! among them, then the updates are answered, then the timer of the checkpoints starts. The start
 //! names each step in a line at debug of target `tadoru::start`, and this test reads their order
 //! from a real start of the binary (review F9-008).
 
@@ -14,7 +15,7 @@ use std::process::{Command, Stdio};
 const BINARY: &str = env!("CARGO_BIN_EXE_tadoru");
 
 /// The steps, in the order the start must reach them.
-const STEPS: [&str; 4] = ["published", "pruned", "updates", "timer"];
+const STEPS: [&str; 5] = ["recovered", "published", "pruned", "updates", "timer"];
 
 #[test]
 fn the_start_prunes_after_the_publish_and_before_the_updates_and_the_timer() {
