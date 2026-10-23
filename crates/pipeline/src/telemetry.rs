@@ -280,6 +280,28 @@ pub const RECORD_CHANGES_PRUNED: &str = "dns_record_changes_pruned_total";
 /// `audit`. A batch of the audit whose bases of the journals did not read counts here too.
 pub const RECORD_CHANGES_PRUNE_FAILURES: &str = "dns_record_changes_prune_failures_total";
 
+/// Commands that the prune of the ledger deleted: finished dynamic updates, ACME records and
+/// sweeps of aging that made no revision, 7 days and 1 hour or more after a batch stamped them
+/// (ADR-157, ADR-166). Counted from each batch after its commit alone
+/// (`09-authoritative-zones/10-dynamic-updates-later.md`, task L2b2).
+pub const LEDGER_ROWS_PRUNED: &str = "dns_ledger_rows_pruned_total";
+
+/// Finished commands of the ledger that a batch stamped with its frame time, the start of their 7
+/// days and 1 hour (ADR-166 point 3). Counted after the commit alone.
+pub const LEDGER_ROWS_STAMPED: &str = "dns_ledger_rows_stamped_total";
+
+/// Stamps of an earlier process past the frame time of this one, which a batch brought down to it
+/// (ADR-166 point 3). Counted after the commit alone.
+pub const LEDGER_ROWS_CAPPED: &str = "dns_ledger_rows_capped_total";
+
+/// Batches of the prune of the ledger that failed before they committed, so they changed nothing.
+pub const LEDGER_PRUNE_FAILURES: &str = "dns_ledger_prune_failures_total";
+
+/// 1 while the start hold of the prune of the ledger is in force, the first 7 days and 1 hour of a
+/// process, in which it deletes no row, and 0 after it (ADR-166 point 4). Set by each batch that
+/// commits; a failed batch leaves it as it was.
+pub const LEDGER_PRUNE_START_HOLD: &str = "dns_ledger_prune_start_hold";
+
 /// Bucket edges for [`QUERY_DURATION`], in seconds.
 ///
 /// The default buckets of most exporters start at a few milliseconds, which is
@@ -344,6 +366,11 @@ mod tests {
         JOURNAL_TRANSACTIONS,
         RECORD_CHANGES_PRUNED,
         RECORD_CHANGES_PRUNE_FAILURES,
+        LEDGER_ROWS_PRUNED,
+        LEDGER_ROWS_STAMPED,
+        LEDGER_ROWS_CAPPED,
+        LEDGER_PRUNE_FAILURES,
+        LEDGER_PRUNE_START_HOLD,
     ];
 
     /// Counters, named apart from the rest because only they end in `_total`.
@@ -379,6 +406,10 @@ mod tests {
         ANAME_REFRESHES,
         RECORD_CHANGES_PRUNED,
         RECORD_CHANGES_PRUNE_FAILURES,
+        LEDGER_ROWS_PRUNED,
+        LEDGER_ROWS_STAMPED,
+        LEDGER_ROWS_CAPPED,
+        LEDGER_PRUNE_FAILURES,
     ];
 
     /// A dashboard breaks when a metric is renamed, so the names follow one rule
@@ -407,6 +438,7 @@ mod tests {
         assert!(!ACME_NEXT_ATTEMPT.ends_with("_total"));
         assert!(!ANAME_SETS.ends_with("_total"));
         assert!(!JOURNAL_TRANSACTIONS.ends_with("_total"));
+        assert!(!LEDGER_PRUNE_START_HOLD.ends_with("_total"));
         // A histogram carries its unit instead.
         assert!(QUERY_DURATION.ends_with("_seconds"));
     }

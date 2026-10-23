@@ -135,7 +135,8 @@ fn the_batch_takes_exactly_the_rows_that_adr_166_names() {
             capped: 0,
             stamped: 1,
             deleted: 3,
-            full: false
+            full: false,
+            held: false,
         }
     );
     for (id, _, _, stays) in rows {
@@ -247,7 +248,8 @@ fn the_allowance_is_shared_and_full_says_when_it_is_spent() {
                 capped,
                 stamped,
                 deleted,
-                full
+                full,
+                held: false,
             },
             "{label}"
         );

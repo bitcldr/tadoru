@@ -463,6 +463,11 @@ These count the work of the recursive mode, which asks the authoritative servers
 | `dns_journal_transactions`        | gauge   | `zone`   | Transactions of the journal of each zone past its base: what the next start replays, and what the limits of a checkpoint count. `zone` is the zone id, the name of its directory under `zones/` |
 | `dns_record_changes_pruned_total` | counter | `kind`   | Rows that the prunes of the record changes deleted: `window` for keys past their 24 hours, `audit` for commands of the audit past their age or its bound |
 | `dns_record_changes_prune_failures_total` | counter | `kind` | Batches of those prunes that failed before they committed, so they deleted nothing: `window` or `audit` |
+| `dns_ledger_rows_pruned_total`    | counter |          | Finished commands of the ledger that its prune deleted: dynamic updates, ACME records and sweeps of aging that made no revision, more than 7 days and 1 hour after a batch stamped them |
+| `dns_ledger_rows_stamped_total`   | counter |          | Finished commands of the ledger that a batch stamped, which starts their 7 days and 1 hour |
+| `dns_ledger_rows_capped_total`    | counter |          | Stamps that an earlier run of the server left ahead of the clock of this one, which a batch brought back to it |
+| `dns_ledger_prune_failures_total` | counter |          | Batches of the prune of the ledger that failed before they committed, so they changed nothing |
+| `dns_ledger_prune_start_hold`     | gauge   |          | The state of the start hold of the prune of the ledger at its last batch: 1 in the first 7 days and 1 hour after a start, while the prune deletes nothing, and 0 after it. Each batch sets it, also a batch that fails |
 | `dns_acme_orders_total`           | counter | `result` | Certificate orders that ended: `issued`, `failed` or `rate_limited` |
 | `dns_acme_next_attempt_seconds`   | gauge   |          | When the next certificate order or renewal check is planned       |
 
@@ -479,8 +484,8 @@ The prunes of the record changes run at each tick of the checkpoints, once a min
 start. A batch counts its rows after its commit, and a batch that fails before it commits counts
 once as a failure. While a kind fails, the server logs one warning an hour for it, "the prune of
 the record changes (window) failed, and the next tick tries again", with the error. A batch that
-commits starts the hour again. A batch that stops with an error of the program logs "the prune of
-the record changes stopped, and the next tick tries again". Read the error to know what to do:
+commits starts the hour again. A batch that stops with an error of the program logs "the prunes of
+a tick stopped, and the next tick tries again". Read the error to know what to do:
 
 - For `window`, the error is of the disk or of the lock of `control.sqlite`.
 - For `audit`, the prune reads the journals of the running revision to know which commands a

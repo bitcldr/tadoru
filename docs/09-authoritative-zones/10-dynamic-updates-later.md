@@ -621,18 +621,39 @@ the design of each stays in `05-dynamic-updates.md`.
       table, as a choice of each store (decision 75): migration 15 of `control.sqlite` drops an
       index alone, and its check takes about 2.2 s of the 10.45 s of an open from 12 on 1,000,000
       commands.
-- [ ] The prune of the ledger, L2b2: `batch_of` gives the ledger batch, so the arm takes part in
+- [x] The prune of the ledger, L2b2a: what the binary of task 9b makes of the events of the ledger,
+      with the arm still off. `LedgerFrame::holds_at` says whether the start hold is in force at an
+      instant, and `LedgerCounts.held` says it for the instant of a batch. Every event of the
+      ledger, committed, failed or panicked, carries the phase of the hold at the end of its batch
+      by one rule, `ConfigManager::ledger_phase`: the frame at the instant of the timer, and `Held`
+      where no frame is set yet (`Marked.hold`, `HoldPhase::Held` or `Open`, none for the window and
+      the audit; reviews L2B-001, L2BA-006, L2BF-001, L2BF-002). A batch that commits counts the
+      rows it deleted (`dns_ledger_rows_pruned_total`), stamped (`dns_ledger_rows_stamped_total`)
+      and capped (`dns_ledger_rows_capped_total`). A batch that fails counts in
+      `dns_ledger_prune_failures_total`. Each sets the gauge `dns_ledger_prune_start_hold` to 1 in
+      the hold and to 0 after it, from its phase (ADR-166). The ledger warns at most once an hour,
+      with a time of its own that a commit of the ledger clears, one of no rows too. The lines of a
+      tick that ran no batch and of a batch that panicked say "the prunes of a tick" (review
+      L2N-004a). The rows of `manual/observability.md`. Tests: the counters by kind, read as whole
+      samples, with a failed batch of the ledger (reviews L2-005, L2BA-005); the gauge by the phase
+      of commits and failures, and of a commit past the hold that deleted nothing (L2BA-002); a
+      failed batch of config with its phase inside and past the hold; a batch that panics before its
+      store, past the hold and before any frame; the warning of the ledger. Breaks: the stamps
+      counted as deletes, the ledger counted with the record changes, a failure that leaves the
+      gauge, a gauge set from the deletes, a gauge set by an event with no phase, a failed batch
+      with no phase, a panic event with no phase, no frame read as past the hold, the ledger left
+      out of the warnings, one time of warning shared with another kind, and counts of the store
+      that say no hold.
+- [ ] The prune of the ledger, L2b2b: `batch_of` gives the ledger batch, so the arm takes part in
       the rounds of the prunes and shares the budget of a tick, 10 batches and 50 ms, with the
-      window and the audit of the record changes (ADR-163, which supersedes ADR-157 point 6). The
-      binary of task 9b counts its events after a commit alone: the rows deleted
-      (`dns_ledger_rows_pruned_total`), stamped and capped, and `dns_ledger_prune_failures_total`,
-      with a warning at most once an hour that starts again after a batch commits. The start hold
-      is not a failure: the gauge `dns_ledger_prune_start_hold` reads 1 while it lasts (ADR-166).
-      `manual/observability.md`, `manual/troubleshooting.md` (a node that restarts more often than
-      every 7 days and 1 hour never prunes its ledger) and `manual/backup.md`. Tests with real
-      rounds and a real store failure: the counters after a commit alone and none after a
-      rollback; one warning an hour, again after a commit of no rows; the gauge in the hold and
-      after it. (Reworked by plan 3 of L2d: the clock gate no longer holds the ledger.)
+      window and the audit of the record changes (ADR-163, which supersedes ADR-157 point 6), and
+      runs once at the start. The start hold is not a failure (ADR-166). `manual/observability.md`
+      (how the prune of the ledger runs), `manual/troubleshooting.md` (a node that restarts more
+      often than every 7 days and 1 hour never prunes its ledger), `manual/install.md`,
+      `manual/backup.md` and `05-storage-layout.md`. Tests with real rounds in the binary and a real
+      store failure: the counters after a commit alone and none after a rollback; one warning an
+      hour, again after a commit of no rows; the gauge in the hold and after it. (Reworked by plan 3
+      of L2d: the clock gate no longer holds the ledger.)
 - [ ] The prune of the ledger, L2c: a restore of an archive whose ledger is at migration 12, with
       an old update, a held add, a removal and commands with a revision: the start migrates, runs
       the recovery and the replay before its one batch, the next ticks take the rest, and the held

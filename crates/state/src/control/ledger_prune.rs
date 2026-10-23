@@ -102,17 +102,27 @@ impl LedgerFrame {
         self.wall
             .saturating_add(i64::try_from(seconds).unwrap_or(i64::MAX))
     }
+
+    /// Whether the start hold is in force at `now`: less than [`LEDGER_HOLD`] of the monotonic
+    /// clock passed since the frame began (ADR-166 point 4). It reads no store, so config says it
+    /// for a batch that failed or panicked too.
+    pub fn holds_at(&self, now: std::time::Instant) -> bool {
+        now.saturating_duration_since(self.at) < LEDGER_HOLD
+    }
 }
 
 /// What one ledger batch did (ADR-166 point 3): the rows whose stamp it capped, the rows it
 /// stamped, and the rows it deleted, out of one allowance of [`LEDGER_BATCH`]. `full` says that
 /// the allowance is spent, or that the delete reached [`LEDGER_DELETES`], so more rows may wait.
+/// `held` says that the start hold of the frame was in force at the instant of the batch
+/// ([`LedgerFrame::holds_at`]), so it deleted nothing (ADR-166 point 4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct LedgerCounts {
     pub capped: usize,
     pub stamped: usize,
     pub deleted: usize,
     pub full: bool,
+    pub held: bool,
 }
 
 /// The ids whose stamp is past the frame time `?1`, at most `?2`: stamps of an earlier process.
@@ -177,7 +187,7 @@ impl ControlStore {
             .map_err(failed)?;
         let at = now();
         let time = frame.time_at(at);
-        let held = at.saturating_duration_since(frame.at) < LEDGER_HOLD;
+        let held = frame.holds_at(at);
         let ids =
             |sql: &str, parameters: &[&dyn rusqlite::ToSql]| -> rusqlite::Result<Vec<String>> {
                 let mut statement = transaction.prepare(sql)?;
@@ -232,6 +242,7 @@ impl ControlStore {
             stamped,
             deleted,
             full: capped + stamped + deleted == LEDGER_BATCH || deleted == LEDGER_DELETES,
+            held,
         })
     }
 }

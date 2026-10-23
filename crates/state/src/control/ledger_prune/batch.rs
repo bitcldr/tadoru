@@ -94,7 +94,8 @@ fn the_cap_sets_exactly_the_frame_time() {
 
 /// Inside the start hold the batch caps and stamps, and deletes nothing, however old a stamp is
 /// (review L2K-011 B3). A second before the end of the hold it still deletes nothing; at the end it
-/// deletes. Break B3: a hold that returns before the whole batch.
+/// deletes. The counts say whether the hold was in force. Breaks: B3, a hold that returns before
+/// the whole batch, and counts that say no hold.
 #[test]
 fn the_hold_caps_and_stamps_and_deletes_nothing() {
     let (_dir, store) = fresh();
@@ -123,6 +124,7 @@ fn the_hold_caps_and_stamps_and_deletes_nothing() {
         .ledger_batch(frame(start), &|| later(start, 608_399))
         .unwrap();
     assert_eq!((held.capped, held.stamped, held.deleted), (1, 1, 0));
+    assert!(held.held, "the counts say the hold");
     assert!(present(&store, "update:old"));
     let time = WALL + 608_399;
     assert_eq!(kept_from(&store, "update:none"), Some(time));
@@ -130,6 +132,6 @@ fn the_hold_caps_and_stamps_and_deletes_nothing() {
     let over = store
         .ledger_batch(frame(start), &|| later(start, 608_400))
         .unwrap();
-    assert_eq!(over.deleted, 1);
+    assert_eq!((over.deleted, over.held), (1, false));
     assert!(!present(&store, "update:old"));
 }

@@ -15,7 +15,7 @@
 use std::time::Instant;
 
 use super::ConfigManager;
-use super::prune_rounds::{Batch, Marked, PruneFailure};
+use super::prune_rounds::{Batch, HoldPhase, Marked, PruneFailure};
 
 /// A point of the batch where a test looks at the lock, or panics.
 #[cfg(test)]
@@ -54,8 +54,9 @@ impl ConfigManager {
     /// ([`state::ControlStore::ledger_batch`]). The first batch of the process sets its frame from
     /// the wall time that `clock` gives and the instant that `timer` gives. The store reads `timer`
     /// again once it holds the writer lock of SQLite. The batch goes into `done` before the lock
-    /// goes, so a panic after the commit loses no count. `done` stays empty where the applier is
-    /// closed.
+    /// goes, so a panic after the commit loses no count. Then the batch reads the phase of the start
+    /// hold at its end ([`ConfigManager::ledger_phase`]), committed or failed. `done` stays empty
+    /// where the applier is closed.
     pub(super) fn ledger_batch(
         &self,
         clock: &dyn Fn() -> i64,
@@ -81,6 +82,7 @@ impl ConfigManager {
                 marked: Marked {
                     stamped: counts.stamped,
                     capped: counts.capped,
+                    hold: None,
                 },
                 more: counts.full,
             },
@@ -92,7 +94,25 @@ impl ConfigManager {
         });
         #[cfg(test)]
         at_point(self, LedgerPoint::AfterStore);
+        if let Some(batch) = done.as_mut() {
+            batch.marked.hold = Some(self.ledger_phase(timer));
+        }
         drop(applying);
+    }
+
+    /// The phase of the start hold now, the one rule of the gauge of the hold for every event of
+    /// the ledger, committed, failed or panicked (reviews L2B-001, L2BF-001, L2BF-002): from the
+    /// frame of the process at the instant that `timer` gives, and [`HoldPhase::Held`] where no
+    /// batch set a frame yet, because the hold starts with the first frame.
+    pub(super) fn ledger_phase(&self, timer: &dyn Fn() -> Instant) -> HoldPhase {
+        let frame = *self
+            .ledger_frame
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match frame {
+            Some(frame) => HoldPhase::of(frame.holds_at(timer())),
+            None => HoldPhase::Held,
+        }
     }
 }
 

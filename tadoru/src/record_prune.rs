@@ -1,37 +1,42 @@
-//! What the binary makes of the prunes of the record changes (task 9b of
-//! `09-authoritative-zones/07-zone-types.md`, plan 2 of task 9): the counters of their batches,
-//! and one warning at most an hour for each kind that fails.
+//! What the binary makes of the prunes of a tick, of the record changes (task 9b of
+//! `09-authoritative-zones/07-zone-types.md`) and of the ledger (task L2b2 of
+//! `10-dynamic-updates-later.md`): the counters of their batches, the gauge of the start hold of
+//! the ledger, and one warning at most an hour for each kind that fails.
 //!
 //! The rounds run in `config` ([`ConfigManager::prune_rounds`]), at each tick of the timer of the
 //! checkpoints, after the checkpoint, and once at the start ([`at_start`]). Each batch gives an
-//! event, in the order the batches ran. A committed batch counts its rows in
-//! `dns_record_changes_pruned_total`, and a failed one counts in
-//! `dns_record_changes_prune_failures_total`. The events of the ledger of ADR-157 are L2's.
+//! event, in the order the batches ran. A committed batch of the window or the audit counts its
+//! rows in `dns_record_changes_pruned_total`, and a failed one counts in
+//! `dns_record_changes_prune_failures_total`. A committed batch of the ledger counts the rows it
+//! deleted, stamped and capped, and a failed one counts in `dns_ledger_prune_failures_total`.
+//! Each batch of the ledger, committed or failed, sets `dns_ledger_prune_start_hold` to 1 inside
+//! the start hold and to 0 after it, from the phase that the frame of the process gives.
 
 use std::time::{Duration, Instant};
 
 use config::ConfigManager;
-use config::command::{PruneEvent, PruneKind, Rounds, RoundsEnd};
-use metrics::counter;
+use config::command::{HoldPhase, PruneEvent, PruneKind, Rounds, RoundsEnd};
+use metrics::{counter, gauge};
 use pipeline::telemetry;
 
 /// The time between two warnings of one kind, where no batch of that kind commits between them.
 pub(crate) const WARNING_EVERY: Duration = Duration::from_secs(60 * 60);
 
-/// The time of the last warning of each kind, the window and the audit. A committed batch of a
-/// kind clears its time, so the next failure warns at once.
+/// The time of the last warning of each kind. A committed batch of a kind clears its time, so the
+/// next failure warns at once.
 #[derive(Debug, Default)]
 pub(crate) struct Warnings {
     window: Option<Instant>,
     audit: Option<Instant>,
+    ledger: Option<Instant>,
 }
 
 impl Warnings {
-    fn last(&mut self, kind: PruneKind) -> Option<&mut Option<Instant>> {
+    fn last(&mut self, kind: PruneKind) -> &mut Option<Instant> {
         match kind {
-            PruneKind::Window => Some(&mut self.window),
-            PruneKind::Audit => Some(&mut self.audit),
-            PruneKind::Ledger => None,
+            PruneKind::Window => &mut self.window,
+            PruneKind::Audit => &mut self.audit,
+            PruneKind::Ledger => &mut self.ledger,
         }
     }
 
@@ -44,18 +49,11 @@ impl Warnings {
     ) -> Vec<(PruneKind, String)> {
         let mut warnings = Vec::new();
         for event in events {
-            let Some(last) = self.last(event.kind) else {
-                continue;
-            };
-            let kind = event.kind.label();
+            count(event);
+            let last = self.last(event.kind);
             match &event.outcome {
-                Ok(rows) => {
-                    counter!(telemetry::RECORD_CHANGES_PRUNED, "kind" => kind)
-                        .increment(u64::try_from(*rows).unwrap_or(u64::MAX));
-                    *last = None;
-                }
+                Ok(_) => *last = None,
                 Err(error) => {
-                    counter!(telemetry::RECORD_CHANGES_PRUNE_FAILURES, "kind" => kind).increment(1);
                     let due =
                         last.is_none_or(|at| now.saturating_duration_since(at) >= WARNING_EVERY);
                     if due {
@@ -97,9 +95,13 @@ impl Warnings {
     pub(crate) fn log(&mut self, rounds: &Rounds, now: Instant) {
         for line in self.lines(rounds, now) {
             match line {
-                Line::NoBatch(why) => tracing::debug!(
-                    why,
-                    "the prune of the record changes ran no batch in this tick, because {why}"
+                Line::NoBatch(why) => {
+                    tracing::debug!(why, "the prunes of a tick ran no batch, because {why}")
+                }
+                Line::Failed(PruneKind::Ledger, error) => tracing::warn!(
+                    kind = PruneKind::Ledger.label(),
+                    %error,
+                    "the prune of the ledger failed, and the next tick tries again: {error}"
                 ),
                 Line::Failed(kind, error) => tracing::warn!(
                     kind = kind.label(),
@@ -109,7 +111,7 @@ impl Warnings {
                     kind.label()
                 ),
                 Line::Stopped(text) => tracing::error!(
-                    "the prune of the record changes stopped, and the next tick tries again: {text}"
+                    "the prunes of a tick stopped, and the next tick tries again: {text}"
                 ),
             }
         }
@@ -125,6 +127,35 @@ pub(crate) enum Line {
     Failed(PruneKind, String),
     /// An error: a batch panicked, with what the panic said.
     Stopped(String),
+}
+
+/// Count `event` by its kind (review LPP-010). A commit of the ledger counts the rows it deleted,
+/// stamped and capped, and a failure counts once. Each sets the gauge of the start hold from the
+/// phase of the event, which config reads at the end of every batch of the ledger, committed,
+/// failed or panicked, so the gauge is the state of the hold at the last batch (reviews L2N-007b,
+/// L2B-001, L2BF-001). An event with no phase, of another kind, leaves the gauge.
+fn count(event: &PruneEvent) {
+    let rows = |rows: usize| u64::try_from(rows).unwrap_or(u64::MAX);
+    if let Some(phase) = event.marked.hold {
+        let held = match phase {
+            HoldPhase::Held => 1.0,
+            HoldPhase::Open => 0.0,
+        };
+        gauge!(telemetry::LEDGER_PRUNE_START_HOLD).set(held);
+    }
+    match (event.kind, &event.outcome) {
+        (PruneKind::Ledger, Ok(deleted)) => {
+            counter!(telemetry::LEDGER_ROWS_PRUNED).increment(rows(*deleted));
+            counter!(telemetry::LEDGER_ROWS_STAMPED).increment(rows(event.marked.stamped));
+            counter!(telemetry::LEDGER_ROWS_CAPPED).increment(rows(event.marked.capped));
+        }
+        (PruneKind::Ledger, Err(_)) => counter!(telemetry::LEDGER_PRUNE_FAILURES).increment(1),
+        (kind, Ok(deleted)) => counter!(telemetry::RECORD_CHANGES_PRUNED, "kind" => kind.label())
+            .increment(rows(*deleted)),
+        (kind, Err(_)) => {
+            counter!(telemetry::RECORD_CHANGES_PRUNE_FAILURES, "kind" => kind.label()).increment(1)
+        }
+    }
 }
 
 /// One batch of each prune at the start, right after the recovery and the replay publish the
@@ -151,8 +182,44 @@ mod tests {
         }
     }
 
-    /// A committed batch counts its rows, a failed batch counts once, by kind, and the ledger
-    /// counts nothing here. A plain test, because the recorder is installed for this thread.
+    /// A committed batch of the ledger that deleted `deleted`, stamped `stamped`, capped `capped`,
+    /// in the phase `phase` of the start hold.
+    fn ledger(deleted: usize, stamped: usize, capped: usize, phase: HoldPhase) -> PruneEvent {
+        PruneEvent {
+            marked: config::command::Marked {
+                stamped,
+                capped,
+                hold: Some(phase),
+            },
+            ..event(PruneKind::Ledger, Ok(deleted))
+        }
+    }
+
+    /// A batch of the ledger that failed with `error`, in the phase `phase` of the start hold.
+    fn failed_ledger(error: &str, phase: HoldPhase) -> PruneEvent {
+        PruneEvent {
+            marked: config::command::Marked {
+                hold: Some(phase),
+                ..Default::default()
+            },
+            ..event(PruneKind::Ledger, Err(error))
+        }
+    }
+
+    /// The value of the sample `series`, the name with its labels as the exporter writes them, read
+    /// from a whole line of `text`, so a value of 1,000 does not read as 100 (review L2-005).
+    fn sample(text: &str, series: &str) -> Option<f64> {
+        text.lines()
+            .filter_map(|line| line.rsplit_once(' '))
+            .find(|(name, _)| *name == series)
+            .map(|(_, value)| value.parse().unwrap())
+    }
+
+    /// A committed batch counts its rows, a failed batch counts once, by kind. The ledger counts
+    /// the rows it deleted, stamped and capped in counters of its own, with no label, and a failed
+    /// batch of the ledger counts in its failures alone (review L2BA-005). A plain test, because
+    /// the recorder is installed for this thread. Breaks: the stamps counted as deletes, and the
+    /// ledger counted with the record changes.
     #[test]
     fn the_counters_count_commits_and_failures_by_kind() {
         let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
@@ -161,23 +228,102 @@ mod tests {
             event(PruneKind::Window, Ok(100)),
             event(PruneKind::Audit, Err("a test")),
             event(PruneKind::Window, Ok(40)),
-            event(PruneKind::Ledger, Ok(1_000)),
+            ledger(100, 900, 0, HoldPhase::Open),
+            failed_ledger("the disk", HoldPhase::Open),
+            ledger(7, 0, 3, HoldPhase::Open),
         ];
         metrics::with_local_recorder(&recorder, || {
             Warnings::default().report(&events, Instant::now());
         });
         let text = handle.render();
-        for line in [
-            r#"dns_record_changes_pruned_total{kind="window"} 140"#,
-            r#"dns_record_changes_prune_failures_total{kind="audit"} 1"#,
+        for (series, value) in [
+            (r#"dns_record_changes_pruned_total{kind="window"}"#, 140.0),
+            (
+                r#"dns_record_changes_prune_failures_total{kind="audit"}"#,
+                1.0,
+            ),
+            ("dns_ledger_rows_pruned_total", 107.0),
+            ("dns_ledger_rows_stamped_total", 900.0),
+            ("dns_ledger_rows_capped_total", 3.0),
+            ("dns_ledger_prune_start_hold", 0.0),
+            ("dns_ledger_prune_failures_total", 1.0),
         ] {
-            assert!(text.contains(line), "{line} in {text}");
+            assert_eq!(sample(&text, series), Some(value), "{series} in {text}");
         }
-        assert!(!text.contains("ledger"), "{text}");
-        assert!(
-            !text.contains(r#"dns_record_changes_pruned_total{kind="audit"}"#),
+        assert!(!text.contains(r#"kind="ledger""#), "{text}");
+        assert_eq!(
+            sample(&text, r#"dns_record_changes_pruned_total{kind="audit"}"#),
+            None,
             "a failed batch counts no rows: {text}"
         );
+    }
+
+    /// The gauge of the start hold follows the phase of each batch of the ledger, committed or
+    /// failed: 1 inside the hold and 0 after it, also for a failure and for a commit that deleted
+    /// nothing (reviews L2N-007b, L2B-001, L2BA-002), and for a batch that panicked, which has its
+    /// phase too. An event with no phase leaves it. Breaks: a failure that leaves the gauge, a
+    /// gauge set from the deletes, and a gauge set by an event with no phase.
+    #[test]
+    fn the_gauge_follows_the_phase_of_each_batch_of_the_ledger() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let mut warnings = Warnings::default();
+        let now = Instant::now();
+        let gauge = || sample(&handle.render(), "dns_ledger_prune_start_hold");
+        metrics::with_local_recorder(&recorder, || {
+            warnings.report(&[failed_ledger("the disk", HoldPhase::Held)], now);
+            assert_eq!(gauge(), Some(1.0), "a failure inside the hold");
+            warnings.report(&[failed_ledger("the disk", HoldPhase::Open)], now);
+            assert_eq!(gauge(), Some(0.0), "a failure past the hold");
+            warnings.report(&[ledger(0, 1_000, 0, HoldPhase::Held)], now);
+            assert_eq!(gauge(), Some(1.0));
+            warnings.report(&[ledger(0, 0, 0, HoldPhase::Open)], now);
+            assert_eq!(
+                gauge(),
+                Some(0.0),
+                "a commit past the hold that deleted nothing"
+            );
+            warnings.report(
+                &[failed_ledger("the batch stopped: a test", HoldPhase::Held)],
+                now,
+            );
+            assert_eq!(gauge(), Some(1.0), "a panic inside the hold");
+            warnings.report(&[event(PruneKind::Window, Ok(3))], now);
+            assert_eq!(gauge(), Some(1.0), "no phase leaves the gauge");
+            warnings.report(
+                &[failed_ledger("the batch stopped: a test", HoldPhase::Open)],
+                now,
+            );
+            assert_eq!(gauge(), Some(0.0), "a panic past the hold");
+            let text = handle.render();
+            assert_eq!(sample(&text, "dns_ledger_prune_failures_total"), Some(4.0));
+        });
+    }
+
+    /// The ledger warns once an hour with a time of its own, and a commit of the ledger, even one
+    /// that deletes nothing inside the hold, clears it. Breaks: the ledger left out of the
+    /// warnings, and the time of the ledger shared with another kind.
+    #[test]
+    fn the_ledger_warns_once_an_hour_and_again_after_a_commit() {
+        let mut warnings = Warnings::default();
+        let start = Instant::now();
+        let failed = |kind| event(kind, Err("the disk"));
+        let minute = start + Duration::from_secs(60);
+        assert_eq!(
+            warnings.report(&[failed(PruneKind::Ledger)], start),
+            [(PruneKind::Ledger, String::from("the disk"))]
+        );
+        assert!(
+            warnings
+                .report(&[failed(PruneKind::Ledger)], minute)
+                .is_empty()
+        );
+        assert_eq!(
+            warnings.report(&[failed(PruneKind::Window)], minute).len(),
+            1
+        );
+        let cleared = [ledger(0, 5, 0, HoldPhase::Held), failed(PruneKind::Ledger)];
+        assert_eq!(warnings.report(&cleared, minute).len(), 1);
     }
 
     /// One warning an hour for each kind: a second failure within the hour logs nothing, one past

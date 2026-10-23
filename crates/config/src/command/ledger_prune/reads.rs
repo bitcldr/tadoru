@@ -59,8 +59,9 @@ fn kept_from(manager: &ConfigManager, id: &str) -> Option<i64> {
 
 /// The arm hands its timer to the store, which reads it once, under the writer lock that another
 /// connection finds held: before the store the first batch read it once, for the frame, and a
-/// later batch not at all, and the store read it once more, at the frame time of its stamp
-/// (review L2SN-002). Break: the instant read before the store and handed to it as a constant.
+/// later batch not at all, and the store read it once more, at the frame time of its stamp. After
+/// the store the arm reads it once, for the phase of the hold (reviews L2SN-002, L2BF-002). Break:
+/// the instant read before the store and handed to it as a constant.
 #[test]
 fn the_store_reads_the_timer_once_after_the_arm() {
     let start = Instant::now();
@@ -96,7 +97,7 @@ fn the_store_reads_the_timer_once_after_the_arm() {
     LEDGER_HOOK.with(|hook| hook.set(None));
     assert_eq!(
         *locked.borrow(),
-        [false, true, true],
+        [false, true, false, true, false],
         "the store reads under the lock"
     );
     assert_eq!(
@@ -104,13 +105,13 @@ fn the_store_reads_the_timer_once_after_the_arm() {
         [
             (LedgerPoint::BeforeStore, 1),
             (LedgerPoint::AfterStore, 2),
-            (LedgerPoint::BeforeStore, 2),
-            (LedgerPoint::AfterStore, 3),
+            (LedgerPoint::BeforeStore, 3),
+            (LedgerPoint::AfterStore, 4),
         ]
     );
-    // The frame is the read 1, at 10 s; the stamps are the frame times of the reads 2 and 3.
+    // The frame is the read 1, at 10 s; the stamps are the frame times of the reads 2 and 4.
     assert_eq!(kept_from(&manager, "update:a"), Some(NOW + 10));
-    assert_eq!(kept_from(&manager, "update:b"), Some(NOW + 20));
+    assert_eq!(kept_from(&manager, "update:b"), Some(NOW + 30));
 }
 
 /// A panic in the wall clock or in the instant of the frame, at the first batch, leaves no frame,
@@ -143,6 +144,7 @@ fn a_panic_in_a_clock_leaves_one_frame() {
         let done = manager.one_batch_at(ConfigManager::ledger_batch, &clock, &timer);
         assert_eq!(done.unwrap().marked.stamped, 1, "read {read}");
         // The frame is the first read of this batch, and the store reads the next, 10 s later.
+        // The phase of the hold is the read after it.
         assert_eq!(
             kept_from(&manager, "update:a"),
             Some(NOW + 10),
@@ -155,7 +157,8 @@ fn a_panic_in_a_clock_leaves_one_frame() {
     let timer = counted(start);
     manager.one_batch_at(ConfigManager::ledger_batch, &|| NOW, &timer);
     update(&manager, "update:a");
-    PANIC_AT.with(|at| at.set(3));
+    // Reads 1 to 3 were the frame, the store and the phase of the first batch.
+    PANIC_AT.with(|at| at.set(4));
     let store = catch_unwind(AssertUnwindSafe(|| {
         manager.one_batch_at(ConfigManager::ledger_batch, &|| NOW + 99, &timer)
     }));
@@ -164,6 +167,6 @@ fn a_panic_in_a_clock_leaves_one_frame() {
     assert_eq!(kept_from(&manager, "update:a"), None, "rolled back");
     assert!(manager.control.lock_for_tests().is_autocommit());
     manager.one_batch_at(ConfigManager::ledger_batch, &|| NOW + 99, &timer);
-    // The frame of the first batch stands, read 1 at 10 s, and the store reads read 4 at 40 s.
-    assert_eq!(kept_from(&manager, "update:a"), Some(NOW + 30));
+    // The frame of the first batch stands, read 1 at 10 s, and the store reads read 5 at 50 s.
+    assert_eq!(kept_from(&manager, "update:a"), Some(NOW + 40));
 }
