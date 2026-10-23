@@ -337,6 +337,7 @@ mod journal_prune;
 mod prune_rounds;
 pub mod record_answer;
 pub mod record_change;
+mod record_prune;
 pub mod record_submit;
 mod remake;
 mod rollback;
@@ -359,6 +360,7 @@ pub use journal_prune::Pruned;
 pub use prune_rounds::{
     PruneEvent, PruneFailure, PruneKind, ROUND_BATCHES, ROUND_TIME, Rounds, RoundsEnd,
 };
+pub use record_prune::WINDOW_BATCH;
 pub use remake::{Gone, JournalCommandError, Remake, RemakeDecision};
 #[cfg(any(test, feature = "test-support"))]
 pub use thaw::fail_next_thaw_append_for_tests;

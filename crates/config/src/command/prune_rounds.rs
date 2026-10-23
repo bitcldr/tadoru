@@ -255,6 +255,14 @@ impl ConfigManager {
         }
     }
 
+    /// One batch of `batch` alone, outside the rounds, for a test.
+    #[cfg(test)]
+    pub(super) fn one_batch(&self, batch: BatchFn, clock: &dyn Fn() -> i64) -> Option<Batch> {
+        let mut done = None;
+        batch(self, clock, &mut done);
+        done
+    }
+
     /// The batch of the arm of `kind`, where it is built. An arm with no batch takes no part.
     fn batch_of(&self, kind: PruneKind) -> Option<BatchFn> {
         #[cfg(test)]
@@ -262,8 +270,9 @@ impl ConfigManager {
             return fake(kind);
         }
         match kind {
-            // The arms come with tasks 9a2 and 9a3, and the ledger with L2.
-            PruneKind::Window | PruneKind::Audit | PruneKind::Ledger => None,
+            PruneKind::Window => Some(Self::window_batch),
+            // The audit comes with task 9a3, and the ledger with L2.
+            PruneKind::Audit | PruneKind::Ledger => None,
         }
     }
 }
@@ -609,16 +618,17 @@ mod tests {
         assert_eq!(before, [0; 3]);
     }
 
-    /// An arm takes part only where its batch is built, so with no arm built the rounds run no
-    /// batch, and the ledger cannot be on before L2 builds its batch (review R9N-010).
+    /// An arm takes part only where its batch is built: the window runs, and the ledger cannot be
+    /// on before L2 builds its batch (review R9N-010).
     #[test]
     fn an_arm_with_no_batch_takes_no_part() {
         let (_dir, manager) = super::super::tests::manager();
+        assert!(manager.batch_of(PruneKind::Window).is_some());
         assert!(manager.batch_of(PruneKind::Ledger).is_none());
         let start = Instant::now();
         let rounds = manager.prune_rounds(&|| 0, &|| false, &|| start, 0);
-        assert!(rounds.events.is_empty());
-        assert_eq!(rounds.end, RoundsEnd::Done);
+        let kinds: Vec<PruneKind> = rounds.events.iter().map(|event| event.kind).collect();
+        assert_eq!(kinds, [PruneKind::Window]);
     }
 
     /// The start runs one batch of each arm that is built, with no budget and no wait.
