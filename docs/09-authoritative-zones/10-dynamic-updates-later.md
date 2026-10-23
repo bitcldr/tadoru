@@ -561,9 +561,18 @@ the design of each stays in `05-dynamic-updates.md`.
       the margin of the cutoff and the margin of the start hold (L2T-002). Breaks: B6 and B9 (the
       cap left out), B8 (the stamp left out), the start hold left out, the margin left out of the
       cutoff, and the hold of 7 days alone.
-- [ ] The prune of the ledger, L2d5b: the cases of a restore of section 3 of plan 3, with the
-      batch of the store: an archive before 14, one with stamps of another frame far past and far
-      ahead, one with no ledger, and a restore that stops before and after `put_in_place`.
+- [x] The prune of the ledger, L2d5b: the cases of a restore of section 3 of plan 3, with the real
+      backup and restore of the command line and the batch of the store: archives whose ledger an
+      older build wrote at 13 and at 14, checked at that version once staged by a read that migrates
+      nothing, which the restore migrates to 15 before it puts the file in place, seen by a stop
+      right after it, with no stamps and with stamps 100 days ahead (reviews L2T-001, L2TF-001,
+      L2TF-002); one with stamps of another frame far past and 100 days ahead, held and capped; one
+      with no ledger, which keeps the stamps here; and a restore that stops before and after
+      `put_in_place` of `control.sqlite`, whose mark stands, with the stamps here or the archive's
+      in place, and whose rerun leaves the archive's stamps for the cap. In each, the first process
+      deletes nothing until a second past its hold and then every row. Breaks: the cap left out, the
+      start hold left out, a migration 14 that stamps the rows of an old archive, and a restore that
+      puts the staged ledger in place without migrating it.
 - [ ] The migration runner skips the check of every foreign key after a migration that changes no
       table, as a choice of each store (decision 75): migration 15 of `control.sqlite` drops an
       index alone, and its check takes about 2.2 s of the 10.45 s of an open from 12 on 1,000,000

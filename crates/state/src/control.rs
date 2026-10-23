@@ -2337,6 +2337,24 @@ pub mod testing {
             migrations,
         )
     }
+
+    /// The schema version of the ledger of `state_root`, through a read-only connection to a file
+    /// that nothing changes (`immutable=1`), so the read migrates nothing and writes no file. A
+    /// ledger with no schema yet reads 0.
+    pub fn version_read_only(state_root: &Path) -> Result<u32, StoreError> {
+        let path = state_root.join(super::FILE);
+        let connection = rusqlite::Connection::open_with_flags(
+            format!("file:{}?mode=ro&immutable=1", super::uri_path(&path)),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+        )
+        .map_err(|error| StoreError::unopenable(&path, &error))?;
+        let found: Option<u32> = connection
+            .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
+                row.get(0)
+            })
+            .map_err(|error| StoreError::unopenable(&path, &error))?;
+        Ok(found.unwrap_or(0))
+    }
 }
 
 #[cfg(test)]
