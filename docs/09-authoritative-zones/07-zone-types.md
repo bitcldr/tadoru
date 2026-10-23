@@ -1649,6 +1649,20 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       head kept; a try past the window; each held kind, and the zone's own result under the hold of
       every zone, with no call of the ledger and no read of the clock; and a crash after the ledger
       and after the head.
+- [x] The record change of ADR-095, task 7a1b: `config`: a ledger that holds something else at a
+      try. Where it settled the row otherwise, or another command holds the place of the change, the
+      zone stops first, then the entry goes. A key with no row is a settlement that the audit took
+      (ADR-161) where the command is gone too, or ended as the result owes it: `activated` with the
+      place of the change as its one place, or `failed` with the problem of the refusal, cut as the
+      ledger keeps it. Anything else disagrees. A read that fails is read again, and a second
+      failure leaves the result owed. A result that stays owed warns once for its entry. Tests: a
+      row settled otherwise and a place held, which stop the zone; the audit that took the row, with
+      the command gone, ended as owed, with a problem past the bound of the ledger, ended with
+      another problem or with only a start of the problem, still waiting, waiting at its place, at
+      another place, at no place and at one place more, and a read of the places that fails once and
+      twice; the cut of a problem, of each width of character and around the bound, as the ledger
+      keeps it; one warning across tries that fail, counted where it is logged; and a crash after
+      the stop.
 - [ ] The record change of ADR-095, task 7a2: `config`: the restore state of an owed result, bound
       to the zone's journal, so a result of a zone that a generation deleted settles the ledger
       alone and holds no zone made again; a generation that keeps that state; and the try of a

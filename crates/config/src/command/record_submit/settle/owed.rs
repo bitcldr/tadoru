@@ -1,13 +1,13 @@
-//! The try of an owed result of a change of records (ADR-095 Decision 6, task 7a1a of
+//! The try of an owed result of a change of records (ADR-095 Decision 6, tasks 7a1a and 7a1b of
 //! `07-zone-types.md`): a settlement that this process decided and the ledger did not take is
 //! written again, where the zone owes it, before a writer of its journal goes on. Each writer
 //! calls it from task 7a3 on.
 
-use tadoru_core::CommandId;
+use tadoru_core::{CommandId, CommandState};
 
 use super::super::super::Owed;
 use super::super::ConfigManager;
-use super::{Head, OwedKind, OwedResult};
+use super::{Head, OwedKind, OwedResult, stop_reason};
 
 /// What a try of the owed result of a zone came to. A writer of the zone's journal goes on only
 /// for [`Tried::Clear`] and [`Tried::Settled`], and answers its refusal for the rest before any
@@ -20,6 +20,8 @@ pub(in crate::command) enum Tried {
     Settled,
     /// The result is still owed: the ledger did not take it.
     Owed { command: CommandId, reason: String },
+    /// The ledger and this process disagree, so the zone is stopped.
+    Stopped { reason: String },
     /// A result that this try does not decide: a row that a start left, a command that the start
     /// could not tell, the hold of every zone, an append that did not settle (task 7b), or a
     /// change with no version known (task 7a2).
@@ -42,6 +44,8 @@ pub(super) enum TryStep {
     Ledger,
     /// The head is put back.
     Head,
+    /// The zone is stopped, for a ledger that disagrees.
+    Stop,
 }
 
 #[cfg(test)]
@@ -53,6 +57,10 @@ thread_local! {
     pub(super) static LEDGER_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many of the next calls of a try of this thread to the ledger fail.
     pub(super) static LEDGER_FAILS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many of the next reads of the places of a command, by a try of this thread, fail.
+    pub(super) static PLACES_FAILS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many warnings that a result stays owed the tries of this thread logged.
+    pub(super) static WARNINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -68,10 +76,11 @@ fn crashes_after(step: TryStep) -> bool {
 
 /// What a try found in the ledger.
 enum Found {
-    /// The ledger holds the settlement, now or from before.
+    /// The ledger holds the settlement, now or from before, or the audit of ADR-161 took it.
     Done,
-    /// The ledger did not answer twice, or it holds something else or no row of the key, which
-    /// task 7a1b decides.
+    /// The ledger holds something else, as the reason says.
+    Disagrees(String),
+    /// The ledger did not answer twice.
     Unsure,
 }
 
@@ -80,10 +89,10 @@ impl ConfigManager {
     /// before any read of the zone (ADR-095 Decision 6). A settlement that this process decided
     /// is written again: `clock` gives its time, sampled once and only here. Where the ledger
     /// takes it, the head goes back to the change where it is still the head that the failure
-    /// left under the revision that runs, and the entry goes last. A ledger that does not take it
-    /// leaves the result owed. A row that a start left, an append that did not settle and a change
-    /// with no version known are not tried here, and neither is the zone's own result while an
-    /// entry holds every zone: that entry holds its head too.
+    /// left under the revision that runs, and the entry goes last. Where the ledger disagrees, the
+    /// zone stops first, and then the entry goes. A row that a start left, an append that did not
+    /// settle and a change with no version known are not tried here, and neither is the zone's own
+    /// result while an entry holds every zone: that entry holds its head too.
     #[cfg_attr(not(test), expect(dead_code, reason = "task 7a3 calls it"))]
     pub(in crate::command) fn try_owed(&self, id: &zone::ZoneId, clock: &dyn Fn() -> i64) -> Tried {
         let entry = {
@@ -161,7 +170,22 @@ impl ConfigManager {
                 self.forget_owed(id, &result.command);
                 Tried::Settled
             }
+            Found::Disagrees(what) => {
+                let reason = stop_reason(&result.command, &what);
+                tracing::error!(zone = %id, command = %result.command, %what, "a change of records and the ledger disagree");
+                if let Some(Head::At { place, .. }) = self.head(id) {
+                    self.set_head(id, Head::Unsettled { known: place });
+                }
+                self.stop_zone(id, &reason);
+                #[cfg(test)]
+                if crashes_after(TryStep::Stop) {
+                    return Tried::Stopped { reason };
+                }
+                self.forget_owed(id, &result.command);
+                Tried::Stopped { reason }
+            }
             Found::Unsure => {
+                self.warn_once(id, &result.command);
                 let (command, reason) = self.owed_barrier(id).unwrap_or_else(|| {
                     (
                         result.command.clone(),
@@ -173,19 +197,65 @@ impl ConfigManager {
         }
     }
 
-    /// What the answer `settled` of the ledger to the settlement of `result` says: the settlement
-    /// there, now or from before, or nothing sure.
+    /// What the answer `settled` of the ledger to the settlement of `result` says. A key with no
+    /// row of the command is a settlement that the audit took (ADR-161) where the command row is
+    /// gone too, or where it holds the end of the result: `activated` with the place of the
+    /// change as its one place, or `failed` with the problem of the refusal as the ledger keeps
+    /// it. Anything else disagrees. A read that fails is unsure.
     fn found(
         &self,
-        _result: &OwedResult,
+        result: &OwedResult,
         settled: Result<state::SettledRecordChange, state::StoreError>,
     ) -> Found {
         match settled {
             Ok(state::SettledRecordChange::Now(_) | state::SettledRecordChange::Already(_)) => {
                 Found::Done
             }
-            _ => Found::Unsure,
+            Ok(state::SettledRecordChange::Otherwise(row)) => Found::Disagrees(format!(
+                "the ledger holds it {}",
+                super::settled_words(&row)
+            )),
+            Err(error @ state::StoreError::PlaceHeld { .. }) => Found::Disagrees(error.to_string()),
+            Ok(state::SettledRecordChange::Gone) => match self.control.get(&result.command) {
+                Ok(None) => Found::Done,
+                Ok(Some(command)) => {
+                    let ended = match &result.kind {
+                        OwedKind::Applied { served, .. } => {
+                            let Ok(places) = self.places_of(&result.command) else {
+                                return Found::Unsure;
+                            };
+                            command.state == CommandState::Activated
+                                && places.as_slice() == [served.place()]
+                        }
+                        OwedKind::Refused { problem, .. } => {
+                            command.state == CommandState::Failed
+                                && command.problem.as_deref() == Some(kept_problem(problem))
+                        }
+                        OwedKind::Append { .. } | OwedKind::Landed { .. } => false,
+                    };
+                    match ended {
+                        true => Found::Done,
+                        false => Found::Disagrees(String::from(
+                            "the ledger holds no row of it, and its command did not end as it owes",
+                        )),
+                    }
+                }
+                Err(_) => Found::Unsure,
+            },
+            Err(_) => Found::Unsure,
         }
+    }
+
+    /// The places of `command` in the ledger.
+    fn places_of(
+        &self,
+        command: &CommandId,
+    ) -> Result<Vec<state::JournalPlace>, state::StoreError> {
+        #[cfg(test)]
+        if PLACES_FAILS.with(|fails| fails.replace(fails.get().saturating_sub(1))) > 0 {
+            return Err(super::fault_error());
+        }
+        self.control.places_of(command)
     }
 
     /// Put the head of zone `id` back at what the settled result `kind` restores: the change of an
@@ -223,6 +293,39 @@ impl ConfigManager {
             owed.remove(&Some(id.clone()));
         }
     }
+
+    /// Log once, for the entry of `command`, that a try left it owed.
+    fn warn_once(&self, id: &zone::ZoneId, command: &CommandId) {
+        let mut owed = self
+            .owed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(Owed::Result(result)) = owed.get_mut(&Some(id.clone()))
+            && result.command == *command
+            && !result.warned
+        {
+            result.warned = true;
+            warn_owed(id, command);
+        }
+    }
+}
+
+/// Log that a try left the result of `command` owed in zone `id`. The one place that logs the
+/// warning counts it for the tests too, so the count cannot leave the log behind.
+fn warn_owed(id: &zone::ZoneId, command: &CommandId) {
+    #[cfg(test)]
+    WARNINGS.with(|warnings| warnings.set(warnings.get() + 1));
+    tracing::warn!(zone = %id, %command, "the ledger did not take the owed result of a change of records, and the zone takes no change of its journal until it does");
+}
+
+/// The problem of a command as the ledger keeps it: cut to [`state::MAX_TEXT`] bytes at a
+/// character, as `state` cuts it when it settles the command.
+fn kept_problem(problem: &str) -> &str {
+    let mut end = problem.len().min(state::MAX_TEXT);
+    while !problem.is_char_boundary(end) {
+        end -= 1;
+    }
+    &problem[..end]
 }
 
 #[cfg(test)]
@@ -233,6 +336,7 @@ mod tests {
         FAULT, FAULT_WITNESS, Fault, Served, Settled, Settlement, Settling, append_refused,
     };
     use super::*;
+    use crate::command::updates::ZoneState;
 
     /// The kinds that a test owes.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -322,6 +426,28 @@ mod tests {
             Some(Owed::Result(result)) => *result,
             other => panic!("{other:?}"),
         }
+    }
+
+    /// The row of `row` settled `failed` by another writer, so the try disagrees.
+    fn settled_otherwise(row: &Pending) {
+        let Settlement::Refused {
+            status,
+            problem,
+            body,
+        } = append_refused(&row.command, "first").unwrap()
+        else {
+            panic!("a refusal");
+        };
+        row.manager
+            .control
+            .settle_record_change(&row.sent.key(), &row.command, 125, |_| {
+                state::RecordSettlement::Failed {
+                    status,
+                    problem,
+                    body,
+                }
+            })
+            .unwrap();
     }
 
     /// An owed settlement that the ledger takes at a try is settled: the row holds it at the one
@@ -434,6 +560,219 @@ mod tests {
         }
     }
 
+    /// A result that stays owed warns once for its entry, however often a try fails. The count is
+    /// the one that [`warn_owed`] keeps beside its log line. The log line itself is not captured,
+    /// because a capture of the log is flaky on the machines that run the tests.
+    #[test]
+    fn a_result_that_stays_owed_warns_once() {
+        let (row, _) = owing(Kind::Witnessed);
+        WARNINGS.with(|warnings| warnings.set(0));
+        assert!(!owed_result(&row).warned);
+        for _ in 0..3 {
+            LEDGER_FAILS.with(|fails| fails.set(2));
+            assert!(matches!(try_at(&row, 130), Tried::Owed { .. }));
+            assert!(owed_result(&row).warned);
+        }
+        assert_eq!(WARNINGS.with(std::cell::Cell::get), 1);
+        assert_eq!(try_at(&row, 140), Tried::Settled);
+        assert_eq!(WARNINGS.with(std::cell::Cell::get), 1);
+    }
+
+    /// A row that the ledger settled otherwise, and a place that another command holds, stop the
+    /// zone at a try, with the reason word for word, and the entry goes.
+    #[test]
+    fn a_try_that_disagrees_stops_the_zone() {
+        for case in ["otherwise", "held"] {
+            let (row, served) = owing(Kind::Witnessed);
+            match case {
+                "otherwise" => settled_otherwise(&row),
+                _ => {
+                    let place = served.unwrap().place();
+                    let holder =
+                        super::super::super::tests::submission("example-test", "kept", None, "op")
+                            .key()
+                            .command([8; 16])
+                            .unwrap();
+                    super::super::super::tests::kept_at(
+                        &row.manager,
+                        &holder,
+                        "example-test",
+                        (place.journal, place.sequence),
+                    );
+                }
+            }
+            let tried = try_at(&row, 130);
+            let Tried::Stopped { reason } = &tried else {
+                panic!("{case}: {tried:?}");
+            };
+            if case == "otherwise" {
+                assert_eq!(
+                    *reason,
+                    stop_reason(&row.command, "the ledger holds it settled as failed (500)")
+                );
+            }
+            assert_eq!(
+                row.state(&row.id).map(|(state, _)| state),
+                Some(ZoneState::Stopped)
+            );
+            assert!(row.owed().is_none(), "{case}");
+            assert!(!tried.goes_on());
+        }
+    }
+
+    /// The row of an owed settlement that the audit took (ADR-161). With its command gone too, or
+    /// with its command ended as the result owes, the try settles. With its command at
+    /// `received`, ended another way, at another place, at no place or at one place more, or
+    /// failed with a problem that is only a start of the owed one, the zone stops. A problem
+    /// longer than the ledger keeps ends as owed where the ledger holds it cut. A read of the
+    /// places that fails once is read again, and one that fails twice leaves the result owed.
+    #[test]
+    fn a_try_after_the_audit_took_the_row() {
+        let long = "€".repeat(1400);
+        assert!(!long.is_char_boundary(state::MAX_TEXT));
+        for (kind, case, settles) in [
+            (Kind::Witnessed, "both gone", Some(true)),
+            (Kind::Witnessed, "command ended", Some(true)),
+            (Kind::Refused, "command ended", Some(true)),
+            (Kind::Refused, "long problem", Some(true)),
+            (Kind::Refused, "another problem", Some(false)),
+            (Kind::Refused, "a start of the problem", Some(false)),
+            (Kind::Witnessed, "command waits", Some(false)),
+            (Kind::Witnessed, "waits at its place", Some(false)),
+            (Kind::Witnessed, "another place", Some(false)),
+            (Kind::Witnessed, "no place", Some(false)),
+            (Kind::Witnessed, "a place more", Some(false)),
+            (Kind::Witnessed, "places fail once", Some(true)),
+            (Kind::Witnessed, "places fail twice", None),
+        ] {
+            let problem = match case {
+                "long problem" => long.as_str(),
+                _ => "the journal refused it",
+            };
+            let (row, _) = owing_with(kind, problem);
+            let owed = owed_result(&row);
+            let settled_by_hand = |settlement: state::RecordSettlement| {
+                row.manager
+                    .control
+                    .settle_record_change(&row.sent.key(), &row.command, 125, |_| settlement)
+                    .unwrap();
+            };
+            let failed = |problem: String| match &owed.kind {
+                OwedKind::Refused { status, body, .. } => state::RecordSettlement::Failed {
+                    status: *status,
+                    problem,
+                    body: body.clone(),
+                },
+                _ => panic!("a refusal"),
+            };
+            match (case, &owed.kind) {
+                ("command waits", _) => {}
+                (_, OwedKind::Applied { version, body, .. }) => {
+                    settled_by_hand(state::RecordSettlement::Applied {
+                        version: Some(*version),
+                        body: body.clone(),
+                    });
+                }
+                ("another problem", _) => settled_by_hand(failed(String::from("another"))),
+                ("a start of the problem", _) => {
+                    settled_by_hand(failed(String::from("the journal")));
+                }
+                (_, OwedKind::Refused { problem, .. }) => settled_by_hand(failed(problem.clone())),
+                _ => {}
+            }
+            let command = row.command.as_str();
+            let changed = match case {
+                "both gone" => format!(
+                    "DELETE FROM command_zones WHERE command = '{command}';
+                     DELETE FROM commands WHERE id = '{command}';"
+                ),
+                "waits at its place" => format!(
+                    "UPDATE commands SET state = 'received', finished_at = NULL
+                     WHERE id = '{command}';"
+                ),
+                "another place" => format!(
+                    "UPDATE journal_places SET sequence = sequence + 10 WHERE command = '{command}';"
+                ),
+                "no place" => format!("DELETE FROM journal_places WHERE command = '{command}';"),
+                "a place more" => format!(
+                    "INSERT INTO journal_places (command, journal, sequence)
+                     SELECT command, journal, sequence + 10 FROM journal_places
+                     WHERE command = '{command}';"
+                ),
+                _ => String::new(),
+            };
+            row.manager
+                .control
+                .lock_for_tests()
+                .execute_batch(&format!(
+                    "DROP TRIGGER IF EXISTS record_change_zone_stays_on_delete;
+                     DROP TRIGGER IF EXISTS record_change_pending_stays;
+                     DELETE FROM record_changes WHERE command = '{command}';
+                     {changed}"
+                ))
+                .unwrap();
+            PLACES_FAILS.with(|fails| {
+                fails.set(match case {
+                    "places fail once" => 1,
+                    "places fail twice" => 2,
+                    _ => 0,
+                });
+            });
+            let tried = try_at(&row, 130);
+            match settles {
+                Some(true) => assert_eq!(tried, Tried::Settled, "{case}"),
+                Some(false) => {
+                    assert!(matches!(tried, Tried::Stopped { .. }), "{case}: {tried:?}");
+                }
+                None => assert!(matches!(tried, Tried::Owed { .. }), "{case}: {tried:?}"),
+            }
+            assert_eq!(row.owed().is_none(), settles.is_some(), "{case}");
+        }
+    }
+
+    /// The cut of a problem that the try compares is the cut that `state` keeps: a problem stored
+    /// as a command settles, of each width of character and around the bound, reads back as
+    /// [`kept_problem`] gives it. A change of either cut fails here.
+    #[test]
+    fn the_cut_of_a_problem_is_the_cut_that_the_ledger_keeps() {
+        for problem in [
+            String::from("short"),
+            "a".repeat(state::MAX_TEXT),
+            "a".repeat(state::MAX_TEXT + 1),
+            "\u{e9}".repeat(2100),
+            "\u{20ac}".repeat(1400),
+            format!("a{}", "\u{1d11e}".repeat(1100)),
+        ] {
+            let (row, _) = owing(Kind::Refused);
+            let OwedKind::Refused { status, body, .. } = owed_result(&row).kind else {
+                panic!("a refusal");
+            };
+            row.manager
+                .control
+                .settle_record_change(&row.sent.key(), &row.command, 125, |_| {
+                    state::RecordSettlement::Failed {
+                        status,
+                        problem: problem.clone(),
+                        body,
+                    }
+                })
+                .unwrap();
+            let kept = row
+                .manager
+                .control
+                .get(&row.command)
+                .unwrap()
+                .unwrap()
+                .problem;
+            assert_eq!(
+                kept.as_deref(),
+                Some(kept_problem(&problem)),
+                "{}",
+                problem.len()
+            );
+        }
+    }
+
     /// A try a day later still finds the row: the settlement reads it with no window.
     #[test]
     fn a_try_past_the_window_settles() {
@@ -535,7 +874,8 @@ mod tests {
     /// A crash right after the head went back, with the entry still there: the head is the
     /// change, and the next try finds the settlement there already and finishes. A crash right
     /// after the ledger took the settlement: the head is still `Unsettled` at the change, and the
-    /// next start owes nothing for it and serves the change.
+    /// next start owes nothing for it and serves the change. A crash right after the stop of a
+    /// zone that disagrees: the zone is stopped while the entry is still there.
     #[test]
     fn a_try_that_crashes_finishes_after() {
         let (row, served) = owing(Kind::Unwitnessed);
@@ -580,5 +920,15 @@ mod tests {
                 .iter()
                 .any(|zone| zone.holds().any(|record| record.name == changed))
         );
+
+        let (row, _) = owing(Kind::Witnessed);
+        settled_otherwise(&row);
+        CRASH_AFTER.with(|crash| crash.set(Some(TryStep::Stop)));
+        assert!(matches!(try_at(&row, 130), Tried::Stopped { .. }));
+        assert_eq!(
+            row.state(&row.id).map(|(state, _)| state),
+            Some(ZoneState::Stopped)
+        );
+        assert!(row.owed().is_some(), "the entry stays");
     }
 }
