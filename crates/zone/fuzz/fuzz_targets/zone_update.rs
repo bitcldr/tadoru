@@ -53,7 +53,6 @@
 //!   UDP in some rules and holds a rule of another sender.
 //! - Aging (A3a4 of `10-dynamic-updates-later.md`, ADR-156 and ADR-165): where the text holds a
 //!   line `;aging <R|H|U> <hours> <seconds>`, the same update of the zone with `[update.aging]`
-//!   and a policy of every type ([`EVERY`])
 //!   goes through `Zone::update_aged` at a running, a held or an unavailable reading of that time,
 //!   with a no-refresh interval of those hours. It refuses as `Zone::update` refuses. Where it
 //!   applies, it holds the same records and serial, its change is the change of `Zone::update`
@@ -61,8 +60,13 @@
 //!   those of a model of its own: a kept record keeps its time, a new record takes the time of a
 //!   running or a held reading, and a running reading moves every timed record of a group that an
 //!   add triggers, where the newest of them is out of the interval. The group is the A, AAAA, PTR
-//!   and DHCID records of a name, or a record alone. Its frame replays to its zone, times
-//!   included, with its bound, and a refresh alone is a change of times alone.
+//!   and DHCID records of a name, or a record alone, and a refresh moves only the records that a
+//!   rule of the sender covers, by a reading of the policy of the target's own (ADR-167), under a
+//!   policy of every type and under [`WHOLE`], which leaves DHCID and PTR out below the apex, over
+//!   TCP and over UDP, and for a sender that no rule names: every
+//!   moved time is held to it on its own too. Its frame, written and read through the bytes of a
+//!   journal, replays to its zone, times included, with its bound, and a refresh alone is a change
+//!   of times alone. The records turned off stay.
 //! - The policy covers what the update changes. The zone carries [`WHOLE`], and where its sender
 //!   is let in, each record that the change removes or adds is one that a rule covers: a type of
 //!   [`BELOW`] below the apex, or a type at the apex except the NS set. No record of the update
@@ -124,8 +128,8 @@ const WHOLE: [Written; 2] = [
     },
 ];
 
-/// Every type at every name of the zone, for the aging branch, so a refresh of a group may move
-/// each of its members (ADR-167).
+/// Every type at every name of the zone, for the aging branch, where [`WHOLE`] leaves the DHCID
+/// and the PTR records out below the apex. The branch runs under both (ADR-167).
 const EVERY: [Written; 2] = [
     Written {
         from: "192.0.2.1",
@@ -1109,6 +1113,42 @@ fn aging_choice(text: &str) -> Option<AgingChoice> {
     })
 }
 
+/// The sender of an aged update and its transport, as an address and as the text that a written
+/// rule of it holds: the sender of every update over TCP and over UDP, and a sender that no rule
+/// names, so the model reads the rules of a sender and of a transport (A3F-002).
+struct Sending {
+    sender: IpAddr,
+    from: &'static str,
+    udp: bool,
+}
+
+/// Whether the written rules of `sending`, over its transport, cover the set of `name` and `rtype`,
+/// read from the text of the policy alone, as [`expected`] reads an add: the rule of a refresh of
+/// aging (ADR-167).
+fn covers_set(
+    written: &[Written],
+    sending: &Sending,
+    apex: &Name<'_>,
+    name: &Name<'_>,
+    rtype: RecordType,
+) -> bool {
+    let apex_only = name == apex && [RecordType::SOA, RecordType::NS].contains(&rtype);
+    !apex_only
+        && written
+            .iter()
+            .filter(|rule| rule.from == sending.from && (rule.udp || !sending.udp))
+            .any(|rule| {
+                let named = match rule.name.strip_prefix("*.") {
+                    Some(base) => {
+                        let base = Name::from_text(base).expect("a name this target writes");
+                        name != &base && name.is_subdomain_of(&base)
+                    }
+                    None => name == &Name::from_text(rule.name).expect("a name this target writes"),
+                };
+                named && rule.types.is_none_or(|list| list.contains(&rtype))
+            })
+}
+
 /// A record by its identity for aging: the owner without case, the type, and the canonical data.
 type Keyed = (Vec<u8>, u16, Vec<u8>);
 
@@ -1142,20 +1182,28 @@ fn aging_group(record: &Keyed) -> AgingGroup {
 /// Where the reading runs, each add of the section, but a SOA and an add of a record held off,
 /// whose record the zone after serves, triggers its group. The snapshot of a group is its timed
 /// records of the zone before that the zone after still serves. Where it is empty or its newest
-/// time plus the no-refresh interval is at or before the reading, every record of the snapshot
-/// takes the reading.
+/// time plus the no-refresh interval is at or before the reading, each record of the snapshot that
+/// a written rule of the sender covers over its transport takes the reading, and no other
+/// (ADR-167).
 fn expected_times(
     before: &Zone,
     after: &Zone,
     update: &Update<'_>,
     off: &HashSet<Identified>,
     choice: &AgingChoice,
+    written: &[Written],
+    sending: &Sending,
 ) -> HashMap<Keyed, u64> {
     let soa = RecordType::SOA.value();
     let before_times: HashMap<Keyed, u64> = before
         .times()
         .into_iter()
         .map(|(record, time)| (keyed(record), time.get()))
+        .collect();
+    let names: HashMap<Keyed, Name<'static>> = before
+        .times()
+        .into_iter()
+        .map(|(record, _)| (keyed(record), record.name.clone()))
         .collect();
     let served_before: HashSet<Keyed> = before.holds().map(keyed).collect();
     let served_after: HashSet<Keyed> = after.holds().map(keyed).collect();
@@ -1204,9 +1252,21 @@ fn expected_times(
                     .checked_add(choice.no_refresh)
                     .is_some_and(|due| now >= due),
             };
+            // Each record of the snapshot that a rule of the sender covers, and no other (ADR-167).
             if open {
                 for (record, _) in snapshot {
-                    times.insert(record.clone(), now);
+                    let covered = names.get(record).is_some_and(|name| {
+                        covers_set(
+                            written,
+                            sending,
+                            before.apex(),
+                            name,
+                            RecordType::new(record.1),
+                        )
+                    });
+                    if covered {
+                        times.insert(record.clone(), now);
+                    }
                 }
             }
         }
@@ -1227,17 +1287,19 @@ fn aging_explained(
     update: &Update<'_>,
     rfc: &Result<zone::Applied, UpdateError>,
     choice: &AgingChoice,
+    written: &[Written],
+    sending: &Sending,
 ) {
     let aged_zone = zone
         .clone()
-        .with_policy(policy(&EVERY).map(|policy| policy.with_aging(Some(choice.aging))));
+        .with_policy(policy(written).map(|policy| policy.with_aging(Some(choice.aging))));
     let aged = aged_zone.update_aged(
         update,
         SerialScheme::Increment,
         NOW,
         choice.reading,
-        SENDER,
-        false,
+        sending.sender,
+        sending.udp,
     );
     let (applied, aged) = match (rfc, aged) {
         (Err(rfc), Err(aged)) => {
@@ -1298,8 +1360,32 @@ fn aging_explained(
         .into_iter()
         .map(|(record, time)| (keyed(record), time.get()))
         .collect();
-    let wanted = expected_times(zone, &applied.zone, update, &off, choice);
+    let wanted = expected_times(zone, &applied.zone, update, &off, choice, written, sending);
     assert_eq!(found, wanted, "the times after the aged update");
+    // The authorization of a refresh, on its own: each record of the zone before whose time moved
+    // is one that a rule of the sender covers (ADR-167). Review found a seed that moved a DHCID
+    // that the policy does not let the sender change (A3R-002).
+    for (record, time) in zone.times() {
+        let moved = found
+            .get(&keyed(record))
+            .is_some_and(|after| *after != time.get());
+        assert!(
+            !moved
+                || covers_set(
+                    written,
+                    sending,
+                    zone.apex(),
+                    &record.name,
+                    record.record_type()
+                ),
+            "the aged update moved the time of {record}, which no rule of the sender covers"
+        );
+    }
+    assert_eq!(
+        aged.zone.turned_off(),
+        zone.turned_off(),
+        "the aged update changed the records turned off"
+    );
     if !change.is_empty() {
         let transaction = zone::journal::Transaction::change(
             1,
@@ -1309,6 +1395,29 @@ fn aging_explained(
             change,
         )
         .expect("the change of an aged update makes a frame");
+        // Through the bytes of a journal, as the start reads it (A3N2-005).
+        let header = zone::journal::Header {
+            zone: zone.id().clone(),
+            id: zone::journal::JournalId::new([1; 16]),
+            base: 0,
+            base_checksum: [0; 32],
+            replacement: None,
+        };
+        let mut bytes = Vec::new();
+        header.write(&mut bytes);
+        // A change of a zone of this target is bounded, so its frame always writes (A3F-003).
+        transaction
+            .write(&mut bytes)
+            .expect("the frame of an aged update writes");
+        let reading = zone::journal::read(&bytes).expect("a journal this target wrote");
+        let [(read, _)] = &reading.transactions[..] else {
+            panic!(
+                "one aged transaction written, and {} read",
+                reading.transactions.len()
+            );
+        };
+        assert_eq!(*read, transaction, "the aged transaction reads back");
+        let transaction = read.clone();
         let replayed = zone
             .replay(&transaction)
             .expect("the frame of an aged update replays");
@@ -1316,6 +1425,11 @@ fn aging_explained(
             sets(&replayed),
             sets(&aged.zone),
             "the replay of the aged frame holds other records"
+        );
+        assert_eq!(
+            replayed.turned_off(),
+            aged.zone.turned_off(),
+            "the replay of the aged frame holds other records turned off"
         );
         let times = |zone: &Zone| -> Vec<(Identity, u64)> {
             let mut all: Vec<(Identity, u64)> = zone
@@ -1438,7 +1552,17 @@ fuzz_target!(|data: &[u8]| {
     }
     // The aging branch, where the text names a reading of the clock of aging (A3a4).
     if let Some(choice) = aging_choice(&String::from_utf8_lossy(text)) {
-        aging_explained(&zone, &update, &rfc, &choice);
+        let other = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 9));
+        let runs = [
+            (&EVERY[..], SENDER, "192.0.2.1", false),
+            (&WHOLE[..], SENDER, "192.0.2.1", false),
+            (&WHOLE[..], SENDER, "192.0.2.1", true),
+            (&EVERY[..], other, "203.0.113.9", false),
+        ];
+        for (written, sender, from, udp) in runs {
+            let sending = Sending { sender, from, udp };
+            aging_explained(&zone, &update, &rfc, &choice, written, &sending);
+        }
     }
     let applied = match rfc {
         Ok(applied) => applied,
