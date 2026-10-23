@@ -912,7 +912,20 @@ triggers hold the rules of ADR-095 Decision 6 in the database:
   than 1,000 kept rows ahead of a row that can go hold that row back. The kept rows wait for the
   recovery of the next start, which settles or repairs them. The era of a row in either walk is
   held to an integer. The prune returns its count, so a caller calls it again while a batch is
-  full. Task 9 adds the calls.
+  full. The rounds of the prunes call it (task 9a2).
+- The rounds of the prunes of a tick (`ConfigManager::prune_rounds`, tasks 9a1a to 9a3) share one
+  budget of 10 batches and 50 ms among every prune: the window, the audit, and the ledger of
+  ADR-157 once L2 builds its arm. ADR-163 replaces ADR-157 point 6 with it. A round runs one batch
+  of each arm in, in the order window, audit, ledger, turned by the count of the ticks, so each
+  arm leads in its turn. Before each batch the rounds read the queue of updates, and stop where an
+  update waits, and they take the batch from the budget. An arm is out after a short or a failed
+  batch, and the audit after its one batch. Each batch holds the lock of the applier for itself,
+  and reads the clock right after it takes the lock, as a request reads its own after its barrier
+  (ADR-161). The audit builds the bases of the running revision (`journal_bases`) in the same hold
+  as its delete, and deletes nothing where they do not read. A batch keeps its count before the
+  lock goes, so a panic after its commit keeps the count. A panic before it becomes the event of
+  its batch. Either ends the rounds. The rounds give their events in order, and why they ended, and the binary
+  counts them (task 9b). The start runs one batch of each arm after the recovery and the replay.
 - The audit of record changes is the commands whose id starts with `records:`. Migration 12 keeps
   that prefix for them: an insert of such a command of another origin than `api`, with a revision
   or a generation, or over a command that is there, is refused, and so is a change of its id or
@@ -1556,7 +1569,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       lock, of the order of a prune and a writer of the lock, of a failed batch, of a closed
       applier, and of a pruned key that is new again through `submit_record_change` with the
       clock stepped back.
-- [ ] The record change of ADR-095, task 9a3 (needs 9a2): `config`: the audit arm, by ADR-162: one
+- [x] The record change of ADR-095, task 9a3 (needs 9a2): `config`: the audit arm, by ADR-162: one
       batch a tick, its bases built in the same hold of the lock as its transaction, and a batch
       that deletes nothing where they do not read. Tests of the lock before and after the delete,
       of one build of the bases a tick, of a zone that a rollback lists, of a zone that an

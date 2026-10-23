@@ -328,6 +328,7 @@ impl From<Closed> for CommandError {
 }
 
 pub mod acme;
+mod audit_prune;
 mod checkpoint;
 mod cut;
 pub mod export;
@@ -345,6 +346,7 @@ mod room;
 mod thaw;
 mod updates;
 pub mod view;
+pub use audit_prune::AUDIT_BATCH;
 pub use checkpoint::JournalCount;
 pub use checkpoint::{
     CHECKPOINT_BYTES, CHECKPOINT_RETRY_SECONDS, CHECKPOINT_RETRY_TRANSACTIONS,
