@@ -1,0 +1,584 @@
+//! The try of an owed result of a change of records (ADR-095 Decision 6, task 7a1a of
+//! `07-zone-types.md`): a settlement that this process decided and the ledger did not take is
+//! written again, where the zone owes it, before a writer of its journal goes on. Each writer
+//! calls it from task 7a3 on.
+
+use tadoru_core::CommandId;
+
+use super::super::super::Owed;
+use super::super::ConfigManager;
+use super::{Head, OwedKind, OwedResult};
+
+/// What a try of the owed result of a zone came to. A writer of the zone's journal goes on only
+/// for [`Tried::Clear`] and [`Tried::Settled`], and answers its refusal for the rest before any
+/// read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::command) enum Tried {
+    /// The zone owes no result.
+    Clear,
+    /// The try settled the result that the zone owed.
+    Settled,
+    /// The result is still owed: the ledger did not take it.
+    Owed { command: CommandId, reason: String },
+    /// A result that this try does not decide: a row that a start left, a command that the start
+    /// could not tell, the hold of every zone, an append that did not settle (task 7b), or a
+    /// change with no version known (task 7a2).
+    Held { command: CommandId, reason: String },
+}
+
+impl Tried {
+    /// Whether the writer goes on.
+    #[cfg_attr(not(test), expect(dead_code, reason = "task 7a3 calls it"))]
+    pub(in crate::command) fn goes_on(&self) -> bool {
+        matches!(self, Tried::Clear | Tried::Settled)
+    }
+}
+
+/// A step of a try after which a test makes the process crash.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TryStep {
+    /// The ledger took the settlement.
+    Ledger,
+    /// The head is put back.
+    Head,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by a test to end the next try right after a step, as a crash leaves it.
+    pub(super) static CRASH_AFTER: std::cell::Cell<Option<TryStep>> =
+        const { std::cell::Cell::new(None) };
+    /// How many times a try of this thread called the ledger to settle.
+    pub(super) static LEDGER_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many of the next calls of a try of this thread to the ledger fail.
+    pub(super) static LEDGER_FAILS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn crashes_after(step: TryStep) -> bool {
+    CRASH_AFTER.with(|crash| {
+        let now = crash.get() == Some(step);
+        if now {
+            crash.set(None);
+        }
+        now
+    })
+}
+
+/// What a try found in the ledger.
+enum Found {
+    /// The ledger holds the settlement, now or from before.
+    Done,
+    /// The ledger did not answer twice, or it holds something else or no row of the key, which
+    /// task 7a1b decides.
+    Unsure,
+}
+
+impl ConfigManager {
+    /// Try the result that zone `id` owes, under the lock of the applier, right after the lock and
+    /// before any read of the zone (ADR-095 Decision 6). A settlement that this process decided
+    /// is written again: `clock` gives its time, sampled once and only here. Where the ledger
+    /// takes it, the head goes back to the change where it is still the head that the failure
+    /// left under the revision that runs, and the entry goes last. A ledger that does not take it
+    /// leaves the result owed. A row that a start left, an append that did not settle and a change
+    /// with no version known are not tried here, and neither is the zone's own result while an
+    /// entry holds every zone: that entry holds its head too.
+    #[cfg_attr(not(test), expect(dead_code, reason = "task 7a3 calls it"))]
+    pub(in crate::command) fn try_owed(&self, id: &zone::ZoneId, clock: &dyn Fn() -> i64) -> Tried {
+        let entry = {
+            let owed = self
+                .owed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match (owed.get(&None), owed.get(&Some(id.clone()))) {
+                (Some(every), _) => Some((false, every.clone())),
+                (None, Some(entry)) => Some((true, entry.clone())),
+                (None, None) => None,
+            }
+        };
+        let Some((own, entry)) = entry else {
+            return Tried::Clear;
+        };
+        let held = || {
+            let (command, reason) = self.owed_barrier(id).unwrap_or_else(|| {
+                (
+                    entry.command().clone(),
+                    format!("zone {id} owes the result of a change of records"),
+                )
+            });
+            Tried::Held { command, reason }
+        };
+        let result = match &entry {
+            Owed::Result(result) if own => result,
+            _ => return held(),
+        };
+        let ledger = match &result.kind {
+            OwedKind::Applied { version, body, .. } => state::RecordSettlement::Applied {
+                version: Some(*version),
+                body: body.clone(),
+            },
+            OwedKind::Refused {
+                status,
+                problem,
+                body,
+                ..
+            } => state::RecordSettlement::Failed {
+                status: *status,
+                problem: problem.clone(),
+                body: body.clone(),
+            },
+            OwedKind::Append { .. } | OwedKind::Landed { .. } => return held(),
+        };
+        let now = clock();
+        let call = || {
+            #[cfg(test)]
+            {
+                LEDGER_CALLS.with(|calls| calls.set(calls.get() + 1));
+                if LEDGER_FAILS.with(|fails| fails.replace(fails.get().saturating_sub(1))) > 0 {
+                    return Err(super::fault_error());
+                }
+            }
+            self.control
+                .settle_record_change(&result.key, &result.command, now, |_| ledger.clone())
+        };
+        let found = match self.found(result, call()) {
+            Found::Unsure => self.found(result, call()),
+            found => found,
+        };
+        match found {
+            Found::Done => {
+                tracing::info!(zone = %id, command = %result.command, "settled an owed change of records");
+                #[cfg(test)]
+                if crashes_after(TryStep::Ledger) {
+                    return Tried::Settled;
+                }
+                self.put_back(id, &result.kind);
+                #[cfg(test)]
+                if crashes_after(TryStep::Head) {
+                    return Tried::Settled;
+                }
+                self.forget_owed(id, &result.command);
+                Tried::Settled
+            }
+            Found::Unsure => {
+                let (command, reason) = self.owed_barrier(id).unwrap_or_else(|| {
+                    (
+                        result.command.clone(),
+                        format!("zone {id} owes the result of a change of records"),
+                    )
+                });
+                Tried::Owed { command, reason }
+            }
+        }
+    }
+
+    /// What the answer `settled` of the ledger to the settlement of `result` says: the settlement
+    /// there, now or from before, or nothing sure.
+    fn found(
+        &self,
+        _result: &OwedResult,
+        settled: Result<state::SettledRecordChange, state::StoreError>,
+    ) -> Found {
+        match settled {
+            Ok(state::SettledRecordChange::Now(_) | state::SettledRecordChange::Already(_)) => {
+                Found::Done
+            }
+            _ => Found::Unsure,
+        }
+    }
+
+    /// Put the head of zone `id` back at what the settled result `kind` restores: the change of an
+    /// `applied`, or the journal before a refused append. It goes back where the head is still the
+    /// one that the owed result left, or that a hold of every zone made of it (`Unsettled` at that
+    /// place, or that head itself), and the revision that runs is the revision of the result.
+    /// Otherwise the head stays.
+    fn put_back(&self, id: &zone::ZoneId, kind: &OwedKind) {
+        let (place, revision, restore) = match kind {
+            OwedKind::Applied { served, .. } => (served.place(), served.revision(), served.head()),
+            OwedKind::Refused { before, .. } => (before.place(), before.revision(), before.head()),
+            OwedKind::Append { .. } | OwedKind::Landed { .. } => return,
+        };
+        let running = self.live.as_ref().map(|live| live.snapshot().revision);
+        let left = match self.head(id) {
+            Some(Head::Unsettled { known }) => known == place,
+            Some(head) => head == restore,
+            None => false,
+        };
+        if left && running == Some(revision) {
+            self.set_head(id, restore);
+        }
+    }
+
+    /// Forget the owed entry of zone `id`, where it is still the entry of `command`.
+    fn forget_owed(&self, id: &zone::ZoneId, command: &CommandId) {
+        let mut owed = self
+            .owed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if owed
+            .get(&Some(id.clone()))
+            .is_some_and(|entry| entry.command() == command)
+        {
+            owed.remove(&Some(id.clone()));
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::super::fixture::{Pending, pending_row};
+    use super::super::{
+        FAULT, FAULT_WITNESS, Fault, Served, Settled, Settlement, Settling, append_refused,
+    };
+    use super::*;
+
+    /// The kinds that a test owes.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum Kind {
+        Witnessed,
+        Unwitnessed,
+        Refused,
+    }
+
+    /// A zone that owes a settlement of `kind` that the ledger did not take twice, and its change
+    /// served where it is `applied`. A refusal has the problem `problem`.
+    fn owing_with(kind: Kind, problem: &str) -> (Pending, Option<Served>) {
+        let row = pending_row(false);
+        let (settlement, served) = match kind {
+            Kind::Refused => (append_refused(&row.command, problem).unwrap(), None),
+            _ => {
+                let served = row.land();
+                let settlement = Settlement::Applied {
+                    served,
+                    version: state::RecordsVersion::new([5; 16]),
+                    body: state::AnswerBody::new(b"{}".to_vec()).unwrap(),
+                };
+                (settlement, Some(served))
+            }
+        };
+        let settled = {
+            let _held = row.manager.hold_applying().unwrap();
+            FAULT.with(|fault| fault.set(Some(Fault::BothFail)));
+            FAULT_WITNESS.with(|fault| fault.set(kind == Kind::Unwitnessed));
+            let of = Settling::new(row.sent.key(), &row.command, &row.id, row.before);
+            row.manager.settle(&of, settlement, 120)
+        };
+        assert!(matches!(settled, Settled::Owed), "{settled:?}");
+        (row, served)
+    }
+
+    fn owing(kind: Kind) -> (Pending, Option<Served>) {
+        owing_with(kind, "the journal refused it")
+    }
+
+    fn try_at(row: &Pending, now: i64) -> Tried {
+        let _held = row.manager.hold_applying().unwrap();
+        row.manager.try_owed(&row.id, &|| now)
+    }
+
+    /// A try whose clock gives a new time at each call, and the times that it gave.
+    fn try_counted(row: &Pending) -> (Tried, Vec<i64>) {
+        let given = std::cell::RefCell::new(Vec::new());
+        let clock = || {
+            let mut given = given.borrow_mut();
+            let now = 1000 + 7 * i64::try_from(given.len()).unwrap();
+            given.push(now);
+            now
+        };
+        let tried = {
+            let _held = row.manager.hold_applying().unwrap();
+            row.manager.try_owed(&row.id, &clock)
+        };
+        (tried, given.into_inner())
+    }
+
+    /// A try whose clock fails the test where it is called.
+    fn try_unclocked(row: &Pending) -> Tried {
+        let _held = row.manager.hold_applying().unwrap();
+        row.manager.try_owed(&row.id, &|| {
+            panic!("a try that settles nothing reads no clock")
+        })
+    }
+
+    /// The time at which the row of `row` is settled, where it is.
+    fn settled_at(row: &Pending) -> Option<i64> {
+        match row
+            .manager
+            .control
+            .stored_record_change(&row.sent.key(), 2000)
+            .unwrap()
+            .unwrap()
+            .result()
+        {
+            state::RecordResult::Settled { at, .. } => Some(*at),
+            state::RecordResult::Pending { .. } => None,
+        }
+    }
+
+    fn owed_result(row: &Pending) -> OwedResult {
+        match row.owed() {
+            Some(Owed::Result(result)) => *result,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// An owed settlement that the ledger takes at a try is settled: the row holds it at the one
+    /// time that the clock gave, the head of an `applied` goes back to the change, the head of a
+    /// refused append stays before it, and the entry goes.
+    #[test]
+    fn an_owed_settlement_settles_at_a_try() {
+        for kind in [Kind::Witnessed, Kind::Unwitnessed, Kind::Refused] {
+            let (row, served) = owing(kind);
+            let (tried, given) = try_counted(&row);
+            assert_eq!(tried, Tried::Settled, "{kind:?}");
+            assert_eq!(given, [1000], "{kind:?}");
+            assert_eq!(settled_at(&row), Some(1000), "{kind:?}");
+            let head = served.map_or(row.before.head(), Served::head);
+            assert_eq!(row.manager.head(&row.id), Some(head), "{kind:?}");
+            assert!(row.owed().is_none(), "{kind:?}");
+            assert_eq!(try_unclocked(&row), Tried::Clear, "{kind:?}");
+        }
+    }
+
+    /// The head goes back only where it is still the head that the failure left, under the
+    /// revision of the change: a head that moved stays, and so does the head under another
+    /// revision. The ledger is settled all the same.
+    #[test]
+    fn a_try_puts_back_only_the_head_that_the_failure_left() {
+        for case in ["moved", "revision"] {
+            let (row, served) = owing(Kind::Unwitnessed);
+            let served = served.unwrap();
+            match case {
+                "moved" => row.manager.set_head(&row.id, row.before.head()),
+                _ => crate::command::updates::tests::generation(
+                    &row.manager,
+                    "note",
+                    crate::command::updates::tests::note(),
+                    125,
+                ),
+            }
+            let head = row.manager.head(&row.id);
+            assert_ne!(head, Some(served.head()), "{case}");
+            assert_eq!(try_at(&row, 130), Tried::Settled, "{case}");
+            assert!(settled_at(&row).is_some(), "{case}");
+            assert_eq!(row.manager.head(&row.id), head, "{case}");
+        }
+    }
+
+    /// A refused append whose head a hold made `Unsettled` before the try gets its head back
+    /// before the append, so the next change of records of the zone is not refused for it.
+    #[test]
+    fn a_try_puts_back_the_head_of_a_refusal_that_a_hold_left() {
+        let (row, _) = owing(Kind::Refused);
+        row.manager.hold_owed_heads();
+        assert_eq!(
+            row.manager.head(&row.id),
+            Some(Head::Unsettled {
+                known: row.before.place()
+            })
+        );
+        assert_eq!(try_at(&row, 130), Tried::Settled);
+        assert_eq!(row.manager.head(&row.id), Some(row.before.head()));
+        let next = super::super::super::tests::submission("example-test", "k2", None, "op");
+        let answered = row
+            .manager
+            .submit_record_change(&next, &|| 140, &|| true, &|| 140);
+        let stored = row
+            .manager
+            .control
+            .stored_record_change(&next.key(), 2000)
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(
+                stored.result(),
+                state::RecordResult::Settled {
+                    settled: state::RecordSettled::Applied { .. },
+                    ..
+                }
+            ),
+            "{answered:?}: {stored:?}"
+        );
+    }
+
+    /// A ledger that fails twice at a try leaves the result owed with its reason, and the head of
+    /// an `applied` stays `Unsettled` at the change. A later try settles it.
+    #[test]
+    fn a_ledger_that_fails_leaves_the_result_owed() {
+        for kind in [Kind::Witnessed, Kind::Unwitnessed] {
+            let (row, served) = owing(kind);
+            let head = row.manager.head(&row.id);
+            if kind == Kind::Unwitnessed {
+                assert_eq!(
+                    head,
+                    Some(Head::Unsettled {
+                        known: served.unwrap().place()
+                    })
+                );
+            }
+            for _ in 0..2 {
+                LEDGER_FAILS.with(|fails| fails.set(2));
+                let tried = try_at(&row, 130);
+                assert!(
+                    matches!(&tried, Tried::Owed { command, reason } if *command == row.command
+                        && reason.contains("whose settlement the ledger did not take")),
+                    "{kind:?}: {tried:?}"
+                );
+                assert!(!tried.goes_on());
+                assert!(row.owed().is_some(), "{kind:?}");
+                assert_eq!(row.manager.head(&row.id), head, "{kind:?}");
+            }
+            assert_eq!(try_at(&row, 140), Tried::Settled, "{kind:?}");
+        }
+    }
+
+    /// A try a day later still finds the row: the settlement reads it with no window.
+    #[test]
+    fn a_try_past_the_window_settles() {
+        let (row, _) = owing(Kind::Witnessed);
+        assert_eq!(
+            try_at(&row, 130 + state::RECORD_CHANGE_WINDOW + 3600),
+            Tried::Settled
+        );
+        assert!(row.owed().is_none());
+    }
+
+    /// A row that a start left, a command that the start could not tell, the hold of every zone,
+    /// an append that did not settle and a change with no version known are held, with no call of
+    /// the ledger and no read of the clock, and the row stays pending. So is a result of the zone's
+    /// own while an entry holds every zone, whose head stays `Unsettled`. A zone that owes nothing
+    /// is clear, with no read of the clock.
+    #[test]
+    fn a_try_holds_what_it_does_not_decide() {
+        for case in [
+            "started",
+            "undecided",
+            "every",
+            "own and every",
+            "append",
+            "landed",
+        ] {
+            let (row, served) = match case {
+                "own and every" => owing(Kind::Unwitnessed),
+                _ => (pending_row(false), None),
+            };
+            if case != "own and every" {
+                assert_eq!(try_unclocked(&row), Tried::Clear, "{case}");
+            }
+            let command = row.command.clone();
+            let (key, entry) = match case {
+                "started" => (Some(row.id.clone()), Owed::Started { command }),
+                "undecided" => (Some(row.id.clone()), Owed::Undecided { command }),
+                "every" | "own and every" => (None, Owed::Started { command }),
+                "append" => (
+                    Some(row.id.clone()),
+                    Owed::Result(Box::new(OwedResult::append(
+                        row.sent.key(),
+                        command,
+                        row.before,
+                        crate::command::updates::AppendStage::Sync,
+                    ))),
+                ),
+                _ => {
+                    let served = row.land();
+                    (
+                        Some(row.id.clone()),
+                        Owed::Result(Box::new(OwedResult::landed(
+                            row.sent.key(),
+                            command,
+                            served,
+                        ))),
+                    )
+                }
+            };
+            row.manager.owed.lock().unwrap().insert(key, entry);
+            row.manager.hold_owed_heads();
+            let head = row.manager.head(&row.id);
+            LEDGER_CALLS.with(|calls| calls.set(0));
+            let tried = try_unclocked(&row);
+            assert!(
+                matches!(&tried, Tried::Held { command, .. } if *command == row.command),
+                "{case}: {tried:?}"
+            );
+            assert!(!tried.goes_on());
+            assert_eq!(LEDGER_CALLS.with(std::cell::Cell::get), 0, "{case}");
+            assert!(settled_at(&row).is_none(), "{case}");
+            assert_eq!(row.manager.head(&row.id), head, "{case}");
+            if let Some(served) = served {
+                let Tried::Held { reason, .. } = &tried else {
+                    panic!("held");
+                };
+                assert!(
+                    reason.contains("waits for the recovery of a later build"),
+                    "{reason}"
+                );
+                assert_eq!(
+                    row.manager
+                        .owed_barrier(&row.id)
+                        .map(|(_, reason)| reason)
+                        .as_ref(),
+                    Some(reason)
+                );
+                assert_eq!(
+                    head,
+                    Some(Head::Unsettled {
+                        known: served.place()
+                    })
+                );
+                assert!(matches!(owed_result(&row).kind, OwedKind::Applied { .. }));
+            }
+        }
+    }
+
+    /// A crash right after the head went back, with the entry still there: the head is the
+    /// change, and the next try finds the settlement there already and finishes. A crash right
+    /// after the ledger took the settlement: the head is still `Unsettled` at the change, and the
+    /// next start owes nothing for it and serves the change.
+    #[test]
+    fn a_try_that_crashes_finishes_after() {
+        let (row, served) = owing(Kind::Unwitnessed);
+        let served = served.unwrap();
+        CRASH_AFTER.with(|crash| crash.set(Some(TryStep::Head)));
+        assert_eq!(try_at(&row, 130), Tried::Settled);
+        assert!(row.owed().is_some(), "the entry stays");
+        assert_eq!(row.manager.head(&row.id), Some(served.head()));
+        assert_eq!(try_at(&row, 135), Tried::Settled);
+        assert!(row.owed().is_none());
+        assert_eq!(row.manager.head(&row.id), Some(served.head()));
+
+        let (row, served) = owing(Kind::Unwitnessed);
+        let served = served.unwrap();
+        CRASH_AFTER.with(|crash| crash.set(Some(TryStep::Ledger)));
+        assert_eq!(try_at(&row, 130), Tried::Settled);
+        assert!(settled_at(&row).is_some());
+        assert!(row.owed().is_some(), "the entry stays");
+        assert_eq!(
+            row.manager.head(&row.id),
+            Some(Head::Unsettled {
+                known: served.place()
+            })
+        );
+        let Pending {
+            _dir: dir, manager, ..
+        } = row;
+        drop(manager);
+        let (manager, live, _) = crate::command::updates::tests::restarted(&dir);
+        assert!(manager.recover(195).unwrap().owed_records.is_empty());
+        let id = zone::ZoneId::new("example-test").unwrap();
+        assert!(manager.owed_barrier(&id).is_none());
+        assert!(
+            matches!(manager.head(&id), Some(Head::At { place, .. }) if place == served.place()),
+            "{:?}",
+            manager.head(&id)
+        );
+        let changed = dns_proto::Name::from_text("h0.example.test.").unwrap();
+        assert!(
+            live.load()
+                .zones
+                .iter()
+                .any(|zone| zone.holds().any(|record| record.name == changed))
+        );
+    }
+}

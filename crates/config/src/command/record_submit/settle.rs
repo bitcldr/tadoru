@@ -14,6 +14,8 @@ use super::ConfigManager;
 use super::RecordChangeAnswer;
 use super::{answer_of, ledger, repeat_of, request_of};
 
+mod owed;
+
 /// A result of a change of records of this process that the ledger does not hold yet: the key
 /// and the command of its row, and what is owed. Only the steps of the change make one, from the
 /// journal as it stood before the append ([`Before`]) or the change as it is served ([`Served`]),

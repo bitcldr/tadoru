@@ -1631,14 +1631,45 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       design names, after a restart, and the as-built text of 6b. Tests: an empty journal with no
       row, a pending row with no frame, a torn frame, a whole frame, a whole frame with its highest
       witness, and an `applied` row with no frame, which the lost reading stops.
-- [ ] The record change of ADR-095, task 7a: `config`: the try of an owed result in every writer of
-      a journal, right after the lock, in place of the refusal of 6b1, and the generation that goes
-      on with the zone held. A try that settles puts the head to restore back. A try of an owed
-      settlement whose row the prune of the audit took (task 9) finds the key with no row, which
-      is no disagreement there, and the try reads the row with no window. Tests: a second change
-      waits, a rollback runs while one zone owes a result, and a try past the window and after a
-      prune. The read of one row by its key with no window and no era,
-      `ControlStore::record_change_of` (L-A3), landed before 7a with no caller, for its part 7a2.
+- [x] The record change of ADR-095, task 7a1a: `config`: the try of a settlement that this process
+      owes (`try_owed`, in `record_submit/settle/owed.rs`), dormant until 7a3. Its answer (`Tried`)
+      says whether the writer goes on: nothing owed, or the result settled now; or not: still owed,
+      or a result that the try does not decide. A settlement `applied` or of a refused append is
+      written again at the time that the writer's clock gives once, only where a settlement is
+      tried. Where the ledger takes it, the head goes back to the change of an `applied`, or to the
+      journal before a refused append, only where it is still the head that the failure left, or the
+      `Unsettled` that a hold made of it, under the revision of the result, and the entry goes last.
+      A ledger that does not answer twice leaves the result owed, and so, until 7a1b, does a ledger
+      that holds something else or no row of the key. A row that a start left, a command that the
+      start could not tell, the hold of every zone, an append that did not settle and a change with
+      no version known are held with no call of the ledger and no read of the clock. An entry of
+      every zone comes before the zone's own result, at the try and at the barrier. Tests: each kind
+      settled at a try, at the one time that the clock gave; a head that moved and another revision,
+      which keep the head; the head of a refusal that a hold left; a ledger that fails, with the
+      head kept; a try past the window; each held kind, and the zone's own result under the hold of
+      every zone, with no call of the ledger and no read of the clock; and a crash after the ledger
+      and after the head.
+- [ ] The record change of ADR-095, task 7a2: `config`: the restore state of an owed result, bound
+      to the zone's journal, so a result of a zone that a generation deleted settles the ledger
+      alone and holds no zone made again; a generation that keeps that state; and the try of a
+      change with no version known by a private version and the row
+      (`ControlStore::record_change_of`, L-A3, which landed before 7a with no caller). A change with
+      no version of a deleted zone settles `applied` with no version, and
+      `manual/troubleshooting.md` says so. Tests: the version never seen before the settlement, a
+      generation and then a try, a zone made again, and a try after a prune that the audit itself
+      ran (task 9), where 7a1b deletes the row by hand.
+- [ ] The record change of ADR-095, task 7a3: `config`: the try in every writer of a journal, right
+      after each lock and before any read, in place of the refusal of 6b1: a client update and an
+      ACME record before `wanted`, a change of records at step 1, a checkpoint by hand, the tick
+      (which then goes on with its normal choice), a freeze, a thaw, and the prune at both of its
+      locks. The checkpoint with the server stopped keeps its refusal. Tests: each writer with a
+      result that settles and one that stays owed, a second change that waits, and no settlement
+      at the stopped checkpoint.
+- [ ] The record change of ADR-095, task 7a4: `config`: the try in every generation, through a token
+      that only a try makes and that `apply_locked` takes, and the generation that goes on with the
+      zone held. Tests: a rollback while one zone owes a result, a generation whose try settles,
+      and `apply_all` whose decision comes after the try. The as-built text of 7a and
+      `manual/troubleshooting.md`: a ledger that failed for a moment needs nothing.
 - [ ] The record change of ADR-095, task 7b: `config`: the decision in this process of an append
       that did not settle, with `Append::Io` naming the write or the sync, and its rules of sync.
       Tests: each outcome with no restart, and a sync that failed reads `unknown`.
