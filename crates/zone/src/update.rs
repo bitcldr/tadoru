@@ -395,7 +395,9 @@ pub enum UpdateError {
     /// The [`Change`] of the update does not replay onto the zone before it, which is a defect of
     /// this build. The update fails with it and nothing is journaled, because the start could not
     /// replay the `Change`. It catches a `Change` that names a record the zone does not hold, or
-    /// holds already. A `Change` that misses an edit of an owner would still replay; the working
+    /// holds already and gives no time: an add of a record that the zone serves as written is a
+    /// time change only with a time (A3N-002). A `Change` that misses an edit of an owner would
+    /// still replay; the working
     /// sets of an update edit an owner only through `Working::owner_mut`, which keeps that from
     /// happening, and the tests and the fuzz target `zone_update` hold it.
     #[error(
@@ -504,10 +506,11 @@ impl Zone {
     /// (ADR-156 points 1 and 9). In a zone whose policy has `[update.aging]`, each record that the
     /// update adds new, and that the zone before did not serve by its identity, takes the time of
     /// `reading`: the time of [`AgingNow::Running`] or [`AgingNow::Held`], and none for
-    /// [`AgingNow::Unavailable`], where the record stays static and the update still applies. An
-    /// add that a rule ignores adds nothing and takes nothing. In a zone without aging it is
-    /// [`Zone::update`]. ACME and the API never age a record, so they call [`Zone::update`] and
-    /// [`Zone::update_strict`].
+    /// [`AgingNow::Unavailable`], where the record stays static and the update still applies
+    /// (ADR-165). An add that a rule ignores adds nothing and takes nothing. In a zone without
+    /// aging it is [`Zone::update`]. ACME calls [`Zone::update`] and the API calls `Zone::edit`,
+    /// and neither ages a record. Review found the API named as a caller of [`Zone::update_strict`]
+    /// (A3C-004).
     pub fn update_aged(
         &self,
         update: &Update<'_>,
@@ -584,13 +587,17 @@ impl Zone {
             .iter()
             .map(|(record, time)| (record_key(record), (record.clone(), *time)))
             .collect();
+        // A record that the change adds and whose identity the zone before served replaces it, so
+        // its key is among the removals: one set of them, rather than a scan of its name for each
+        // add. Review found that scan quadratic under the lock of the applier (A3N-001).
+        let removed: HashSet<RecordKey> = change.removed.iter().map(record_key).collect();
         for record in &change.added {
             let key = record_key(record);
+            // Every record that an update adds comes from an add past its rules, so the trace
+            // holds it. The check of the trace is a guard.
             let new = record.record_type() != RecordType::SOA
                 && working.trace.contains_key(&key)
-                && !self
-                    .held_at(&record.name)
-                    .any(|held| record_key(held) == key);
+                && !removed.contains(&key);
             if new {
                 times.insert(key, (record.clone(), stamp));
             }
@@ -696,12 +703,20 @@ impl Zone {
                 return Err(unreplayable(record));
             }
         }
+        // An add of a record that the zone serves as written after the removals is a time change,
+        // as the replay reads it, where the change gives it a time, which the loop below sets. No
+        // writer of an update clears a time, so such an add without one is a defect. The SOA is
+        // never one (ADR-156 point 2). Review found such an add read as a clear (A3N-002).
+        let timed: HashSet<Identity> = change
+            .times
+            .iter()
+            .map(|(record, _)| identity(record))
+            .collect();
         for record in &change.added {
-            // An add of a record that the zone serves as written after the removals is a time
-            // change, as the replay reads it: a time sets it below, none clears it. The SOA never
-            // is one (ADR-156 point 2).
             if record.record_type() != RecordType::SOA && replaying.serves_as_written(record) {
-                replaying.set_time(record, None);
+                if !timed.contains(&identity(record)) {
+                    return Err(unreplayable(record));
+                }
                 continue;
             }
             if !replaying.insert_new(record.clone()) {
