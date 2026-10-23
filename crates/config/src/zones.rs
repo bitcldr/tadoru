@@ -1607,15 +1607,14 @@ fn change_between(before: &Zone, after: &Zone) -> zone::Change {
         before.holds().cloned().collect(),
         after.holds().cloned().collect(),
     );
-    zone::Change {
-        removed: gone(&served_before, &has),
-        added: gone(&served_after, &had),
-        off_removed: gone(before.turned_off(), &has_off),
-        off_added: gone(after.turned_off(), &had_off),
-        // The text writes no time until A2b (ADR-156): a line that the layout rewrites keeps the
-        // mark of its file or loses it, and never takes another time.
-        times: Vec::new(),
-    }
+    // The text writes no time until A2b (ADR-156): a line that the layout rewrites keeps the mark
+    // of its file or loses it, and never takes another time. So the change has no times.
+    let mut change = zone::Change::default();
+    change.removed = gone(&served_before, &has);
+    change.added = gone(&served_after, &had);
+    change.off_removed = gone(before.turned_off(), &has_off);
+    change.off_added = gone(after.turned_off(), &had_off);
+    change
 }
 
 /// Whether two zones hold the same records and the same ANAME sets.
@@ -3611,7 +3610,8 @@ pub(crate) mod tests {
 
         let (at_files, _) = document_of(Path::new(""), &checkpoint_id(), &files).unwrap();
         let change = change_between(&at_files, &at_head);
-        let transaction = zone::journal::Transaction::change(1, (1, 3), 1, [0; 16], &change);
+        let transaction =
+            zone::journal::Transaction::change(1, (1, 3), 1, [0; 16], &change).unwrap();
         let turned_on = transaction
             .added
             .iter()

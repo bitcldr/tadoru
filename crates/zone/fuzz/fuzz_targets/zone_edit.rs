@@ -255,7 +255,8 @@ fuzz_target!(|data: &[u8]| {
             assert!(!outcomes.unchanged() && !applied.change.is_empty());
             let serials = (before.soa().serial, applied.zone.soa().serial);
             assert_eq!(serials.1, serials.0.wrapping_add(1), "the serial after");
-            let transaction = Transaction::change(1, serials, 0, [0; 16], &applied.change);
+            let transaction = Transaction::change(1, serials, 0, [0; 16], &applied.change)
+                .expect("a frame that writes every time of the change");
             let replayed = before.replay(&transaction).expect("the change replays");
             // Every time of the zone after is the time of a record that it serves (ADR-156).
             assert!(

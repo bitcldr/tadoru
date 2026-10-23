@@ -281,7 +281,8 @@ fn a_record_change_gives_one_result_in_every_order_and_holds_again() {
                     0,
                     [0; 16],
                     &applied.change,
-                );
+                )
+                .unwrap();
                 // The replay gives the zone after whole: every set, the ANAMEs, the records
                 // turned off and every state of the zone (RZ7-005).
                 let replayed = before.replay(&transaction).unwrap();

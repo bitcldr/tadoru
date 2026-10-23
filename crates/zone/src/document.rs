@@ -2347,14 +2347,22 @@ mod tests {
     /// The change of the time of `record` alone, in its form of a frame: an add alone of the record
     /// as it is held, with `time` for a set and none for a clear (ADR-156).
     fn retimed(record: &Record<'static>, time: Option<u64>) -> Change {
-        Change {
-            added: vec![record.clone()],
-            times: time
-                .map(|time| (record.clone(), self::time(time)))
+        timed(
+            Change {
+                added: vec![record.clone()],
+                ..Change::default()
+            },
+            time.map(|time| (record.clone(), self::time(time)))
                 .into_iter()
                 .collect(),
-            ..Change::default()
-        }
+        )
+    }
+
+    /// `change` with `times`, through `Change::with_times`, as every writer sets them.
+    fn timed(change: Change, times: Vec<(Record<'static>, crate::Refreshed)>) -> Change {
+        change
+            .with_times(crate::Times::new(times).unwrap())
+            .unwrap()
     }
 
     /// Rule 5 on the line of `www` of each layout: the mark is set at the end of a line with no
@@ -2565,12 +2573,14 @@ mod tests {
         let (record, _) = held(&text, "www.home.arpa", a);
         let mut longer = record.clone();
         longer.ttl = dns_proto::Ttl::new(90).unwrap();
-        let change = Change {
-            removed: vec![record.clone()],
-            added: vec![longer.clone()],
-            times: vec![(longer.clone(), time(NEW_TIME))],
-            ..Change::default()
-        };
+        let change = timed(
+            Change {
+                removed: vec![record.clone()],
+                added: vec![longer.clone()],
+                ..Change::default()
+            },
+            vec![(longer.clone(), time(NEW_TIME))],
+        );
         assert_eq!(
             applied(&text, change),
             Ok(format!("{HEAD}www 90 IN A 192.0.2.1 ;refreshed={t}\n"))
@@ -2589,12 +2599,14 @@ mod tests {
         let text = format!("{HEAD}www IN A 192.0.2.1\n;off www IN A 192.0.2.9\n");
         let (file, _) = read(&text);
         let off = file.off[0].clone();
-        let change = Change {
-            off_removed: vec![off.clone()],
-            added: vec![off.clone()],
-            times: vec![(off.clone(), time(NEW_TIME))],
-            ..Change::default()
-        };
+        let change = timed(
+            Change {
+                off_removed: vec![off.clone()],
+                added: vec![off.clone()],
+                ..Change::default()
+            },
+            vec![(off.clone(), time(NEW_TIME))],
+        );
         let result = applied(&text, change).unwrap();
         assert_eq!(
             result,
@@ -2603,22 +2615,26 @@ mod tests {
         // Rule 3.
         let text = format!("{HEAD}www IN A 192.0.2.1\n");
         let new = self::record("www IN AAAA 2001:db8::1");
-        let change = Change {
-            added: vec![new.clone()],
-            times: vec![(new, time(NEW_TIME))],
-            ..Change::default()
-        };
+        let change = timed(
+            Change {
+                added: vec![new.clone()],
+                ..Change::default()
+            },
+            vec![(new, time(NEW_TIME))],
+        );
         let result = applied(&text, change).unwrap();
         let (_, found) = held(&result, "www.home.arpa", dns_proto::RecordType::AAAA);
         assert_eq!(found, Some(NEW_TIME), "{result}");
         assert!(result.ends_with(&format!(" ;refreshed={t}\n")), "{result}");
         // Rule 3 at the end of the text, for an owner that no entry holds (review B2N-003).
         let new = self::record("new IN A 192.0.2.7");
-        let change = Change {
-            added: vec![new.clone()],
-            times: vec![(new, time(NEW_TIME))],
-            ..Change::default()
-        };
+        let change = timed(
+            Change {
+                added: vec![new.clone()],
+                ..Change::default()
+            },
+            vec![(new, time(NEW_TIME))],
+        );
         let result = applied(&text, change).unwrap();
         let (_, found) = held(&result, "new.home.arpa", a);
         assert_eq!(found, Some(NEW_TIME), "{result}");
@@ -2636,15 +2652,19 @@ mod tests {
         let text = format!("{HEAD}www IN A 192.0.2.1\nnas IN ANAME lb.example.net.\n");
         let (www, _) = held(&text, "www.home.arpa", dns_proto::RecordType::A);
         let (soa, _) = held(&text, "home.arpa", dns_proto::RecordType::SOA);
+        // `Change::with_times` refuses both of these, so the test sets the times past it, as no
+        // writer can, to hold the document to its own refusal.
         let unnamed = Change {
-            times: vec![(www.clone(), time(NEW_TIME))],
+            times: crate::Times::new(vec![(www.clone(), time(NEW_TIME))]).unwrap(),
             ..Change::default()
         };
         assert_eq!(applied(&text, unnamed), Err(Rewrite::Canonical));
-        assert_eq!(
-            applied(&text, retimed(&soa, Some(NEW_TIME))),
-            Err(Rewrite::Canonical)
-        );
+        let on_soa = Change {
+            added: vec![soa.clone()],
+            times: crate::Times::new(vec![(soa.clone(), time(NEW_TIME))]).unwrap(),
+            ..Change::default()
+        };
+        assert_eq!(applied(&text, on_soa), Err(Rewrite::Canonical));
         // A time past the last moment of a mark is no `Refreshed`, so no change carries it.
         let last = crate::Refreshed::MAX;
         assert_eq!(crate::Refreshed::new(last + 1), None);

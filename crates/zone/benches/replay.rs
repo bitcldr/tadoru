@@ -121,13 +121,12 @@ fn journal(zone: &Zone, length: usize) -> Vec<Transaction> {
     (0..length)
         .map(|at| {
             let serial = u32::try_from(at).expect("a serial") + 1;
-            let change = Change {
-                removed: vec![soa_at(serial), host(at, false)],
-                added: vec![soa_at(serial + 1), host(at, true)],
-                ..Change::default()
-            };
+            let mut change = Change::default();
+            change.removed = vec![soa_at(serial), host(at, false)];
+            change.added = vec![soa_at(serial + 1), host(at, true)];
             let sequence = u64::try_from(at).expect("a sequence") + 1;
             Transaction::change(sequence, (serial, serial + 1), 1, [0; 16], &change)
+                .expect("a frame that writes")
         })
         .collect()
 }

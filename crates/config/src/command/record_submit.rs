@@ -184,7 +184,8 @@ fn frame_fits(
         )));
     };
     let time = u64::try_from(now).unwrap_or(0);
-    let frame = zone::journal::Transaction::change(sequence, serials, time, [0; 16], change);
+    let frame = zone::journal::Transaction::change(sequence, serials, time, [0; 16], change)
+        .map_err(|error| internal(format!("the frame of the change does not write: {error}")))?;
     frame
         .write(&mut Vec::new())
         .map(|_| ())
@@ -3941,7 +3942,8 @@ mod tests {
             120,
             super::super::updates::command_digest(&command),
             &applied.change,
-        );
+        )
+        .unwrap();
         let zones = dir.path().join("state").join(crate::zones::DIR);
         let (mut file, _) = crate::journal::Journal::open(&zones, &id).unwrap();
         file.append(&frame).unwrap();

@@ -687,11 +687,11 @@ fn a_mark_never_goes_before_a_later_word_of_a_mark() {
             .find(|record| record.name == name && record.record_type() == rtype)
             .expect("a record of the input")
             .clone();
-        zone::Change {
-            added: vec![record.clone()],
-            times: vec![(record, time)],
-            ..zone::Change::default()
-        }
+        let mut change = zone::Change::default();
+        change.added = vec![record.clone()];
+        change
+            .with_times(zone::Times::new(vec![(record, time)]).expect("one time"))
+            .expect("a time of a record that the change adds")
     };
     assert_eq!(
         document.apply(&timed("home.arpa", RecordType::NS)),

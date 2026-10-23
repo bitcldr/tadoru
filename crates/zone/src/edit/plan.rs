@@ -400,7 +400,9 @@ impl Zone {
         }
         let serials = (self.soa().serial, applied.zone.soa().serial);
         let mut frame = Vec::new();
-        match Transaction::change(0, serials, 0, [0; 16], change).write(&mut frame) {
+        match Transaction::change(0, serials, 0, [0; 16], change)
+            .and_then(|transaction| transaction.write(&mut frame))
+        {
             Ok(_) if frame.len() <= MAX_CHANGE_OCTETS => Ok(()),
             Ok(_) => Err(EditError::Refused(EditRefusal::ChangeTooLarge {
                 records,
@@ -420,9 +422,10 @@ impl Zone {
             }
             // A record with no wire form, which the checks of the request keep out: a defect of
             // this build, at the record that does not write.
-            Err(JournalError::Record { name, rtype, .. }) => {
-                Err(EditError::Unreplayable { name, rtype })
-            }
+            Err(
+                JournalError::Record { name, rtype, .. }
+                | JournalError::TimeUnwritten { name, rtype },
+            ) => Err(EditError::Unreplayable { name, rtype }),
             // A mark, which a change is not: a defect of this build.
             Err(JournalError::MarkHoldsRecords { .. } | JournalError::FreezeMovesSerial { .. }) => {
                 Err(EditError::Unreplayable {

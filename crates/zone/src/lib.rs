@@ -79,7 +79,7 @@ pub use stub_learn::{LearnError, Learned, Learning};
 pub use stub_set::{
     MAX_STUBS, StubInForce, StubSetError, StubSource, StubZone, Stubs, StubsInForce,
 };
-pub use update::{Applied, Change, Ignored, MAX_UPDATE_RECORDS, UpdateError};
+pub use update::{Applied, Change, Ignored, MAX_UPDATE_RECORDS, Times, TimesError, UpdateError};
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -945,6 +945,16 @@ pub fn under_resolver_arpa(name: &Name<'_>) -> bool {
         && last
             .next()
             .is_some_and(|label| label.eq_ignore_ascii_case(b"arpa"))
+}
+
+/// The canonical DNS order of two records: the owner by [`Name::canonical_cmp`] (RFC 4034 section
+/// 6.1), then the type number, then the canonical data. The order of [`Zone::times`] and of
+/// [`Times`].
+pub(crate) fn canonical_order(one: &Record<'_>, other: &Record<'_>) -> std::cmp::Ordering {
+    one.name
+        .canonical_cmp(&other.name)
+        .then_with(|| one.record_type().value().cmp(&other.record_type().value()))
+        .then_with(|| canonical_data(&one.rdata).cmp(&canonical_data(&other.rdata)))
 }
 
 /// The same key, owned, for the map to hold.
@@ -2609,12 +2619,7 @@ impl Zone {
             .holds()
             .filter_map(|record| Some((record, self.time_of(record)?)))
             .collect();
-        timed.sort_by(|(one, _), (other, _)| {
-            one.name
-                .canonical_cmp(&other.name)
-                .then_with(|| one.record_type().value().cmp(&other.record_type().value()))
-                .then_with(|| canonical_data(&one.rdata).cmp(&canonical_data(&other.rdata)))
-        });
+        timed.sort_by(|(one, _), (other, _)| canonical_order(one, other));
         timed
     }
 

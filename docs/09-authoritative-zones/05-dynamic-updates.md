@@ -2003,7 +2003,7 @@ undo. `03-config-store-and-api/14-backup-restore.md` gets a note in the same com
 
 ADR-156 decides the design, and the aging tasks of `10-dynamic-updates-later.md` build it.
 
-As built so far (A1a2 to A1b2):
+As built so far (A1a2 to A1b4):
 
 - `Zone` keeps `times`, a map from the identity of each served record (`RecordKey`) to its time. The
   marks of the files give the times, each turned into the identity of its record before the compile
@@ -2024,6 +2024,17 @@ As built so far (A1a2 to A1b2):
   record that the zone serves as written, which the change does not remove or turn on, is a time
   change: its line stays, and its mark comes, goes or stays. So a set on a static record adds 32
   octets, a clear takes 32 away, and a new time adds nothing. A record turned off has no mark.
+- `Change.times` is a `zone::Times` (A1b4): one time per record by its identity, in canonical DNS
+  order, built by `Times::new`, which refuses a record twice. So the order of a list never decides
+  which time a frame writes. The field is the crate's, and `Change::with_times` is the one way to
+  set it from outside: it refuses a time for a record that the change does not add as written, and
+  a time on the SOA. It takes a time on a record that the change turns on, which the change of a
+  checkpoint carries for rule 9 of the document. It does not see the records that a zone holds
+  off, so a writer that builds a change against a zone checks that. `Transaction::change` refuses
+  a time that no `Addition::New` of its frame carries, a turn on or a record not added, with
+  `JournalError::TimeUnwritten`, so no frame drops a time without a word, and `Zone::applied` sets
+  a time only where the frame carries it. Review found the field open to any writer (B3C-002,
+  B3C-003). `config` builds its changes with no time until A2b fills them.
 - The replay and the fold read the times of a frame. An `Addition::New` of a record that the zone
   serves as written after the removals sets or clears its time, and one of any other record adds it,
   with its time or none. The SOA is never a time change. A time on `TurnedOn`, on `AddedOff`, on a

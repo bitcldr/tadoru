@@ -175,6 +175,14 @@ pub enum JournalError {
     /// A freeze records the serial of the zone, so its serial before and after are one.
     #[error("a freeze records one serial, and this one moves it from {before} to {after}")]
     FreezeMovesSerial { before: u32, after: u32 },
+    /// A time of the change that no `Addition::New` of the frame carries: a time on a record that
+    /// the change turns on, or on a record that it does not add (ADR-156 point 2). The frame would
+    /// drop it, so it is refused. Review found such a time dropped without a word (B3C-003).
+    #[error("the time of {name} {rtype} goes on no new record of the frame")]
+    TimeUnwritten {
+        name: Name<'static>,
+        rtype: RecordType,
+    },
 }
 
 impl Transaction {
@@ -208,14 +216,16 @@ impl Transaction {
     /// off. Review found the records turned off in the order of the zone, which a record change
     /// does not keep (RZ1-002). The records added come in the order of `change.added`, then those
     /// added off. Only an `Addition::New` takes a refresh time, the one that `change.times` holds
-    /// for that record (ADR-156). A record turned on or added off has none.
+    /// for that record (ADR-156). A record turned on or added off has none, so a change that gives
+    /// one a time, or gives a time to a record that it does not add, is refused with
+    /// [`JournalError::TimeUnwritten`] rather than written without it (B3C-003).
     pub fn change(
         sequence: u64,
         (serial_before, serial_after): (u32, u32),
         time: u64,
         command: [u8; 16],
         change: &crate::Change,
-    ) -> Self {
+    ) -> Result<Self, JournalError> {
         let ids =
             |records: &[Record<'static>]| -> std::collections::HashSet<crate::update::Identity> {
                 records.iter().map(crate::update::identity).collect()
@@ -231,6 +241,23 @@ impl Transaction {
             .iter()
             .map(|(record, time)| (crate::update::identity(record), NonZeroU64::from(*time)))
             .collect();
+        // Each time goes on an `Addition::New`: a record that the change adds and does not turn on.
+        let new: std::collections::HashSet<crate::update::Identity> = change
+            .added
+            .iter()
+            .filter(|record| !off_removed.contains(&crate::record_key(record)))
+            .map(crate::update::identity)
+            .collect();
+        if let Some((record, _)) = change
+            .times
+            .iter()
+            .find(|(record, _)| !new.contains(&crate::update::identity(record)))
+        {
+            return Err(JournalError::TimeUnwritten {
+                name: record.name.clone(),
+                rtype: record.record_type(),
+            });
+        }
         let removals = change
             .removed
             .iter()
@@ -289,7 +316,7 @@ impl Transaction {
                         how: Addition::AddedOff,
                     }),
             );
-        Self {
+        Ok(Self {
             kind: Kind::Change,
             sequence,
             serial_before,
@@ -298,7 +325,7 @@ impl Transaction {
             command,
             removed: removals.collect(),
             added: additions.collect(),
-        }
+        })
     }
 
     /// The thaw at `sequence` of a zone frozen at `frozen`, whose file is at `serial`. It holds
@@ -1575,9 +1602,9 @@ mod tests {
             added: vec![host(2)],
             off_removed: vec![host(2), host(3)],
             off_added: vec![host(1), host(4)],
-            times: Vec::new(),
+            times: crate::Times::empty(),
         };
-        let turning = Transaction::change(42, (7, 8), 1, [8; 16], &change);
+        let turning = Transaction::change(42, (7, 8), 1, [8; 16], &change).unwrap();
         let hows: Vec<Removal> = turning.removed.iter().map(|removed| removed.how).collect();
         assert_eq!(hows, [Removal::TurnedOff, Removal::DeletedWhileOff]);
         let hows: Vec<Addition> = turning.added.iter().map(|added| added.how).collect();

@@ -357,7 +357,7 @@ fn a_replacement_carries_its_time() {
     let applied = update(&[delete("www", a(80)), data("www", Class::IN, 600, a(80))]);
     let www_600 = Record::new(at("www"), Class::IN, Ttl::new(600).unwrap(), a(80));
     let day_1 = Refreshed::new(DAY_1).unwrap();
-    assert_eq!(applied.change.times, [(www_600.clone(), day_1)]);
+    assert_eq!(applied.change.times.as_slice(), [(www_600.clone(), day_1)]);
     let frame = transaction_of(&marked(), &applied);
     for added in &frame.added {
         let want =
@@ -439,7 +439,7 @@ fn a_replacement_with_another_identity_carries_no_time() {
     );
     assert_eq!(cnames(&applied.change.removed), [old]);
     assert_eq!(cnames(&applied.change.added), std::slice::from_ref(&alias));
-    assert_eq!(applied.change.times, []);
+    assert!(applied.change.times.is_empty());
     let frame = transaction_of(&with_alias, &applied);
     assert!(frame.added.iter().all(|added| added.refreshed.is_none()));
     let replayed = with_alias.replay(&frame).unwrap();
@@ -484,7 +484,7 @@ fn an_update_takes_a_time_at_the_last_moment_of_a_mark() {
     assert_eq!(Refreshed::new(last + 1), None);
     let working = Working::of(zone.holds(), HashSet::new(), zone.soa().serial);
     let change = Change {
-        times: vec![(www.clone(), Refreshed::new(last).unwrap())],
+        times: Times::new(vec![(www.clone(), Refreshed::new(last).unwrap())]).unwrap(),
         ..working.change()
     };
     let applied = zone.applied(working, change).unwrap();
@@ -557,16 +557,19 @@ fn times_alone(
     zone: &Zone,
     entries: &[(Record<'static>, Option<u64>)],
 ) -> (Change, crate::journal::Transaction) {
+    let times = entries
+        .iter()
+        .filter_map(|(record, time)| Some((record.clone(), Refreshed::new((*time)?)?)))
+        .collect();
     let change = Change {
         added: entries.iter().map(|(record, _)| record.clone()).collect(),
-        times: entries
-            .iter()
-            .filter_map(|(record, time)| Some((record.clone(), Refreshed::new((*time)?)?)))
-            .collect(),
         ..Change::default()
-    };
+    }
+    .with_times(Times::new(times).unwrap())
+    .unwrap();
     let serial = zone.soa().serial;
-    let frame = crate::journal::Transaction::change(1, (serial, serial), 1, [0; 16], &change);
+    let frame =
+        crate::journal::Transaction::change(1, (serial, serial), 1, [0; 16], &change).unwrap();
     (change, frame)
 }
 
@@ -642,7 +645,7 @@ fn the_bound_after_a_change_moves_by_its_lines_and_marks() {
         added: vec![next, record("www", 60, 80)],
         ..Change::default()
     };
-    let frame = crate::journal::Transaction::change(1, (1, 2), 1, [0; 16], &again);
+    let frame = crate::journal::Transaction::change(1, (1, 2), 1, [0; 16], &again).unwrap();
     rows.push((
         "a removal and an add as written",
         zone.replay(&frame).unwrap(),
@@ -782,4 +785,143 @@ fn a_bound_below_the_mark_that_a_clear_takes_drifted() {
     let (change, _) = times_alone(&zone, &[(www, None)]);
     assert_eq!(change.text_bound_after(&zone, 31), None);
     assert_eq!(change.text_bound_after(&zone, 32), Some(0));
+}
+
+/// `Times` holds one time per record in canonical DNS order, whatever the order of its list: `web`
+/// before `www`. It refuses a record twice by its identity, at the same lifetime, at another one,
+/// or in another case of the owner, so the order of a list never decides which time a frame writes
+/// (A1BP-004). Breaks: sort nothing in `Times::new`; take a record twice.
+#[test]
+fn times_are_in_canonical_order_with_one_entry_per_record() {
+    let www = Record::new(at("www"), Class::IN, Ttl::new(60).unwrap(), a(80));
+    let web = Record::new(at("WEB"), Class::IN, Ttl::new(300).unwrap(), a(81));
+    let (day_1, day_2) = (
+        Refreshed::new(DAY_1).unwrap(),
+        Refreshed::new(DAY_2).unwrap(),
+    );
+    let one = Times::new(vec![(www.clone(), day_1), (web.clone(), day_2)]).unwrap();
+    let other = Times::new(vec![(web.clone(), day_2), (www.clone(), day_1)]).unwrap();
+    assert_eq!(one, other);
+    assert_eq!(one.as_slice(), [(web, day_2), (www.clone(), day_1)]);
+    for twice in [
+        www.clone(),
+        Record::new(at("www"), Class::IN, Ttl::new(600).unwrap(), a(80)),
+        Record::new(at("WWW"), Class::IN, Ttl::new(60).unwrap(), a(80)),
+    ] {
+        assert_eq!(
+            Times::new(vec![(www.clone(), day_1), (twice, day_2)]),
+            Err(TimesError::Twice {
+                name: at("www"),
+                rtype: RecordType::A,
+            })
+        );
+    }
+}
+
+/// A change takes a time only for a record that it adds as written, and none on the SOA (B3C-002).
+/// A time on a record that it turns on is taken, for the change of a checkpoint, and its frame
+/// refuses it, as it refuses a time on a record that the change does not add: no frame drops a time
+/// without a word (B3C-003). Breaks: drop the check of the adds in `Change::with_times`, or of the
+/// SOA; drop the check of the times in `Transaction::change`.
+#[test]
+fn a_change_takes_times_for_its_adds_and_its_frame_only_for_new_records() {
+    let www = Record::new(at("www"), Class::IN, Ttl::new(60).unwrap(), a(80));
+    let old = Record::new(at("old"), Class::IN, Ttl::new(60).unwrap(), a(9));
+    let soa = marked()
+        .holds()
+        .find(|record| record.record_type() == RecordType::SOA)
+        .unwrap()
+        .clone();
+    let change = Change {
+        added: vec![www.clone(), old.clone(), soa.clone()],
+        off_removed: vec![old.clone()],
+        ..Change::default()
+    };
+    let day_1 = Refreshed::new(DAY_1).unwrap();
+    let given = |record: &Record<'static>| Times::new(vec![(record.clone(), day_1)]).unwrap();
+    let taken = change.clone().with_times(given(&www)).unwrap();
+    assert_eq!(taken.times().as_slice(), [(www.clone(), day_1)]);
+    let frame = crate::journal::Transaction::change(1, (1, 2), 1, [0; 16], &taken).unwrap();
+    let www_time = frame
+        .added
+        .iter()
+        .find(|added| added.record == www)
+        .and_then(|added| added.refreshed);
+    assert_eq!(www_time, std::num::NonZeroU64::new(DAY_1));
+    for (record, rtype) in [
+        (
+            Record::new(at("web"), Class::IN, Ttl::new(300).unwrap(), a(81)),
+            RecordType::A,
+        ),
+        (
+            Record::new(at("www"), Class::IN, Ttl::new(600).unwrap(), a(80)),
+            RecordType::A,
+        ),
+        (
+            Record::new(at("WWW"), Class::IN, Ttl::new(60).unwrap(), a(80)),
+            RecordType::A,
+        ),
+    ] {
+        assert_eq!(
+            change.clone().with_times(given(&record)),
+            Err(TimesError::NotAdded {
+                name: record.name.clone(),
+                rtype,
+            })
+        );
+    }
+    assert_eq!(change.clone().with_times(given(&soa)), Err(TimesError::Soa));
+    let on = change.clone().with_times(given(&old)).unwrap();
+    let unwritten = |name: &str| {
+        Err(crate::journal::JournalError::TimeUnwritten {
+            name: at(name),
+            rtype: RecordType::A,
+        })
+    };
+    assert_eq!(
+        crate::journal::Transaction::change(1, (1, 2), 1, [0; 16], &on),
+        unwritten("old")
+    );
+    // A time set in the crate past `with_times`, on a record that the change does not add.
+    let mut unmatched = change;
+    unmatched.times = given(&Record::new(
+        at("web"),
+        Class::IN,
+        Ttl::new(300).unwrap(),
+        a(81),
+    ));
+    assert_eq!(
+        crate::journal::Transaction::change(1, (1, 2), 1, [0; 16], &unmatched),
+        unwritten("web")
+    );
+}
+
+/// The times that a change carries are in canonical DNS order, whatever the order of its adds:
+/// `ab` before `b`, where the update keeps its owners in the order of their keys, which puts `b`
+/// first (a label of one octet before one of two). Review found a test whose owners came sorted
+/// already (B3N-005, A1BP-006). Break: sort nothing in `Times::new`.
+#[test]
+fn the_carried_times_are_in_canonical_order() {
+    let text = format!(
+        "{MARKED}b 60 A 192.0.2.70 ;refreshed=2026-10-01T00:00:00Z\n\
+         ab 60 A 192.0.2.71 ;refreshed=2026-10-02T00:00:00Z\n"
+    );
+    let zone = Zone::read(ZoneId::new("home-arpa").unwrap(), name("home.arpa"), &text).unwrap();
+    let delete = |owner: &str, rdata: RData<'static>| data(owner, Class::NONE, 0, rdata);
+    let applied = update_of(
+        &zone,
+        &[
+            delete("b", a(70)),
+            delete("ab", a(71)),
+            data("b", Class::IN, 600, a(70)),
+            data("ab", Class::IN, 600, a(71)),
+        ],
+    );
+    let owners: Vec<String> = applied
+        .change
+        .times()
+        .iter()
+        .map(|(record, _)| record.name.to_string())
+        .collect();
+    assert_eq!(owners, ["ab.home.arpa.", "b.home.arpa."]);
 }

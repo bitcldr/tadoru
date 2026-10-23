@@ -177,7 +177,7 @@ the design of each stays in `05-dynamic-updates.md`.
       delta of each kind of change written out. `manual/troubleshooting.md` says what a mark counts.
 - [x] Aging, A1b3: the bound after a change equals the bound of the zone after, in the fuzz targets
       `zone_update`, `zone_edit` and `replay_fold`, and in the edit property test.
-- [ ] Aging, A1b4: `Change.times` as `zone::Times`, sorted in canonical DNS order (the order of
+- [x] Aging, A1b4: `Change.times` as `zone::Times`, sorted in canonical DNS order (the order of
       `Zone::times`), with one entry per record, and checked against the records that the change
       adds as new (A1BP-004).
 - [ ] Aging, A1b5: `Zone::time_change`, the change of times alone and the zone after it, built with

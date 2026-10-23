@@ -39,7 +39,7 @@ use std::collections::HashMap;
 
 use dns_proto::{Name, Record};
 use zone::journal::{Addition, Header, JournalId, Removal, Transaction, read};
-use zone::{Change, Refreshed, ReplayError, Zone, ZoneId};
+use zone::{Change, Refreshed, ReplayError, Times, Zone, ZoneId};
 
 /// The octets of the checksum of a frame.
 const CHECKSUM: usize = 32;
@@ -107,7 +107,7 @@ fn key_of(record: &Record<'_>) -> (String, u16, Vec<u8>) {
 /// the line as the zone holds it, which can differ in its lifetime or its case. An add of a record
 /// whose key is off at that point changes nothing in the replay, so it leaves the change alone,
 /// and the rest of the frame still counts. `None` where the frame names a line that the zone does
-/// not hold off.
+/// not hold off, or gives one record two times.
 fn change_of(zone: &Zone, transaction: &Transaction) -> Option<Change> {
     let mut off: HashMap<(String, u16, Vec<u8>), Record<'static>> = zone
         .turned_off()
@@ -152,8 +152,8 @@ fn change_of(zone: &Zone, transaction: &Transaction) -> Option<Change> {
             }
         }
     }
-    change.times = times;
-    Some(change)
+    // A frame that gives one record two times has no change that writes it.
+    change.with_times(Times::new(times).ok()?).ok()
 }
 
 /// Each frame of a run that replays carries the bound of the text: the bound before it, less what

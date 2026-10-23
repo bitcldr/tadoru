@@ -794,7 +794,7 @@ mod tests {
         let serial = zone.soa().serial;
         change.removed.insert(0, before);
         change.added.insert(0, after);
-        Transaction::change(1, (serial, serial + 1), 1, [0; 16], &change)
+        Transaction::change(1, (serial, serial + 1), 1, [0; 16], &change).unwrap()
     }
 
     fn served(zone: &Zone, line: &str) -> bool {
@@ -1319,7 +1319,10 @@ mod tests {
             added: vec![soa(3)],
             ..Change::default()
         };
-        [broken, Transaction::change(2, (2, 3), 1, [0; 16], &mended)]
+        [
+            broken,
+            Transaction::change(2, (2, 3), 1, [0; 16], &mended).unwrap(),
+        ]
     }
 
     /// A journal whose zone breaks a rule after one transaction, and a later one mends, replays
@@ -1388,7 +1391,8 @@ mod tests {
                 ..Change::default()
             };
             let transaction =
-                Transaction::change(u64::from(at) + 1, (at + 1, at + 2), 1, [0; 16], &change);
+                Transaction::change(u64::from(at) + 1, (at + 1, at + 2), 1, [0; 16], &change)
+                    .unwrap();
             Zone::onto(&transaction, &mut sets, &mut off).unwrap();
             assert_eq!(sets.serial_at(&start.apex), Some(at + 2));
             assert!(
@@ -1415,7 +1419,8 @@ mod tests {
                 change.off_removed.push(stays.clone());
             }
             let transaction =
-                Transaction::change(u64::from(at) + 1, (at + 1, at + 2), 1, [0; 16], &change);
+                Transaction::change(u64::from(at) + 1, (at + 1, at + 2), 1, [0; 16], &change)
+                    .unwrap();
             Zone::onto(&transaction, &mut sets, &mut off).unwrap();
         }
         assert!(
