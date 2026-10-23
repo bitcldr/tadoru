@@ -274,7 +274,7 @@ fn an_archive_with_a_future_era_is_refused() {
 
 /// An archive of the generations of `roots` alone, with no `control.sqlite` in its manifest, at
 /// `archive`.
-fn archive_with_no_ledger(roots: &Roots, archive: &Path) {
+pub(super) fn archive_with_no_ledger(roots: &Roots, archive: &Path) {
     let carried = roots.state.path.join("carried");
     std::fs::create_dir_all(&carried).unwrap();
     let copied = std::process::Command::new("cp")
@@ -603,7 +603,7 @@ fn several_restores_close_every_key_of_each_archive() {
 
 /// The mark of a restore that stopped stands, and a backup refuses it. A start of the binary
 /// refuses it too, which `tests/restore_mark.rs` holds.
-fn the_mark_refuses(roots: &Roots, dir: &Path) {
+pub(super) fn the_mark_refuses(roots: &Roots, dir: &Path) {
     assert!(state::backup::unfinished(&roots.state.path), "no mark");
     let refused = backup(
         &roots.clone(),
