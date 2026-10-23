@@ -1580,7 +1580,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       settlement that does not land; a version that is not known; a reader between the version and
       the settlement, who sees the version before; and the barrier against a client update and
       another change after each owed result.
-- [ ] The record change of ADR-095, task 6b4b: `config`: the serial of each scheme on a change
+- [x] The record change of ADR-095, task 6b4b: `config`: the serial of each scheme on a change
       that lands, and the quiet note of the checkpoints for a zone with no update policy (Decision
       1, point 5). Tests: a change that lands and a start under `increment`, `unixtime` and `date`,
       with the answer, the SOA served, the frame, the repeat and the version; and the quiet note
