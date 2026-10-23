@@ -130,6 +130,33 @@ pub(super) fn owed_answer(command: &CommandId) -> RecordChangeAnswer {
 }
 
 impl ConfigManager {
+    /// Hold the zone of the pending row of `command`, at a place of `journal`, which another
+    /// writer of the ledger started and this process found under the lock, as owing its result: a
+    /// row that this process did not make, so only a start decides it (`Owed::Started`). The zone
+    /// is the one that the ledger gives for the command, where it gives exactly one and the
+    /// journal of the row is of it, as the start decides it (FB-005). Anything else holds every
+    /// zone. A zone that owes a result already keeps it. The head of the zone is then
+    /// `Unsettled` at what it serves.
+    pub(super) fn hold_pending(&self, command: &CommandId, journal: [u8; 16]) {
+        let id = match self.control.zones_of(command).as_deref() {
+            Ok([zone]) => zone::ZoneId::new(zone)
+                .ok()
+                .filter(|id| self.journal_is_of(journal, id)),
+            _ => None,
+        };
+        self.owed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(id.clone())
+            .or_insert_with(|| {
+                tracing::warn!(zone = ?id, %command, "a change of records of another writer is pending, so its zone takes no change of its journal until a start decides it");
+                super::super::Owed::Started {
+                    command: command.clone(),
+                }
+            });
+        self.hold_owed_heads();
+    }
+
     /// Hold zone `id` as owing `owed`, with the head that it holds, so a generation holds the
     /// zone, and every writer of its journal meets the barrier. A zone has one entry at most,
     /// because every path that writes one passed the barrier first. Where one is there all the
@@ -279,6 +306,10 @@ thread_local! {
     /// What a test runs once after the version of a landing is read and before its settlement,
     /// under the lock, as a reader of the view would see the zone then.
     pub(super) static AFTER_VERSION: std::cell::RefCell<Option<super::BeforeAdmission>> =
+        const { std::cell::RefCell::new(None) };
+    /// What a test runs once after the journal of a landing is made and before its start, as
+    /// another writer of the ledger would.
+    pub(super) static BEFORE_START: std::cell::RefCell<Option<super::BeforeAdmission>> =
         const { std::cell::RefCell::new(None) };
     pub(super) static FAULT: std::cell::Cell<Option<Fault>> = const { std::cell::Cell::new(None) };
     /// Set by a test to make the next witness of an owed `applied` fail.
@@ -461,6 +492,10 @@ impl ConfigManager {
                 Err(failure) => return RecordChangeAnswer::again(failure.to_string()),
             },
         };
+        #[cfg(test)]
+        if let Some(before_start) = BEFORE_START.with(|hook| hook.borrow_mut().take()) {
+            before_start(self);
+        }
         let before = journal.before(revision);
         let Some(intended) = before.intended() else {
             return internal("the journal is at the highest sequence there is");
@@ -1496,11 +1531,13 @@ mod tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod landing {
-    use super::super::RecordChangeOutcome;
     use super::super::tests::{landed, stored, submission};
+    use super::super::{RECORD_LIMITS, RecordChangeOutcome};
     use super::*;
     use crate::command::updates::AppendStage;
-    use crate::command::updates::tests::{add, command as update, restarted, serving};
+    use crate::command::updates::tests::{
+        add, add_room_zone, command as update, restarted, serving,
+    };
 
     fn answer(manager: &ConfigManager, sent: &RecordSubmission, now: i64) -> RecordChangeAnswer {
         match manager.submit_record_change(sent, &|| now, &|| true, &|| now) {
@@ -1530,6 +1567,27 @@ mod landing {
             .unwrap()
             .command()
             .clone()
+    }
+
+    /// The next writers of the zone meet the barrier: a client update and another change of
+    /// records, each with no row.
+    fn barred(manager: &ConfigManager, command: &CommandId) {
+        let refused = manager
+            .submit_update(update("u9", add("z", 9)), 900)
+            .expect_err("the zone owes a result");
+        assert!(refused.to_string().contains("owes the result"), "{refused}");
+        let u9 = CommandId::new("u9").unwrap();
+        assert!(manager.control.get(&u9).unwrap().is_none(), "no row");
+        let next = answer(manager, &submission("example-test", "k9", None, "op"), 900);
+        assert!(
+            matches!(&next, RecordChangeAnswer::Again {
+                status: 503,
+                rule: Some("unsettled"),
+                command: Some(held),
+                ..
+            } if held == command),
+            "{next:?}"
+        );
     }
 
     /// A change that lands on a zone with no journal makes the journal, appends its frame at the
@@ -1576,27 +1634,6 @@ mod landing {
         assert_eq!(
             manager.zone_view().unwrap().records_version(&id()),
             Some(version)
-        );
-    }
-
-    /// The next writers of the zone meet the barrier: a client update and another change of
-    /// records, each with no row.
-    fn barred(manager: &ConfigManager, command: &CommandId) {
-        let refused = manager
-            .submit_update(update("u9", add("z", 9)), 900)
-            .expect_err("the zone owes a result");
-        assert!(refused.to_string().contains("owes the result"), "{refused}");
-        let u9 = CommandId::new("u9").unwrap();
-        assert!(manager.control.get(&u9).unwrap().is_none(), "no row");
-        let next = answer(manager, &submission("example-test", "k9", None, "op"), 900);
-        assert!(
-            matches!(&next, RecordChangeAnswer::Again {
-                status: 503,
-                rule: Some("unsettled"),
-                command: Some(held),
-                ..
-            } if held == command),
-            "{next:?}"
         );
     }
 
@@ -1742,49 +1779,6 @@ mod landing {
         }
     }
 
-    /// An append that the journal refuses after the row, whose settlement the ledger does not take
-    /// twice, owes the refused result: the row pending, the head as it was, the barrier for the
-    /// next writers. A start then holds the zone as owing the pending row.
-    #[test]
-    fn a_refusal_that_does_not_settle_owes_its_result() {
-        let (dir, manager, _live) = serving();
-        manager
-            .submit_update(update("u1", add("a", 1)), 100)
-            .unwrap();
-        let head = manager.head(&id());
-        let sent = submission("example-test", "k1", None, "op");
-        APPEND_ASTRAY.with(|astray| astray.set(true));
-        FAULT.with(|fault| fault.set(Some(Fault::BothFail)));
-        let answered = answer(&manager, &sent, 200);
-        let command = command_of(&manager, &sent);
-        assert_eq!(answered, owed_answer(&command));
-        assert!(matches!(
-            manager
-                .control
-                .stored_record_change(&sent.key(), 210)
-                .unwrap()
-                .unwrap()
-                .result(),
-            state::RecordResult::Pending { .. }
-        ));
-        let owed = manager.owed.lock().unwrap().get(&Some(id())).cloned();
-        assert!(
-            matches!(&owed, Some(super::super::super::Owed::Result(result))
-                if matches!(&result.kind, OwedKind::Refused { problem, .. }
-                    if problem.contains("another place than the one that the change names"))),
-            "{owed:?}"
-        );
-        assert_eq!(manager.head(&id()), head);
-        barred(&manager, &command);
-        drop(manager);
-        let (manager, _live, _) = restarted(&dir);
-        assert!(matches!(
-            manager.owed.lock().unwrap().get(&Some(id())),
-            Some(super::super::super::Owed::Started { command: held }) if *held == command
-        ));
-        barred(&manager, &command);
-    }
-
     /// The version of a change that lands is read from a view that is not stored: a reader under the
     /// lock, between the version and the settlement, still sees the version before the change. A
     /// settlement that does not land, with no witness, then leaves the zone with no version.
@@ -1811,6 +1805,211 @@ mod landing {
         assert_eq!(answered, owed_answer(&command_of(&manager, &sent)));
         assert_eq!(seen.borrow_mut().take(), Some(before), "the version before");
         assert_eq!(manager.zone_view().unwrap().records_version(&id()), None);
+    }
+
+    /// A pending row under the key of another request, which another writer started, holds the
+    /// zone of that row wherever this process meets it: at the repeat lookup, at the admission and
+    /// at the start. The answer is `key-reused`, and then a client update, a freeze, a checkpoint by
+    /// hand and another change of the zone meet the barrier, while another zone goes on.
+    #[test]
+    fn a_pending_row_of_another_request_holds_its_zone() {
+        for at in ["lookup", "admission", "start"] {
+            let (dir, manager, _live) = serving();
+            add_room_zone(&manager);
+            manager
+                .submit_update(update("u0", add("z", 9)), 100)
+                .unwrap();
+            let journal_path = crate::command::updates::tests::journal(&dir);
+            let second = state::ControlStore::open(&dir.path().join("state")).unwrap();
+            let started = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let kept = std::rc::Rc::clone(&started);
+            let hooked_path = journal_path.clone();
+            let other_writer = move |manager: &ConfigManager| {
+                let row = super::super::tests::start_on(
+                    &second,
+                    manager,
+                    &super::super::tests::submission_of(
+                        "example-test",
+                        "k1",
+                        None,
+                        "op",
+                        super::super::tests::adds(2),
+                    ),
+                    (150, &RECORD_LIMITS),
+                    |_| {
+                        super::super::tests::pending_at(super::super::tests::made_journal(
+                            &hooked_path,
+                        ))
+                    },
+                );
+                kept.replace(Some(row));
+            };
+            match at {
+                "lookup" => other_writer(&manager),
+                "admission" => super::super::BEFORE_ADMISSION
+                    .with(|hook| *hook.borrow_mut() = Some(Box::new(other_writer))),
+                _ => BEFORE_START.with(|hook| *hook.borrow_mut() = Some(Box::new(other_writer))),
+            }
+            let sent = submission("example-test", "k1", None, "op");
+            let answered = answer(&manager, &sent, 200);
+            let Some(state::RecordStarted::New(command)) = started.borrow_mut().take() else {
+                panic!("{at}: the other writer started no row");
+            };
+            assert!(
+                matches!(&answered, RecordChangeAnswer::KeyReused { command: held, .. }
+                    if *held == command),
+                "{at}: {answered:?}"
+            );
+            assert!(
+                matches!(
+                    manager.owed.lock().unwrap().get(&Some(id())),
+                    Some(super::super::super::Owed::Started { command: held }) if *held == command
+                ),
+                "{at}"
+            );
+            barred(&manager, &command);
+            let freeze = manager
+                .freeze(
+                    &id(),
+                    CommandId::new("freeze-1").unwrap(),
+                    crate::command::tests::by_hand(),
+                    400,
+                )
+                .expect_err("the zone owes a result");
+            assert!(
+                freeze.to_string().contains("owes the result"),
+                "{at}: {freeze}"
+            );
+            let checkpoint = manager
+                .checkpoint(&id(), crate::command::tests::by_hand(), 410)
+                .expect_err("the zone owes a result");
+            assert!(
+                checkpoint.to_string().contains("owes the result"),
+                "{at}: {checkpoint}"
+            );
+            manager
+                .submit_update(crate::command::updates::tests::other_command("o1", 7), 420)
+                .unwrap();
+        }
+    }
+
+    /// A start that refuses after the journal is made leaves that journal, empty: a valid state
+    /// that serves nothing new. A pending row of the same request that another writer started
+    /// between the admission and the start holds the zone as owing its result; a quota that
+    /// another writer filled answers `429`. Neither makes a row of this request, and the next
+    /// change appends to the journal.
+    #[test]
+    fn a_start_refused_after_the_journal_leaves_it_empty() {
+        for case in ["pending", "quota"] {
+            let (dir, manager, live) = serving();
+            let journal_path = crate::command::updates::tests::journal(&dir);
+            let sent = submission("example-test", "k1", None, "op");
+            let second = state::ControlStore::open(&dir.path().join("state")).unwrap();
+            let started = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let kept = std::rc::Rc::clone(&started);
+            BEFORE_START.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move |manager: &ConfigManager| {
+                    let row = match case {
+                        "pending" => Some(super::super::tests::start_on(
+                            &second,
+                            manager,
+                            &submission("example-test", "k1", None, "op"),
+                            (150, &RECORD_LIMITS),
+                            |_| {
+                                super::super::tests::pending_at(super::super::tests::made_journal(
+                                    &journal_path,
+                                ))
+                            },
+                        )),
+                        _ => {
+                            // A journal row of the caller, settled `failed`, in the window.
+                            let state::RecordStarted::New(other) = super::super::tests::start_on(
+                                &second,
+                                manager,
+                                &submission("example-test", "p", None, "op"),
+                                (150, &RECORD_LIMITS),
+                                |_| super::super::tests::pending(),
+                            ) else {
+                                panic!("a new row");
+                            };
+                            second
+                                .lock_for_tests()
+                                .execute_batch(&format!(
+                                    "UPDATE record_changes SET result = 'failed', outcomes = NULL, \
+                                     serial = NULL, status = 500, body = CAST('{{}}' AS BLOB), \
+                                     settled_at = 150 WHERE command = '{other}';
+                                     UPDATE commands SET state = 'failed', problem = 'failed' \
+                                     WHERE id = '{other}';"
+                                ))
+                                .unwrap();
+                            None
+                        }
+                    };
+                    kept.replace(row);
+                }));
+            });
+            let limits = state::RecordLimits {
+                caller_journal: std::num::NonZeroU64::MIN,
+                ..RECORD_LIMITS
+            };
+            let answered = match manager.submit_record_change_within(
+                &sent,
+                (&|| 200, &|| 200),
+                &|| true,
+                if case == "quota" {
+                    &limits
+                } else {
+                    &RECORD_LIMITS
+                },
+            ) {
+                RecordChangeOutcome::Answered(answer) => answer,
+                RecordChangeOutcome::Abandoned => panic!("abandoned"),
+            };
+            let path = crate::command::updates::tests::journal(&dir);
+            let bytes = std::fs::read(&path).expect("the journal is made");
+            let reading = zone::journal::read(&bytes).unwrap();
+            assert!(reading.transactions.is_empty(), "{case}: an empty journal");
+            assert!(!serves(&live, "h0.example.test."), "{case}");
+            match case {
+                "pending" => {
+                    let Some(state::RecordStarted::New(command)) = started.borrow_mut().take()
+                    else {
+                        panic!("the other writer started no row");
+                    };
+                    assert!(
+                        matches!(&answered, RecordChangeAnswer::Again {
+                            status: 503,
+                            rule: Some("unsettled"),
+                            command: Some(held),
+                            ..
+                        } if *held == command),
+                        "{answered:?}"
+                    );
+                    assert!(matches!(
+                        manager.owed.lock().unwrap().get(&Some(id())),
+                        Some(super::super::super::Owed::Started { command: held }) if *held == command
+                    ));
+                    barred(&manager, &command);
+                }
+                _ => {
+                    assert!(
+                        matches!(&answered, RecordChangeAnswer::Again { status: 429, .. }),
+                        "{answered:?}"
+                    );
+                    assert!(
+                        manager
+                            .control
+                            .stored_record_change(&sent.key(), 210)
+                            .unwrap()
+                            .is_none()
+                    );
+                    assert!(manager.owed_barrier(&id()).is_none());
+                    // The next change appends to the empty journal.
+                    let next = answer(&manager, &submission("example-test", "k2", None, "op"), 300);
+                    assert!(landed(&next), "{next:?}");
+                }
+            }
+        }
     }
 
     /// A change lands under each scheme of the serial, and a start serves the same serial: the
@@ -1918,5 +2117,48 @@ mod landing {
                 false => assert_eq!(due, Some((place, crate::command::checkpoint::Why::Quiet))),
             }
         }
+    }
+
+    /// An append that the journal refuses after the row, whose settlement the ledger does not take
+    /// twice, owes the refused result: the row pending, the head as it was, the barrier for the
+    /// next writers. A start then holds the zone as owing the pending row.
+    #[test]
+    fn a_refusal_that_does_not_settle_owes_its_result() {
+        let (dir, manager, _live) = serving();
+        manager
+            .submit_update(update("u1", add("a", 1)), 100)
+            .unwrap();
+        let head = manager.head(&id());
+        let sent = submission("example-test", "k1", None, "op");
+        APPEND_ASTRAY.with(|astray| astray.set(true));
+        FAULT.with(|fault| fault.set(Some(Fault::BothFail)));
+        let answered = answer(&manager, &sent, 200);
+        let command = command_of(&manager, &sent);
+        assert_eq!(answered, owed_answer(&command));
+        assert!(matches!(
+            manager
+                .control
+                .stored_record_change(&sent.key(), 210)
+                .unwrap()
+                .unwrap()
+                .result(),
+            state::RecordResult::Pending { .. }
+        ));
+        let owed = manager.owed.lock().unwrap().get(&Some(id())).cloned();
+        assert!(
+            matches!(&owed, Some(super::super::super::Owed::Result(result))
+                if matches!(&result.kind, OwedKind::Refused { problem, .. }
+                    if problem.contains("another place than the one that the change names"))),
+            "{owed:?}"
+        );
+        assert_eq!(manager.head(&id()), head);
+        barred(&manager, &command);
+        drop(manager);
+        let (manager, _live, _) = restarted(&dir);
+        assert!(matches!(
+            manager.owed.lock().unwrap().get(&Some(id())),
+            Some(super::super::super::Owed::Started { command: held }) if *held == command
+        ));
+        barred(&manager, &command);
     }
 }

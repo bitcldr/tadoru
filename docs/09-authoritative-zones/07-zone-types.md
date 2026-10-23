@@ -1585,7 +1585,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       1, point 5). Tests: a change that lands and a start under `increment`, `unixtime` and `date`,
       with the answer, the SOA served, the frame, the repeat and the version; and the quiet note
       of a zone with no policy and none for a zone with one.
-- [ ] The record change of ADR-095, task 6b4c: `config`: a pending row of another writer. A
+- [x] The record change of ADR-095, task 6b4c: `config`: a pending row of another writer. A
       pending row under the key of a request, of the same request or of another, which another
       writer started, found at the repeat lookup, at the admission or at the start, holds the zone
       of that row as owing its result (`Owed::Started`) before the answer. The zone is the one that

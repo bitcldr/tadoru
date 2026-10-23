@@ -492,11 +492,17 @@ impl ConfigManager {
         let change = submission.change();
         let (caller, fingerprint) = (change.caller().as_str(), change.fingerprint());
         let lookup = |now: i64| self.control.stored_record_change(&submission.key(), now);
-        // Before the lock: a settled row answers, and a pending one waits for the lock.
+        // Before the lock: a settled row answers, and a pending one, of this request or another,
+        // waits for the lookup under the lock, which holds its zone.
         match lookup(clock()) {
             Err(error) => return answered(ledger(&error)),
             Ok(row) => {
-                if let Some(answer) = answer_of(repeat_of(row.as_ref(), caller, fingerprint), true)
+                let pending = row
+                    .as_ref()
+                    .is_some_and(|row| matches!(row.result(), state::RecordResult::Pending { .. }));
+                if !pending
+                    && let Some(answer) =
+                        answer_of(repeat_of(row.as_ref(), caller, fingerprint), true)
                 {
                     return answered(answer);
                 }
@@ -1032,18 +1038,25 @@ impl ConfigManager {
 
 impl ConfigManager {
     /// The answer of a repeat of `row` under the lock, for the change of `submission`, where the
-    /// request does not go on. A pending row of the same request, which another writer of the
-    /// ledger started, holds its zone as owing its result (`Owed::Started`) before the `503`, so
-    /// no writer of the zone's journal passes it until a start decides it (ADR-095 Decision 6). A
-    /// zone that owes a result already keeps it.
+    /// request does not go on. A pending row, of this request or of another under the same key,
+    /// which another writer of the ledger started, holds its zone as owing its result
+    /// (`Owed::Started`) before the answer, so no writer of the zone's journal passes it until a
+    /// start decides it (ADR-095 Decision 6). A zone that owes a result already keeps it.
     fn locked_repeat(
         &self,
         row: Option<&state::RecordChange>,
         submission: &RecordSubmission,
     ) -> Option<RecordChangeAnswer> {
         let change = submission.change();
-        let repeat = repeat_of(row, change.caller().as_str(), change.fingerprint());
-        answer_of(repeat, false)
+        if let Some(row) = row
+            && let state::RecordResult::Pending { place, .. } = row.result()
+        {
+            self.hold_pending(row.command(), place.place().journal);
+        }
+        answer_of(
+            repeat_of(row, change.caller().as_str(), change.fingerprint()),
+            false,
+        )
     }
 
     /// The answer of a start of `submission` that made no new row: a row of the key that answers
@@ -1639,22 +1652,14 @@ mod tests {
         else {
             panic!("a new row");
         };
-        let pending = answer(&manager, &waiting, 130);
-        assert_eq!(
-            pending,
-            RecordChangeAnswer::Again {
-                status: 503,
-                rule: Some("unsettled"),
-                detail: format!("the request {command} under this key has not settled yet"),
-                retry_after: None,
-                command: Some(command.clone()),
-            }
-        );
+        // Another request under the key meets the pending row under the lock: `key-reused`, which
+        // names the pending row, and the zone of that row is held from then on. A repeat of the
+        // first request then meets the barrier of its zone: `503` `unsettled` with its command.
         let other = submission_of("example-test", "waits", None, "op", adds(2));
         let RecordChangeAnswer::KeyReused {
             command: named,
             body,
-        } = answer(&manager, &other, 140)
+        } = answer(&manager, &other, 130)
         else {
             panic!("key-reused");
         };
@@ -1663,6 +1668,16 @@ mod tests {
             String::from_utf8(body)
                 .unwrap()
                 .ends_with("\"first\":\"pending\"}")
+        );
+        let pending = answer(&manager, &waiting, 140);
+        assert!(
+            matches!(&pending, RecordChangeAnswer::Again {
+                status: 503,
+                rule: Some("unsettled"),
+                command: Some(held),
+                ..
+            } if *held == command),
+            "{pending:?}"
         );
     }
 
@@ -3841,6 +3856,12 @@ mod tests {
     }
 
     /// A pending row at sequence 2 of `journal`.
+    /// The id of the journal at `path`, from its header.
+    pub(super) fn made_journal(path: &std::path::Path) -> [u8; 16] {
+        let bytes = std::fs::read(path).unwrap();
+        zone::journal::read(&bytes).unwrap().header.id.octets()
+    }
+
     pub(super) fn pending_at(journal: [u8; 16]) -> state::RecordStart {
         let state::RecordStart::Pending { outcomes, .. } = pending() else {
             unreachable!("pending() is pending");
@@ -4372,11 +4393,18 @@ mod tests {
         let other_body = state::AnswerBody::new(b"{}".to_vec()).unwrap();
         for case in ["pending", "settled", "reused"] {
             let (dir, manager, _live) = serving();
+            crate::command::updates::tests::add_room_zone(&manager);
+            manager
+                .submit_update(update("u0", add("z", 9)), 100)
+                .unwrap();
+            let journal_path = journal(&dir);
+            let bytes = std::fs::read(&journal_path).unwrap();
             let sent = submission("example-test", "k1", None, "op");
             let second = state::ControlStore::open(&dir.path().join("state")).unwrap();
             let started = std::rc::Rc::new(std::cell::RefCell::new(None));
             let kept = std::rc::Rc::clone(&started);
             let body = other_body.clone();
+            let hooked_path = journal_path.clone();
             BEFORE_ADMISSION.with(|hook| {
                 *hook.borrow_mut() = Some(Box::new(move |manager: &ConfigManager| {
                     let first = match case {
@@ -4394,7 +4422,7 @@ mod tests {
                                     problem: String::from("not held"),
                                     body,
                                 },
-                                _ => pending(),
+                                _ => pending_at(made_journal(&hooked_path)),
                             },
                         );
                     kept.replace(Some(row));
@@ -4421,13 +4449,57 @@ mod tests {
                     "{answered:?}"
                 ),
             }
-            assert!(!journal(&dir).exists(), "{case}: no journal");
+            assert_eq!(
+                std::fs::read(&journal_path).unwrap(),
+                bytes,
+                "{case}: no frame"
+            );
             let rows: i64 = manager
                 .control
                 .lock_for_tests()
                 .query_row("SELECT count(*) FROM record_changes", [], |row| row.get(0))
                 .unwrap();
             assert_eq!(rows, 1, "{case}: no other row");
+            if case == "settled" {
+                assert!(
+                    manager
+                        .owed_barrier(&zone::ZoneId::new("example-test").unwrap())
+                        .is_none()
+                );
+                continue;
+            }
+            // The pending row of the other writer holds its zone at once: every writer of the
+            // zone's journal meets the barrier with no row, and the other zone goes on.
+            let id = zone::ZoneId::new("example-test").unwrap();
+            let (owner, _) = manager.owed_barrier(&id).expect("the zone owes the result");
+            assert_eq!(owner, command);
+            let refused = manager
+                .submit_update(update("u1", add("a", 1)), 210)
+                .expect_err("the zone owes a result");
+            assert!(refused.to_string().contains("owes the result"), "{refused}");
+            let freeze = manager
+                .freeze(
+                    &id,
+                    CommandId::new("freeze-1").unwrap(),
+                    crate::command::tests::by_hand(),
+                    215,
+                )
+                .expect_err("the zone owes a result");
+            assert!(freeze.to_string().contains("owes the result"), "{freeze}");
+            let next = answer(&manager, &submission("example-test", "k2", None, "op"), 220);
+            assert!(
+                matches!(&next, RecordChangeAnswer::Again {
+                    status: 503,
+                    rule: Some("unsettled"),
+                    command: Some(held),
+                    ..
+                } if *held == command),
+                "{next:?}"
+            );
+            assert_eq!(std::fs::read(&journal_path).unwrap(), bytes, "no frame");
+            manager
+                .submit_update(crate::command::updates::tests::other_command("o1", 7), 230)
+                .unwrap();
         }
     }
 

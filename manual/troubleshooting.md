@@ -553,8 +553,9 @@ answered. Where it cannot come back, `tadoru zone journal cut` keeps the readabl
 
 A start can find a change of records that the last run did not finish. The log then says `a change
 of records waits for the recovery of a later build, and its zone takes no change of its journal
-until then`, with the command id. The zone answers as it did after the last run, and it is
-`unsettled`, so `tadoru health` names it and its records have no version. The reason in the health
+until then`, with the command id. The start replays the journal of the zone, so the zone serves
+every whole frame of it: a change that the last run appended and did not publish is served too.
+The zone is `unsettled`, so `tadoru health` names it and its records have no version. The reason in the health
 report names the command and says that it waits for the recovery of a later build. Where the zone
 is also off, stopped or at its files, the health report gives that state, and its reason adds
 what the zone owes. A restart of this build does not clear it. Until a build that settles the change starts, the zone takes no update, no
@@ -567,6 +568,24 @@ zone that its journal is not of, every zone is held this way. Where the start ca
 commands are changes of records, the log says `the ledger cannot say which commands are changes of
 records`, every zone is held, and the refusal says `could not tell from a change of records`. A start that reads the
 ledger decides those commands.
+
+A running server can owe the result of a change of records too: where the write or the sync of
+its append failed, where `control.sqlite` did not take its outcome, or where the version of the
+records after it is not known. The zone is then held the same way, and its reason in the health
+report says `owes the result of the change of records` with the command id and what did not
+settle. Where `control.sqlite` did not take the outcome but took the place of the change in the
+journal, the zone keeps the version of its records, because the change is served and witnessed. A
+request with the same key answers 503 `unsettled` with that command until a build that settles the
+change starts. A change of records that another process left pending holds its zone the same way
+once the server meets it.
+
+Where `control.sqlite` and the server disagree on a change of records, for example where the row
+of the change says it settled another way, the server stops that zone. It answers SERVFAIL and
+takes no change until the server stops, and the other zones go on. The health report names the
+zone `stopped` with the reason, which starts with `the ledger and this process disagree on the
+change of records` and the command id. The next start reads the zone again from its journal.
+Where the row of the change in `control.sqlite` is still pending, the next start holds the zone as
+owing that change, as above.
 
 ### A lost journal
 
