@@ -669,5 +669,11 @@ the design of each stays in `05-dynamic-updates.md`.
       ADR-079 plans. It holds the lock of the applier across the decision and the making, and
       `check_after` reads the zones held stopped and the unsettled ones as `replay_for_generation`
       does. Tests: a remake beside an update of another zone, and beside a zone held stopped.
+      (Parked on 2026-10-23 at the maintainer's call. Three plans and a review of the text of its
+      ADR found many Majors. Some crash points have no named recovery. A stop that a failed
+      request leaves is cleared by no later request. A late repeat of finished work answers 500.
+      An owed result left by a start blocks the route for good on a lost journal. The text departs
+      from ADR-079, ADR-087 and ADR-098 without naming them. The offline commands work with the
+      server stopped. ADR-155 stays set aside for the routes.)
 - [x] A zone noted due because the room of the set is full is checkpointed by the tick whatever its
       limits say (`Why::Room`), and still gives way to waiting updates (review of ADR-098, ARN1-01).
