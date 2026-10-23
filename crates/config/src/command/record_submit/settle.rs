@@ -383,6 +383,21 @@ fn settled_words(row: &state::RecordChange) -> String {
     }
 }
 
+/// The place that `row` names in a journal, where it names one.
+fn row_place(row: &state::RecordChange) -> Option<state::JournalPlace> {
+    match row.result() {
+        state::RecordResult::Pending { place, .. }
+        | state::RecordResult::Settled {
+            settled:
+                state::RecordSettled::Applied { place, .. }
+                | state::RecordSettled::Failed { place, .. }
+                | state::RecordSettled::Unknown { place },
+            ..
+        } => Some(place.place()),
+        state::RecordResult::Settled { .. } => None,
+    }
+}
+
 impl ConfigManager {
     /// Settle the row of `of` as `settlement`, the one way every result of this process settles.
     /// An `applied` names the change as it is served, which must be the change of the row: at the
@@ -397,6 +412,40 @@ impl ConfigManager {
     /// update. Called under the lock of the applier.
     #[cfg_attr(not(test), expect(dead_code, reason = "task 6b4 calls it"))]
     pub(super) fn settle(&self, of: &Settling<'_>, settlement: Settlement, now: i64) -> Settled {
+        if let Settlement::Applied { served, .. } = &settlement
+            && (served.revision() != of.before.revision()
+                || Some(served.place()) != of.before.intended()
+                || self.head(of.zone) != Some(served.head()))
+        {
+            return self.disagree(
+                of,
+                served.place(),
+                "the change that the zone serves is not the change of its row",
+            );
+        }
+        // The row binds the change too: an `applied` settles the row at the place that the row
+        // names, so the row must name the place after the journal before it, under its revision.
+        // A row that names no place of it disagrees. A read that fails owes the result.
+        if let Settlement::Applied { served, .. } = &settlement {
+            match self.control.stored_record_change(&of.key, now) {
+                Ok(Some(row))
+                    if row.command() == of.command
+                        && (row.revision() != of.before.revision()
+                            || row_place(&row) != of.before.intended()) =>
+                {
+                    return self.disagree(
+                        of,
+                        served.place(),
+                        "the row of the change names another place or another revision",
+                    );
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::error!(command = %of.command, zone = %of.zone, %error, "the row of a change of records does not read before its settlement");
+                    return self.owe_settlement(of, settlement);
+                }
+            }
+        }
         #[cfg(test)]
         let fault = FAULT.with(std::cell::Cell::take);
         let ledger = settlement.of_ledger();
@@ -801,9 +850,10 @@ mod stop_tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::super::tests::stored;
+    use super::super::tests::{kept_at, stored, submission};
     use super::fixture::{Pending, pending_row};
     use super::*;
+    use crate::command::updates::ZoneState;
     use crate::command::updates::tests::{add, command as update};
 
     impl Pending {
@@ -850,6 +900,15 @@ mod tests {
                 .unwrap()
                 .unwrap()
         }
+    }
+
+    /// The stop reason of the command `command` for `what`, as an operator reads it.
+    fn stop_reason(command: &CommandId, what: &str) -> String {
+        format!(
+            "the ledger and this process disagree on the change of records {command}: {what}. The \
+             zone answers SERVFAIL and takes no change until the server stops, and the next start \
+             reads the zone again"
+        )
     }
 
     /// A settlement that lands is done, with the answer that the row keeps: for `applied`, with
@@ -995,6 +1054,244 @@ mod tests {
                 .submit_update(update("u2", add("b", 2)), 300)
                 .expect_err("the zone owes a result");
             assert!(refusal.to_string().contains("owes the result"), "{refusal}");
+        }
+    }
+
+    /// A row that the ledger settled otherwise, a key with no row of the command, and a place that
+    /// another command holds each stop the zone, at the first settlement and at the second: its
+    /// head is `Unsettled` at the place of its journal, the health report gives the reason, which
+    /// names no command of tadoru, nothing is owed, and the row is as it was. At the second, a row
+    /// of the same status and body with another problem of its command disagrees too.
+    #[test]
+    fn a_row_that_disagrees_stops_the_zone() {
+        for case in [
+            "otherwise",
+            "gone",
+            "held",
+            "second-otherwise",
+            "second-gone",
+            "otherwise-applied",
+        ] {
+            let row = pending_row(false);
+            let other = row.sent.key().command([9; 16]).unwrap();
+            let command = match case {
+                "gone" | "second-gone" => &other,
+                _ => &row.command,
+            };
+            let (settlement, fault, known) = match case {
+                "otherwise" => {
+                    let refused = row.refused("first").of_ledger();
+                    row.manager
+                        .control
+                        .settle_record_change(&row.sent.key(), &row.command, 115, |_| refused)
+                        .unwrap();
+                    let served = row.land();
+                    (row.applied(served), None, served.place())
+                }
+                "held" => {
+                    let served = row.land();
+                    let holder = submission("example-test", "kept", None, "op")
+                        .key()
+                        .command([8; 16])
+                        .unwrap();
+                    kept_at(&row.manager, &holder, "example-test", (row.journal, 2));
+                    (row.applied(served), None, served.place())
+                }
+                "second-otherwise" => {
+                    let kept = row.refused("another reason").of_ledger();
+                    row.manager
+                        .control
+                        .settle_record_change(&row.sent.key(), &row.command, 115, |_| kept)
+                        .unwrap();
+                    (
+                        row.refused("this reason"),
+                        Some(Fault::FirstFails),
+                        row.before.place(),
+                    )
+                }
+                "second-gone" => {
+                    let served = row.land();
+                    (row.applied(served), Some(Fault::FirstFails), served.place())
+                }
+                "otherwise-applied" => {
+                    let served = row.land();
+                    let applied = row.applied(served).of_ledger();
+                    row.manager
+                        .control
+                        .settle_record_change(&row.sent.key(), &row.command, 115, |_| applied)
+                        .unwrap();
+                    (
+                        row.refused("the journal refused it"),
+                        None,
+                        row.before.place(),
+                    )
+                }
+                _ => {
+                    let served = row.land();
+                    (row.applied(served), None, served.place())
+                }
+            };
+            let before = row.row();
+            let settled = row.settle(&row.of_command(command), fault, settlement);
+            let Settled::Invariant(reason) = &settled else {
+                panic!("{case}: {settled:?}");
+            };
+            let what = reason
+                .strip_prefix(&format!(
+                    "the ledger and this process disagree on the change of records {command}: "
+                ))
+                .and_then(|rest| rest.split_once(". The zone answers"))
+                .map(|(what, _)| what.to_owned())
+                .expect("the reason of a stop");
+            assert_eq!(*reason, stop_reason(command, &what), "{case}");
+            let expected = match case {
+                "otherwise" | "second-otherwise" => "the ledger holds it settled as failed (500)",
+                "otherwise-applied" => "the ledger holds it settled as applied (200)",
+                "held" => "",
+                _ => "the ledger holds no row of it under its key",
+            };
+            if !expected.is_empty() {
+                assert_eq!(what, expected, "{case}");
+            }
+            assert!(!reason.contains("tadoru zone"), "{case}: {reason}");
+            assert!(matches!(
+                settled_answer(settled, &row.sent, command),
+                RecordChangeAnswer::Internal {
+                    rule: "internal",
+                    ..
+                }
+            ));
+            assert_eq!(
+                row.manager.head(&row.id),
+                Some(Head::Unsettled { known }),
+                "{case}"
+            );
+            let (state, health) = row.state(&row.id).expect("named");
+            assert_eq!(state, ZoneState::Stopped, "{case}");
+            assert_eq!(health, stop_reason(command, &what), "{case}");
+            assert!(row.owed().is_none(), "{case}");
+            assert_eq!(row.row(), before, "{case}");
+        }
+    }
+
+    /// An `applied` must name the change of its row as the zone serves it: a row whose journal
+    /// before its append names another place or another revision, a change with another digest,
+    /// and a change that no publish served are each refused before the ledger is asked, and the
+    /// zone stops. The row stays pending.
+    #[test]
+    fn an_applied_that_is_not_the_change_of_its_row_is_refused() {
+        for case in ["place", "revision", "history", "unpublished"] {
+            let row = pending_row(false);
+            let stale = row.open().before(row.revision + 1);
+            let (served, before) = match case {
+                "unpublished" => {
+                    let Head::At {
+                        history,
+                        header_base,
+                        ..
+                    } = row.before.head()
+                    else {
+                        panic!("a head at the journal");
+                    };
+                    let forged = Served::forged(Head::At {
+                        place: row.before.intended().unwrap(),
+                        history,
+                        revision: row.revision,
+                        header_base,
+                    });
+                    (forged, row.before)
+                }
+                "history" => {
+                    let Head::At {
+                        place,
+                        revision,
+                        header_base,
+                        ..
+                    } = row.land().head()
+                    else {
+                        panic!("a head at the journal");
+                    };
+                    let forged = Served::forged(Head::At {
+                        place,
+                        history: [9; 32],
+                        revision,
+                        header_base,
+                    });
+                    (forged, row.before)
+                }
+                // The journal after the change, whose next place is past the change.
+                "place" => {
+                    let served = row.land();
+                    (served, row.open().before(row.revision))
+                }
+                // The journal before the change under another revision.
+                _ => (row.land(), stale),
+            };
+            let of = Settling::new(row.sent.key(), &row.command, &row.id, before);
+            let settled = row.settle(&of, None, row.applied(served));
+            let Settled::Invariant(reason) = &settled else {
+                panic!("{case}: {settled:?}");
+            };
+            assert_eq!(
+                *reason,
+                stop_reason(
+                    &row.command,
+                    "the change that the zone serves is not the change of its row"
+                ),
+                "{case}"
+            );
+            assert!(matches!(
+                row.row().result(),
+                state::RecordResult::Pending { .. }
+            ));
+            assert_eq!(
+                row.state(&row.id).map(|(state, _)| state),
+                Some(ZoneState::Stopped)
+            );
+        }
+    }
+
+    /// An `applied` must name the change of its pending row too: a row that names another place,
+    /// or another revision, than the journal before the append is refused before the ledger is
+    /// asked, and the zone stops. The row stays as it was.
+    #[test]
+    fn an_applied_is_bound_to_its_row() {
+        for case in ["place", "revision"] {
+            let row = pending_row(false);
+            let change = match case {
+                "place" => "sequence = sequence + 1",
+                _ => "revision = revision + 1",
+            };
+            row.manager
+                .control
+                .lock_for_tests()
+                .execute_batch(&format!(
+                    "DROP TRIGGER record_change_settles_once;
+                     DROP TRIGGER record_change_pending_stays;
+                     DROP TRIGGER record_change_place_on_update;
+                     UPDATE record_changes SET {change} WHERE command = '{}';",
+                    row.command
+                ))
+                .unwrap();
+            let before = row.row();
+            let served = row.land();
+            let settled = row.settle(&row.of(), None, row.applied(served));
+            let Settled::Invariant(reason) = &settled else {
+                panic!("{case}: {settled:?}");
+            };
+            assert_eq!(
+                *reason,
+                stop_reason(
+                    &row.command,
+                    "the row of the change names another place or another revision"
+                ),
+                "{case}"
+            );
+            assert_eq!(row.row(), before, "{case}");
+            assert_eq!(
+                row.state(&row.id).map(|(state, _)| state),
+                Some(ZoneState::Stopped)
+            );
         }
     }
 
