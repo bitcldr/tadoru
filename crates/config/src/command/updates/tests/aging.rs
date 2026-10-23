@@ -254,3 +254,122 @@ fn a_kept_checkpoint_keeps_a_mark_whose_time_the_zone_dropped_until_a2b() {
     let (_manager, live, _) = restarted(&dir);
     assert_eq!(times_of(&live), [web, www], "restarted");
 }
+
+/// The zone `example.test` that `live` serves.
+fn served(live: &Live) -> zone::Zone {
+    live.load()
+        .zones
+        .iter()
+        .find(|zone| zone.id() == &example_test())
+        .unwrap()
+        .clone()
+}
+
+/// A change of times alone that does not grow the bound of the text passes the room of a zone past
+/// a cap by its bound, where its export after still fits (ADR-156 point 3, ADR-094). The marked
+/// zone is at a cap of one master file set to its export, below its bound. A new time of `www` and
+/// a clear of it pass, and carry the bound before, or the bound less 32. A set on the static `ns`
+/// grows the bound by 32 and is refused, and so is an update that keeps the length of the export.
+/// The same holds at a cap of the set. At a cap one octet below the export, a new time is refused
+/// too, because its checkpoint would not fit. Review found that a plan passed a refresh past every
+/// cap (A1BP-001, A1BP-002). Breaks: drop the rule of a change of times alone in
+/// `ConfigManager::room_after` (the new time and the clear are refused); take every change of times
+/// alone (the set passes); compare the export with `<` (the new time is refused); drop the check of
+/// the export for it (the last row passes).
+#[test]
+fn a_change_of_times_alone_that_grows_no_text_passes_a_zone_at_its_cap() {
+    use crate::command::room::NoRoom;
+    let (_dir, manager, live) = serving_marked(None);
+    let before = served(&live);
+    let bound = before.text_bound();
+    let export = u64::try_from(before.export().len()).unwrap();
+    assert!(export < bound);
+    let at_60 = host("www", 80, 60);
+    let changes = [
+        (
+            "a new time",
+            before.time_change(vec![(at_60.clone(), Refreshed::new(DAY_2))]),
+        ),
+        ("a clear", before.time_change(vec![(at_60, None)])),
+        (
+            "a set on a static record",
+            before.time_change(vec![(host("ns", 1, 300), Refreshed::new(DAY_2))]),
+        ),
+    ];
+    let changes: Vec<(&str, zone::Change, zone::Zone)> = changes
+        .into_iter()
+        .map(|(label, made)| {
+            let (change, after) = made.unwrap();
+            (label, change, after)
+        })
+        .collect();
+    let same_length = before
+        .update(
+            &update_of(&[www(254, 0), {
+                let mut other = www(1, 60);
+                let last = other.len() - 1;
+                other[last] = 82;
+                other
+            }]),
+            zone::SerialScheme::Increment,
+            std::time::SystemTime::UNIX_EPOCH,
+        )
+        .unwrap();
+    assert_eq!(same_length.zone.export().len(), before.export().len());
+    let room = |change: &zone::Change, after: &zone::Zone| {
+        manager
+            .room_after(&example_test(), (&before, after), change, &live.load())
+            .unwrap()
+    };
+    let snapshot = live.load();
+    let record = manager
+        .recorded_generation(snapshot.revision)
+        .unwrap()
+        .unwrap();
+    let file = std::path::PathBuf::from("zones/example-test/records.zone");
+    let all: u64 = record.manifest.iter().map(|entry| entry.bytes).sum();
+    let others = all
+        - record
+            .manifest
+            .iter()
+            .find(|entry| entry.path == file)
+            .unwrap()
+            .bytes;
+    for (cap, set) in [(export, u64::MAX), (u64::MAX, others + export)] {
+        manager.set_room_for_tests(cap, set);
+        for (label, change, after) in &changes {
+            let (carried, no_room) = room(change, after);
+            let grows = *label == "a set on a static record";
+            assert_eq!(
+                no_room.is_some(),
+                grows,
+                "{label} at {cap} and {set}: {no_room:?}"
+            );
+            let want = match *label {
+                "a new time" => bound,
+                "a clear" => bound - 32,
+                _ => bound + 32,
+            };
+            assert_eq!(carried.octets(), want, "{label}");
+        }
+        let (_, no_room) = room(&same_length.change, &same_length.zone);
+        match cap {
+            u64::MAX => assert!(matches!(no_room, Some(NoRoom::Set { .. })), "{no_room:?}"),
+            _ => assert!(matches!(no_room, Some(NoRoom::File(_))), "{no_room:?}"),
+        }
+    }
+    let (_, change, after) = &changes[0];
+    manager.set_room_for_tests(export - 1, u64::MAX);
+    assert!(matches!(room(change, after).1, Some(NoRoom::File(_))));
+    // The same past the set by the export: the export fits one file, and not the set with the
+    // other files. Review found no control of the set (B3C-004).
+    manager.set_room_for_tests(u64::MAX, others + export - 1);
+    assert!(matches!(room(change, after).1, Some(NoRoom::Set { .. })));
+    // A record of another class is no change of times alone, whatever it adds.
+    let mut other_class = change.clone();
+    for record in &mut other_class.added {
+        record.class = dns_proto::Class::NONE;
+    }
+    assert!(change.changes_times_alone(&before));
+    assert!(!other_class.changes_times_alone(&before));
+}

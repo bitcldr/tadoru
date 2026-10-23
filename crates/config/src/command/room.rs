@@ -56,6 +56,14 @@ pub(super) struct Carried {
     octets: u64,
 }
 
+impl Carried {
+    /// The bound that the change carries, for a test.
+    #[cfg(test)]
+    pub(super) fn octets(&self) -> u64 {
+        self.octets
+    }
+}
+
 /// Why a change leaves no room for a checkpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum NoRoom {
@@ -543,14 +551,20 @@ impl ConfigManager {
         };
         // A zone past a cap by its bound takes a change that shortens its text, where the export
         // after, which a checkpoint falls back to, fits one file and the set. A zone past a cap by
-        // its export takes none, and an edit of its files makes room.
+        // its export takes none, and an edit of its files makes room. A change of times alone that
+        // does not grow the bound, a new time or a clear, also passes where its export is no
+        // longer (ADR-156 point 3): a refresh of a zone past a cap writes a mark of the same
+        // length. Its export must still fit, so a zone past a cap by its export takes no refresh
+        // either. Review found a refresh that passed every cap planned (A1BP-001).
         if no_room.is_some() {
             let length = |zone: &zone::Zone| u64::try_from(zone.export().len()).unwrap_or(u64::MAX);
             let export = length(after);
-            if export < length(before)
-                && export <= caps.file
-                && others.saturating_add(export) <= caps.set
-            {
+            let times_alone = bound_after <= bound_before && change.changes_times_alone(before);
+            let no_longer = match times_alone {
+                true => export <= length(before),
+                false => export < length(before),
+            };
+            if no_longer && export <= caps.file && others.saturating_add(export) <= caps.set {
                 return Ok((carried, None));
             }
         }
