@@ -128,7 +128,7 @@ the design of each stays in `05-dynamic-updates.md`.
 - [x] The frames, 6 of 9: a delta measures the length of the file first and reads the frames up to
       it alone, so a frame that lands meanwhile is the next round's. Its append reads that range
       again, and the range must end at the same frame. The delta keeps no octets and no list.
-- [ ] The frames, 7 of 9: a damaged journal is `Pruned::Damaged`. The zone goes behind every due
+- [x] The frames, 7 of 9: a damaged journal is `Pruned::Damaged`. The zone goes behind every due
       zone with no damage, its journal is read again after an hour or once the file shrinks or is
       replaced, and each read that finds the damage warns (`manual/troubleshooting.md`). The count
       of the octets of a plan reads a frame at a time too.

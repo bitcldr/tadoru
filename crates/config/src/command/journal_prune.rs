@@ -34,6 +34,10 @@ pub const ROUNDS: usize = 3;
 /// The most octets of a header that a read of a header takes. A header is far shorter.
 const HEADER_READ: u64 = 4096;
 
+/// How long the prune leaves a damaged journal of one zone alone after its copy found the damage,
+/// while the file holds the same journal and no fewer octets.
+const WARN_EVERY: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
 /// Where a due zone stands for the order of the ticks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Waiting {
@@ -41,6 +45,45 @@ pub(super) struct Waiting {
     since: Instant,
     /// Its prune gave up a tick.
     gave_up: bool,
+    /// The damage that its copy found last, which puts it behind every zone that has none.
+    damaged: Option<Found>,
+}
+
+/// What lasts in a journal and stops its copy, as [`Pruned::Damaged`] says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lasting {
+    /// A damaged frame.
+    Frame(zone::journal::Damage),
+}
+
+impl core::fmt::Display for Lasting {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Frame(why) => write!(f, "{why:?}"),
+        }
+    }
+}
+
+/// The damage that the copy of a prune found in a journal, and the file it found it in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Found {
+    journal: [u8; 16],
+    offset: u64,
+    why: Lasting,
+    /// The length and the inode of the file.
+    file: (u64, u64),
+    /// When the copy found it.
+    at: Instant,
+}
+
+/// The length and the inode of the file at `path`, where it reads.
+fn file_of(path: &std::path::Path) -> Option<(u64, u64)> {
+    let metadata = std::fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    let inode = std::os::unix::fs::MetadataExt::ino(&metadata);
+    #[cfg(not(unix))]
+    let inode = 0;
+    Some((metadata.len(), inode))
 }
 
 /// The zones due for a prune, by zone.
@@ -60,6 +103,10 @@ pub enum Pruned {
     /// The zone changed under the copy: another journal, a gate that closed, a lower base, or a
     /// file that no longer holds the end of the copy.
     Changed,
+    /// The copy found damage at `offset` that a later tick finds again. The zone goes behind every
+    /// due zone with no damage, and its journal is not copied again for an hour while the file
+    /// holds the same journal and no fewer octets. Each copy that finds it warns.
+    Damaged { offset: u64, why: Lasting },
 }
 
 /// The plan of one zone at a tick, with the header base of its file when it was planned, and the
@@ -100,12 +147,15 @@ thread_local! {
     pub(crate) static LEDGER_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Set by a test to make a zone due with any frame to drop.
     pub(crate) static DUE_AT_ONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set by a test to read every delta of a prune as past its bound, as a stream of updates
+    /// that outruns the copy does, so the prune gives up its tick.
+    pub(crate) static OUTRUN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// What a test runs after the copy, outside the lock of the applier, once.
     pub(crate) static AFTER_COPY: std::cell::RefCell<Option<AfterCopy>> =
         const { std::cell::RefCell::new(None) };
     /// Set by a test to make the record of the new base in the ledger fail.
     pub(crate) static RECORD_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// How many journals this thread read whole while it held the lock of the applier.
+    /// How many journals this thread read to a base while it held the lock of the applier.
     pub(crate) static WHOLE_UNDER_LOCK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The zones whose journal the plans of this thread read, in order.
     pub(crate) static PLANNED: std::cell::RefCell<Vec<zone::ZoneId>> =
@@ -137,13 +187,14 @@ impl Drop for Held<'_> {
     }
 }
 
-/// Read the journal at `path` whole, which is never done under the lock of the applier.
-fn read_whole(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+/// Open the journal at `path` to read its frames up to a base, a frame at a time, which is never
+/// done under the lock of the applier.
+fn open_to_scan(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     #[cfg(test)]
     if LOCKED.with(std::cell::Cell::get) {
         WHOLE_UNDER_LOCK.with(|count| count.set(count.get() + 1));
     }
-    std::fs::read(path)
+    std::fs::File::open(path)
 }
 
 /// The header of the journal at `path`, from its first octets alone.
@@ -242,6 +293,31 @@ impl ConfigManager {
                 octets,
             )
         };
+        let path = self.journal_path(&id);
+        let left = self
+            .prunes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&id)
+            .and_then(|waiting| waiting.damaged)
+            .filter(|found| {
+                found.journal == journal
+                    && at.saturating_duration_since(found.at) < WARN_EVERY
+                    && file_of(&path).is_some_and(|(length, inode)| {
+                        inode == found.file.1 && length >= found.file.0
+                    })
+            });
+        // A damaged journal that is the same file as within the hour is not read again.
+        if let Some(found) = left {
+            let why = found.why;
+            return Some((
+                id,
+                Ok(Pruned::Damaged {
+                    offset: found.offset,
+                    why,
+                }),
+            ));
+        }
         let outcome = self.prune_zone(&id, journal, base, served);
         let mut prunes = self
             .prunes
@@ -256,6 +332,20 @@ impl ConfigManager {
             }
             Ok(Pruned::Done { .. } | Pruned::Unsynced { .. }) => {
                 prunes.remove(&id);
+            }
+            // Damage stays, so its zone goes behind the zones with none, and the log says so with
+            // each copy that finds it, at most once an hour while the file stays.
+            Ok(Pruned::Damaged { offset, why }) => {
+                if let Some(waiting) = prunes.get_mut(&id) {
+                    waiting.damaged = Some(Found {
+                        journal,
+                        offset: *offset,
+                        why: *why,
+                        file: file_of(&path).unwrap_or((0, 0)),
+                        at,
+                    });
+                }
+                tracing::warn!(zone = %id, offset, %why, "the journal of a zone holds a damaged frame, so its prune waits behind the other due zones");
             }
             // A zone that changed under the copy, or a failure, keeps its place in the order.
             Ok(Pruned::Changed) => {}
@@ -286,8 +376,9 @@ impl ConfigManager {
     }
 
     /// The octets of the frames of the journal of zone `id`, past its header base `file_base`, at
-    /// or below `base`, read outside the lock of the applier. A file that does not read counts
-    /// none, and the prune of the zone meets the change under its copy.
+    /// or below `base`, read outside the lock of the applier a frame at a time. A file that does
+    /// not read counts none, and a frame that does not read ends the count: the copy of the zone
+    /// meets either again.
     fn octets_through(&self, id: &zone::ZoneId, file_base: u64, base: u64) -> u64 {
         let path = self
             .roots
@@ -296,25 +387,25 @@ impl ConfigManager {
             .join(crate::zones::DIR)
             .join(id.as_str())
             .join(FILE);
-        let Ok(bytes) = read_whole(&path) else {
+        let Ok(file) = open_to_scan(&path) else {
             return 0;
         };
-        let Ok(reading) = zone::journal::read(&bytes) else {
+        let mut source = std::io::BufReader::new(file);
+        let Ok(header) = Header::read_from(&mut source) else {
             return 0;
         };
-        reading
-            .transactions
-            .iter()
-            .filter(|(transaction, _)| {
-                transaction.sequence > file_base && transaction.sequence <= base
-            })
-            .map(|(transaction, _)| {
-                let mut written = Vec::new();
-                transaction
-                    .write(&mut written)
-                    .map_or(0, |_| u64::try_from(written.len()).unwrap_or(u64::MAX))
-            })
-            .sum()
+        let start = u64::try_from(Header::OCTETS).unwrap_or(u64::MAX);
+        let mut frames = zone::journal::Frames::new(source, start, header.base);
+        let mut octets = 0;
+        while let Ok(Some(frame)) = frames.next_frame() {
+            if frame.transaction.sequence > base {
+                break;
+            }
+            if frame.transaction.sequence > file_base {
+                octets += u64::try_from(frame.octets.len()).unwrap_or(u64::MAX);
+            }
+        }
+        octets
     }
 
     /// The due zone that the tick takes, by the fair order of `next`, with the octets of its plan.
@@ -343,6 +434,7 @@ impl ConfigManager {
                 let waiting = *prunes.entry(read.id.clone()).or_insert(Waiting {
                     since: at,
                     gave_up: false,
+                    damaged: None,
                 });
                 let frames = match read.plan {
                     Plan::Base { frames, .. } => frames,
@@ -352,6 +444,7 @@ impl ConfigManager {
                     name: read.id.as_str(),
                     since: waiting.since,
                     gave_up: waiting.gave_up,
+                    damaged: waiting.damaged.is_some(),
                     frames,
                     octets: *octets,
                 }
@@ -383,6 +476,17 @@ impl ConfigManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(id)
             .map(|waiting| (waiting.since, waiting.gave_up))
+    }
+
+    /// When the copy of the prune of zone `id` last found damage, for a test.
+    #[cfg(test)]
+    pub(super) fn prune_damaged_at(&self, id: &zone::ZoneId) -> Option<Instant> {
+        self.prunes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(id)
+            .and_then(|waiting| waiting.damaged)
+            .map(|found| found.at)
     }
 
     /// The plan of each zone whose directory under `zones/` of the state root holds a journal, or
@@ -638,6 +742,10 @@ impl ConfigManager {
     ) -> Result<Pruned, JournalFileError> {
         match self.prune_copy(id, journal, base, served) {
             Err(JournalFileError::Changed { .. }) => Ok(Pruned::Changed),
+            Err(JournalFileError::Damaged { offset, why, .. }) => Ok(Pruned::Damaged {
+                offset,
+                why: Lasting::Frame(why),
+            }),
             other => other,
         }
     }
@@ -659,7 +767,7 @@ impl ConfigManager {
         let mut rounds = 1;
         loop {
             let delta = copy.delta()?;
-            if !delta.bounded() {
+            if !takes(&delta) {
                 if rounds == ROUNDS {
                     return Ok(Pruned::GaveUp);
                 }
@@ -690,7 +798,7 @@ impl ConfigManager {
                 _ => return Ok(Pruned::Changed),
             }
             let delta = copy.delta()?;
-            if !delta.bounded() {
+            if !takes(&delta) {
                 drop(held);
                 if rounds == ROUNDS {
                     return Ok(Pruned::GaveUp);
@@ -818,6 +926,16 @@ fn ledger_fails() -> bool {
     {
         false
     }
+}
+
+/// Whether the last step can append `delta` under the lock. A test can make no delta fit, as a
+/// stream of updates that outruns the copy does.
+fn takes(delta: &crate::journal::rewrite::Delta) -> bool {
+    #[cfg(test)]
+    if OUTRUN.with(std::cell::Cell::get) {
+        return false;
+    }
+    delta.bounded()
 }
 
 /// Whether a test makes a zone due with any frame to drop.

@@ -1976,20 +1976,26 @@ chosen zone also comes outside the lock. The last hold plans that zone again fro
 reads the frames past the end of the copy. So that hold stays bounded by the frames that land during
 the copy. Review found a first version that read every journal whole under the lock.
 
-The copy reads the journal a frame at a time, as ADR-151 says, with `zone::journal::Frames`, which
-holds one frame in memory. The copy writes each frame as the file holds it, stops at the end that
-the zone served at the plan, and syncs once. A file that ends before that end, or that holds another
-history there, changed, and the prune gives the copy up. A delta measures the length of the file
-first, and reads the frames up to that length alone, so a frame that lands during its read is the
-next round's. The append of a delta reads the same range again, and the range must end at the same
-frame. The copy keeps the history of the new journal as it writes, so the head moves to it with no
-list of frames.
+The copy and the count of the octets read the journal a frame at a time, as ADR-151 says, with
+`zone::journal::Frames`, which holds one frame in memory. The copy writes each frame as the file
+holds it, stops at the end that the zone served at the plan, and syncs once. A file that ends before
+that end, or that holds another history there, changed, and the prune gives the copy up. A delta
+measures the length of the file first, and reads the frames up to that length alone, so a frame that
+lands during its read is the next round's. The append of a delta reads the same range again, and the
+range must end at the same frame. The copy keeps the history of the new journal as it writes, so the
+head moves to it with no list of frames. The plan review found a copy that followed a growing file,
+a list of each frame in memory, and a reader that took up to 4 GiB for one damaged length.
 
-A damaged frame where the copy reads is no change under it, and the copy gives
-`JournalFileError::Damaged`. A copy that a failure or a crash left is deleted by the copy itself, or
-by the next start, which sweeps the directory of every zone and never touches `updates.jnl.new`. The
-timer of the checkpoints runs the prune after its checkpoint, at most one zone a tick
-(`ConfigManager::run_one_due_prune`), and the server makes `prune.lock` at its start.
+A damaged frame where the copy reads is no change under it. It stays until an operator cuts the
+journal. So the prune gives the tick up with `Pruned::Damaged`, and puts the zone behind every due
+zone that has no damage, the zones that gave up a tick included. It does not read that journal again
+for an hour while the file keeps its inode and holds no fewer octets, and each read that finds the
+damage warns. `manual/troubleshooting.md` names the warning. Review found a damaged zone that held
+off a zone that gave up, and a damaged journal read again at each tick. A copy that a failure or a
+crash left is deleted by the copy itself, or by the next start, which sweeps the directory of every
+zone and never touches `updates.jnl.new`. The timer of the checkpoints runs the prune after its
+checkpoint, at most one zone a tick (`ConfigManager::run_one_due_prune`), and the server makes
+`prune.lock` at its start.
 
 ### Backup and restore
 
