@@ -5,8 +5,11 @@ the fuzz targets. [The crates](crates.md) says what each crate holds.
 
 ## What you need
 
-Tadoru needs a recent stable Rust. The workspace uses edition 2024, which needs 1.85 or newer. SQLite is built in. The
-system C library is the only other library.
+Tadoru builds with Rust 1.98.0. `rust-toolchain.toml` at the root of the repository names that version, so `rustup`
+installs it and `cargo` uses it in the repository. SQLite is built in. The system C library is the only other library.
+
+If your shell sets `RUSTUP_TOOLCHAIN`, that variable wins over the file. Unset it in the repository, or set it to
+1.98.0.
 
 Fuzzing needs a nightly toolchain and the `cargo-fuzz` tool. Nothing else needs nightly.
 
@@ -76,8 +79,8 @@ cargo fmt --all -- --check
 ```
 
 The `RUSTFLAGS` value turns every warning into an error. The continuous integration (CI) job runs the same three
-commands on Rust 1.98.0, which `.github/workflows/ci.yml` pins. Another toolchain adds or drops lints, so a warning
-can pass on your machine and fail in CI. To match CI, name that version, as in `cargo +1.98.0 clippy`.
+commands on Rust 1.98.0, the version of `rust-toolchain.toml`. Another toolchain adds or drops lints, so a warning can
+pass on your machine and fail in CI. The file keeps the two on one version.
 
 Two lints are denied in the whole workspace: `unsafe_code` and `clippy::unwrap_used`. Do not weaken them.
 
