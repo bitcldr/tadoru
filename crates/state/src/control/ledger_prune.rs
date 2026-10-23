@@ -30,6 +30,39 @@ pub(super) const MIGRATION_13: &str = "
         AND state IN ('activated', 'failed');
 ";
 
+/// Migration 14: the stamp of the prune (ADR-166). `kept_from` is the frame time of the batch that
+/// stamped the row after the commit of its terminal state. Only the ledger batch writes a stamp
+/// that is not null, and every write of a state clears it, which two triggers hold: a write of
+/// `state` that keeps a stamp, and a new row with a stamp, are refused (review L2R-001). One
+/// partial index holds the rows of the prune that have a stamp, by the stamp, and one those that
+/// have none. Both start small on a ledger at 13: the first empty, the second as large as the
+/// index of 13. Migration 15 drops the index of 13 once nothing reads it.
+pub(super) const MIGRATION_14: &str = "
+    ALTER TABLE commands ADD COLUMN kept_from INTEGER;
+    CREATE INDEX commands_ledger_kept ON commands (kept_from, id)
+      WHERE kept_from IS NOT NULL
+        AND revision IS NULL
+        AND origin IN ('dynamic-update', 'acme', 'aging')
+        AND state IN ('activated', 'failed');
+    CREATE INDEX commands_ledger_unstamped ON commands (id)
+      WHERE kept_from IS NULL
+        AND revision IS NULL
+        AND origin IN ('dynamic-update', 'acme', 'aging')
+        AND state IN ('activated', 'failed');
+    CREATE TRIGGER ledger_stamp_goes_with_a_state
+      BEFORE UPDATE OF state ON commands
+      WHEN NEW.kept_from IS NOT NULL
+    BEGIN
+      SELECT RAISE(ABORT, 'a write of the state of a command clears its stamp of the prune');
+    END;
+    CREATE TRIGGER ledger_stamp_starts_null
+      BEFORE INSERT ON commands
+      WHEN NEW.kept_from IS NOT NULL
+    BEGIN
+      SELECT RAISE(ABORT, 'a command starts with no stamp of the prune');
+    END;
+";
+
 /// The ids of one batch, the oldest first and then by id: `?1` is the cutoff, `?2` the limit.
 /// `INDEXED BY` makes a plan without the index an error rather than a scan of the ledger. A held
 /// ACME add is passed over and does not count against the limit.

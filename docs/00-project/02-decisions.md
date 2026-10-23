@@ -5701,3 +5701,85 @@ reads it again, with ADR-161 to ADR-166.
   - `Zone::update_aged` takes the sender and the transport. A3b passes them where it wires the
     client update.
   - A sender that may change every type at a name refreshes the whole group, as point 7 says.
+
+## ADR-166: The prune of the ledger deletes by a stamp that it writes after the commit, from a clock of its own process (amends ADR-157 points 2, 5, 6 and 8, and ADR-163 for deletes)
+
+Decided 2026-10-23 by the main agent, while the maintainer is away. It takes the recommended
+options of the plan pass of L2d (L2D-001 to L2D-007) and of its short check (L2K-001 to L2K-011),
+with L2d of `09-authoritative-zones/10-dynamic-updates-later.md`. When the maintainer is back, the
+maintainer reads it again.
+
+- **Context:**
+  - ADR-157 point 5 promises that a row of the prune stays 7 days after it finished, so that a
+    repeat of its id gets its first answer. An ACME add retries with the same id.
+  - The first build of the arm deleted by `finished_at`. That time is the wall clock that the
+    caller read before the lock of the applier, and the clock that the prune trusted was another
+    one. Review r2 of the arm found three ways in which a young row looked old (L2-001, L2-002,
+    L2N-001). The first is a step back of the clock. The second is a wait for the lock. The third
+    is a row written before the first sync of a board that boots with a clock that is behind.
+  - A guard on the cutoff alone cannot fix a stamp that is too low, and a guard on every writer
+    touches the files of other lanes.
+- **Decision:**
+  1. **The stamp.** Migration 14 adds `commands.kept_from`, with two partial indexes over the rows
+     of the prune: one by `(kept_from, id)` for the rows that have a stamp, and one by `id` for
+     those that have none. Migration 15 drops the index of migration 13. Only the ledger batch
+     writes a stamp that is not null. Every write of the state of a command sets it to null, so a
+     terminal state written again is stamped again after its commit. Two triggers of migration 14
+     hold that for every writer: a write of `state` that keeps a stamp is refused, and so is a new
+     row with a stamp. `finished_at` stays the time that an operator sees, and the prune does not
+     read it.
+     The prune trusts the origin of a row as ADR-157 point 1 says, and the store holds each writer
+     to its origin: a command with no revision cannot take the origin of ACME, which goes with its
+     entry, an ACME record takes that origin alone, and a journal command takes neither it nor
+     that of an update.
+  2. **The frame.** The arm keeps one clock for each process: the wall time and the monotonic
+     instant of its first batch. The frame time at an instant is that wall time plus the whole
+     seconds since that instant, with saturating arithmetic. The wall clock is not read again.
+  3. **One batch.** Under the lock of the applier, in one transaction that takes the writer lock of
+     SQLite first and reads the instant after it, at frame time F:
+     - Cap: a stamp past F becomes F. Only an earlier process can leave one.
+     - Stamp: a terminal row of the prune with no stamp gets F.
+     - Delete: past the start hold, a row of the prune whose stamp is earlier than F less 7 days
+       and 1 hour, with no held ACME add, goes as ADR-157 point 2 says.
+     The three share one allowance of 1,000 command rows for each transaction, which keeps the
+     hard bound of ADR-163. Of those, the delete takes at most 100. A delete updates eight indexes
+     of `commands` and those of its zones and places, so 1,000 deletes held the lock of the
+     applier for about a second on a ledger of 1,000,000 commands, while 1,000 stamps took 0.09 s.
+     For deletes alone, this amends the 1,000 rows of a batch of ADR-157 point 6 and of ADR-163.
+  4. **The start hold.** No row goes until 7 days and 1 hour of the monotonic clock pass after the
+     frame of the process began. The hold counts a duration, never a time of the wall clock. A row
+     of an earlier process committed before this one started. So it stays 7 days of real time,
+     whatever the clocks of the two processes said.
+  5. **The clock assumption.** The monotonic clock of the host moves no faster than real time by
+     more than 500 parts in a million, the bound of a slew: about 5 minutes in 7 days. The hour
+     added to the cutoff and to the hold covers that. A suspend stops the monotonic clock, which
+     only keeps rows longer. A forward jump of the monotonic clock is a fault of the host and
+     falls outside this guarantee.
+  6. **No clock gate.** The guarantee does not read the clock gate of phase 07 or any later
+     reading of the wall clock, so the arm reads neither. The gate rule of the first build (D8 of
+     the plan of L1 and L2) goes before the arm is turned on. So do its step rule and the warning
+     that named the witness file. A node with no time client prunes like any other.
+  7. **What the operator sees.** Point 8 of ADR-157 stands, with these changes:
+     - No row of the ledger goes in the first 7 days and 1 hour after a start, and the gauge
+       `dns_ledger_prune_start_hold` reads 1 until then. A node that restarts more often than that
+       keeps every row. This is a cost of retention, not of safety.
+     - After the upgrade to migration 14, every finished row waits for its stamp and then for 7
+       days and 1 hour, once.
+     - The counters count the rows deleted, and also the rows stamped and capped.
+  8. **Restores.** An archive from before migration 14 enters with no stamps, and an archive at 14
+     with the stamps of another process, node and clock. The cap and the start hold of 7 days and
+     1 hour of the next start cover both. An archive with no ledger keeps the one here, with its stamps.
+- **Why a stamp after the commit:** a row that has no stamp is never deleted, so every gap of
+  timing fails closed. The stamp batch reads only committed rows, under the writer lock, so the
+  stamp is later than the commit. No writer of another lane changes.
+- **Why not a guard on the wall clock:** a time client steps the clock at the first sync of nearly
+  every boot of a board, so a hold on a divergence of the wall clock holds at every boot. Within
+  one process the error of the wall clock cancels, because every stamp and every cutoff use the same
+  frame. Across processes, the start hold covers it.
+- **Why not a durable clock now:** the boot-time clock of aging (ADR-156 points 9 and 10) can
+  replace the frame and shorten the start hold once it is built.
+- **Consequences:**
+  - `ControlStore::prune_journal_commands` gives way to `ControlStore::ledger_batch`.
+  - `ClockHold` and `PruneFailure::Clock` of config go.
+  - The task lines L2d1 to L2d5 of `10-dynamic-updates-later.md` build it, before L2b2 turns the
+    arm on.

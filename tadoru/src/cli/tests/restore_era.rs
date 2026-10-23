@@ -755,7 +755,7 @@ fn an_archive_whose_ledger_is_from_before_migrations_11_and_12_is_closed() {
         let old = state::control::testing::open_through(&carried, migrations).unwrap();
         old.execute_batch(&format!(
             "ATTACH DATABASE '{here}' AS here;
-             INSERT INTO main.commands SELECT * FROM here.commands;
+             INSERT INTO main.commands ({columns}) SELECT {columns} FROM here.commands;
              DETACH DATABASE here;
              INSERT INTO commands (id, origin, actor, summary, state, received_at, finished_at)
              VALUES ('records:{key}:{tail}', 'api', 'operator', 'old', 'activated', 1, 1);
@@ -765,6 +765,9 @@ fn an_archive_whose_ledger_is_from_before_migrations_11_and_12_is_closed() {
              VALUES (x'{key}', 'records:{key}:{tail}', 'alice', x'{fingerprint}', 4, 'unchanged',
                      {NOW}, x'00', 1, x'{version}', 200, x'7b7d');",
             here = root.join(state::control::FILE).display(),
+            // The columns that the old ledger has, which a later migration can add to.
+            columns = "id, revision, origin, actor, summary, state, problem, generation, \
+                       received_at, finished_at",
             key = "01".repeat(16),
             tail = "ab".repeat(16),
             fingerprint = "11".repeat(32),

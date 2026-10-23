@@ -447,6 +447,60 @@ the design of each stays in `05-dynamic-updates.md`.
       the window and the audit are out, the ledger takes the batches left until a short one; the
       start deletes exactly 1,000 of 4,500; a row 604,801 s old goes at a tick and one 604,800 s
       old stays. Breaks: a batch of the ledger past 1,000 rows, and the cutoff taken as closed.
+- [x] The prune of the ledger, L2d1 of ADR-166: migration 14 adds `commands.kept_from`, null on
+      every row, with the partial index `commands_ledger_kept` by `(kept_from, id)` for the rows
+      of the prune that have a stamp and `commands_ledger_unstamped` by `id` for those that have
+      none, and two triggers: a write of `state` that keeps a stamp is refused, and so is a new row
+      with a stamp. Migration 15 of L2d4 drops the index of 13 once nothing reads it. ADR-166,
+      `05-storage-layout.md` and three entries of the glossary. Tests: the used ledger taken back
+      to 13 has the schema of migrations 1 to 13, and after 14 every table reads the same, each
+      command with a null `kept_from`, and `sqlite_schema` gains the two indexes with their
+      literal SQL and the two triggers; a build that knows 13 refuses a ledger at 14. Breaks: a
+      column with a default, an index with another condition, a migration that stamps rows.
+- [ ] The prune of the ledger, L2d2a: `ControlStore::ledger_batch(frame, now)` in one IMMEDIATE
+      transaction that reads the instant once the writer lock is held: the frame time F of
+      `LedgerFrame` with saturating arithmetic, the start hold by a duration (`LEDGER_HOLD`, 7 days
+      and 1 hour), the cutoff of F less 7 days and 1 hour by checked arithmetic, then the cap, the
+      stamp and the delete with one allowance of 1,000 rows, of which the delete takes at most 100
+      (`LEDGER_DELETES`), and `LedgerCounts` with `full`. The three statement constants
+      `LEDGER_CAP_IDS`, `LEDGER_UNSTAMPED_IDS` and `LEDGER_KEPT_IDS`.
+      `prune_journal_commands` and the index of 13 stay until L2d4 moves config to the new batch,
+      with migration 15. The time of migration 14 on large ledgers in
+      `docs/99-reference/benchmarks.md`, `manual/install.md` and `manual/troubleshooting.md`.
+      Tests: the cap sets F exactly; the hold caps and stamps and deletes nothing, to the second.
+      Breaks: B2 and B3 of plan 3.
+- [ ] The prune of the ledger, L2d2b: the ledger batch by its rows and at its limits: each kind of
+      row by its stamp, whatever its `finished_at`; the margin to the second; unstamped rows of
+      the three origins stamped alike, across the edge of the allowance; the allowance shared by
+      the three steps, the cap of 100 deletes, and `full` where either is reached; the bounds of an
+      i64 at both ends; the plans of the three queries on a dense and a mixed ledger. Breaks: B1
+      and B10 of plan 3, a cutoff of 7 days alone, the query of rows with no stamp that asks one
+      origin, an allowance for each step, deletes up to 1,000, a `full` that misses the cap of the
+      deletes, and the hold as a time of the wall clock.
+- [ ] The prune of the ledger, L2d3: every write of a state in the store (`set_state`,
+      `finish_in_journals` and `fail_letting_go`) sets `kept_from` to null, so a terminal state
+      written again is stamped again after its commit. The store holds each writer to its origin:
+      `record_without_revision` refuses the origin of ACME, `record_acme` takes it alone, and a
+      journal command takes neither it nor that of an update. Tests: terminal to terminal,
+      terminal to `received` to terminal, the finish in the journals, and the failures of ACME,
+      while a release of a held add keeps its stamp; a raw write of `state` that keeps a stamp,
+      here and from another connection, and a new row with a stamp, refused; each writer refused
+      a wrong origin with nothing written; an abort at the cap, the stamp and the delete, and a
+      failure at the commit by a deferred key, each with every table as it was and the next batch
+      doing all three; another connection that holds the writer lock and commits a terminal row
+      while a batch waits, with a clock that says when it is read, read once, after the lock. The
+      time and the WAL of one batch on large ledgers in `docs/99-reference/benchmarks.md`: 1,000
+      stamps in 0.09 s, 100 deletes in 0.04 to 0.06 s, and 1,000 deletes, before the cap, in about
+      a second. Breaks: each writer that keeps the stamp, each trigger left out, each origin check
+      left out, a commit between the steps, and B4 of plan 3.
+- [ ] The prune of the ledger, L2d4: config: the frame, the batch through the store, `Batch.more`
+      and the marks, the gate and the step rule removed (`ClockHold`, `PruneFailure::Clock`), the
+      tests of L2a1a to L2b1 rewritten for stamps and the hold, and the regressions of the reviews.
+      Migration 15 drops `commands_ledger_prune`, and `prune_journal_commands`,
+      `LEDGER_PRUNE_IDS` and their tests of L1a1 and L1b go; a test that a ledger at 15 has no
+      `commands_ledger_prune`.
+- [ ] The prune of the ledger, L2d5: the property suites (safety, progress, convergence, eventual
+      deletion) against the real store and the real batch, and the cases of a restore.
 - [ ] The prune of the ledger, L2b2: `batch_of` gives the ledger batch, so the arm takes part in
       the rounds of the prunes and shares the budget of a tick, 10 batches and 50 ms, with the
       window and the audit of the record changes (ADR-163, which supersedes ADR-157 point 6). The
