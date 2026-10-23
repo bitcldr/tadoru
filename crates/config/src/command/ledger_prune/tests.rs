@@ -230,7 +230,8 @@ fn a_panic_after_the_commit_keeps_the_count_of_the_ledger() {
         rounds.events,
         [PruneEvent {
             kind: PruneKind::Ledger,
-            outcome: Ok(4)
+            outcome: Ok(4),
+            marked: Marked::default(),
         }]
     );
     assert_eq!(

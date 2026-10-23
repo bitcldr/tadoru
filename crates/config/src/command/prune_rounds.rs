@@ -70,11 +70,21 @@ pub enum PruneFailure {
     Clock(super::ClockHold),
 }
 
-/// What one batch did: the rows that it deleted, after its commit, or why it deleted nothing.
+/// The rows that a batch of the ledger stamped and capped, beside the rows it deleted
+/// (ADR-166 point 3). Zero for the window and the audit, and for a batch that failed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Marked {
+    pub stamped: usize,
+    pub capped: usize,
+}
+
+/// What one batch did: the rows that it deleted, after its commit, or why it deleted nothing,
+/// and for the ledger the rows that it stamped and capped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PruneEvent {
     pub kind: PruneKind,
     pub outcome: Result<usize, PruneFailure>,
+    pub marked: Marked,
 }
 
 /// Why the rounds of a tick ended.
@@ -102,11 +112,12 @@ pub struct Rounds {
     pub end: RoundsEnd,
 }
 
-/// What a batch of an arm gives: its outcome, and the most rows that a batch takes, so a batch
-/// that took fewer is the last of its arm in the tick.
+/// What a batch of an arm gives: its outcome, its marks, and whether more rows may wait, so a
+/// batch with no more to do is the last of its arm in the tick (review L2K-006).
 pub(super) struct Batch {
     pub(super) outcome: Result<usize, PruneFailure>,
-    pub(super) size: usize,
+    pub(super) marked: Marked,
+    pub(super) more: bool,
 }
 
 /// One batch of an arm. It takes the lock of the applier, reads the clock right after it, and puts
@@ -189,9 +200,7 @@ impl ConfigManager {
                     };
                 }
                 let (event, end) = self.run_batch(kind, batch, clock, timer);
-                let full = event.as_ref().is_some_and(|(event, size)| {
-                    event.outcome.as_ref().is_ok_and(|rows| rows >= size)
-                });
+                let full = event.as_ref().is_some_and(|(_, more)| *more);
                 if let Some((event, _)) = event {
                     events.push(event);
                 }
@@ -232,7 +241,7 @@ impl ConfigManager {
         }
     }
 
-    /// Run `batch` of `kind`: its event with the size of its batch, and the end of the rounds
+    /// Run `batch` of `kind`: its event with whether more rows may wait, and the end of the rounds
     /// where the applier is closed or the batch panicked. A batch that panicked before its store
     /// answered gives an event of the panic; one that panicked after it keeps the event of what it
     /// committed. Either way the events before it reach the caller (reviews R9C-003, F9-002).
@@ -242,12 +251,25 @@ impl ConfigManager {
         batch: BatchFn,
         clock: &dyn Fn() -> i64,
         timer: &dyn Fn() -> Instant,
-    ) -> (Option<(PruneEvent, usize)>, Option<RoundsEnd>) {
+    ) -> (Option<(PruneEvent, bool)>, Option<RoundsEnd>) {
         let mut done = None;
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             batch(self, clock, timer, &mut done)
         }));
-        let event = done.map(|Batch { outcome, size }| (PruneEvent { kind, outcome }, size));
+        let event = done.map(
+            |Batch {
+                 outcome,
+                 marked,
+                 more,
+             }| {
+                let event = PruneEvent {
+                    kind,
+                    outcome,
+                    marked,
+                };
+                (event, more)
+            },
+        );
         match (ran, event) {
             (Ok(()), Some(event)) => (Some(event), None),
             (Ok(()), None) => (None, Some(RoundsEnd::Closed)),
@@ -255,7 +277,15 @@ impl ConfigManager {
                 let text = panic_text(payload.as_ref());
                 let event = event.unwrap_or_else(|| {
                     let outcome = Err(PruneFailure::Panicked(text.clone()));
-                    (PruneEvent { kind, outcome }, 0)
+                    let marked = Marked::default();
+                    (
+                        PruneEvent {
+                            kind,
+                            outcome,
+                            marked,
+                        },
+                        false,
+                    )
                 });
                 (Some(event), Some(RoundsEnd::Panicked(text)))
             }
@@ -342,7 +372,8 @@ mod tests {
             FAILS.with(|fails| fails.set(None));
             return Some(Batch {
                 outcome: Err(PruneFailure::Store(String::from("a test"))),
-                size: 100,
+                marked: Marked::default(),
+                more: false,
             });
         }
         let mut rows = ROWS.with(Cell::get);
@@ -351,7 +382,8 @@ mod tests {
         ROWS.with(|left| left.set(rows));
         Some(Batch {
             outcome: Ok(taken),
-            size: 100,
+            marked: Marked::default(),
+            more: taken >= 100,
         })
     }
 
@@ -487,11 +519,13 @@ mod tests {
             [
                 PruneEvent {
                     kind: PruneKind::Window,
-                    outcome: Ok(100)
+                    outcome: Ok(100),
+                    marked: Marked::default(),
                 },
                 PruneEvent {
                     kind: PruneKind::Window,
-                    outcome: Err(PruneFailure::Store(String::from("a test")))
+                    outcome: Err(PruneFailure::Store(String::from("a test"))),
+                    marked: Marked::default(),
                 },
             ]
         );
@@ -514,11 +548,13 @@ mod tests {
             [
                 PruneEvent {
                     kind: PruneKind::Window,
-                    outcome: Ok(100)
+                    outcome: Ok(100),
+                    marked: Marked::default(),
                 },
                 PruneEvent {
                     kind: PruneKind::Audit,
-                    outcome: Err(PruneFailure::Panicked(String::from("a batch of a test")))
+                    outcome: Err(PruneFailure::Panicked(String::from("a batch of a test"))),
+                    marked: Marked::default(),
                 },
             ]
         );
@@ -537,11 +573,13 @@ mod tests {
             [
                 PruneEvent {
                     kind: PruneKind::Window,
-                    outcome: Ok(100)
+                    outcome: Ok(100),
+                    marked: Marked::default(),
                 },
                 PruneEvent {
                     kind: PruneKind::Audit,
-                    outcome: Ok(100)
+                    outcome: Ok(100),
+                    marked: Marked::default(),
                 },
             ]
         );
@@ -681,5 +719,50 @@ mod tests {
                 .collect::<Vec<_>>(),
             PruneKind::ROUND
         );
+    }
+
+    thread_local! {
+        static MARKING: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// A ledger batch that deletes nothing and stamps 1,000 rows, with more to do for its first
+    /// two batches, as a ledger with a backlog of rows with no stamp.
+    fn marking(
+        _: &ConfigManager,
+        _: &dyn Fn() -> i64,
+        _: &dyn Fn() -> Instant,
+        done: &mut Option<Batch>,
+    ) {
+        let batch = MARKING.with(|seen| seen.replace(seen.get() + 1));
+        *done = Some(Batch {
+            outcome: Ok(0),
+            marked: Marked {
+                stamped: 1_000,
+                capped: 0,
+            },
+            more: batch < 2,
+        });
+    }
+
+    /// An arm stays in the tick while its batch says more, though it deleted nothing, and its
+    /// marks reach the events (review L2K-006). Breaks: an arm that stays by its deleted rows, and
+    /// the marks of the batch dropped.
+    #[test]
+    fn an_arm_stays_while_its_batch_says_more() {
+        fn marking_alone(kind: PruneKind) -> Option<BatchFn> {
+            (kind == PruneKind::Ledger).then_some(marking as BatchFn)
+        }
+        MARKING.with(|seen| seen.set(0));
+        let (_, rounds) = rounds_with(marking_alone, [0; 3], &|| false, 0);
+        let event = PruneEvent {
+            kind: PruneKind::Ledger,
+            outcome: Ok(0),
+            marked: Marked {
+                stamped: 1_000,
+                capped: 0,
+            },
+        };
+        assert_eq!(rounds.events, [event.clone(), event.clone(), event]);
+        assert_eq!(rounds.end, RoundsEnd::Done);
     }
 }

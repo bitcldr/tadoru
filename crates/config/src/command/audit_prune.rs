@@ -43,9 +43,11 @@ impl ConfigManager {
         };
         let now = clock();
         let outcome = self.audit_held(now);
+        let more = matches!(outcome, Ok(rows) if rows >= AUDIT_BATCH);
         *done = Some(Batch {
             outcome,
-            size: AUDIT_BATCH,
+            marked: super::prune_rounds::Marked::default(),
+            more,
         });
         // After the commit, with the lock still held, as the drop that publishes the view.
         #[cfg(test)]
@@ -166,7 +168,8 @@ mod tests {
             of_kind(&rounds.events, PruneKind::Audit),
             [PruneEvent {
                 kind: PruneKind::Audit,
-                outcome: Ok(1)
+                outcome: Ok(1),
+                marked: Default::default()
             }]
         );
         assert!(held(&manager, &pinned));
@@ -231,7 +234,8 @@ mod tests {
             of_kind(&rounds.events, PruneKind::Audit),
             [PruneEvent {
                 kind: PruneKind::Audit,
-                outcome: Ok(AUDIT_BATCH)
+                outcome: Ok(AUDIT_BATCH),
+                marked: Default::default()
             }]
         );
         assert_eq!(BASES_BUILT.with(std::cell::Cell::get), 1);
@@ -356,7 +360,8 @@ mod tests {
             rounds.events,
             [PruneEvent {
                 kind: PruneKind::Audit,
-                outcome: Err(PruneFailure::Panicked(String::from("a test")))
+                outcome: Err(PruneFailure::Panicked(String::from("a test"))),
+                marked: Default::default()
             }]
         );
         assert!(held(&manager, &loose));
@@ -411,11 +416,13 @@ mod tests {
             [
                 PruneEvent {
                     kind: PruneKind::Window,
-                    outcome: Ok(1)
+                    outcome: Ok(1),
+                    marked: Default::default()
                 },
                 PruneEvent {
                     kind: PruneKind::Audit,
-                    outcome: Ok(1)
+                    outcome: Ok(1),
+                    marked: Default::default()
                 },
             ]
         );
@@ -454,7 +461,8 @@ mod tests {
             rounds.events,
             [PruneEvent {
                 kind: PruneKind::Audit,
-                outcome: Ok(1)
+                outcome: Ok(1),
+                marked: Default::default()
             }]
         );
         assert_eq!(

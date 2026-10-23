@@ -94,6 +94,7 @@ fn events(given: &[(PruneKind, usize)]) -> Vec<PruneEvent> {
         .map(|(kind, rows)| PruneEvent {
             kind: *kind,
             outcome: Ok(*rows),
+            marked: Marked::default(),
         })
         .collect()
 }
