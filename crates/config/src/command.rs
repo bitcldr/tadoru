@@ -335,6 +335,7 @@ pub mod export;
 mod freeze;
 pub(crate) mod hand_edit;
 mod journal_prune;
+mod ledger_prune;
 mod prune_rounds;
 pub mod record_answer;
 pub mod record_change;
@@ -359,6 +360,7 @@ pub use freeze::Freeze;
 pub(crate) use freeze::JOURNAL_READS;
 pub(crate) use freeze::{Held, Waiting};
 pub use journal_prune::Pruned;
+pub use ledger_prune::{ClockHold, LEDGER_STEP_SECONDS};
 pub use prune_rounds::{
     PruneEvent, PruneFailure, PruneKind, ROUND_BATCHES, ROUND_TIME, Rounds, RoundsEnd,
 };
