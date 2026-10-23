@@ -1551,7 +1551,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       rounds. A panic before the store answers becomes the event of its batch,
       `PruneFailure::Panicked`, and a panic after the commit keeps the count of the batch. Either
       way the events before it reach the caller. Tests of a panic before and after a commit.
-- [ ] The record change of ADR-095, task 9a2 (needs 9a1b): `config`: the window arm, by ADR-161:
+- [x] The record change of ADR-095, task 9a2 (needs 9a1b): `config`: the window arm, by ADR-161:
       batches of 100, the clock read under the lock of the applier. Tests of the clock under the
       lock, of the order of a prune and a writer of the lock, of a failed batch, of a closed
       applier, and of a pruned key that is new again through `submit_record_change` with the
