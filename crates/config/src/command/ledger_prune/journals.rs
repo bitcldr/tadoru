@@ -158,8 +158,8 @@ fn repeat(manager: &ConfigManager, add: &CommandId) -> Option<AcmeOutcome> {
 /// An ACME add that the task retries with its id answers from its row across a prune and a
 /// recovery (review LPP-001): a held add, 8 days of real time later; an add refused before its
 /// append, which let itself go, 6 days later; and the same add a minute later with a wall clock 8
-/// days ahead, which the frame does not read. Breaks: a prune that takes a held add, and a cutoff
-/// by the wall clock.
+/// days ahead, which the frame does not read. The last two run inside the start hold; the test
+/// below holds a refused add past it. Break: a prune that takes a held add.
 #[test]
 fn an_acme_add_retried_with_its_id_answers_from_its_row() {
     let start = Instant::now();
@@ -205,6 +205,44 @@ fn an_acme_add_retried_with_its_id_answers_from_its_row() {
         let (manager, _live, _) = restarted(&dir);
         assert_eq!(repeat(&manager, &refused), Some(first), "{label}");
     }
+}
+
+/// L2-001 with a real ACME add (reviews L2S-004 and L2SN-001). The frame is set while the wall
+/// clock reads 8 days behind. At real day 1, still behind, the add is refused while the zone is
+/// frozen, and a batch stamps it 10 s later; a minute later the wall clock is right. Past the
+/// start hold, a minute before 7 days of real time after the add, the repeat answers from its row
+/// with the first answer, and a second past 7 days and 1 hour after its stamp the row goes.
+/// Breaks: the cutoff by the wall clock, which takes the row once the clock is right, and the
+/// cutoff by the time of finish.
+#[test]
+fn an_acme_add_refused_under_a_clock_behind_answers_for_7_days() {
+    let start = Instant::now();
+    let real = |seconds: i64| start + Duration::from_secs(seconds.unsigned_abs());
+    let behind = 200 - 8 * DAY;
+    let (_dir, manager, live) = acme_serving();
+    assert_eq!(batch(&manager, behind, start), Ok(0));
+    let freeze = manager.freeze(
+        &zone::ZoneId::new("example-test").unwrap(),
+        id("freeze-1"),
+        ChangeOrigin::Api {
+            user: String::from("operator"),
+        },
+        behind + DAY,
+    );
+    assert!(freeze.is_ok(), "{freeze:?}");
+    let refused = acme_id();
+    let first = try_add(&manager, &live, &refused, behind + DAY);
+    assert!(matches!(first, AcmeOutcome::RefusedRetry(_)), "{first:?}");
+    assert_eq!(batch(&manager, behind + DAY + 10, real(DAY + 10)), Ok(0));
+    let minute_before = DAY + 7 * DAY - 60;
+    assert_eq!(
+        batch(&manager, 200 + minute_before, real(minute_before)),
+        Ok(0)
+    );
+    assert_eq!(repeat(&manager, &refused), Some(first));
+    let past = DAY + 10 + 7 * DAY + 3_600 + 1;
+    assert_eq!(batch(&manager, 200 + past, real(past)), Ok(1));
+    assert_eq!(manager.control.get(&refused).unwrap(), None);
 }
 
 /// A removal that finished 3 days after its add, whose add the prune took, answers its repeat from

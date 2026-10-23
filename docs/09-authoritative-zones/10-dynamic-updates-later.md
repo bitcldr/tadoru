@@ -538,7 +538,7 @@ the design of each stays in `05-dynamic-updates.md`.
       from 12 it takes 10.45 s, past the bound of 10 s of L1a2 by the check of every key after
       migration 15. Breaks: a migration 15 that drops another index, one that keeps the index of
       13, and the cap with no `INDEXED BY`.
-- [ ] The prune of the ledger, L2d4g: the regressions of the reviews, each for rows of the three
+- [x] The prune of the ledger, L2d4g: the regressions of the reviews, each for rows of the three
       origins: L2-001 (a wall clock 8 days behind, a failed ACME add, the wall clock back a minute
       later), L2N-001 (a clock of 1970 and one 10 days behind, then a sync), L2D-001 (a recovery of
       hours with a wall clock that does not move), a restart with a clock 30 days ahead, and a
