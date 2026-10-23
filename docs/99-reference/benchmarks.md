@@ -1252,3 +1252,39 @@ The file was written just before the open, so the operating system held it in me
 start after an upgrade on a cold disk reads the file first and can take much longer, on slow
 storage most of all. A ledger of 1,000,000 commands is about a year of 100 hosts that renew every
 hour with no prune. With the prune, a ledger keeps about 7 days of such rows.
+
+## Migration 14 of `control.sqlite` on a large ledger
+
+Measured 2026-10-23 in release mode, on the code of the commit that records it, on top of
+`c92e5f46`. The machine is the one of the sections above. Other builds ran on it, at a load average between
+3 and 9. Migration 14 adds the column `kept_from` and the two partial indexes of the stamp of the
+prune of the ledger (ADR-166). The test is `migrations_of_the_prune_on_a_large_ledger` in
+`crates/state/src/control/ledger_prune/tests.rs`, with the method of the section on migration 13
+above. `TADORU_LEDGER_FROM` sets the version that the ledger starts at: 13 measures migration 14
+alone, and 12 measures migrations 13 and 14 in one open, as a ledger of an older build meets them.
+
+| Commands  | From | Open   | Files before | Files after | Peak of the files | Peak temporary files | Peak memory |
+| --------- | ---- | ------ | ------------ | ----------- | ----------------- | -------------------- | ----------- |
+| 100,000   | 13   | 0.35 s | 52.4 MB      | 57.3 MB     | 62.2 MB           | 0 MB                 | 42 MiB      |
+| 100,000   | 12   | 0.58 s | 46.4 MB      | 56.6 MB     | 62.0 MB           | 0 MB                 | 53 MiB      |
+| 1,000,000 | 13   | 4.59 s | 524.7 MB     | 573.0 MB    | 621.7 MB          | 0 MB                 | 200 MiB     |
+| 1,000,000 | 12   | 7.44 s | 464.3 MB     | 565.9 MB    | 619.7 MB          | 0 MB                 | 208 MiB     |
+
+The steps one by one, on a copy of the ledger of 1,000,000 commands:
+
+| From | Page cache      | Statements | Check of every foreign key | Commit |
+| ---- | --------------- | ---------- | -------------------------- | ------ |
+| 13   | 2 MiB (default) | 1.47 s     | 9.69 s                     | 0.41 s |
+| 13   | 128 MiB         | 1.54 s     | 2.41 s                     | 1.71 s |
+| 12   | 2 MiB (default) | 2.73 s     | 9.89 s                     | 0.56 s |
+| 12   | 128 MiB         | 2.43 s     | 6.61 s                     | 1.99 s |
+
+From 12, the runner checks every key twice, once after each migration. At 1,000,000 commands,
+migration 14 alone keeps 48.3 MB for good, 9.2 percent of the file. That is the index of the rows
+with no stamp. The index of the rows with a stamp starts empty. The part of the peak that
+goes again, the WAL, was 48.7 MB, 9.3 percent of the file. From 12, the two migrations keep
+101.6 MB for good and take 53.8 MB more for a while, 11.6 percent of the file. Each open is under
+the bound of the plan of the prune: under 10 s, and under 15 percent of the file in temporary
+disk. The steps one by one ran on a copy of the ledger under load, so their sum can pass the time
+of the open. The file was in memory before the open, so a cold disk takes longer, as the section on
+migration 13 says.

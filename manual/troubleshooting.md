@@ -1567,6 +1567,11 @@ message gives the cause, such as `database or disk is full`. Free disk in the st
 the temporary directory of the server, and start the new build again. Until the step ends,
 `control.sqlite` stays at version 12.
 
+`migration to version 14 failed` is the same case for the step that adds the stamp of the prune of
+the ledger. It adds a column to every command and an index of the commands that have no stamp yet,
+and it needs about twice the size of that index in free disk: about 100 MB for a ledger of
+1,000,000 commands. Until the step ends, `control.sqlite` stays at version 13.
+
 ## The API refuses
 
 | Answer | Means                                                                                                                                                                                                                                                                                                                                                                                                             | Do                                                                                                                                                                                                                                                                                       |

@@ -700,14 +700,16 @@ fn a_build_before_14_refuses_a_ledger_at_14() {
     );
 }
 
-/// The time of migration 13 on a large ledger, and the disk and the memory it takes for a while
-/// (reviews LPP-004, L1C-002, L1N-005). A measurement, run by hand in a release build, whose
-/// numbers go to `docs/99-reference/benchmarks.md`:
+/// The time of the migrations of the prune on a large ledger, and the disk and the memory they
+/// take for a while (reviews LPP-004, L1C-002, L1N-005, L2K-008). A measurement, run by hand in a
+/// release build, whose numbers go to `docs/99-reference/benchmarks.md`:
 ///
-/// `TADORU_LEDGER_ROWS=1000000 SQLITE_TMPDIR=<an empty directory> cargo test --release -p state
-/// migration_13_on_a_large_ledger -- --ignored --nocapture`
+/// `TADORU_LEDGER_ROWS=1000000 TADORU_LEDGER_FROM=13 SQLITE_TMPDIR=<an empty directory> cargo test
+/// --release -p state migrations_of_the_prune_on_a_large_ledger -- --ignored --nocapture`
 ///
-/// The ledger holds that many finished updates, each with a zone and a place. The test prints
+/// The ledger starts at the version `TADORU_LEDGER_FROM` (12 or 13, by default 13), so the open
+/// runs the migrations after it. It holds that many finished updates, each with a zone and a
+/// place. The test prints
 /// the time of each step of the runner, the index, the check of the keys and the commit, with the
 /// default page cache and with the cache of the runner, on a copy of the file. Then it times the
 /// open that migrates the file itself, which has no free pages, and prints the size of the file
@@ -719,7 +721,7 @@ fn a_build_before_14_refuses_a_ledger_at_14() {
 /// device of each directory.
 #[test]
 #[ignore = "a measurement, run by hand"]
-fn migration_13_on_a_large_ledger() {
+fn migrations_of_the_prune_on_a_large_ledger() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -727,17 +729,17 @@ fn migration_13_on_a_large_ledger() {
         .ok()
         .and_then(|rows| rows.parse().ok())
         .unwrap_or(100_000);
+    let from: usize = std::env::var("TADORU_LEDGER_FROM")
+        .ok()
+        .and_then(|from| from.parse().ok())
+        .unwrap_or(13);
     let dir = tempfile::tempdir().unwrap();
     {
         let store = ControlStore::open(dir.path()).unwrap();
         let connection = store.lock_for_tests();
+        back_to(&connection, from);
         connection
-            .execute_batch(
-                "DROP INDEX commands_ledger_prune;
-                 DELETE FROM schema_version WHERE version = 13;
-                 PRAGMA synchronous = OFF;
-                 BEGIN;",
-            )
+            .execute_batch("PRAGMA synchronous = OFF; BEGIN;")
             .unwrap();
         let journal = [7_u8; 16];
         for index in 0..rows {
@@ -781,7 +783,9 @@ fn migration_13_on_a_large_ledger() {
             ))
             .unwrap();
         let started = std::time::Instant::now();
-        connection.execute_batch(super::MIGRATION_13).unwrap();
+        for migration in &super::super::MIGRATIONS[from..] {
+            connection.execute_batch(migration.statements).unwrap();
+        }
         let index = started.elapsed();
         let broken: Option<String> = connection
             .query_row(
@@ -796,7 +800,7 @@ fn migration_13_on_a_large_ledger() {
         connection.execute_batch("COMMIT").unwrap();
         let commit = started.elapsed();
         println!(
-            "cache={cache}KiB index={:.2}s key_check={:.2}s commit={:.2}s",
+            "cache={cache}KiB statements={:.2}s key_check={:.2}s commit={:.2}s",
             index.as_secs_f64(),
             (check - index).as_secs_f64(),
             (commit - check).as_secs_f64()

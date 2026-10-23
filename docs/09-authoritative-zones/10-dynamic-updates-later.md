@@ -457,7 +457,7 @@ the design of each stays in `05-dynamic-updates.md`.
       command with a null `kept_from`, and `sqlite_schema` gains the two indexes with their
       literal SQL and the two triggers; a build that knows 13 refuses a ledger at 14. Breaks: a
       column with a default, an index with another condition, a migration that stamps rows.
-- [ ] The prune of the ledger, L2d2a: `ControlStore::ledger_batch(frame, now)` in one IMMEDIATE
+- [x] The prune of the ledger, L2d2a: `ControlStore::ledger_batch(frame, now)` in one IMMEDIATE
       transaction that reads the instant once the writer lock is held: the frame time F of
       `LedgerFrame` with saturating arithmetic, the start hold by a duration (`LEDGER_HOLD`, 7 days
       and 1 hour), the cutoff of F less 7 days and 1 hour by checked arithmetic, then the cap, the
