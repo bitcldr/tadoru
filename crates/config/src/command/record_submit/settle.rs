@@ -6,9 +6,12 @@ use std::sync::Arc;
 
 use tadoru_core::CommandId;
 
+use super::super::record_answer;
+use super::super::record_change::RecordSubmission;
 use super::super::updates::{AppendStage, Before, Head, Served};
 use super::ConfigManager;
 use super::RecordChangeAnswer;
+use super::{answer_of, repeat_of};
 
 /// A result of a change of records of this process that the ledger does not hold yet: the key
 /// and the command of its row, and what is owed. Only the steps of the change make one, from the
@@ -30,7 +33,6 @@ enum OwedKind {
     Append { before: Before, stage: AppendStage },
     /// A settlement `applied` of the change `served` that the ledger did not take. Where
     /// `witnessed`, the highest sequence of the journal took its place.
-    #[expect(dead_code, reason = "task 6b3d settles it")]
     Applied {
         served: Served,
         version: state::RecordsVersion,
@@ -39,7 +41,6 @@ enum OwedKind {
     },
     /// A settlement `failed` of an append that the journal refused, which the ledger did not
     /// take. Nothing was written, so the journal stands as `before`.
-    #[expect(dead_code, reason = "task 6b3d settles it")]
     Refused {
         before: Before,
         status: state::ProblemStatus,
@@ -116,7 +117,7 @@ impl OwedResult {
 }
 
 /// The answer of a result that is owed: `503` `unsettled` with its command.
-#[expect(dead_code, reason = "task 6b3d settles it")]
+#[cfg_attr(not(test), expect(dead_code, reason = "task 6b4 calls it"))]
 pub(super) fn owed_answer(command: &CommandId) -> RecordChangeAnswer {
     RecordChangeAnswer::Again {
         status: 503,
@@ -181,6 +182,322 @@ impl ConfigManager {
     }
 }
 
+/// The detail of the stored answer of an append that the journal refused. It is fixed, so the
+/// bytes that a repeat of the key gives name no file of the state root. The reason of the
+/// journal goes into the problem of the command and the log.
+const APPEND_REFUSED: &str = "the journal refused the change before it wrote anything";
+
+/// What a settlement came to.
+#[derive(Debug)]
+pub(super) enum Settled {
+    /// The row is settled as asked: now, before, or by a commit that answered with an error.
+    Done(Box<state::RecordChange>),
+    /// The ledger did not take the settlement, and the row is pending. The result is owed.
+    Owed,
+    /// The ledger and this process disagree, so the zone is stopped. The reason names the
+    /// command.
+    Invariant(String),
+}
+
+/// The row that a settlement is of: its key and its command, its zone, and the journal as it
+/// stood before its append, which gives the place of its row and its revision.
+pub(super) struct Settling<'a> {
+    key: state::RecordKey,
+    command: &'a CommandId,
+    zone: &'a zone::ZoneId,
+    before: Before,
+}
+
+impl<'a> Settling<'a> {
+    #[cfg_attr(not(test), expect(dead_code, reason = "task 6b4 calls it"))]
+    pub(super) fn new(
+        key: state::RecordKey,
+        command: &'a CommandId,
+        zone: &'a zone::ZoneId,
+        before: Before,
+    ) -> Self {
+        Self {
+            key,
+            command,
+            zone,
+            before,
+        }
+    }
+}
+
+/// What a row settles to: `applied` with the change as it is served, or `failed` for an append
+/// that the journal refused, which wrote nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Settlement {
+    #[cfg_attr(not(test), expect(dead_code, reason = "task 6b4 lands it"))]
+    Applied {
+        served: Served,
+        version: state::RecordsVersion,
+        body: state::AnswerBody,
+    },
+    Refused {
+        status: state::ProblemStatus,
+        problem: String,
+        body: state::AnswerBody,
+    },
+}
+
+impl Settlement {
+    /// The settlement as the ledger takes it.
+    fn of_ledger(&self) -> state::RecordSettlement {
+        match self {
+            Settlement::Applied { version, body, .. } => state::RecordSettlement::Applied {
+                version: Some(*version),
+                body: body.clone(),
+            },
+            Settlement::Refused {
+                status,
+                problem,
+                body,
+            } => state::RecordSettlement::Failed {
+                status: *status,
+                problem: problem.clone(),
+                body: body.clone(),
+            },
+        }
+    }
+}
+
+/// A fault that a test puts in the next settlement of its thread.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Fault {
+    /// The first settlement commits, and its call answers with an error.
+    AfterCommit,
+    /// The first settlement does not reach the ledger. The second does.
+    FirstFails,
+    /// Neither settlement reaches the ledger.
+    BothFail,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static FAULT: std::cell::Cell<Option<Fault>> = const { std::cell::Cell::new(None) };
+    /// Set by a test to make the next witness of an owed `applied` fail.
+    pub(super) static FAULT_WITNESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The error of a fault of a test.
+#[cfg(test)]
+fn fault_error() -> state::StoreError {
+    state::StoreError::Failed {
+        operation: "settling a record change",
+        problem: String::from("a fault of a test"),
+    }
+}
+
+/// The settlement of an append that the journal refused after the pending row, for the reason
+/// `reason`: `failed`, with the stored `500` `append-refused`, "The journal took no change" (the
+/// maintainer's decision on ADR-095 Decision 5, step 15). The detail of the answer is fixed. The
+/// reason is the problem of the command.
+#[cfg_attr(not(test), expect(dead_code, reason = "task 6b4 calls it"))]
+pub(super) fn append_refused(
+    command: &CommandId,
+    reason: &str,
+) -> Result<Settlement, RecordChangeAnswer> {
+    let internal = |detail: &str| RecordChangeAnswer::Internal {
+        rule: "internal",
+        detail: detail.to_owned(),
+    };
+    let body = record_answer::problem_body("append-refused", 500, APPEND_REFUSED, command, None)
+        .and_then(state::AnswerBody::new)
+        .ok_or_else(|| internal("the answer of a refused append does not build"))?;
+    let status = state::ProblemStatus::new(500)
+        .ok_or_else(|| internal("500 is no status of a stored problem"))?;
+    Ok(Settlement::Refused {
+        status,
+        problem: reason.to_owned(),
+        body,
+    })
+}
+
+/// The answer of a settlement of the row of `submission` and of `command`: the answer that the row
+/// keeps, `503` `unsettled` with the command where the result is owed, and `500` `internal` where
+/// the ledger and this process disagree.
+#[cfg_attr(not(test), expect(dead_code, reason = "task 6b4 calls it"))]
+pub(super) fn settled_answer(
+    settled: Settled,
+    submission: &RecordSubmission,
+    command: &CommandId,
+) -> RecordChangeAnswer {
+    let change = submission.change();
+    match settled {
+        Settled::Done(row) => answer_of(
+            repeat_of(Some(&*row), change.caller().as_str(), change.fingerprint()),
+            false,
+        )
+        .unwrap_or_else(|| RecordChangeAnswer::Internal {
+            rule: "internal",
+            detail: String::from("the settled row answers nothing"),
+        }),
+        Settled::Owed => owed_answer(command),
+        Settled::Invariant(reason) => RecordChangeAnswer::Internal {
+            rule: "internal",
+            detail: reason,
+        },
+    }
+}
+
+/// What one call of the settlement of the ledger came to, where it says: done, or the ledger and
+/// this process disagree, with what it holds. `None` for an error that does not say whether it
+/// committed.
+fn decided(
+    settled: Result<state::SettledRecordChange, state::StoreError>,
+) -> Option<Result<state::RecordChange, String>> {
+    match settled {
+        Ok(state::SettledRecordChange::Now(row) | state::SettledRecordChange::Already(row)) => {
+            Some(Ok(row))
+        }
+        Ok(state::SettledRecordChange::Otherwise(row)) => {
+            Some(Err(format!("the ledger holds it {}", settled_words(&row))))
+        }
+        Ok(state::SettledRecordChange::Gone) => Some(Err(String::from(
+            "the ledger holds no row of it under its key",
+        ))),
+        Err(error @ state::StoreError::PlaceHeld { .. }) => Some(Err(error.to_string())),
+        Err(_) => None,
+    }
+}
+
+/// How the ledger holds `row`, in words: pending, or settled with its result and its status.
+/// The body of the answer stays out, so a reason is short and names no bytes of an answer.
+fn settled_words(row: &state::RecordChange) -> String {
+    match row.result() {
+        state::RecordResult::Pending { .. } => String::from("pending"),
+        state::RecordResult::Settled { settled, .. } => {
+            let result = match settled {
+                state::RecordSettled::Applied { .. } => "applied",
+                state::RecordSettled::Unchanged { .. } => "unchanged",
+                state::RecordSettled::NotHeld => "not held",
+                state::RecordSettled::Refused { .. } => "refused",
+                state::RecordSettled::Failed { .. } => "failed",
+                state::RecordSettled::Unknown { .. } => "unknown",
+            };
+            format!("settled as {result} ({})", settled.status())
+        }
+    }
+}
+
+impl ConfigManager {
+    /// Settle the row of `of` as `settlement`, the one way every result of this process settles.
+    /// An `applied` names the change as it is served, which must be the change of the row: at the
+    /// place after the journal before it, under its revision, and the head that the zone serves
+    /// now. Any other is refused before the ledger is asked, and the zone stops. A row that
+    /// settled now or before is done. A row settled otherwise, a key with no row of the command,
+    /// and a place that another command holds mean that the ledger and this process disagree:
+    /// the zone is stopped (the maintainer's decision on B6P-003). Any other error settles once
+    /// more, which the store compares as it compares the first: done where the row holds the
+    /// settlement, a disagreement where it holds another. A second error owes the result. For
+    /// `applied`, the highest sequence of the journal is then written as its witness, as for an
+    /// update. Called under the lock of the applier.
+    #[cfg_attr(not(test), expect(dead_code, reason = "task 6b4 calls it"))]
+    pub(super) fn settle(&self, of: &Settling<'_>, settlement: Settlement, now: i64) -> Settled {
+        #[cfg(test)]
+        let fault = FAULT.with(std::cell::Cell::take);
+        let ledger = settlement.of_ledger();
+        let call = |first: bool| {
+            #[cfg(test)]
+            match (fault, first) {
+                (Some(Fault::FirstFails), true) | (Some(Fault::BothFail), _) => {
+                    return Err(fault_error());
+                }
+                _ => {}
+            }
+            let settled = self
+                .control
+                .settle_record_change(&of.key, of.command, now, |_| ledger.clone());
+            #[cfg(test)]
+            if let (Some(Fault::AfterCommit), true, Ok(_)) = (fault, first, &settled) {
+                return Err(fault_error());
+            }
+            let _ = first;
+            settled
+        };
+        let Some(outcome) = decided(call(true)).or_else(|| decided(call(false))) else {
+            return self.owe_settlement(of, settlement);
+        };
+        match outcome {
+            Ok(row) => Settled::Done(Box::new(row)),
+            Err(what) => {
+                let known = match &settlement {
+                    Settlement::Applied { served, .. } => served.place(),
+                    Settlement::Refused { .. } => of.before.place(),
+                };
+                self.disagree(of, known, &what)
+            }
+        }
+    }
+
+    /// The settlement of `of` as owed: the witness of `applied`, then the entry.
+    fn owe_settlement(&self, of: &Settling<'_>, settlement: Settlement) -> Settled {
+        tracing::error!(command = %of.command, zone = %of.zone, "the ledger did not take the settlement of a change of records");
+        let kind = match settlement {
+            Settlement::Applied {
+                served,
+                version,
+                body,
+            } => {
+                #[cfg(test)]
+                let witness = match FAULT_WITNESS.with(|fault| fault.replace(false)) {
+                    true => Err(fault_error()),
+                    false => self.control.record_highest(served.place()),
+                };
+                #[cfg(not(test))]
+                let witness = self.control.record_highest(served.place());
+                if let Err(error) = &witness {
+                    tracing::error!(command = %of.command, zone = %of.zone, %error, "the ledger did not take the witness of a change of records either");
+                }
+                OwedKind::Applied {
+                    served,
+                    version,
+                    body,
+                    witnessed: witness.is_ok(),
+                }
+            }
+            Settlement::Refused {
+                status,
+                problem,
+                body,
+            } => OwedKind::Refused {
+                before: of.before,
+                status,
+                problem,
+                body,
+            },
+        };
+        self.owe(
+            of.zone,
+            OwedResult {
+                key: of.key,
+                command: of.command.clone(),
+                kind,
+            },
+        );
+        Settled::Owed
+    }
+
+    /// The ledger and this process disagree on the row of `of`, as `what` says: stop its zone,
+    /// with its head `Unsettled` at `known`. The reason names only what works now: until the
+    /// start checks the rows against the journals (task 8a), the next start reads the zone again.
+    fn disagree(&self, of: &Settling<'_>, known: state::JournalPlace, what: &str) -> Settled {
+        let (command, zone) = (of.command, of.zone);
+        let reason = format!(
+            "the ledger and this process disagree on the change of records {command}: {what}. \
+             The zone answers SERVFAIL and takes no change until the server stops, and the next \
+             start reads the zone again"
+        );
+        tracing::error!(%command, %zone, %what, "a change of records and the ledger disagree");
+        self.set_head(zone, Head::Unsettled { known });
+        self.stop_zone(zone, &reason);
+        Settled::Invariant(reason)
+    }
+}
+
 /// A zone with a pending change of records whose change the test lands for real: appended,
 /// published and served, as the change that lands does it.
 #[cfg(test)]
@@ -207,7 +524,6 @@ mod fixture {
         pub(super) taken: Taken,
         pub(super) sent: RecordSubmission,
         pub(super) command: CommandId,
-        #[expect(dead_code, reason = "task 6b3d settles it")]
         pub(super) journal: [u8; 16],
         pub(super) revision: u64,
         pub(super) before: Before,
@@ -479,5 +795,230 @@ mod stop_tests {
             .submit_update(update("u2", add("b", 2)), 310)
             .expect_err("the zone is stopped");
         assert!(refusal.to_string().contains("stopped"), "{refusal}");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::super::tests::stored;
+    use super::fixture::{Pending, pending_row};
+    use super::*;
+    use crate::command::updates::tests::{add, command as update};
+
+    impl Pending {
+        fn of(&self) -> Settling<'_> {
+            self.of_command(&self.command)
+        }
+
+        fn of_command<'a>(&'a self, command: &'a CommandId) -> Settling<'a> {
+            Settling::new(self.sent.key(), command, &self.id, self.before)
+        }
+
+        /// `applied` of the change `served`, with a version.
+        fn applied(&self, served: Served) -> Settlement {
+            Settlement::Applied {
+                served,
+                version: state::RecordsVersion::new([5; 16]),
+                body: state::AnswerBody::new(
+                    format!("{{\"command\":\"{}\"}}", self.command).into_bytes(),
+                )
+                .unwrap(),
+            }
+        }
+
+        /// The settlement of an append that the journal refused for `reason`.
+        fn refused(&self, reason: &str) -> Settlement {
+            append_refused(&self.command, reason).unwrap()
+        }
+
+        fn settle(
+            &self,
+            of: &Settling<'_>,
+            fault: Option<Fault>,
+            settlement: Settlement,
+        ) -> Settled {
+            let _held = self.manager.hold_applying().unwrap();
+            FAULT.with(|cell| cell.set(fault));
+            self.manager.settle(of, settlement, 120)
+        }
+
+        fn row(&self) -> state::RecordChange {
+            self.manager
+                .control
+                .stored_record_change(&self.sent.key(), 130)
+                .unwrap()
+                .unwrap()
+        }
+    }
+
+    /// A settlement that lands is done, with the answer that the row keeps: for `applied`, with
+    /// its place and its witness, and the head at the change; for a refused append, the stored
+    /// `500` with its fixed detail, and the reason in the problem of the command. A second
+    /// settlement of the same finds it there already, and answers the same bytes.
+    #[test]
+    fn a_settlement_lands_now_and_again() {
+        for refused in [false, true] {
+            let row = pending_row(false);
+            let (settlement, head) = match refused {
+                false => {
+                    let served = row.land();
+                    (row.applied(served), served.head())
+                }
+                true => (row.refused("the journal refused it"), row.before.head()),
+            };
+            let first = row.settle(&row.of(), None, settlement.clone());
+            assert!(matches!(first, Settled::Done(_)), "{first:?}");
+            let first = stored(settled_answer(first, &row.sent, &row.command));
+            let again = row.settle(&row.of(), None, settlement.clone());
+            assert!(matches!(again, Settled::Done(_)), "{again:?}");
+            assert_eq!(
+                stored(settled_answer(again, &row.sent, &row.command)),
+                first
+            );
+            assert!(row.owed().is_none());
+            assert_eq!(row.manager.head(&row.id), Some(head));
+            match refused {
+                false => {
+                    assert_eq!((first.status, first.etag.is_some()), (200, true));
+                    assert_eq!(
+                        row.manager.control.places_of(&row.command).unwrap(),
+                        [row.before.intended().unwrap()]
+                    );
+                    assert_eq!(
+                        row.manager.control.highest_sequence(row.journal).unwrap(),
+                        Some(2)
+                    );
+                }
+                true => {
+                    assert_eq!(first.status, 500);
+                    let body = String::from_utf8(first.body).unwrap();
+                    assert!(
+                        body.contains("\"title\":\"The journal took no change\"")
+                            && body.contains(
+                                "\"detail\":\"the journal refused the change before it wrote \
+                                 anything\""
+                            ),
+                        "{body}"
+                    );
+                    let command = row.manager.control.get(&row.command).unwrap().unwrap();
+                    assert!(
+                        command
+                            .problem
+                            .is_some_and(|problem| problem.contains("the journal refused it")),
+                        "the reason is the problem of the command"
+                    );
+                }
+            }
+        }
+    }
+
+    /// An error that comes after the settlement committed answers the row as the ledger keeps
+    /// it, and so does a first settlement that did not reach the ledger where the second does.
+    #[test]
+    fn a_second_settlement_answers_the_row() {
+        for fault in [Fault::AfterCommit, Fault::FirstFails] {
+            for refused in [false, true] {
+                let row = pending_row(false);
+                let settlement = match refused {
+                    false => row.applied(row.land()),
+                    true => row.refused("the journal refused it"),
+                };
+                let settled = row.settle(&row.of(), Some(fault), settlement);
+                assert!(
+                    matches!(settled, Settled::Done(_)),
+                    "{fault:?}: {settled:?}"
+                );
+                let answered = stored(settled_answer(settled, &row.sent, &row.command));
+                assert_eq!(answered.status, if refused { 500 } else { 200 });
+                assert!(row.owed().is_none(), "{fault:?}");
+                assert!(row.state(&row.id).is_none(), "{fault:?}");
+            }
+        }
+    }
+
+    /// A settlement that the ledger does not take twice is owed, and the row stays pending. An
+    /// `applied` whose witness lands keeps the head at the change, as Decision 5, step 17 says,
+    /// and one whose witness fails too holds the head `Unsettled` at the change. A refused append
+    /// keeps the head before it, and writes no witness. Each meets a client update at the
+    /// barrier.
+    #[test]
+    fn a_settlement_that_does_not_land_is_owed() {
+        for case in ["witnessed", "unwitnessed", "refused"] {
+            let row = pending_row(false);
+            let witness = row.manager.control.highest_sequence(row.journal).unwrap();
+            let (settlement, head, kept) = match case {
+                "refused" => (
+                    row.refused("the journal refused it"),
+                    row.before.head(),
+                    witness,
+                ),
+                "witnessed" => {
+                    let served = row.land();
+                    (row.applied(served), served.head(), Some(2))
+                }
+                _ => {
+                    let served = row.land();
+                    (
+                        row.applied(served),
+                        Head::Unsettled {
+                            known: served.place(),
+                        },
+                        witness,
+                    )
+                }
+            };
+            FAULT_WITNESS.with(|fault| fault.set(case == "unwitnessed"));
+            let settled = row.settle(&row.of(), Some(Fault::BothFail), settlement);
+            assert!(matches!(settled, Settled::Owed), "{case}: {settled:?}");
+            assert_eq!(
+                settled_answer(settled, &row.sent, &row.command),
+                owed_answer(&row.command)
+            );
+            assert!(matches!(
+                row.row().result(),
+                state::RecordResult::Pending { .. }
+            ));
+            assert_eq!(row.manager.head(&row.id), Some(head), "{case}");
+            assert_eq!(
+                row.manager.control.highest_sequence(row.journal).unwrap(),
+                kept,
+                "{case}"
+            );
+            let (_, reason) = row.manager.owed_barrier(&row.id).unwrap();
+            assert!(
+                reason.contains("whose settlement the ledger did not take"),
+                "{reason}"
+            );
+            let refusal = row
+                .manager
+                .submit_update(update("u2", add("b", 2)), 300)
+                .expect_err("the zone owes a result");
+            assert!(refusal.to_string().contains("owes the result"), "{refusal}");
+        }
+    }
+
+    /// The stored answer of a refused append names no file: its detail is the fixed sentence, and
+    /// the reason, path and all, is the problem of the command alone.
+    #[test]
+    fn a_refused_append_answers_with_no_path() {
+        let row = pending_row(false);
+        let reason = "/var/lib/tadoru/zones/example-test/updates.jnl: the journal takes no append";
+        let Settlement::Refused { problem, body, .. } = row.refused(reason) else {
+            panic!("a refusal");
+        };
+        let body: serde_json::Value = serde_json::from_slice(body.as_bytes()).unwrap();
+        assert_eq!(
+            body["detail"],
+            "the journal refused the change before it wrote anything"
+        );
+        let text = body.to_string();
+        assert!(
+            !text.split(['"', ' ']).any(|word| word.starts_with('/')
+                && word.len() > 1
+                && !word.starts_with("/problems/")),
+            "{text}"
+        );
+        assert_eq!(problem, reason);
     }
 }
