@@ -34,10 +34,26 @@ pub(in crate::command) enum Tried {
 
 impl Tried {
     /// Whether the writer goes on.
-    #[cfg_attr(not(test), expect(dead_code, reason = "task 7a3 calls it"))]
+    #[cfg(test)]
     pub(in crate::command) fn goes_on(&self) -> bool {
         matches!(self, Tried::Clear | Tried::Settled)
     }
+}
+
+/// What a writer of a journal does after the try at its lock ([`ConfigManager::tried_barrier`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::command) enum Barrier {
+    /// The zone owes nothing now, or the try settled what it owed: the writer goes on.
+    Open,
+    /// The zone still owes a result: the writer refuses, with the command in the way where it is
+    /// known, and keeps the refusal under no key.
+    Owed {
+        command: Option<CommandId>,
+        reason: String,
+    },
+    /// The try stopped the zone, as the ledger disagrees: the writer answers as it answers for a
+    /// stopped zone, with the reason of the stop.
+    Stopped { reason: String },
 }
 
 /// A step of a try after which a test makes the process crash.
@@ -67,6 +83,9 @@ thread_local! {
     pub(super) static WARNINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The reason of the last of those warnings.
     pub(super) static LAST_WARNING: std::cell::Cell<Option<Owing>> =
+        const { std::cell::Cell::new(None) };
+    /// Whether the last try of this thread ran with the lock of the applier held.
+    pub(super) static TRIED_UNDER_LOCK: std::cell::Cell<Option<bool>> =
         const { std::cell::Cell::new(None) };
     /// What a test runs once in a try of a change with no version known, after its first read of
     /// the row and before the settlement.
@@ -120,8 +139,9 @@ impl ConfigManager {
     /// deleted the zone, made it again, or serves it at its files, settles the ledger alone (task
     /// 7a2a): no head goes back, no zone stops, and the entry goes, so it holds no zone made
     /// again. A disagreement of such a result is logged.
-    #[cfg_attr(not(test), expect(dead_code, reason = "task 7a3 calls it"))]
     pub(in crate::command) fn try_owed(&self, id: &zone::ZoneId, clock: &dyn Fn() -> i64) -> Tried {
+        #[cfg(test)]
+        TRIED_UNDER_LOCK.with(|under| under.set(Some(self.applying.try_lock().is_err())));
         let entry = {
             let owed = self
                 .owed
@@ -201,6 +221,25 @@ impl ConfigManager {
             found => found,
         };
         self.tried(id, result, gone, found)
+    }
+
+    /// The barrier of a writer of the journal of zone `id`, right after it takes the lock of the
+    /// applier and before any read (task 7a3): the try of what the zone owes, with `clock` read
+    /// only where a settlement is tried.
+    pub(in crate::command) fn tried_barrier(
+        &self,
+        id: &zone::ZoneId,
+        clock: &dyn Fn() -> i64,
+    ) -> Barrier {
+        match self.try_owed(id, clock) {
+            Tried::Clear | Tried::Settled => Barrier::Open,
+            Tried::Owed { command, reason } => Barrier::Owed {
+                command: Some(command),
+                reason,
+            },
+            Tried::Held { command, reason } => Barrier::Owed { command, reason },
+            Tried::Stopped { reason } => Barrier::Stopped { reason },
+        }
     }
 
     /// What the try of `result` of zone `id` comes to where the ledger said `found`: the steps
@@ -570,6 +609,9 @@ fn kept_problem(problem: &str) -> &str {
 }
 
 #[cfg(test)]
+mod writers;
+
+#[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::super::fixture::{Pending, pending_row};
@@ -581,7 +623,7 @@ mod tests {
 
     /// The kinds that a test owes.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-    enum Kind {
+    pub(super) enum Kind {
         Witnessed,
         Unwitnessed,
         Refused,
@@ -614,7 +656,7 @@ mod tests {
         (row, served)
     }
 
-    fn owing(kind: Kind) -> (Pending, Option<Served>) {
+    pub(super) fn owing(kind: Kind) -> (Pending, Option<Served>) {
         owing_with(kind, "the journal refused it")
     }
 
@@ -648,7 +690,7 @@ mod tests {
     }
 
     /// The time at which the row of `row` is settled, where it is.
-    fn settled_at(row: &Pending) -> Option<i64> {
+    pub(super) fn settled_at(row: &Pending) -> Option<i64> {
         match row
             .manager
             .control
@@ -931,6 +973,8 @@ mod tests {
                     126,
                 );
                 assert_eq!(row.manager.head(&row.id), None, "{case}: at its files");
+                // A writer whose try finds a ledger that fails is held by the old result.
+                LEDGER_FAILS.with(|fails| fails.set(2));
                 let held = row
                     .manager
                     .submit_update(update("u8", add("x", 7)), 127)

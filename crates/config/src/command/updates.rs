@@ -1199,8 +1199,10 @@ impl ConfigManager {
     }
 
     /// [`ConfigManager::submit_update`] for an update that a client waits for: `wanted` says
-    /// whether it still does. It is asked once the lock of the applier is held, before anything
-    /// reads or writes for the update, and again just before the row. Where it says no, the update
+    /// whether it still does. It is asked once the lock of the applier is held and the try of
+    /// what the zone owes ran (ADR-095 Decision 6, step 1 before step 2), before anything reads or
+    /// writes for the update itself, and again just before the row. The try can settle the result
+    /// of another command, or stop the zone, though the update is then abandoned. Where it says no, the update
     /// writes nothing and fails as [`UpdateFailed::Abandoned`], which nothing answers. So an update
     /// whose deadline passed while it waited for the lock leaves no row and no transaction, and its
     /// client got SERVFAIL for a change that did not happen. Those two are the points where it is
@@ -1247,23 +1249,32 @@ impl ConfigManager {
         serial_now: &dyn Fn() -> i64,
     ) -> Result<UpdateDone, UpdateFailed> {
         let applying = self.hold_applying().map_err(super::CommandError::from)?;
+        // A zone that owes the result of a change of records tries it first, right after the
+        // lock and before `wanted`, any read and any row, and takes no change of its journal
+        // where it stays owed (ADR-095 Decision 6, task 7a3).
+        let (tried, acme) = match &command.payload {
+            Payload::ZoneUpdate { zone, .. } => (Some(zone), false),
+            Payload::AcmeRecord(record) => (Some(record.zone()), true),
+            _ => (None, false),
+        };
+        if let Some(zone) = tried {
+            let refusal = |reason: String| match acme {
+                true => UpdateFailed::Waits { reason },
+                false => UpdateFailed::failed(reason),
+            };
+            match self.tried_barrier(zone, &|| self.wall_now()) {
+                super::record_submit::Barrier::Open => {}
+                super::record_submit::Barrier::Owed { reason, .. } => return Err(refusal(reason)),
+                // A zone that the try stopped answers as a stopped zone answers below.
+                super::record_submit::Barrier::Stopped { reason } => {
+                    return Err(refusal(format!(
+                        "zone {zone} is stopped, and takes no update in this process: {reason}"
+                    )));
+                }
+            }
+        }
         if !wanted() {
             return Err(UpdateFailed::Abandoned);
-        }
-        // A zone that owes the result of a change of records takes no change of its journal,
-        // before any read and any row: only the recovery of a start decides that result (ADR-095
-        // Decision 6).
-        let owed = match &command.payload {
-            Payload::ZoneUpdate { zone, .. } => self
-                .owed_barrier(zone)
-                .map(|(_, reason)| UpdateFailed::failed(reason)),
-            Payload::AcmeRecord(record) => self
-                .owed_barrier(record.zone())
-                .map(|(_, reason)| UpdateFailed::Waits { reason }),
-            _ => None,
-        };
-        if let Some(refusal) = owed {
-            return Err(refusal);
         }
         let (id, writer) = match &command.payload {
             Payload::ZoneUpdate {

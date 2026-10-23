@@ -16,6 +16,8 @@ use super::{answer_of, repeat_of, request_of};
 
 mod owed;
 
+pub(in crate::command) use owed::Barrier;
+
 /// A result of a change of records of this process that the ledger does not hold yet: the key
 /// and the command of its row, and what is owed. Only the steps of the change make one, from the
 /// journal as it stood before the append ([`Before`]) or the change as it is served ([`Served`]),
@@ -837,6 +839,45 @@ impl ConfigManager {
     }
 }
 
+#[cfg(test)]
+impl ConfigManager {
+    /// Owe the settlement `failed` of a change of zone `id` under the key `key`, whose append the
+    /// journal refused and which the ledger did not take, for a test of a writer of another
+    /// module: a pending row at the place after the journal as it stands, and its command at
+    /// `received`, as a landing leaves them. Its try writes the settlement to the ledger. The key
+    /// of its row comes back.
+    #[allow(clippy::unwrap_used)]
+    pub(in crate::command) fn owe_refused_change_for_tests(
+        &self,
+        id: &zone::ZoneId,
+        key: &str,
+    ) -> state::RecordKey {
+        let _held = self.hold_applying().unwrap();
+        let revision = self.live.as_ref().unwrap().snapshot().revision;
+        let Ok(Bound::Journal(open)) =
+            self.bound_reading(id, revision, &std::cell::Cell::new(false))
+        else {
+            panic!("zone {id} has no journal");
+        };
+        let before = open.before(revision);
+        let sent = super::tests::submission(id.as_str(), key, None, "op");
+        let state::RecordStart::Pending { outcomes, .. } = super::tests::pending() else {
+            unreachable!("pending() is pending");
+        };
+        let place = state::RecordPlace::new(before.intended().unwrap()).unwrap();
+        let state::RecordStarted::New(command) = super::tests::start(self, &sent, 110, |_| {
+            state::RecordStart::Pending { place, outcomes }
+        }) else {
+            panic!("a new row");
+        };
+        let settlement = append_refused(&command, "a test refuses the append").unwrap();
+        FAULT.with(|fault| fault.set(Some(Fault::BothFail)));
+        let of = Settling::new(sent.key(), &command, id, before);
+        assert!(matches!(self.settle(&of, settlement, 120), Settled::Owed));
+        sent.key()
+    }
+}
+
 /// A zone with a pending change of records whose change the test lands for real: appended,
 /// published and served, as the change that lands does it.
 #[cfg(test)]
@@ -1060,10 +1101,13 @@ mod owed_tests {
             );
             let held = Some(Head::Unsettled { known });
             assert_eq!(row.manager.head(&row.id), held);
+            // The try of the writer finds a ledger that still fails (task 7a3).
+            owed::LEDGER_FAILS.with(|fails| fails.set(2));
             let refusal = row
                 .manager
                 .submit_update(update("u2", add("b", 2)), 300)
                 .expect_err("the zone owes a result");
+            owed::LEDGER_FAILS.with(|fails| fails.set(0));
             assert!(refusal.to_string().contains("owes the result"), "{refusal}");
             // A second entry is logged, and the first stays with its head.
             row.manager.owe(
@@ -1075,9 +1119,16 @@ mod owed_tests {
                     AppendStage::Write,
                 ),
             );
+            // The failed try of the writer warned for the entry, which is the first all the same.
+            let Some(super::super::super::Owed::Result(kept)) = row.owed() else {
+                panic!("owed");
+            };
             assert_eq!(
-                row.owed(),
-                Some(super::super::super::Owed::Result(Box::new(owed)))
+                *kept,
+                OwedResult {
+                    warned: kept.warned,
+                    ..owed
+                }
             );
             assert_eq!(row.manager.head(&row.id), held);
         }
@@ -1339,10 +1390,13 @@ mod tests {
                 reason.contains("whose settlement the ledger did not take"),
                 "{reason}"
             );
+            // The try of the writer finds a ledger that still fails (task 7a3).
+            owed::LEDGER_FAILS.with(|fails| fails.set(2));
             let refusal = row
                 .manager
                 .submit_update(update("u2", add("b", 2)), 300)
                 .expect_err("the zone owes a result");
+            owed::LEDGER_FAILS.with(|fails| fails.set(0));
             assert!(refusal.to_string().contains("owes the result"), "{refusal}");
         }
     }
@@ -1651,16 +1705,19 @@ mod landing {
             .clone()
     }
 
-    /// The next writers of the zone meet the barrier: a client update and another change of
-    /// records, each with no row.
+    /// The next writers of the zone meet the barrier where their try finds a ledger that still
+    /// fails (task 7a3): a client update and another change of records, each with no row.
     fn barred(manager: &ConfigManager, command: &CommandId) {
+        super::owed::LEDGER_FAILS.with(|fails| fails.set(2));
         let refused = manager
             .submit_update(update("u9", add("z", 9)), 900)
             .expect_err("the zone owes a result");
         assert!(refused.to_string().contains("owes the result"), "{refused}");
         let u9 = CommandId::new("u9").unwrap();
         assert!(manager.control.get(&u9).unwrap().is_none(), "no row");
+        super::owed::LEDGER_FAILS.with(|fails| fails.set(2));
         let next = answer(manager, &submission("example-test", "k9", None, "op"), 900);
+        super::owed::LEDGER_FAILS.with(|fails| fails.set(0));
         assert!(
             matches!(&next, RecordChangeAnswer::Again {
                 status: 503,
