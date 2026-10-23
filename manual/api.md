@@ -228,6 +228,40 @@ curl -s -X DELETE --unix-socket $S -H "cookie: $JAR" -H "x-csrf-token: $CSRF" \
   http://localhost/api/session
 ```
 
+### GET /api/session
+
+The session of the cookie, read back, so a page that reloads keeps its session.
+
+Role: any role, with a session cookie. The read does not move the end of the session. A bearer
+token is refused, because it has no session, and the socket proves nobody here.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| header | `cookie` | string | yes | The session cookie, as `tadoru_session=<id>.<secret>`. This route is for a cookie only |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`Identity`](#schema-identity) as `application/json` | The session of the cookie, with its forgery token and its end. The answer carries `Cache-Control: no-store` and `Vary: Cookie` |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | A bearer token was sent, and this route reads a cookie's session. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No session: no cookie, a cookie this server does not know, or a session that ended. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the store failed |
+
+```bash
+curl -s --unix-socket $S -H "cookie: $JAR" \
+  http://localhost/api/session
+```
+
+```json
+{
+  "csrf": "3635e66ffa341ec61f379781d219408e302da11d0c9731cbd10b6ba83dd74309",
+  "expires_at": 1789166216,
+  "id": "b470dfe3a6d01b92",
+  "role": "admin",
+  "user": "alice"
+}
+```
+
 ### POST /api/session
 
 Log in, and get a session cookie.
@@ -241,7 +275,7 @@ Open: no credentials, because this is where credentials are presented.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | [`Identity`](#schema-identity) as `application/json` | Logged in, with the cookie set |
+| 200 | [`Identity`](#schema-identity) as `application/json` | Logged in, with the cookie set. The answer carries `Cache-Control: no-store` and `Vary: Cookie` |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | Those are not credentials this server knows |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
@@ -261,6 +295,7 @@ curl -s -X POST --unix-socket $S \
 ```json
 {
   "csrf": "3635e66ffa341ec61f379781d219408e302da11d0c9731cbd10b6ba83dd74309",
+  "expires_at": 1789166216,
   "id": "b470dfe3a6d01b92",
   "role": "admin",
   "user": "alice"
@@ -2748,6 +2783,7 @@ Who somebody is, after they proved it.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `csrf` | string | no | The value a page echoes in the `x-csrf-token` header, for a session. A bearer token needs none, because a browser does not send one by itself. |
+| `expires_at` | integer | no | When the session ends, in seconds since the Unix epoch: eight hours after the login. A read of the session does not move it. Absent where no session started. |
 | `id` | string | yes | The account's immutable identifier, which is what a change to this account names. |
 | `role` | string | yes | `admin`, `operator` or `viewer`. |
 | `user` | string | yes | The name that account logs in with. |

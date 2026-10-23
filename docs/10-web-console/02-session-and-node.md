@@ -125,6 +125,15 @@ records the decision and this cost.
 The OpenAPI entry: `get` on `/api/session`, tag `session`, `security(("session" = []))`, the 200
 with `Identity` and an example, and the 400, 401, 429 and 500. The path is in `PATHS` already.
 
+As built: `ROUTES` gains the row `GET /api/session`, `Needs::Own` and without the socket, so the
+guard answers the 401 before the handler. `auth::current_session` and `auth::caller` share one
+function that proves the caller and keeps the session row, so the row is read once. A bearer token
+that proves somebody gets the 400 of `DELETE /api/session`, from one function, `auth::not_a_session`;
+a token that proves nobody gets the 401 of the guard. `Vary: Cookie` is on the 200 of both routes:
+a refusal carries no token. `Cache-Control: no-store` comes from `answer_headers` on every answer,
+so neither route adds it. The worked call of a cookie route in `manual/api.md` sends no
+`x-csrf-token` for a `GET`, because a read needs none, and this read is how a page gets the token.
+
 ### `GET /api/setup`
 
 Whether setup is still needed. Role: open, with no credential. The setup token is the credential
@@ -316,7 +325,7 @@ changes a type.
       `setup::status`: `needed` and `token_usable`, `Cache-Control: no-store`, the OpenAPI entry,
       and `manual/api.md` written again. `manual/accounts.md` says how a page learns that setup is
       needed, and that a restart writes a new token for one that expired. (#326)
-- [ ] `GET /api/session`: `auth::current_session`, and `expires_at` in `Identity` and in the
+- [x] `GET /api/session`: `auth::current_session`, and `expires_at` in `Identity` and in the
       answer of `POST /api/session`. Both answers send `Cache-Control: no-store` and `Vary: Cookie`.
       A token gets the 400, and the socket the 401. The OpenAPI entry, and `manual/api.md` written
       again.

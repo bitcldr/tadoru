@@ -51,7 +51,7 @@ pub fn router() -> Router<ApiState> {
         )
         .route("/accounts/history", get(account_history))
         .route("/setup", get(setup_state).post(setup))
-        .route("/session", post(log_in).delete(log_out))
+        .route("/session", get(read_session).post(log_in).delete(log_out))
         .route("/tokens", get(list_tokens).post(create_token))
         .route("/tokens/{token}", axum::routing::delete(revoke_token))
         .route("/clients", get(clients))
@@ -2846,6 +2846,10 @@ pub struct Identity {
     /// bearer token needs none, because a browser does not send one by itself.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub csrf: Option<String>,
+    /// When the session ends, in seconds since the Unix epoch: eight hours after the login. A read
+    /// of the session does not move it. Absent where no session started.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
 }
 
 /// Create the first administrator, once, with the setup token (ADR-008).
@@ -3002,6 +3006,7 @@ async fn setup(
                 user: account.name,
                 role: account.role.label().to_string(),
                 csrf: None,
+                expires_at: None,
             })
             .into_response()
         }
@@ -3137,7 +3142,7 @@ pub struct Login {
     security(),
     request_body(content = Login, example = json!({"user": "alice", "password": "a long enough passphrase"})),
     responses(
-        (status = 200, body = Identity, description = "Logged in, with the cookie set", example = json!({"id": "b470dfe3a6d01b92", "user": "alice", "role": "admin", "csrf": "3635e66ffa341ec61f379781d219408e302da11d0c9731cbd10b6ba83dd74309"})),
+        (status = 200, body = Identity, description = "Logged in, with the cookie set. The answer carries `Cache-Control: no-store` and `Vary: Cookie`", example = json!({"id": "b470dfe3a6d01b92", "user": "alice", "role": "admin", "csrf": "3635e66ffa341ec61f379781d219408e302da11d0c9731cbd10b6ba83dd74309", "expires_at": 1789166216})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body this cannot read"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "Those are not credentials this server knows"),
@@ -3320,12 +3325,58 @@ async fn log_in(
 
     let cookie = auth::session_cookie(door, whole.expose(), auth::SESSION_LIFETIME);
     (
-        [(header::SET_COOKIE, cookie)],
+        [
+            (header::SET_COOKIE, cookie),
+            (header::VARY, String::from("Cookie")),
+        ],
         Json(Identity {
             id: account.id,
             user: account.name,
             role: account.role.label().to_string(),
             csrf: Some(csrf.expose().to_string()),
+            expires_at: Some(session.expires_at),
+        }),
+    )
+        .into_response()
+}
+
+/// The session of the cookie, read back, so a page that reloads keeps its session.
+///
+/// Role: any role, with a session cookie. The read does not move the end of the session. A bearer
+/// token is refused, because it has no session, and the socket proves nobody here (ADR-091).
+#[utoipa::path(
+    get,
+    path = "/api/session",
+    tag = "session",
+    security(("session" = [])),
+    params(
+        ("cookie" = String, Header, description = "The session cookie, as `tadoru_session=<id>.<secret>`. This route is for a cookie only"),
+    ),
+    responses(
+        (status = 200, body = Identity, description = "The session of the cookie, with its forgery token and its end. The answer carries `Cache-Control: no-store` and `Vary: Cookie`", example = json!({"id": "b470dfe3a6d01b92", "user": "alice", "role": "admin", "csrf": "3635e66ffa341ec61f379781d219408e302da11d0c9731cbd10b6ba83dd74309", "expires_at": 1789166216})),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "A bearer token was sent, and this route reads a cookie's session"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No session: no cookie, a cookie this server does not know, or a session that ended"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the store failed"),
+    ),
+)]
+async fn read_session(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    client: crate::guard::Client,
+) -> axum::response::Response {
+    let (caller, session) = match auth::current_session(&state, &headers, client, now_seconds()) {
+        Ok(found) => found,
+        Err(problem) => return problem.into_response(),
+    };
+    (
+        [(header::VARY, "Cookie")],
+        Json(Identity {
+            id: caller.id,
+            user: caller.name,
+            role: caller.role.label().to_string(),
+            csrf: Some(session.csrf),
+            expires_at: Some(session.expires_at),
         }),
     )
         .into_response()
@@ -3380,8 +3431,7 @@ async fn log_out(
         Err(problem) => return problem.into_response(),
     };
     if caller.how != auth::How::Session {
-        return Problem::bad_request("this is for a session cookie, and you sent a token")
-            .into_response();
+        return auth::not_a_session().into_response();
     }
 
     if let Some(id) = auth::session_id(&headers)
@@ -5552,6 +5602,7 @@ pub(crate) fn now_seconds() -> i64 {
         setup_state,
         setup,
         log_in,
+        read_session,
         log_out,
         list_tokens,
         create_token,
@@ -9194,6 +9245,180 @@ mod tests {
             };
             assert_eq!(out.headers()["set-cookie"], cleared, "{door:?}");
         }
+    }
+
+    /// One request to `router`: its status, the headers named, and the body as JSON, or `null`.
+    async fn answered(
+        router: &Router,
+        request: Request<Body>,
+    ) -> (StatusCode, axum::http::HeaderMap, serde_json::Value) {
+        let answer = router.clone().oneshot(request).await.unwrap();
+        let (status, headers) = (answer.status(), answer.headers().clone());
+        let bytes = axum::body::to_bytes(answer.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let body = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+        (status, headers, body)
+    }
+
+    /// A reload reads the session back, on every door: the read with the cookie alone answers what
+    /// the login answered, its forgery token makes a change, and a logout ends the read. Both
+    /// answers that carry the token are kept by no cache, and no answer admits another origin.
+    #[tokio::test]
+    async fn a_reload_reads_the_session_back() {
+        let (_dir, state, _manager, _) = crate::testing::served();
+        for door in [crate::Door::Socket, crate::Door::Api, crate::Door::Console] {
+            let router = crate::testing::router(state.clone(), door);
+            let evil = ("origin", "https://evil.example");
+            let login = Request::builder()
+                .method("POST")
+                .uri("/api/session")
+                .header("content-type", "application/json")
+                .header(evil.0, evil.1)
+                .body(Body::from(
+                    r#"{"user": "tester", "password": "a long enough passphrase"}"#,
+                ))
+                .unwrap();
+            let (status, logged_in, identity) = answered(&router, login).await;
+            assert_eq!(status, StatusCode::OK, "{door:?} {identity}");
+            let jar = logged_in["set-cookie"].to_str().unwrap();
+            let cookie = jar.split(';').next().unwrap().to_string();
+            let read = |cookie: &str| {
+                Request::builder()
+                    .uri("/api/session")
+                    .header("cookie", cookie)
+                    .header(evil.0, evil.1)
+                    .body(Body::empty())
+                    .unwrap()
+            };
+            let (status, headers, back) = answered(&router, read(&cookie)).await;
+            assert_eq!(status, StatusCode::OK, "{door:?} {back}");
+            assert_eq!(back, identity, "{door:?}");
+            let lifetime = back["expires_at"].as_i64().unwrap() - now_seconds();
+            assert!((auth::SESSION_LIFETIME - 5..=auth::SESSION_LIFETIME).contains(&lifetime));
+            // The answer names the account and its session, and no part of the cookie.
+            let session_id = cookie.trim_start_matches("tadoru_session=");
+            let session_id = session_id.split('.').next().unwrap();
+            assert!(!back.to_string().contains(session_id), "{door:?} {back}");
+            let (_, settings, _) = answered(
+                &router,
+                Request::builder()
+                    .uri("/api/server")
+                    .header("cookie", &cookie)
+                    .header(evil.0, evil.1)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+            for (what, headers) in [("login", &logged_in), ("read", &headers)] {
+                assert_eq!(headers["cache-control"], "no-store", "{door:?} {what}");
+                assert_eq!(headers["vary"], "Cookie", "{door:?} {what}");
+            }
+            for headers in [&logged_in, &headers, &settings] {
+                assert!(
+                    !headers.contains_key("access-control-allow-origin")
+                        && !headers.contains_key("access-control-allow-credentials"),
+                    "{door:?} {headers:?}"
+                );
+            }
+
+            let change = Request::builder()
+                .method("PATCH")
+                .uri("/api/server")
+                .header("content-type", "application/json")
+                .header("cookie", &cookie)
+                .header("x-csrf-token", back["csrf"].as_str().unwrap())
+                .body(Body::from(r#"{"max_retries":6}"#))
+                .unwrap();
+            let (status, _, body) = answered(&router, change).await;
+            assert_eq!(status, StatusCode::OK, "{door:?} {body}");
+
+            let out = Request::builder()
+                .method("DELETE")
+                .uri("/api/session")
+                .header("cookie", &cookie)
+                .header("x-csrf-token", back["csrf"].as_str().unwrap())
+                .body(Body::empty())
+                .unwrap();
+            assert_eq!(answered(&router, out).await.0, StatusCode::NO_CONTENT);
+            let (status, _, body) = answered(&router, read(&cookie)).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{door:?} {body}");
+        }
+    }
+
+    /// The read of the session refuses everything that is not a live session cookie: no
+    /// credential, a cookie the server does not know, a session past its end, and a bearer token,
+    /// which gets 400. The socket proves nobody for it, though it does for `GET /api/server`.
+    #[tokio::test]
+    async fn the_session_read_takes_a_live_session_cookie_alone() {
+        let (_dir, state, _manager, _) = crate::testing::served();
+        let tester = state.auth.account_named("tester").unwrap().unwrap();
+        let (presented, ended) = tadoru_core::Presented::generate();
+        let now = now_seconds();
+        let row = state::Session {
+            id: presented.id.clone(),
+            verifier: tadoru_core::hash_token(&presented.secret),
+            account: tester.id.clone(),
+            csrf: String::from("the-forgery-token"),
+            created_at: now - auth::SESSION_LIFETIME,
+            expires_at: now,
+        };
+        let verifier = tester.verifier.clone().unwrap();
+        assert!(state.auth.start_session(&row, &verifier).unwrap());
+        let ended = format!("tadoru_session={}", ended.expose());
+        let bearer = format!("Bearer {}", crate::testing::TOKEN);
+        for door in [crate::Door::Socket, crate::Door::Api, crate::Door::Console] {
+            let router = crate::testing::router(state.clone(), door);
+            let read = |path: &str, credential: Option<(&str, &str)>| {
+                let mut request = Request::builder().uri(path);
+                if let Some((name, value)) = credential {
+                    request = request.header(name, value);
+                }
+                let mut request = request.body(Body::empty()).unwrap();
+                request.extensions_mut().insert(crate::Local {
+                    uid: 998,
+                    pid: None,
+                });
+                request
+            };
+            for (credential, want) in [
+                (None, StatusCode::UNAUTHORIZED),
+                (
+                    Some(("cookie", "tadoru_session=gone.not-a-secret")),
+                    StatusCode::UNAUTHORIZED,
+                ),
+                (Some(("cookie", ended.as_str())), StatusCode::UNAUTHORIZED),
+                (
+                    Some(("authorization", bearer.as_str())),
+                    StatusCode::BAD_REQUEST,
+                ),
+            ] {
+                let (status, _, body) = answered(&router, read("/api/session", credential)).await;
+                assert_eq!(status, want, "{door:?} {credential:?} {body}");
+                assert!(body.get("csrf").is_none(), "{door:?} {body}");
+            }
+            // The control: the same request on the socket reads the settings.
+            let (status, _, body) = answered(&router, read("/api/server", None)).await;
+            let want = match door {
+                crate::Door::Socket => StatusCode::OK,
+                crate::Door::Api | crate::Door::Console => StatusCode::UNAUTHORIZED,
+            };
+            assert_eq!(status, want, "{door:?} {body}");
+        }
+    }
+
+    /// The answer of `POST /api/setup` starts no session, so it carries no forgery token and no
+    /// end.
+    #[tokio::test]
+    async fn the_setup_answer_has_no_session() {
+        let (_dir, state, _manager, token) = crate::testing::fresh();
+        let router = crate::testing::router(state, crate::Door::Api);
+        let (status, _, body) = answered(&router, redeem_as(&token, "alice")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(
+            body.get("csrf").is_none() && body.get("expires_at").is_none(),
+            "{body}"
+        );
     }
 
     /// Trust the TCP peer of the test router, `192.0.2.9`, as a proxy of `api_trust`.

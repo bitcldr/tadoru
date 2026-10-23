@@ -286,6 +286,7 @@ pub const ROUTES: &[Route] = &[
     read("/api/queries", Needs::Viewer, false),
     read("/api/stats/hourly", Needs::Viewer, false),
     read("/api/stats/top", Needs::Viewer, false),
+    read("/api/session", Needs::Own, false),
     read("/api/tokens", Needs::Own, false),
     read("/api/accounts", Needs::Admin, false),
     read("/api/accounts/history", Needs::Admin, false),
@@ -1999,7 +2000,10 @@ mod tests {
             allow("/api/server").as_deref(),
             Some("GET, HEAD, PATCH, PUT")
         );
-        assert_eq!(allow("/api/session").as_deref(), Some("POST, DELETE"));
+        assert_eq!(
+            allow("/api/session").as_deref(),
+            Some("POST, GET, HEAD, DELETE")
+        );
         assert_eq!(
             allow("/api/zones/{id}").as_deref(),
             Some("GET, HEAD, PATCH, DELETE")

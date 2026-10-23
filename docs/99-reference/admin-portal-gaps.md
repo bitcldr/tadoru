@@ -17,7 +17,8 @@ API in phase 10, the web console, so A2 is planned there now and not in phase 08
 plans the other gaps that the console waits for, and its `00-phase.md` names them by issue. Since
 2026-10-20, `api_listen` serves the API over TLS (`10-web-console/01-console-listener.md`), so A1,
 A2, A5, S2 and S3 are closed on that path. `GET /api/setup` says whether setup is still needed
-(`10-web-console/02-session-and-node.md`), so E5 is closed.
+(`10-web-console/02-session-and-node.md`), so E5 is closed. `GET /api/session` reads the session
+back, and the login answer gives its end, so E3 is closed.
 
 ## How to read this file
 
@@ -215,7 +216,7 @@ root gains a write path it does not have offline. Nothing ships such an arrangem
 | --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
 | E1  | No cache view and no flush. The cache API design has `GET /api/cache` and `POST /api/cache/flush`. Some tasks below the routes are done, and no route task is. ADR-041 extends the socket trust of S1 to both routes.                                                                                                                                                                               | Designed (phase 06) | Important    | `docs/06-advanced-cache/04-cache-api.md:105-116, 520-566`, `docs/00-project/02-decisions.md:1266-1277`                                     |
 | E2  | One source cannot be turned off. The design keeps the files of a turned-off source, but `blocking.toml` has no such flag. A route for it also needs C1.                                                                                                                                                                                                                                             | Designed            | Important    | `docs/04-blocking-and-first-deploy/02-atomic-list-compilation.md:485-487`, `docs/04-blocking-and-first-deploy/06-client-groups.md:467-469` |
-| E3  | No route answers who is logged in, because `/api/session` has no `GET`. The role and the forgery token come only in the login answer, and the cookie is `HttpOnly`. After a reload or in a new tab, every change answers 403. The SPA must keep the token in web storage or ask for the password again. The login answer gives no expiry, and a session ends at eight hours whatever the user does. | Not designed        | Important    | `crates/api/src/routes.rs:53, 2120-2158, 2364-2547`, `crates/api/src/auth.rs:40, 357-360`                                                  |
+| E3  | No route answers who is logged in, because `/api/session` has no `GET`. The role and the forgery token come only in the login answer, and the cookie is `HttpOnly`. After a reload or in a new tab, every change answers 403. The SPA must keep the token in web storage or ask for the password again. The login answer gives no expiry, and a session ends at eight hours whatever the user does. | Closed              | Important    | `crates/api/src/routes.rs:53, 2120-2158, 2364-2547`, `crates/api/src/auth.rs:40, 357-360`                                                  |
 | E4  | No route lists sessions or ends one by its id. Sessions have their own table, and the token routes never read it. So `GET /api/tokens` lists no session, and `DELETE /api/tokens/{token}` answers 404 for one. Phase 16 names `02-sessions-and-tokens.md`, and that file does not exist.                                                                                                            | Designed (one line) | Important    | `crates/api/src/routes.rs:3603, 3764-3766`, `crates/state/src/auth.rs:131, 184`, `docs/16-authn-authz/00-phase.md:22-24`                   |
 | E5  | No open route says that no administrator exists yet. `POST /api/setup` answers 401 both for a wrong token and for a spent one. So the portal cannot choose between the setup screen and the login screen.                                                                                                                                                                                           | Closed              | Nice to have | `crates/api/src/routes.rs:31-74, 103-131, 2152`                                                                                            |
 | E6  | No route says whether a name is blocked for a client, and by which list, rule and group. `regex-test` exists on the command line only.                                                                                                                                                                                                                                                              | Not designed        | Important    | `tadoru/src/cli.rs:1230-1251`, `docs/04-blocking-and-first-deploy/04-blocking-responses.md:145-160`                                       |
@@ -260,7 +261,7 @@ root gains a write path it does not have offline. Nothing ships such an arrangem
 | 18 ops polish                                                                                   | IDN ([internationalized domain names](https://datatracker.ietf.org/doc/html/rfc5891)) in the API, and names from MAC ([media access control](https://en.wikipedia.org/wiki/MAC_address)) addresses for a dashboard                                                                         | None                    |
 
 No phase plans a fix for these blockers and important gaps: A2, A4, S1, S4, S5, S7, C1, C3 to
-C8, C11, D1, D3 to D8, D12, E2, E3, E6, E7, F1 to F4 and F8. Phases 06 and 16 close only part of
+C8, C11, D1, D3 to D8, D12, E2, E6, E7, F1 to F4 and F8. Phases 06 and 16 close only part of
 D2 and S6. C3, S5 and F1 are open tasks of phase 03, which is done. E2 has a design in phase 04, but
 no task builds the switch. The API work of phase 08 is written only in earlier files, and the
 phase file does not list it. Phase 09 lists its zone routes in `07-zone-types.md`, and the record
@@ -326,7 +327,7 @@ Six questions need an answer from the maintainer, and some need an ADR:
 
 ## J. A possible order of work
 
-1. Make a proxy safe and steady: S5, A5, E3, D6, and decision 2.
+1. Make a proxy safe and steady: S5, A5, D6, and decision 2.
 2. Close C1 and C11 with their schema, and C3 with them. Routes for `blocking.toml` and
    `clients.toml` are the largest gap for a home network portal. Phase 09 built the zone routes of
    C2 but the record change, which waits for its ADR.

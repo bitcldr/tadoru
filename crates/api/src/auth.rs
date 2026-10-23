@@ -318,13 +318,44 @@ pub(crate) fn caller(
     now: i64,
     changes: Changes,
 ) -> Result<Caller, Problem> {
-    let (id, how) = if let Some(presented) = bearer(headers) {
-        (from_token(state, &presented, address, now)?, How::Token)
+    proved(state, headers, address, now, changes).map(|(caller, _)| caller)
+}
+
+/// Who is calling, for `GET /api/session`: the caller of a session cookie and the row of its
+/// session, read once. It proves the caller as [`reader`] does, so a failure counts the same. A
+/// bearer token that proves somebody is 400, as for `DELETE /api/session`: it has no session to
+/// read back. The session is not touched, so the read does not move its end.
+pub fn current_session(
+    state: &ApiState,
+    headers: &HeaderMap,
+    client: crate::guard::Client,
+    now: i64,
+) -> Result<(Caller, state::Session), Problem> {
+    match proved(state, headers, client.0, now, Changes::No)? {
+        (caller, Some(session)) => Ok((caller, session)),
+        (_, None) => Err(not_a_session()),
+    }
+}
+
+/// The 400 of a route for a session cookie that a bearer token called.
+pub(crate) fn not_a_session() -> Problem {
+    Problem::bad_request("this is for a session cookie, and you sent a token")
+}
+
+/// Who is calling, and the row of the session where a session cookie proved them.
+fn proved(
+    state: &ApiState,
+    headers: &HeaderMap,
+    address: Option<std::net::IpAddr>,
+    now: i64,
+    changes: Changes,
+) -> Result<(Caller, Option<state::Session>), Problem> {
+    let proof = if let Some(presented) = bearer(headers) {
+        Proof::Token(from_token(state, &presented, address, now)?)
     } else if let Some(presented) = cookie(headers) {
-        (
-            from_session(state, &presented, headers, address, now, changes)?,
-            How::Session,
-        )
+        Proof::Session(from_session(
+            state, &presented, headers, address, now, changes,
+        )?)
     } else {
         return Err(unauthenticated(
             "this request carries no credentials. Send Authorization: Bearer with \
@@ -339,7 +370,7 @@ pub(crate) fn caller(
     // been renamed in between named nobody.
     let Some(account) = state
         .auth
-        .account(&id)
+        .account(proof.account())
         .map_err(|error| Problem::storage("The account could not be read", error))?
     else {
         // The row is gone and the credential that pointed at it should have gone
@@ -349,12 +380,35 @@ pub(crate) fn caller(
             "that credential names an account this server does not have",
         ));
     };
-    Ok(Caller {
-        id: account.id,
-        name: account.name,
-        role: account.role,
-        how,
-    })
+    let (how, session) = match proof {
+        Proof::Token(_) => (How::Token, None),
+        Proof::Session(session) => (How::Session, Some(session)),
+    };
+    Ok((
+        Caller {
+            id: account.id,
+            name: account.name,
+            role: account.role,
+            how,
+        },
+        session,
+    ))
+}
+
+/// What a credential proved: the account of a bearer token, or the row of a session.
+enum Proof {
+    Token(String),
+    Session(state::Session),
+}
+
+impl Proof {
+    /// The identifier of the account the credential acts as.
+    fn account(&self) -> &str {
+        match self {
+            Self::Token(account) => account,
+            Self::Session(session) => &session.account,
+        }
+    }
 }
 
 /// Which account a bearer token acts as.
@@ -396,7 +450,7 @@ fn from_token(
     Ok(account)
 }
 
-/// Which account a session cookie belongs to, with the forgery check.
+/// The session of a session cookie, with the forgery check.
 fn from_session(
     state: &ApiState,
     presented: &Presented,
@@ -404,7 +458,7 @@ fn from_session(
     address: Option<std::net::IpAddr>,
     now: i64,
     changes: Changes,
-) -> Result<String, Problem> {
+) -> Result<state::Session, Problem> {
     let attempt = state
         .attempts
         .allow(&Key::of(Class::Credential, address, &presented.id))?;
@@ -448,7 +502,7 @@ fn from_session(
             ));
         }
     }
-    Ok(session.account)
+    Ok(session)
 }
 
 /// The token in `Authorization: Bearer`, when there is one.
@@ -1108,6 +1162,49 @@ mod tests {
             );
         }
         headers
+    }
+
+    /// The read of a session does not move its end. Two reads an hour apart give the end of the
+    /// login and leave the row as it was, and a read at that end is refused.
+    #[test]
+    fn reading_the_session_does_not_move_its_end() {
+        let (_dir, state, _manager, _) = crate::testing::served();
+        let tester = state.auth.account_named("tester").unwrap().unwrap();
+        let (presented, whole) = Presented::generate();
+        let login = 1_789_137_416;
+        let row = state::Session {
+            id: presented.id.clone(),
+            verifier: tadoru_core::hash_token(&presented.secret),
+            account: tester.id.clone(),
+            csrf: String::from("the-forgery-token"),
+            created_at: login,
+            expires_at: login + SESSION_LIFETIME,
+        };
+        assert!(
+            state
+                .auth
+                .start_session(&row, tester.verifier.as_deref().unwrap())
+                .unwrap()
+        );
+        let cookie = format!("{COOKIE}={}", whole.expose());
+        let headers = headers(&[("cookie", &cookie)]);
+        let read = |now| current_session(&state, &headers, crate::guard::Client(None), now);
+        for now in [login, login + 3600] {
+            let (caller, session) = read(now).unwrap();
+            assert_eq!(
+                (caller.id.as_str(), caller.how),
+                (tester.id.as_str(), How::Session)
+            );
+            assert_eq!(session.expires_at, login + SESSION_LIFETIME);
+            assert_eq!(session.csrf, "the-forgery-token");
+        }
+        let stored = state.auth.session(&presented.id).unwrap().unwrap();
+        assert_eq!(
+            (stored.created_at, stored.expires_at),
+            (row.created_at, row.expires_at)
+        );
+        let refused = read(login + SESSION_LIFETIME).unwrap_err();
+        assert_eq!(refused.status, 401);
     }
 
     /// The kernel's word counts on the socket door alone. A request of a TCP door, or of no door,
