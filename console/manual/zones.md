@@ -123,8 +123,7 @@ These fields are for a stub zone:
 
 A name must be a full name. Say you write `dc1` alone. The server reads it as the name `dc1.` at the
 root. It is not a server of your zone. The row then says so in yellow-brown and shows the name to
-write,
-such as `dc1.corp.example`. The hint does not stop you from adding the zone.
+write, such as `dc1.corp.example`. The hint does not stop you from adding the zone.
 
 A server inside the zone must have an address. Say you leave "Addresses" empty. The dialog then
 sends nothing and moves the focus to the field. Under the field, it shows this line:
@@ -150,9 +149,8 @@ a file". The dialog sends nothing:
 - The browser cannot read the file. Choose it again.
 
 The server can find an error in the file. Then the dialog shows its words above the fields, with the
-name of the file, such
-as "home.arpa.zone: line 7: ...". Fix the file, then choose it again. A large file
-over a slow link can end in a time-out. Then run `tadoru zone import` on the server.
+name of the file, such as "home.arpa.zone: line 7: ...". Fix the file, then choose it again. A large
+file over a slow link can end in a time-out. Then run `tadoru zone import` on the server.
 
 If the id is in use, the words of the server show under "Id". If the server refuses something
 else, such as a name that is not valid, its words show above the fields. The dialog stays open,
@@ -302,18 +300,16 @@ off while a change or a read is in progress, so you cannot send two changes at o
   words. It shows the words of the server, which name the file and the line. The zone stays
   frozen. Fix the file and click "Thaw" again.
 - "Replace records from a file" opens a dialog that asks "Replace the records of home.arpa?" The
-  server deletes every record of the zone, also the records that are off, and serves the records of
-  your file in their place. The serial comes from the file. The dialog offers "Download zone file"
-  first, so you can keep a copy. Click "Choose a file", pick a zone file, and click "Replace
+  server deletes every record of the zone, also the records that are off, and serves the records
+  of your file in their place. The serial comes from the file. The dialog offers "Download zone
+  file" first, so you can keep a copy. Click "Choose a file", pick a zone file, and click "Replace
   records". The file must be UTF-8 text, up to 16 MiB. The toast says "Records of home.arpa
   replaced" with "Show in History", and the page reads the zone and its records again. If the
   server refuses the file, the dialog stays open with your file, and the focus moves to the words
   of the server. They name the file and the line. Fix the file, choose it again, and click
   "Replace records". A file over the limit (413), a slow link (408) or a busy server (503) shows a
-  toast with the words
-  of the server. The dialog stays open with your file. A zone that is off stays off with its new
-  records. A frozen zone has no
-  "Replace records from a file".
+  toast with the words of the server. The dialog stays open with your file. A zone that is off
+  stays off with its new records. A frozen zone has no "Replace records from a file".
 - "Takes updates: replace its records on the server." is a disabled line. A zone with an update
   rule takes changes from other programs, so the console cannot replace its records. To replace
   them, freeze the zone, copy the file to its `records.zone` on the server, and thaw the zone.
