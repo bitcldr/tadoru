@@ -25,6 +25,8 @@ pub(in crate::command) struct OwedResult {
     key: state::RecordKey,
     command: CommandId,
     kind: OwedKind,
+    /// Whether a try that left it owed was logged: one warning for each entry (task 7a1b).
+    warned: bool,
 }
 
 /// What a result of this process owes.
@@ -67,6 +69,7 @@ impl OwedResult {
             key,
             command,
             kind: OwedKind::Append { before, stage },
+            warned: false,
         }
     }
 
@@ -76,6 +79,7 @@ impl OwedResult {
             key,
             command,
             kind: OwedKind::Landed { served },
+            warned: false,
         }
     }
 
@@ -406,6 +410,17 @@ pub(super) fn settled_answer(
             detail: reason,
         },
     }
+}
+
+/// The reason of the stop of a zone where the ledger and this process disagree on the change of
+/// records `command`, as `what` says. It names only what works now: until the start checks the
+/// rows against the journals (task 8a), the next start reads the zone again.
+fn stop_reason(command: &CommandId, what: &str) -> String {
+    format!(
+        "the ledger and this process disagree on the change of records {command}: {what}. The \
+         zone answers SERVFAIL and takes no change until the server stops, and the next start \
+         reads the zone again"
+    )
 }
 
 /// What one call of the settlement of the ledger came to, where it says: done, or the ledger and
@@ -782,6 +797,7 @@ impl ConfigManager {
                 key: of.key,
                 command: of.command.clone(),
                 kind,
+                warned: false,
             },
         );
         Settled::Owed
@@ -792,11 +808,7 @@ impl ConfigManager {
     /// start checks the rows against the journals (task 8a), the next start reads the zone again.
     fn disagree(&self, of: &Settling<'_>, known: state::JournalPlace, what: &str) -> Settled {
         let (command, zone) = (of.command, of.zone);
-        let reason = format!(
-            "the ledger and this process disagree on the change of records {command}: {what}. \
-             The zone answers SERVFAIL and takes no change until the server stops, and the next \
-             start reads the zone again"
-        );
+        let reason = stop_reason(command, what);
         tracing::error!(%command, %zone, %what, "a change of records and the ledger disagree");
         self.set_head(zone, Head::Unsettled { known });
         self.stop_zone(zone, &reason);
