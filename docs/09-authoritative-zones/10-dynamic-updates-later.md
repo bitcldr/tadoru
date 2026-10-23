@@ -132,7 +132,7 @@ the design of each stays in `05-dynamic-updates.md`.
       zone with no damage, its journal is read again after an hour or once the file shrinks or is
       replaced, and each read that finds the damage warns (`manual/troubleshooting.md`). The count
       of the octets of a plan reads a frame at a time too.
-- [ ] The frames, 8 of 9: a journal of the same id that ends before the served end, or holds another
+- [x] The frames, 8 of 9: a journal of the same id that ends before the served end, or holds another
       history there, lasts as damage does (`Lasting`), and so does not starve the other zones.
 - [ ] The frames, 9 of 9: the prune reads its copy again before the head moves: whole outside the
       lock, and the frames of the last append under it. After the rename it checks that

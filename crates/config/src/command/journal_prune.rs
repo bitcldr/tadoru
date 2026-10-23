@@ -20,12 +20,12 @@ use zone::journal::Header;
 use super::ConfigManager;
 use super::updates::{Head, ZoneState, history_start};
 use crate::journal::FILE;
-use crate::journal::JournalFileError;
 use crate::journal::chain::{Standing, named_by, recorded};
 use crate::journal::prune::{
     DUE_FRAMES, DUE_OCTETS, Due, Kept, Left, Now, Plan, Unread, Zone, next, plan,
 };
 use crate::journal::rewrite::{Copy, Renamed, Served};
+use crate::journal::{JournalFileError, Lasting};
 
 /// How many rounds a prune copies, outside the lock of the applier and back under it, before it
 /// gives up its tick. A proposal of ADR-151, which the build can move.
@@ -47,21 +47,6 @@ pub(super) struct Waiting {
     gave_up: bool,
     /// The damage that its copy found last, which puts it behind every zone that has none.
     damaged: Option<Found>,
-}
-
-/// What lasts in a journal and stops its copy, as [`Pruned::Damaged`] says.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Lasting {
-    /// A damaged frame.
-    Frame(zone::journal::Damage),
-}
-
-impl core::fmt::Display for Lasting {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::Frame(why) => write!(f, "{why:?}"),
-        }
-    }
 }
 
 /// The damage that the copy of a prune found in a journal, and the file it found it in.
@@ -345,7 +330,7 @@ impl ConfigManager {
                         at,
                     });
                 }
-                tracing::warn!(zone = %id, offset, %why, "the journal of a zone holds a damaged frame, so its prune waits behind the other due zones");
+                tracing::warn!(zone = %id, offset, %why, "the copy of the journal of a zone meets damage that lasts, so its prune waits behind the other due zones");
             }
             // A zone that changed under the copy, or a failure, keeps its place in the order.
             Ok(Pruned::Changed) => {}
@@ -742,10 +727,9 @@ impl ConfigManager {
     ) -> Result<Pruned, JournalFileError> {
         match self.prune_copy(id, journal, base, served) {
             Err(JournalFileError::Changed { .. }) => Ok(Pruned::Changed),
-            Err(JournalFileError::Damaged { offset, why, .. }) => Ok(Pruned::Damaged {
-                offset,
-                why: Lasting::Frame(why),
-            }),
+            Err(JournalFileError::Damaged { offset, why, .. }) => {
+                Ok(Pruned::Damaged { offset, why })
+            }
             other => other,
         }
     }

@@ -21,7 +21,8 @@ use zone::ZoneId;
 use zone::journal::{Frames, Header, HeaderReadError, Stop};
 
 use super::{
-    FILE, JournalFileError, file_mode, history_start, history_step, io, offset, sync_directory,
+    FILE, JournalFileError, Lasting, file_mode, history_start, history_step, io, offset,
+    sync_directory,
 };
 
 /// The name of the copy of a prune, in the directory of its zone. It is not `updates.jnl.new`, so
@@ -278,10 +279,7 @@ impl Copy {
             copy.end_offset = frames.offset();
         }
         if history != served.history {
-            return Err(changed(
-                &copy.old,
-                "holds another history at the end that the zone serves",
-            ));
+            return Err(lasting(&copy.old, copy.end_offset, Lasting::OtherHistory));
         }
         out.flush().map_err(written)?;
         drop(out);
@@ -477,7 +475,7 @@ impl Drop for Copy {
 fn ended<R: Read>(path: &Path, frames: &Frames<R>) -> JournalFileError {
     match frames.stopped() {
         Some(Stop::Damaged(why)) => damaged(path, frames.offset(), why),
-        _ => changed(path, "ends before the end that the zone serves"),
+        _ => lasting(path, frames.offset(), Lasting::EndsEarly),
     }
 }
 
@@ -496,6 +494,11 @@ fn changed(path: &Path, what: &str) -> JournalFileError {
 
 /// The refusal of a copy that found a damaged frame at `offset`.
 fn damaged(path: &Path, offset: u64, why: zone::journal::Damage) -> JournalFileError {
+    lasting(path, offset, Lasting::Frame(why))
+}
+
+/// The refusal of a copy that found at `offset` what lasts in the journal.
+fn lasting(path: &Path, offset: u64, why: Lasting) -> JournalFileError {
     JournalFileError::Damaged {
         path: path.to_path_buf(),
         offset,
@@ -603,9 +606,10 @@ mod tests {
     }
 
     /// The copy stops at the end that the zone serves, though the file holds more, and those
-    /// frames come with a delta. A file that ends before that end, cut between frames or inside
-    /// one, or that holds another history at it, changed. A damaged frame before it is damage at
-    /// its offset. A journal of another zone with the same id is refused as such.
+    /// frames come with a delta. A file of the same journal that ends before that end, cut
+    /// between frames or inside one, or that holds another history at it, lasts as damage at the
+    /// offset where it ends or at the end. A damaged frame before it is damage at its offset. A
+    /// journal of another zone with the same id is refused as such.
     #[test]
     fn a_copy_reaches_the_end_that_the_zone_serves_and_no_more() {
         let dir = tempfile::tempdir().unwrap();
@@ -650,10 +654,11 @@ mod tests {
             assert!(!pruned(&zones).exists());
             refused
         };
+        let at = |end: usize| u64::try_from(end).unwrap();
         for cut in [ends[5], ends[5] + 9] {
             let refused = refusal(&whole[..cut], served6);
             assert!(
-                matches!(refused, JournalFileError::Changed { .. }),
+                matches!(refused, JournalFileError::Damaged { offset, why: Lasting::EndsEarly, .. } if offset == at(ends[5])),
                 "{refused}"
             );
         }
@@ -663,7 +668,7 @@ mod tests {
         };
         let refused = refusal(&whole, other);
         assert!(
-            matches!(refused, JournalFileError::Changed { .. }),
+            matches!(refused, JournalFileError::Damaged { offset, why: Lasting::OtherHistory, .. } if offset == at(ends[6])),
             "{refused}"
         );
         let mut flipped = whole.clone();
@@ -671,7 +676,7 @@ mod tests {
         let refused = refusal(&flipped, served6);
         let at = u64::try_from(ends[4]).unwrap();
         assert!(
-            matches!(refused, JournalFileError::Damaged { offset, why: Damage::Checksum, .. } if offset == at),
+            matches!(refused, JournalFileError::Damaged { offset, why: Lasting::Frame(Damage::Checksum), .. } if offset == at),
             "{refused}"
         );
 
@@ -738,8 +743,9 @@ mod tests {
     }
 
     /// A short frame after the end is no part of the delta, and a damaged one is damage. Another
-    /// journal in place, or a file cut below the end, is a change under the copy, and so is a make
-    /// whose journal is another or lacks the base. Each keeps the journal.
+    /// journal in place, the header of another zone with the same id, or a file cut below the end,
+    /// is a change under the copy, and so is a make whose journal is another or lacks the base.
+    /// Each keeps the journal.
     #[test]
     fn a_journal_that_changed_under_the_copy_refuses_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -763,9 +769,19 @@ mod tests {
         let at = u64::try_from(whole.len()).unwrap();
         assert!(matches!(
             copy.delta(),
-            Err(JournalFileError::Damaged { offset, why: Damage::Length, .. }) if offset == at
+            Err(JournalFileError::Damaged { offset, why: Lasting::Frame(Damage::Length), .. }) if offset == at
         ));
         std::fs::write(&path, &whole[..whole.len() - 10]).unwrap();
+        changed(copy.delta());
+        // The header of another zone, with the id and the base of this journal.
+        let mut elsewhere = Vec::new();
+        Header {
+            zone: ZoneId::new("other-test").unwrap(),
+            ..reading(&zones).header
+        }
+        .write(&mut elsewhere);
+        elsewhere.extend_from_slice(&whole[Header::OCTETS..]);
+        std::fs::write(&path, &elsewhere).unwrap();
         changed(copy.delta());
         std::fs::write(&path, &whole).unwrap();
         drop(copy);

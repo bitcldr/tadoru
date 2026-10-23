@@ -786,19 +786,43 @@ pub enum JournalFileError {
     #[error("{path}: transaction {sequence} does not write the checksum that it comes with")]
     Copied { path: PathBuf, sequence: u64 },
     /// The journal changed under the copy of a prune, which gives the copy up (ADR-151): another
-    /// journal in place, a file cut below the end of the copy, or a file that ends before the end
-    /// that the zone serves.
+    /// journal in place, or a file cut below the end of the copy.
     #[error("{path}: the journal {what}, so the prune gives its copy up")]
     Changed { path: PathBuf, what: String },
-    /// The copy of a prune found a damaged frame at `offset`, which no later tick reads otherwise.
-    #[error(
-        "{path}: the frame at octet {offset} is damaged ({why:?}), so the prune gives its copy up"
-    )]
+    /// The copy of a prune found at `offset` what no later tick reads otherwise: a damaged frame,
+    /// or a journal of the same id that ends before the end that the zone serves, or holds another
+    /// history there.
+    #[error("{path}: at octet {offset} the journal {why}, so the prune gives its copy up")]
     Damaged {
         path: PathBuf,
         offset: u64,
-        why: zone::journal::Damage,
+        why: Lasting,
     },
+}
+
+/// What lasts in a journal and stops the copy of a prune, as [`JournalFileError::Damaged`] says.
+/// The frames at or below the end that a zone serves are synced and only grow, while the journal
+/// keeps its id, so none of these passes with time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lasting {
+    /// A damaged frame.
+    Frame(zone::journal::Damage),
+    /// The journal ends before the end that the zone serves.
+    EndsEarly,
+    /// The journal holds another history at the end that the zone serves.
+    OtherHistory,
+}
+
+impl core::fmt::Display for Lasting {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Frame(why) => write!(f, "holds a damaged frame ({why:?})"),
+            Self::EndsEarly => f.write_str("ends before the end that the zone serves"),
+            Self::OtherHistory => {
+                f.write_str("holds another history at the end that the zone serves")
+            }
+        }
+    }
 }
 
 /// What follows the last whole transaction of the file.
