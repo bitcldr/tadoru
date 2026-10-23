@@ -218,7 +218,7 @@ the design of each stays in `05-dynamic-updates.md`.
       later word of a mark passes only where the change times the record of that line, as the
       reader cuts its comment. The input that the target found refused is a regression, which
       `tests/regressions.rs` replays. The old inputs kept in the repository keep their meaning.
-- [ ] Aging, A2b-3 (needs A1b): the marks in `Zone::export`, each line with the time of its own
+- [x] Aging, A2b-3 (needs A1b): the marks in `Zone::export`, each line with the time of its own
       record (`time_of`). Tests of the order of the export against the order of the times, and of
       the bound of A1b against the export with marks.
 - [ ] Aging, A2b-4 (needs A2b-3): the checkpoint: `change_between` in `config` writes the add alone

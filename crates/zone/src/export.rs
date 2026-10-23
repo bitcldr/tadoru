@@ -8,7 +8,8 @@
 //!
 //! This writes a whole zone from its records. It keeps no comment and no layout of the file it was
 //! read from. A record turned off goes out as its `;off` line (ADR-069), which another server reads
-//! as a comment.
+//! as a comment. A served record with a time ends its line with its `;refreshed=` mark (ADR-156
+//! point 5), which another server reads as a comment too.
 
 use core::fmt;
 
@@ -34,7 +35,10 @@ impl Zone {
     /// alone.
     ///
     /// Each owner is written relative to the apex. The names inside the data are absolute, as the
-    /// `Display` of `RData` writes them, so every reader reads them the same way. A lifetime is
+    /// `Display` of `RData` writes them, so every reader reads them the same way. A served record
+    /// with a time ends its line with ` ;refreshed=<time>`, its own time by its line
+    /// ([`Zone::time_of`]), so the text reads back with every time of the zone. An `;off` line, the
+    /// SOA and an ANAME line have no time and no mark. A lifetime is
     /// written only where it differs from `$TTL`. A type outside the text list of the reader is
     /// written in the generic form of RFC 3597 section 5, its bytes in hex: the reader refuses the
     /// text form of such a type, also where `dns-proto` decodes it, as MB or AFSDB.
@@ -167,6 +171,8 @@ struct Line<'z> {
     /// The type word: the mnemonic of the type, `TYPE` and its number, or `ANAME`.
     rtype: String,
     data: Data<'z>,
+    /// The time of the record of the line, which its mark writes (ADR-156 point 5).
+    time: Option<Refreshed>,
 }
 
 /// What a line holds after its type.
@@ -208,6 +214,7 @@ impl<'z> Export<'z> {
                 ttl: record.ttl,
                 rtype: record.record_type().to_string(),
                 data: Data::Record(record),
+                time: zone.time_of(record),
             })
             .collect();
         for owner in zone.anames.values() {
@@ -217,6 +224,7 @@ impl<'z> Export<'z> {
                 ttl: owner.ttl(),
                 rtype: String::from("ANAME"),
                 data: Data::Aname(target),
+                time: None,
             }));
         }
         // `$TTL` before the records turned off join, so turning one off leaves it as it was.
@@ -227,6 +235,7 @@ impl<'z> Export<'z> {
             ttl: record.ttl,
             rtype: record.record_type().to_string(),
             data: Data::Record(record),
+            time: None,
         }));
         // Stable, so the records of one owner and one type keep the order the zone holds them in.
         // The apex sorts first, because every other name of the zone is below it. A record turned
@@ -329,11 +338,12 @@ impl fmt::Display for Export<'_> {
                 Data::Record(record) => match &record.rdata {
                     RData::Soa(soa) => write_soa(out, soa, column)?,
                     rdata if crate::master::HELD.contains(&record.record_type()) => {
-                        writeln!(out, "{rdata}")?;
+                        write!(out, "{rdata}")?;
+                        write_mark(out, line.time)?;
                     }
                     rdata => {
                         write_generic(out, rdata)?;
-                        writeln!(out)?;
+                        write_mark(out, line.time)?;
                     }
                 },
                 Data::Aname(target) => writeln!(out, "{target}")?,
@@ -341,6 +351,21 @@ impl fmt::Display for Export<'_> {
         }
         Ok(())
     }
+}
+
+/// The end of the line of a served record: its `;refreshed=` mark where it has a time, after one
+/// blank, then the line end. The data ends in a word, a quoted string or the hex of the generic
+/// form, so the mark starts a comment of its own (ADR-156 point 5).
+fn write_mark(out: &mut fmt::Formatter<'_>, time: Option<Refreshed>) -> fmt::Result {
+    if let Some(time) = time {
+        write!(
+            out,
+            " {}{}",
+            crate::master::REFRESHED,
+            crate::civil::moment_text(time.get())
+        )?;
+    }
+    writeln!(out)
 }
 
 /// The SOA after its type: the two names, then each number on a line of its own with its name in
@@ -689,6 +714,78 @@ MiXeD    IN A     192.168.1.33
         assert!(exported.contains("\nwww "), "{exported}");
     }
 
+    /// The time of each served record, by its key, as the zone holds it.
+    fn times(zone: &Zone) -> Vec<(crate::RecordKey, u64)> {
+        let mut times: Vec<(crate::RecordKey, u64)> = zone
+            .times()
+            .into_iter()
+            .map(|(record, time)| (crate::record_key(record), time.get()))
+            .collect();
+        times.sort();
+        times
+    }
+
+    /// The export writes the time of each record on its own line, so it reads back with the same
+    /// time of each record by its key (A2b-3, ADR-156 point 5). The cases: the NS and the A of the
+    /// apex with other times, where the export writes NS before A against the order of the types
+    /// of `Zone::times`; two A records of one owner that the zone holds out of canonical order,
+    /// with other times; timed and static neighbours; a long owner; generic data; a TXT with
+    /// blanks; an ANAME and a record turned off beside them, with no mark. Break: the times zipped
+    /// in the order of `Zone::times` rather than taken by the line.
+    #[test]
+    fn an_export_writes_the_time_of_each_record_on_its_line() {
+        let long = "l".repeat(63);
+        let text = format!(
+            "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n\
+             @ IN NS ns ;refreshed=2026-10-03T00:00:00Z\n\
+             @ IN A 192.0.2.80 ;refreshed=2026-10-01T00:00:00Z\n\
+             ns IN A 192.0.2.1\n\
+             www IN A 192.0.2.9 ;refreshed=2026-10-05T00:00:00Z\n\
+             www IN A 192.0.2.2 ;refreshed=2026-10-04T00:00:00Z\n\
+             www IN AAAA 2001:db8::1\n\
+             {long} IN A 192.0.2.3 ;refreshed=9999-12-31T23:59:59Z\n\
+             gen IN TYPE65000 \\# 2 ABCD ;refreshed=1970-01-01T00:00:01Z\n\
+             txt IN TXT \"a b ; c\" \"d\" ;refreshed=2026-10-06T00:00:00Z\n\
+             flat IN ANAME www.home.arpa.\n\
+             ;off gone IN A 192.0.2.40\n"
+        );
+        let first = zone("home.arpa", &text);
+        assert_eq!(first.times().len(), 7);
+        let exported = first.export();
+        let second = zone("home.arpa", &exported);
+        assert_eq!(times(&second), times(&first), "{exported}");
+        assert_eq!(content(&second), content(&first), "{exported}");
+        assert_eq!(turned_off(&second), turned_off(&first), "{exported}");
+        assert_eq!(second.export(), exported);
+        let line = |start: &str| {
+            exported
+                .lines()
+                .find(|line| line.starts_with(start))
+                .unwrap_or_else(|| panic!("{start}\n{exported}"))
+        };
+        assert!(
+            line("@ ").contains(" SOA ") && !line("@ ").contains(";refreshed="),
+            "{exported}"
+        );
+        for (start, mark) in [
+            ("ns ", None),
+            ("flat ", None),
+            (";off gone", None),
+            ("gen ", Some("1970-01-01T00:00:01Z")),
+        ] {
+            let found = line(start);
+            match mark {
+                Some(mark) => assert!(found.ends_with(&format!(" ;refreshed={mark}")), "{found}"),
+                None => assert!(!found.contains(";refreshed="), "{found}"),
+            }
+        }
+        // Every line ends with no blank after its mark.
+        assert!(
+            exported.lines().all(|line| !line.ends_with(' ')),
+            "{exported}"
+        );
+    }
+
     /// Of two lifetimes that as many records carry, `$TTL` takes the smaller.
     #[test]
     fn a_tie_of_lifetimes_gives_the_smaller() {
@@ -703,7 +800,8 @@ MiXeD    IN A     192.168.1.33
 
     /// The bound of a zone holds its export: the rich zone, a zone at the widest of every column,
     /// and many zones that a seeded generator writes, with long and escaped owners, long lifetimes,
-    /// generic data, records turned off and ANAME sets (ADR-094).
+    /// generic data, records turned off, ANAME sets, and marks of times, whose export reads back
+    /// with the same times (ADR-094, A2b-3).
     #[test]
     fn the_text_bound_holds_the_export() {
         let holds = |zone: &Zone| {
@@ -722,7 +820,7 @@ MiXeD    IN A     192.168.1.33
              ( 4294967295 4294967295 4294967295 4294967295 4294967295 )\n\
              @ 2147483647 IN NS ns\n\
              ns 1 IN A 192.0.2.1\n\
-             {long}.{long} 2147483647 IN TYPE65534 \\# 0\n\
+             {long}.{long} 2147483647 IN TYPE65534 \\# 0 ;refreshed=9999-12-31T23:59:59Z\n\
              ;off a 7 IN TYPE65000 \\# 1 00\n"
         );
         holds(&zone("home.arpa", &widest));
@@ -764,9 +862,48 @@ MiXeD    IN A     192.168.1.33
                     0 if !data.starts_with("ANAME") => ";off ",
                     _ => "",
                 };
-                text.push_str(&format!("{off}{label}-{at} {ttl} IN {data}\n"));
+                // A served record that is no ANAME takes a mark two times of three, at the first
+                // second, a time of now, or the last second of a mark (A2b-3).
+                let times = [1, 1_792_627_200, Refreshed::MAX];
+                let mark = match (off, data.starts_with("ANAME"), next(3)) {
+                    ("", false, 0 | 1) => format!(
+                        " ;refreshed={}",
+                        crate::civil::moment_text(times[usize::try_from(next(3)).unwrap()])
+                    ),
+                    _ => String::new(),
+                };
+                text.push_str(&format!("{off}{label}-{at} {ttl} IN {data}{mark}\n"));
             }
-            holds(&zone("home.arpa", &text));
+            let first = zone("home.arpa", &text);
+            holds(&first);
+            let second = zone("home.arpa", &first.export());
+            assert_eq!(times(&second), times(&first), "{text}");
+        }
+    }
+
+    /// One mark adds exactly what the bound counts for it: a zone exported with and without the
+    /// mark of one record differs by [`TIME_SLACK`] octets, on a line with no comment and on the
+    /// widest line (review B4N-003). Break: a mark of 33 octets or more.
+    #[test]
+    fn a_mark_adds_what_the_bound_counts() {
+        let long = "l".repeat(63);
+        let head =
+            "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\nns IN A 192.0.2.1\n";
+        for line in [
+            String::from("www IN A 192.0.2.80"),
+            format!("{long}.{long} 2147483647 IN TYPE65534 \\# 0"),
+        ] {
+            let plain = zone("home.arpa", &format!("{head}{line}\n")).export();
+            let marked = zone(
+                "home.arpa",
+                &format!("{head}{line} ;refreshed=2026-10-01T00:00:00Z\n"),
+            )
+            .export();
+            assert_eq!(
+                u64::try_from(marked.len() - plain.len()).unwrap(),
+                TIME_SLACK,
+                "{marked}"
+            );
         }
     }
 

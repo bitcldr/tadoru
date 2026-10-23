@@ -190,8 +190,8 @@ fn sent<T>(item: T) -> Sent<T> {
 /// gives none, a new record is static, a delete and an add of the same record keeps
 /// its time, and a change of the SOA (every change has one) keeps the others. A new lifetime and a
 /// new case of the owner are a removal and an add of one identity, so the record keeps its time
-/// (A1a4). Each zone after holds only timed keys that it serves, and its export writes no mark
-/// until A2b. Breaks: keep the time of a removed record in `Replaying::remove_as_written`; drop the
+/// (A1a4). Each zone after holds only timed keys that it serves, and its export, which writes
+/// the mark of every time since A2b-3, reads back with the same times. Breaks: keep the time of a removed record in `Replaying::remove_as_written`; drop the
 /// carry of `Change::carry_times`, and the rows of a replacement lose the time.
 #[test]
 fn the_writers_keep_and_drop_the_times() {
@@ -263,7 +263,8 @@ fn the_writers_keep_and_drop_the_times() {
     for (label, zone, want) in cases {
         assert_eq!(times(&zone), want, "{label}");
         assert!(held(&zone), "{label}");
-        assert!(!zone.export().contains(";refreshed="), "{label}: a mark");
+        let again = Zone::read(zone.id().clone(), zone.apex().clone(), &zone.export()).unwrap();
+        assert_eq!(times(&again), want, "{label}: the export");
     }
 }
 

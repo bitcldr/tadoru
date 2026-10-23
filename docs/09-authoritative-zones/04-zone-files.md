@@ -342,8 +342,11 @@ for `$TTL` takes the smaller. The numbers of the SOA carry their names in commen
 the case of its record. A zone keeps one lifetime per ANAME owner, the smallest of its lines, so
 each ANAME line of an owner goes out with that one.
 
-The zone holds no refresh time yet, so the export writes none. It comes with the feature that adds
-it to the zone. Each disabled record goes out as an `;off` line after the records of its owner and
+A served record with a time ends its line with ` ;refreshed=<time>`, its own time by its line
+(`Zone::time_of`), so the export reads back with every time of the zone (ADR-156 point 5). The SOA,
+an ANAME line and an `;off` line have no time and no mark. Every time of a zone is in the range of
+a mark, so the export writes each, and the bound of the text counts 32 octets for each mark. Each
+disabled record goes out as an `;off` line after the records of its owner and
 type, with its data on that one line, and `$TTL` counts the served records alone.
 
 The export reads back into the same zone where it fits the bounds of the reader. It can be larger
@@ -579,7 +582,7 @@ that changes. A link also costs no `fsync` of its own, where a copy costs one pe
       the display table of types names a type that the frozen list lacks.
 - [x] `Zone::export`.
 - [x] `Zone::export` writes the `;off` lines.
-- [ ] `Zone::export` writes the `;refreshed=` comments (aging A2b of `10-dynamic-updates-later.md`,
+- [x] `Zone::export` writes the `;refreshed=` comments (aging A2b-3 of `10-dynamic-updates-later.md`,
       ADR-156).
 - [x] `tadoru zone export` and `tadoru zone import`, with `manual/cli.md`.
 - [x] `tadoru zone import` against a running server, through `PUT /api/zones/{id}/import`

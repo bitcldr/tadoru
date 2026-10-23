@@ -2070,14 +2070,14 @@ As built so far (A1a2 to A1b6):
   time that a writer writes before A3, and A3 waits for A2b, as the maintainer ordered on
   2026-10-22. A replacement with another identity, such as a CNAME with another target, carries no
   time.
-- The export writes no mark until A2b. So a checkpoint that writes the whole export drops the marks
-  of a zone, and its records become static. A checkpoint that keeps the layout keeps the mark of a
-  line that it keeps, and a line whose lifetime changes in place (rule 6) keeps its mark too. So it
-  never writes a time that the file did not hold. But a kept line can keep a mark whose time the
-  zone dropped: a delete and an add of the same record, a turn off and a turn on, or a new lifetime
-  in a frame of a build before A1a4. The checkpoint compares no time, so after it the record has the
-  time of the mark again. That fails safe, because nothing ages before the clock of A6a, and A2b
-  compares the times and writes the marks.
+- The export writes the mark of every time since A2b-3, each on the line of its own record. So a
+  checkpoint that writes the whole export keeps the time of each record. A checkpoint that keeps
+  the layout keeps the mark of a line that it keeps, and a line whose lifetime changes in place
+  (rule 6) keeps its mark too. But a kept line can keep a mark whose time the zone dropped: a
+  delete and an add of the same record, a turn off and a turn on, or a new lifetime in a frame of
+  a build before A1a4. The checkpoint compares no time until A2b-4, so after it the record has the
+  time of the mark again. That fails safe, because nothing ages before the clock of A6a, and A2b-4
+  compares the times and writes the marks of the kept layout.
 - A build before A1a stops a zone at a frame that carries a time (ADR-156 point 4). From A1a4 a
   zone whose files hold a `;refreshed=` mark writes such a frame on a new lifetime or another case,
   whether or not it has `[update.aging]`. So before an older build is installed, each such zone

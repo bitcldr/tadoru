@@ -452,8 +452,9 @@ certificate of the file. For `dane-ta` or `pkix-ta`, give the file of the issuin
 command takes no lock and reads no root, so it works with or without a server.
 
 `zone export` prints a zone as one master file. BIND reads the text, and so does `zone import`. A
-zone with ANAME records prints them too, and the command names them on standard error, because
-this server alone reads those lines.
+record with a refresh time ends its line with its `;refreshed=` mark, which another server reads as
+a comment. A zone with ANAME records prints them too, and the command names them on standard error,
+because this server alone reads those lines.
 
 Run `zone export` as the user of the server or as root. It asks the server over its socket, or it
 takes the lock of the state root and reads `control.sqlite`, and each of them is the server's

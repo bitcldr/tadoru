@@ -13,7 +13,6 @@
 //! of the file itself: the words, the directives, the owner, the lifetime and the class.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::num::NonZeroU64;
 use std::ops::Range;
 
 use dns_proto::text::{self, TextError, Word};
@@ -529,9 +528,10 @@ pub struct File {
     pub anames: Vec<crate::Aname>,
     /// The records turned off, each written after the mark `;off ` (ADR-069).
     pub off: Vec<Record<'static>>,
-    /// The time of each record of `records` that a `;refreshed=` mark gives one, in seconds since
-    /// 1970, by its place in `records`, in the order of the text (ADR-156).
-    pub refreshed: Vec<(usize, NonZeroU64)>,
+    /// The time of each record of `records` that a `;refreshed=` mark gives one, by its place in
+    /// `records`, in the order of the text (ADR-156). A `Refreshed`, so a time that no mark holds
+    /// never leaves the reader (review B1N-005).
+    pub refreshed: Vec<(usize, crate::Refreshed)>,
     /// The files of the map that no `$INCLUDE` reached, by name.
     pub unread: Vec<String>,
     /// Whether an `$INCLUDE` line read another file, so the records come from more than one file.
@@ -1388,7 +1388,7 @@ impl<'a> Cut<'a> {
         let time = core::str::from_utf8(word)
             .ok()
             .and_then(crate::civil::moment_of)
-            .and_then(NonZeroU64::new)
+            .and_then(crate::Refreshed::new)
             .ok_or_else(|| {
                 refuse(Problem::RefreshedForm {
                     text: String::from_utf8_lossy(word).into_owned(),
@@ -1957,13 +1957,13 @@ mod tests {
     const MARKED: &str = "2026-10-21T12:00:00Z";
     const MARKED_AT: u64 = 1_792_584_000;
 
-    fn at(seconds: u64) -> NonZeroU64 {
-        NonZeroU64::new(seconds).unwrap()
+    fn at(seconds: u64) -> crate::Refreshed {
+        crate::Refreshed::new(seconds).unwrap()
     }
 
     /// The records of `text` with no mark, and the place and time of each mark, for a text after
     /// a `$TTL` line.
-    fn marks(text: &str) -> (Vec<Record<'static>>, Vec<(usize, NonZeroU64)>) {
+    fn marks(text: &str) -> (Vec<Record<'static>>, Vec<(usize, crate::Refreshed)>) {
         let file = file_of(text).unwrap_or_else(|refused| panic!("{text:?}: {refused}"));
         (file.records, file.refreshed)
     }

@@ -1,7 +1,7 @@
 //! The times of aging (ADR-156) through the applier: a time carried through a replacement over a
 //! crash and a restart, and a checkpoint after a carry (A1a4 of `10-dynamic-updates-later.md`).
-//! Until A2b no checkpoint writes a time: a line that the layout rewrites keeps the mark of its
-//! file or loses it, and the whole export writes no mark, as the maintainer ordered on 2026-10-22.
+//! A line that the kept layout rewrites keeps the mark of its file or loses it until A2b-4, and the
+//! whole export writes the mark of every time since A2b-3.
 
 use zone::Refreshed;
 
@@ -174,10 +174,11 @@ fn records_of(manager: &ConfigManager, applied: &crate::Applied) -> String {
 
 /// A checkpoint after a carry. The kept layout changes the lifetime of the line of `www` in place
 /// (rule 6 of `Document::apply`), so the line keeps the mark of its file, and `web` keeps its line
-/// and its mark. The whole export writes no mark, so after it the records are static. The zone
-/// before the checkpoint, the zone after it and the zone after a restart hold exactly these times,
-/// and no other key. Break: change no lifetime in place in `Document::apply`, so the line of `www`
-/// is written anew without its mark, and the kept layout loses its time.
+/// and its mark. The whole export writes the mark of each record on its own line (A2b-3), so it
+/// keeps both times too. The zone before the checkpoint, the zone after it and the zone after a
+/// restart hold exactly these times, and no other key. Breaks: change no lifetime in place in
+/// `Document::apply`, so the line of `www` is written anew without its mark, and the kept layout
+/// loses its time; an export that writes no mark, or the mark of one record on another line.
 #[test]
 fn a_checkpoint_after_a_carry_keeps_the_mark_of_the_file_or_none() {
     let marked = vec![
@@ -202,19 +203,13 @@ fn a_checkpoint_after_a_carry_keeps_the_mark_of_the_file_or_none() {
                 .unwrap_or_default()
                 .to_owned()
         };
-        let want: Vec<String> = match whole {
-            false => {
-                assert!(line("192.0.2.80").contains(";refreshed=2026-10-01T00:00:00Z"));
-                assert!(line("192.0.2.80").contains(" 600 "), "{text}");
-                assert!(line("192.0.2.81").contains(";refreshed=2026-10-02T00:00:00Z"));
-                assert_eq!(text.matches(";refreshed=").count(), 2, "{text}");
-                marked.clone()
-            }
-            true => {
-                assert!(!text.contains(";refreshed="), "{text}");
-                Vec::new()
-            }
-        };
+        // The kept layout and the whole export both write the mark of each record on its own
+        // line: the export writes every time since A2b-3.
+        assert!(line("192.0.2.80").contains(";refreshed=2026-10-01T00:00:00Z"));
+        assert!(line("192.0.2.80").contains(" 600 "), "{text}");
+        assert!(line("192.0.2.81").contains(";refreshed=2026-10-02T00:00:00Z"));
+        assert_eq!(text.matches(";refreshed=").count(), 2, "{text}");
+        let want = marked.clone();
         assert!(serves_as_written(&live, &host("www", 80, 600)));
         assert_eq!(times_of(&live), want, "whole {whole}: {text}");
         drop(manager);
@@ -303,14 +298,19 @@ fn a_change_of_times_alone_that_grows_no_text_passes_a_zone_at_its_cap() {
             (label, change, after)
         })
         .collect();
+    // A new address of the static `ns`, so the export keeps its length and its marks. A new
+    // address of the marked `www` would lose its mark, and the export would shrink (A2b-3).
+    let ns = |class: u16, ttl: u32, last: u8| {
+        let mut out = b"\x02ns\x07example\x04test\x00".to_vec();
+        out.extend_from_slice(&[0, 1]);
+        out.extend_from_slice(&class.to_be_bytes());
+        out.extend_from_slice(&ttl.to_be_bytes());
+        out.extend_from_slice(&[0, 4, 192, 0, 2, last]);
+        out
+    };
     let same_length = before
         .update(
-            &update_of(&[www(254, 0), {
-                let mut other = www(1, 60);
-                let last = other.len() - 1;
-                other[last] = 82;
-                other
-            }]),
+            &update_of(&[ns(254, 0, 1), ns(1, 300, 2)]),
             zone::SerialScheme::Increment,
             std::time::SystemTime::UNIX_EPOCH,
         )

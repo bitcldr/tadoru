@@ -793,7 +793,8 @@ parentheses. The rest of the comment follows it after a space. One record holds 
 server refuses a mark of another form and a second mark. It also refuses a mark on a line of its
 own, on a directive, on an `;off` line, on the SOA or on an ANAME record. Any other comment is a
 comment, such as `; refreshed=` with a space after the `;`. The server keeps the text `;refreshed=` for this mark,
-so do not start a note with it. A static stub reads the mark and does nothing with it.
+so do not start a note with it. A static stub refuses the mark, because a stub is no primary
+and none of its records ages: delete the mark.
 [When something is refused](troubleshooting.md) has the messages.
 
 ## A static stub zone
@@ -945,7 +946,8 @@ tadoru zone import home-arpa --replace home.arpa.zone
 
 BIND and Knot read the export. An ANAME line is the exception: this server alone reads it, and the
 command names such lines on standard error. Each record turned off goes out as its `;off` line, after
-the records of its owner and type. A file to import holds all the records of its zone, so
+the records of its owner and type. A record with a refresh time ends its line with its
+`;refreshed=` mark, which another server reads as a comment. A file to import holds all the records of its zone, so
 an `$INCLUDE` in it is refused. For a zone from BIND, `named-compilezone -o - <zone> <file>` writes
 the zone as one file first. While the server runs, the import goes to it over the socket, and with
 the server stopped the command writes the revision itself. A zone that takes updates takes no
