@@ -334,6 +334,7 @@ pub mod export;
 mod freeze;
 pub(crate) mod hand_edit;
 mod journal_prune;
+mod prune_rounds;
 pub mod record_answer;
 pub mod record_change;
 pub mod record_submit;
@@ -355,6 +356,9 @@ pub use freeze::Freeze;
 pub(crate) use freeze::JOURNAL_READS;
 pub(crate) use freeze::{Held, Waiting};
 pub use journal_prune::Pruned;
+pub use prune_rounds::{
+    PruneEvent, PruneFailure, PruneKind, ROUND_BATCHES, ROUND_TIME, Rounds, RoundsEnd,
+};
 pub use remake::{Gone, JournalCommandError, Remake, RemakeDecision};
 #[cfg(any(test, feature = "test-support"))]
 pub use thaw::fail_next_thaw_append_for_tests;
