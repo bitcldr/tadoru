@@ -56,6 +56,8 @@ test("the page and the table use the keys of the table", () => {
     "components/zones/kind-bar.tsx",
     "components/zones/stub-source.tsx",
     "components/zones/stub-servers.tsx",
+    "components/zones/records-choice.tsx",
+    "components/zones/zone-file-field.tsx",
     "components/zones/row-menu.tsx",
     "components/zones/zone-page.tsx",
     "components/zones/records-table.tsx",
@@ -150,6 +152,12 @@ test("the page and the table use the keys of the table", () => {
     "zones.stub.oneLabel",
     "zones.stub.addServer",
     "zones.stub.removeServer",
+    "zones.fromDefaults",
+    "zones.fromFile",
+    "zones.file.label",
+    "zones.file.choose",
+    "zones.file.chosen",
+    "zones.file.help",
   ]
   for (const key of used) {
     assert.ok(source.includes(`"${key}"`), `the page does not use ${key}`)

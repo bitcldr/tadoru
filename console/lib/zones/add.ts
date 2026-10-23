@@ -5,6 +5,7 @@ import type { NewStubServer, NewZone, NewZoneKind } from "../api/zones.ts"
 import type { Pending } from "../settings/draft.ts"
 import { keyFor, pendingAfter } from "../settings/key.ts"
 import type { SentOutcome } from "../settings/save.ts"
+import { nameFromFile } from "./import.ts"
 import type { ZoneAction } from "./outcome.ts"
 import { idFromName, insideZone, needsAddresses } from "./view.ts"
 
@@ -22,9 +23,14 @@ const EMPTY_SERVER: ServerRow = { name: "", addresses: "" }
 
 // What the user typed. `idEdited` is true once the user changed Id by hand,
 // and then the name no longer fills it.
+// Where the records of a new primary come from.
+export type RecordsSource = "defaults" | "file"
+
 export type AddDraft = {
   kind: NewZoneKind
   name: string
+  // True once the user typed a name, and then a zone file no longer fills it.
+  nameEdited: boolean
   id: string
   idEdited: boolean
   nameServer: string
@@ -34,11 +40,15 @@ export type AddDraft = {
   source: StubSourceKind
   // The servers of a stub that lists them. It starts with one empty row.
   servers: ServerRow[]
+  // The records of a primary: an SOA and an NS record, or the chosen file.
+  records: RecordsSource
+  file: File | null
 }
 
 export const EMPTY_ADD: AddDraft = {
   kind: "primary",
   name: "",
+  nameEdited: false,
   id: "",
   idEdited: false,
   nameServer: "",
@@ -46,11 +56,32 @@ export const EMPTY_ADD: AddDraft = {
   primaries: "",
   source: "learned",
   servers: [EMPTY_SERVER],
+  records: "defaults",
+  file: null,
 }
 
 // The draft after the user typed a name: Id follows until the user edits it.
 export function withName(draft: AddDraft, name: string): AddDraft {
-  return { ...draft, name, id: draft.idEdited ? draft.id : idFromName(name) }
+  return { ...draft, name, nameEdited: name !== "", id: draft.idEdited ? draft.id : idFromName(name) }
+}
+
+// The draft after the user chose a zone file. The name of the file fills Name
+// while the user has not typed one, and Name then fills Id.
+export function withFile(draft: AddDraft, file: File): AddDraft {
+  const name = draft.nameEdited ? null : nameFromFile(file.name)
+  const next = { ...draft, file }
+  if (name === null) return next
+  return { ...next, name, id: draft.idEdited ? draft.id : idFromName(name) }
+}
+
+// The body of an add from a zone file, which is also its pending body. It
+// holds the text itself and not a digest of it: the same file gives the same
+// string, so a resend keeps its key, and a changed file gives a new key. The
+// compare of two strings is cheap, and a digest would need an async step.
+export type ImportBody = { name: string; id: string; text: string }
+
+export function importBody(draft: AddDraft, text: string): ImportBody {
+  return { name: draft.name.trim(), id: draft.id.trim(), text }
 }
 
 // The draft after the user typed an id.
@@ -166,5 +197,13 @@ export function keepPending(
   const kept = pendingAfter(outcome, sent)
   if (kept === null) next.delete(slotOf(action, id))
   else next.set(slotOf(action, id), kept)
+  return next
+}
+
+// The map without the slot of `action` and `id`. A closed dialog drops its
+// slot, so the text of a zone file does not stay in memory.
+export function dropPending(pending: ZonePending, action: ZoneAction, id: string): ZonePending {
+  const next = new Map(pending)
+  next.delete(slotOf(action, id))
   return next
 }

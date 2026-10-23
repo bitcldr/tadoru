@@ -250,9 +250,12 @@ id, name, text }`, which is the body that the key compares.
   `lib/zones/import.ts` gives true over `IMPORT_LIMIT` (16 MiB, 16,777,216 bytes). Then the field
   says "home.arpa.zone is 20.3 MiB. The server takes a zone file of 16 MiB at most." The dialog
   sends nothing.
-- The dialog reads the file with `File.arrayBuffer()` at the click of "Add zone". `zoneText(bytes)`
-  decodes it with `TextDecoder("utf-8", { fatal: true })`, which also drops a byte order mark. A
-  file that is not UTF-8 gives `null`, and the field says "home.arpa.zone is not UTF-8 text. Save it
+- The dialog reads the file with `File.arrayBuffer()` at the click of "Add zone". `zoneText(file)`
+  decodes it with `TextDecoder("utf-8", { fatal: true })`, which also drops a byte order mark. It
+  gives `{ ok: true, text }` or `{ ok: false, error }`, where `error` is `notText` or `unread`.
+  `importText(file)` runs the three tests in order: no file, too large, then the read. The dialog
+  sets its busy state before the read, so Cancel and a second click do nothing while it runs. A
+  file that is not UTF-8 gives `notText`, and the field says "home.arpa.zone is not UTF-8 text. Save it
   as UTF-8, then choose it again." A file that moved gives "The browser cannot read home.arpa.zone.
   Choose it again."
 - A click of "Add zone" with no file shows "Choose a zone file." under the field.
@@ -267,8 +270,11 @@ id, name, text }`, which is the body that the key compares.
 - The import writes no serial scheme. The `zone.toml` of the new zone takes the scheme of `[zones]`
   in `server.toml`. A `PATCH` of `serial` after the add is a later feature, because no route reads
   the key.
-- `fileSize(bytes, lang)` gives the size in KiB or MiB, with one decimal under 10, by
-  `Intl.NumberFormat`. The units match the limit of the server.
+- `fileSize(bytes, lang)` gives the size in KiB or MiB, with one decimal at any size, by
+  `Intl.NumberFormat`. The units match the limit of the server. The line "too large" asks for
+  rounding up, so a file one byte over 16 MiB reads "16.1 MiB" and never "16 MiB".
+- The key of the add holds the text of the file, so a resend of the same file keeps its key. The
+  dialog drops the slot `add:` at its close. So the text does not stay in memory.
 
 ### The outcome of an add
 
@@ -288,7 +294,8 @@ the whole body, so a change of kind, of a field or of the file gives a new key.
 - `importProblem(problem, fileName)` in `lib/zones/import.ts` gives the line of a refusal of an
   import. For `invalid-import`, it is the name of the file, a colon, and the `detail` of the server.
   Every other problem keeps its own words. The console does not parse the line number out of
-  `detail`.
+  `detail`. The file name in front is data that the console joins to the line of the server. It is
+  not a word of the screen, so it has no key.
 - A 408 shows the words of the server. `manual/zones.md` says to run `tadoru zone import` on the
   server for a large file over a slow link.
 - A stub and a primary with defaults keep the outcomes of `01-zones.md`.
@@ -410,7 +417,6 @@ These keys are new. The keys of `01-zones.md` stay as they are. Kind reuses `zon
 | `zones.file.tooLarge`        | {{file}} is {{size}}. The server takes a zone file of 16 MiB at most.                                                                                                                                            |
 | `zones.file.notText`         | {{file}} is not UTF-8 text. Save it as UTF-8, then choose it again.                                                                                                                                              |
 | `zones.file.unread`          | The browser cannot read {{file}}. Choose it again.                                                                                                                                                               |
-| `zones.file.refused`         | {{file}}: {{detail}}                                                                                                                                                                                             |
 | `zones.replace`              | Replace records from a file                                                                                                                                                                                      |
 | `zones.updatesOnServer`      | Takes updates: replace its records on the server.                                                                                                                                                                |
 | `zones.replaceTitle`         | Replace the records of {{name}}?                                                                                                                                                                                 |
@@ -432,7 +438,7 @@ These keys are new. The keys of `01-zones.md` stay as they are. Kind reuses `zon
       and `missingAddress`, with their tests. Update `manual/zones.md`.
 - [x] Write the `text` option of `request`, and `importZone` and `replaceRecords` in
       `lib/api/zones.ts`, with their tests.
-- [ ] Add "From a zone file" to the Add dialog, with the shared field
+- [x] Add "From a zone file" to the Add dialog, with the shared field
       `components/zones/zone-file-field.tsx` and `lib/zones/import.ts` (`fileTooLarge`, `zoneText`,
       `nameFromFile`, `fileSize`, `importProblem`), with their tests. Update `manual/zones.md`.
 - [ ] Prepare the page of one zone for the replace: the new `dialog` step of `PageStep`, `replace`
@@ -468,7 +474,7 @@ These keys are new. The keys of `01-zones.md` stay as they are. Kind reuses `zon
   for a blank row and for a row of spaces. A change of kind gives a new key.
 - `tests/lib/zones/import.test.ts`: `fileTooLarge` at 16 MiB and one byte over it. `zoneText` of
   UTF-8 text, of text with a byte order mark, and of bytes that are not UTF-8. `nameFromFile` of
-  `home.arpa.zone`, of `db.home` and of `.zone`. `fileSize` under 10 KiB, over 10 KiB and in MiB.
+  `home.arpa.zone`, of `db.home` and of `.zone`. `fileSize` in KiB, in MiB and rounded up over the limit.
   `importProblem` of an `invalid-import`, and of a 408 that keeps its words.
 - `tests/lib/zones/change.test.ts`: `pageStep("replace")` of each row of the table of a replace.
   `pageStep("thaw")` keeps its results, with `line` in place of `unknown`.
@@ -482,7 +488,7 @@ These keys are new. The keys of `01-zones.md` stay as they are. Kind reuses `zon
     inside the zone and no address, and read the refusal of the dialog. Add a stub with both rows
     empty, and read the refusal of the server.
   - Add a zone from the file that "Download zone file" saved, and from a file with an `$INCLUDE`
-    line. Choose a file of 17 MiB and a file in UTF-16. Add a zone from a file with an id in use.
+    line. Choose a file of 17 MiB, a file in UTF-16 and a file with CRLF line ends. Add a zone from a file with an id in use.
   - Replace the records of a static zone, then look at the records and at History. Replace from a
     second tab after a change in the first. Freeze the zone, and see that the item goes. Look at the
     menu of a zone with an update rule. Replace the records of a zone that is off.
