@@ -339,11 +339,16 @@ the design of each stays in `05-dynamic-updates.md`.
       does. Tests: the cache and the wait during a step, and the ones the connection had after
       steps that ran, that failed and that were not due; a second opener that waits for the lock
       and then migrates. Breaks: no larger cache or wait, and a cache or a wait left as it was.
-- [ ] The prune of the ledger, L1b: the ACME matrix and the readers of `removes` at the store (a
+- [x] The prune of the ledger, L1b: the ACME matrix and the readers of `removes` at the store (a
       held add, an add that a removal released, a removal while its add is held, a removal whose
       add went, an add of `fail_releasing` and of `fail_unwritten`); `acme_records` deleted
       before its command; a failure at each statement, and at the commit through a deferred
-      foreign key, with every table as it was; two stores of one file at once.
+      foreign key, with every table as it was; two stores of one file at once, and a batch that
+      waits for another writer and reads its ids after that commit. A removal whose
+      add went still decodes through `acme_entry` and `acme_row` and answers its repeat, and a
+      later removal of that add changes no row of `acme_records`. Breaks: the row of ACME
+      deleted after its command, a commit whose failure answers success, and a deferred
+      transaction.
 - [ ] The prune of the ledger, L2a: the batch of the ledger arm in config, which takes the lock of
       the applier, reads the clock right after it, and prunes only where the clock gate says
       `Synchronized`. At `Wrong`, `Unconfirmed` and `Assumed`, and with no gate, it deletes

@@ -8,17 +8,17 @@ use crate::error::StoreError;
 
 /// The time of the prune, its cutoff 7 days of 86,400 s before it, and a second before the cutoff,
 /// written out rather than computed from the constants of the prune, so a wrong keep fails.
-const NOW: i64 = 1_800_000_000;
-const CUT: i64 = 1_799_395_200;
-const OLD: i64 = 1_799_395_199;
+pub(super) const NOW: i64 = 1_800_000_000;
+pub(super) const CUT: i64 = 1_799_395_200;
+pub(super) const OLD: i64 = 1_799_395_199;
 
-fn fresh() -> (tempfile::TempDir, ControlStore) {
+pub(super) fn fresh() -> (tempfile::TempDir, ControlStore) {
     let dir = tempfile::tempdir().unwrap();
     let store = ControlStore::open(dir.path()).unwrap();
     (dir, store)
 }
 
-fn count(store: &ControlStore, sql: &str, id: &str) -> i64 {
+pub(super) fn count(store: &ControlStore, sql: &str, id: &str) -> i64 {
     store
         .lock_for_tests()
         .query_row(sql, [id], |row| row.get(0))
@@ -27,7 +27,7 @@ fn count(store: &ControlStore, sql: &str, id: &str) -> i64 {
 
 /// Every row of every table but `schema_version`, as text, each table sorted, so two reads of
 /// one ledger are equal and a changed, a lost or an added row is not.
-fn snapshot(connection: &rusqlite::Connection) -> Vec<(String, Vec<String>)> {
+pub(super) fn snapshot(connection: &rusqlite::Connection) -> Vec<(String, Vec<String>)> {
     let mut tables = connection
         .prepare(
             "SELECT name FROM sqlite_schema WHERE type = 'table'
@@ -64,7 +64,7 @@ fn snapshot(connection: &rusqlite::Connection) -> Vec<(String, Vec<String>)> {
 
 /// A command with one zone and one place in a journal of its own, whose highest sequence is past
 /// the place.
-fn command(
+pub(super) fn command(
     store: &ControlStore,
     id: &str,
     (origin, revision, state, finished): (&str, Option<i64>, &str, Option<i64>),
@@ -352,7 +352,7 @@ fn without_its_index_the_prune_fails_and_writes_nothing() {
 
 /// Fill a ledger of the current schema with a row in every table, as a ledger that the server
 /// used holds them.
-fn filled(store: &ControlStore) {
+pub(super) fn filled(store: &ControlStore) {
     command(
         store,
         "update:a",

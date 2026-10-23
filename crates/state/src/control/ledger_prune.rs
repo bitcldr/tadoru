@@ -85,4 +85,8 @@ impl ControlStore {
 }
 
 #[cfg(test)]
+mod acme;
+#[cfg(test)]
+mod failures;
+#[cfg(test)]
 mod tests;
