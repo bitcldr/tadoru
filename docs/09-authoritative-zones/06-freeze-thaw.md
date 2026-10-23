@@ -707,7 +707,20 @@ update between the two.
       the kept ledger. A state root moved and replaced by a link after the pin is found only by
       the first `still_at_its_path` of `put_in_place`. No store should open by the path until the
       path is shown to name the pinned root, with a test that moves the root after the pin. This
-      is older than the check of the ledger here (RLN-002).
+      is older than the check of the ledger here (RLN-002). (Parked on 2026-10-23, while the
+      maintainer was away. The plan pass found five Blockers. A check of the path before and after
+      a step does not bind SQLite to the pinned root. SQLite opens its `-wal`, `-shm` and journal
+      files by the path, at other times. The claim takes its owner lock by the path, so a restore
+      can hold the lock of another root. The reads of the frozen zones decide what a restore can
+      overwrite, so they must go through the pinned root. An open before the mark can migrate the
+      ledger with no mark. The opens after the mark go by the path too. The first open decision is
+      the threat that this guards against, because a person who can move the state root can
+      already change it. The others are a way to open SQLite bound to a directory, checks before
+      the mark that change nothing, and the order of the pin and the claim.)
+- [ ] The opens of a restore after its mark go by the path of the state root. They are the era,
+      the sessions, the manager, the adoption and the reconcile of the challenges. The mark can be
+      cleared in the pinned root while the work went to another one. (Parked with RLN-002, for the
+      same decisions.)
 - [x] The warning for a static zone whose records changed without its serial.
 - [x] The two routes, the state in `tadoru zone list` and `GET /api/zones`, and the health list.
       The route of the freeze first waits until the queue of updates is empty, at most for the
