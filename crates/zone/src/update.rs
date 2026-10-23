@@ -128,6 +128,39 @@ impl<'a> IntoIterator for &'a Times {
     }
 }
 
+/// Why a change of times alone does not apply to a zone ([`Zone::time_change`]).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum TimeChangeError {
+    /// A zone that this build serves itself, which takes no transaction (`Zone::update` refuses it
+    /// too). Review found its frame refused by the replay (B3N-006).
+    #[error("a zone that this server makes itself takes no change of times")]
+    BuiltIn,
+    /// A record of another class than IN: every zone of this server is of class IN, and the replay
+    /// refuses a frame with such a record. Review found it let through (B3C-001).
+    #[error("{name} {rtype} is not of class IN, so its time does not change")]
+    Class {
+        name: Name<'static>,
+        rtype: RecordType,
+    },
+    /// The zone does not serve the record as written: its owner in its case, its type, its data
+    /// and its lifetime. A time change is an add of a record that the zone serves (ADR-156 point
+    /// 2).
+    #[error("the zone does not serve {name} {rtype} as written, so its time does not change")]
+    NotServed {
+        name: Name<'static>,
+        rtype: RecordType,
+    },
+    /// The SOA never ages (ADR-156 point 1).
+    #[error("the SOA never ages, so it takes no time")]
+    Soa,
+    /// The change names one record twice, by its identity.
+    #[error("the change names {name} {rtype} twice")]
+    Twice {
+        name: Name<'static>,
+        rtype: RecordType,
+    },
+}
+
 /// Why a list of times does not go with a change.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TimesError {
@@ -626,6 +659,73 @@ impl Zone {
         times: HashMap<RecordKey, Refreshed>,
     ) -> Result<Zone, ZoneError> {
         self.with_records_and_off(records, self.off.clone(), times)
+    }
+
+    /// The change of times alone that gives each record of `entries` its time, or clears it for
+    /// `None`, and the zone after it (ADR-156 points 2 and 3). The change adds each record whose
+    /// time it changes, as the zone serves it, in canonical DNS order, with [`Change::times`] the
+    /// times that it sets. Its frame is [`crate::journal::Transaction::change`] at the serial of
+    /// the zone, which the zone keeps. The zone after is this zone with its times changed, and no
+    /// record, set, name or compile of it touched: a change of times alone costs no replay of
+    /// records (point 3). The replay of the frame gives the same records, times and serial. It
+    /// compiles the zone again, so the case that a name keeps, where its records spell it in two
+    /// cases, and the order of the glue of one owner can differ (B3N-004).
+    ///
+    /// A zone that this build serves itself is refused. Every entry is checked first, the whole
+    /// list: refused where it is of another class than IN, where the zone does not serve the
+    /// record as written, where it is the SOA, and where the list names a record twice by its
+    /// identity. Only then does an entry that changes nothing go: the time that the record holds,
+    /// or a clear of a static record. So a list that changes nothing gives the empty change, which
+    /// writes no frame. Review found a duplicate that two no-ops could hide (A1BP-010).
+    pub fn time_change(
+        &self,
+        entries: Vec<(Record<'static>, Option<Refreshed>)>,
+    ) -> Result<(Change, Zone), TimeChangeError> {
+        if self.origin != Origin::Operator {
+            return Err(TimeChangeError::BuiltIn);
+        }
+        let mut seen: HashSet<RecordKey> = HashSet::with_capacity(entries.len());
+        for (record, _) in &entries {
+            let (name, rtype) = (record.name.clone(), record.record_type());
+            if record.class != Class::IN {
+                return Err(TimeChangeError::Class { name, rtype });
+            }
+            if rtype == RecordType::SOA {
+                return Err(TimeChangeError::Soa);
+            }
+            if !self.serves_as_written(record) {
+                return Err(TimeChangeError::NotServed { name, rtype });
+            }
+            if !seen.insert(record_key(record)) {
+                return Err(TimeChangeError::Twice { name, rtype });
+            }
+        }
+        let mut changed: Vec<(Record<'static>, Option<Refreshed>)> = entries
+            .into_iter()
+            .filter(|(record, time)| self.time_of(record) != *time)
+            .collect();
+        changed.sort_by(|(one, _), (other, _)| crate::canonical_order(one, other));
+        let mut zone = self.clone();
+        let mut times = std::mem::take(&mut zone.times);
+        for (record, time) in &changed {
+            match time {
+                Some(time) => times.insert(record_key(record), *time),
+                None => times.remove(&record_key(record)),
+            };
+        }
+        zone.keep_times(times);
+        // The entries are in canonical order with each identity once, and each one is added as
+        // new, so the times hold the rules of `Times::new` and `Change::with_times` as built.
+        let set = changed
+            .iter()
+            .filter_map(|(record, time)| Some((record.clone(), (*time)?)))
+            .collect();
+        let change = Change {
+            added: changed.into_iter().map(|(record, _)| record).collect(),
+            times: Times(set),
+            ..Change::default()
+        };
+        Ok((change, zone))
     }
 
     /// The same, with `off` as its records turned off ([`Zone::with_off`]), for a replay that
