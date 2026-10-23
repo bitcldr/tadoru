@@ -1968,15 +1968,19 @@ in the ledger. Where that sync fails, the zone takes no update until the next st
 cannot bring back the old file under updates that the new one already holds.
 
 Each hold of the lock of the applier reads headers and no more. The first hold reads the header of
-each journal and the ledger, and plans each zone. Outside the lock, the prune counts the octets that
-each plan drops, and so finds whether the zone is due. The copy of the chosen zone also comes
-outside the lock. The last hold plans that zone again from its header, and reads the frames past the
-end of the copy. So that hold stays bounded by the frames that land during the copy. Review found a
-first version that read every journal whole under the lock.
+each journal and the ledger, and plans each zone. It also takes the end that each zone serves: the
+place of its head, and the history of the journal up to it. A zone whose head is not at the journal
+of its plan has no end to copy to, so its plan leaves it alone as unsettled. Outside the lock, the
+prune counts the octets that each plan drops, and so finds whether the zone is due. The copy of the
+chosen zone also comes outside the lock. The last hold plans that zone again from its header, and
+reads the frames past the end of the copy. So that hold stays bounded by the frames that land during
+the copy. Review found a first version that read every journal whole under the lock.
 
 The copy reads the journal a frame at a time, as ADR-151 says, with `zone::journal::Frames`, which
-holds one frame in memory. The copy writes each frame as the file holds it, and syncs once. The copy
-keeps the history of the new journal as it writes, so the head moves to it with no list of frames.
+holds one frame in memory. The copy writes each frame as the file holds it, stops at the end that
+the zone served at the plan, and syncs once. A file that ends before that end, or that holds another
+history there, changed, and the prune gives the copy up. The copy keeps the history of the new
+journal as it writes, so the head moves to it with no list of frames.
 
 A damaged frame where the copy reads is no change under it, and the copy gives
 `JournalFileError::Damaged`. A copy that a failure or a crash left is deleted by the copy itself, or

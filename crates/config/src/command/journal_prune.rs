@@ -25,7 +25,7 @@ use crate::journal::chain::{Standing, named_by, recorded};
 use crate::journal::prune::{
     DUE_FRAMES, DUE_OCTETS, Due, Kept, Left, Now, Plan, Unread, Zone, next, plan,
 };
-use crate::journal::rewrite::{Copy, Renamed};
+use crate::journal::rewrite::{Copy, Renamed, Served};
 
 /// How many rounds a prune copies, outside the lock of the applier and back under it, before it
 /// gives up its tick. A proposal of ADR-151, which the build can move.
@@ -62,12 +62,14 @@ pub enum Pruned {
     Changed,
 }
 
-/// The plan of one zone at a tick, with the header base of its file when it was planned.
+/// The plan of one zone at a tick, with the header base of its file when it was planned, and the
+/// end that the zone served then, which the copy reaches and does not pass.
 #[derive(Debug)]
 struct Read {
     id: zone::ZoneId,
     plan: Plan,
     file_base: u64,
+    served: Option<Served>,
 }
 
 /// The record of a kept revision, as the tick reads it once for every zone.
@@ -216,14 +218,17 @@ impl ConfigManager {
                 (read, octets, due)
             })
             .collect();
-        let (id, journal, base, file_base, frames, octets) = {
+        let (id, journal, base, served, file_base, frames, octets) = {
             let (read, octets) = self.choose(&reads, busy, at)?;
-            let Plan::Base {
-                journal,
-                base,
-                frames,
-                ..
-            } = read.plan
+            let (
+                Plan::Base {
+                    journal,
+                    base,
+                    frames,
+                    ..
+                },
+                Some(served),
+            ) = (read.plan, read.served)
             else {
                 return None;
             };
@@ -231,12 +236,13 @@ impl ConfigManager {
                 read.id.clone(),
                 journal,
                 base,
+                served,
                 read.file_base,
                 frames,
                 octets,
             )
         };
-        let outcome = self.prune_zone(&id, journal, base);
+        let outcome = self.prune_zone(&id, journal, base, served);
         let mut prunes = self
             .prunes
             .lock()
@@ -424,6 +430,7 @@ impl ConfigManager {
                     id,
                     plan: Plan::Left(left),
                     file_base: 0,
+                    served: None,
                 }
             })
             .collect();
@@ -472,10 +479,26 @@ impl ConfigManager {
             let (plan, file_base) = self
                 .plan_of(&id, running, &kept, &states, &waiters)
                 .map_err(|unread| unread.to_string())?;
+            // The end that the zone serves, under this lock, is the whole end of the copy. A head
+            // that is not at the journal of the plan gives the copy no end to reach.
+            let (plan, served) = match (plan, self.head(&id)) {
+                (Plan::Base { journal, .. }, Some(Head::At { place, history, .. }))
+                    if place.journal == journal =>
+                {
+                    let served = Served {
+                        sequence: place.sequence,
+                        history,
+                    };
+                    (plan, Some(served))
+                }
+                (Plan::Base { .. }, _) => (Plan::Left(Left::Unsettled), None),
+                (plan, _) => (plan, None),
+            };
             reads.push(Read {
                 id,
                 plan,
                 file_base,
+                served,
             });
         }
         Ok(reads)
@@ -602,16 +625,18 @@ impl ConfigManager {
         waiters
     }
 
-    /// Prune journal `journal` of zone `id` to `base`, by the order of ADR-151, point 4. A change
-    /// of the journal under the copy is [`Pruned::Changed`], and the copy deletes its file on every
-    /// path that gives it up.
+    /// Prune journal `journal` of zone `id` to `base`, by the order of ADR-151, point 4, with the
+    /// copy up to `served`, the end that the zone served at the plan. A change of the journal under
+    /// the copy is [`Pruned::Changed`], and the copy deletes its file on every path that gives it
+    /// up.
     fn prune_zone(
         &self,
         id: &zone::ZoneId,
         journal: [u8; 16],
         base: u64,
+        served: Served,
     ) -> Result<Pruned, JournalFileError> {
-        match self.prune_copy(id, journal, base) {
+        match self.prune_copy(id, journal, base, served) {
             Err(JournalFileError::Changed { .. }) => Ok(Pruned::Changed),
             other => other,
         }
@@ -623,9 +648,10 @@ impl ConfigManager {
         id: &zone::ZoneId,
         journal: [u8; 16],
         base: u64,
+        served: Served,
     ) -> Result<Pruned, JournalFileError> {
         let zones = self.roots.state.path.join(crate::zones::DIR);
-        let mut copy = Copy::make(&zones, id, journal, base)?;
+        let mut copy = Copy::make(&zones, id, journal, base, served)?;
         #[cfg(test)]
         if let Some(after) = AFTER_COPY.with(|hook| hook.borrow_mut().take()) {
             after(self);

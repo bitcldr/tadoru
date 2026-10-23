@@ -121,7 +121,7 @@ the design of each stays in `05-dynamic-updates.md`.
       as the file holds it. It keeps the history of the new journal as it writes, and no list of
       its frames, so the head moves to that history. A damaged frame is
       `JournalFileError::Damaged`. The steps of the history move to `config::journal`.
-- [ ] The frames, 5 of 9: the copy stops at the end that the zone served at the plan: the place of
+- [x] The frames, 5 of 9: the copy stops at the end that the zone served at the plan: the place of
       its head and the history up to it, which the first hold takes. A file that ends before it, or
       holds another history there, changed. A zone whose head is not at the journal of its plan is
       left alone as unsettled.
