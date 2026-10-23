@@ -4,7 +4,7 @@ import { test } from "node:test"
 import type { Problem } from "../../../lib/api/problem.ts"
 import type { ZoneRow } from "../../../lib/api/zones.ts"
 import type { SentOutcome } from "../../../lib/settings/save.ts"
-import { pageStep, questionKeys, stampZone } from "../../../lib/zones/change.ts"
+import { pageStep, questionKeys, replaceDialogCloses, stampZone } from "../../../lib/zones/change.ts"
 
 const NAME = "home.arpa"
 
@@ -154,4 +154,16 @@ test("a saved replace has nothing more to show, and a busy server or a 500 fails
       leave: false,
     })
   }
+})
+
+test("a gone or frozen zone closes the Replace dialog, and any other failure keeps it", () => {
+  const step = (p: Problem) => pageStep("replace", failed(p), NAME)
+  assert.equal(replaceDialogCloses(step(problem(404, "not-found"))), true)
+  assert.equal(replaceDialogCloses(step(problem(409, "zone-frozen"))), true)
+  for (const status of [413, 408, 503, 500]) {
+    assert.equal(replaceDialogCloses(step(problem(status, "other"))), false, String(status))
+  }
+  const stale: SentOutcome<unknown> = { kind: "conflict", problem: problem(409, "stale-revision") }
+  assert.equal(replaceDialogCloses(pageStep("replace", stale, NAME)), false)
+  assert.equal(replaceDialogCloses(pageStep("replace", refused(problem(422, "invalid-import")), NAME)), false)
 })

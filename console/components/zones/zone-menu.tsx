@@ -16,13 +16,14 @@ type ZoneMenuProps = {
   onAsk: (question: Question) => void
   onTurnOn: () => void
   onThaw: () => void
+  onReplace: () => void
 }
 
 // The menu of the page of one zone. The items come from zoneMenu. A frozen
 // zone shows "Thaw the zone first." as a disabled item in place of the turn
 // and the removal. A zone that takes updates shows a disabled line in place of
 // the replace.
-export function ZoneMenu({ items, disabled, name, onAsk, onTurnOn, onThaw }: ZoneMenuProps) {
+export function ZoneMenu({ items, disabled, name, onAsk, onTurnOn, onThaw, onReplace }: ZoneMenuProps) {
   const { t } = useTranslation()
   if (items.length === 0) return null
   return (
@@ -67,9 +68,12 @@ export function ZoneMenu({ items, disabled, name, onAsk, onTurnOn, onThaw }: Zon
                   {t("zones.remove")}
                 </DropdownMenuItem>
               )
-            // Task 6 adds the "replace" item with its dialog.
             case "replace":
-              return null
+              return (
+                <DropdownMenuItem key={item} variant="destructive" onClick={onReplace}>
+                  {t("zones.replace")}
+                </DropdownMenuItem>
+              )
             case "updatesOnServer":
               return (
                 <DropdownMenuItem key={item} disabled>

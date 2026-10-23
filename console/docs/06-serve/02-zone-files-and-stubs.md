@@ -255,7 +255,8 @@ id, name, text }`, which is the body that the key compares.
   gives `{ ok: true, text }` or `{ ok: false, error }`, where `error` is `notText` or `unread`.
   `importText(file)` runs the three tests in order: no file, too large, then the read. The dialog
   sets its busy state before the read, so Cancel and a second click do nothing while it runs. A
-  file that is not UTF-8 gives `notText`, and the field says "home.arpa.zone is not UTF-8 text. Save it
+  file that is not UTF-8 gives `notText`, and the field says "home.arpa.zone is not UTF-8 text.
+  Save it
   as UTF-8, then choose it again." A file that moved gives "The browser cannot read home.arpa.zone.
   Choose it again."
 - A click of "Add zone" with no file shows "Choose a zone file." under the field.
@@ -311,7 +312,8 @@ the whole body, so a change of kind, of a field or of the file gives a new key.
 | place. A record that the file does not hold is   |
 | gone, also a record that is off. The serial      |
 | comes from the file.                             |
-| [Download zone file] to keep a copy first.       |
+| [Download zone file] Download the zone file      |
+| first to keep a copy.                            |
 |                                                  |
 | Zone file [Choose a file] home.arpa.zone, 12 KiB |
 |                       [Cancel] [Replace records] |
@@ -334,7 +336,9 @@ the whole body, so a change of kind, of a field or of the file gives a new key.
 - The dialog is `components/zones/replace-dialog.tsx`. It names what goes, as the design system asks
   of a destructive question. It holds `components/zones/zone-file-field.tsx`, the file field that
   task 4 builds for the Add dialog, with the same tests of size and text. The action is "Replace
-  records", with the `destructive` variant of the button.
+  records", with the `destructive` variant of the button. The menu item "Replace records from a
+  file" has the `destructive` variant too, as "Remove zone" has. Both lead to a question that
+  removes records.
 - "Download zone file" in the dialog saves the export, as the button of the page does. So the user
   keeps a copy of the records before they go.
 - The send is `replaceRecords(id, text, { ifMatch, idempotencyKey })`, with the tag of the read of
@@ -445,7 +449,7 @@ These keys are new. The keys of `01-zones.md` stay as they are. Kind reuses `zon
       in `outcome.ts` and in `pageStep`, and `replace` and `updatesOnServer` in `zoneMenu`. Adjust
       `components/zones/thaw-dialog.tsx` and `hooks/use-zone-change.ts` to the new step, with their
       tests.
-- [ ] Add "Replace records from a file" to the page of one zone:
+- [x] Add "Replace records from a file" to the page of one zone:
       `components/zones/replace-dialog.tsx` and the replace path of `hooks/use-zone-change.ts`.
       Update `manual/zones.md`.
 - [ ] Check the three forms of an add and the replace in Chrome against a scratch Tadoru. Read
@@ -474,7 +478,8 @@ These keys are new. The keys of `01-zones.md` stay as they are. Kind reuses `zon
   for a blank row and for a row of spaces. A change of kind gives a new key.
 - `tests/lib/zones/import.test.ts`: `fileTooLarge` at 16 MiB and one byte over it. `zoneText` of
   UTF-8 text, of text with a byte order mark, and of bytes that are not UTF-8. `nameFromFile` of
-  `home.arpa.zone`, of `db.home` and of `.zone`. `fileSize` in KiB, in MiB and rounded up over the limit.
+  `home.arpa.zone`, of `db.home` and of `.zone`. `fileSize` in KiB, in MiB and rounded up over the
+  limit.
   `importProblem` of an `invalid-import`, and of a 408 that keeps its words.
 - `tests/lib/zones/change.test.ts`: `pageStep("replace")` of each row of the table of a replace.
   `pageStep("thaw")` keeps its results, with `line` in place of `unknown`.
@@ -488,7 +493,8 @@ These keys are new. The keys of `01-zones.md` stay as they are. Kind reuses `zon
     inside the zone and no address, and read the refusal of the dialog. Add a stub with both rows
     empty, and read the refusal of the server.
   - Add a zone from the file that "Download zone file" saved, and from a file with an `$INCLUDE`
-    line. Choose a file of 17 MiB, a file in UTF-16 and a file with CRLF line ends. Add a zone from a file with an id in use.
+    line. Choose a file of 17 MiB, a file in UTF-16 and a file with CRLF line ends. Add a zone
+    from a file with an id in use.
   - Replace the records of a static zone, then look at the records and at History. Replace from a
     second tab after a change in the first. Freeze the zone, and see that the item goes. Look at the
     menu of a zone with an update rule. Replace the records of a zone that is off.

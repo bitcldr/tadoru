@@ -4,7 +4,8 @@
 > the page and this text are not final.
 
 The Zones page lists the local zones of the server, and adds and removes them. The page of one zone
-turns it off and on, freezes it and thaws it. A local zone is a name that the server answers
+turns it off and on, freezes it, thaws it, replaces its records from a file and removes it. A local
+zone is a name that the server answers
 for itself, such as `home.arpa` for the machines of a house. For each zone, the page shows its kind,
 its state, how many records it holds and its serial. To open the page, click "Zones" in the
 sidebar, under "Serve". Every role reads it.
@@ -115,12 +116,14 @@ These fields are for a stub zone:
   starts empty. Click "Add a server" for each other server, up to eight. When there are two or
   more rows, each row has a button to remove it, such as "Remove server 2". The last row keeps no
   such button. A row with an empty name is not sent.
-- "Addresses", under a server: one address on each line, eight at most. This field shows for a name inside the zone, such as `dc1.corp.example` in `corp.example`. A name such as
+- "Addresses", under a server: one address on each line, eight at most. This field shows for a
+  name inside the zone, such as `dc1.corp.example` in `corp.example`. A name such as
   `mycorp.example` is not inside `corp.example`. A server outside the zone needs no address, and the
   dialog does not send one.
 
 A name must be a full name. Say you write `dc1` alone. The server reads it as the name `dc1.` at the
-root. It is not a server of your zone. The row then says so in yellow-brown and shows the name to write,
+root. It is not a server of your zone. The row then says so in yellow-brown and shows the name to
+write,
 such as `dc1.corp.example`. The hint does not stop you from adding the zone.
 
 A server inside the zone must have an address. Say you leave "Addresses" empty. The dialog then
@@ -146,7 +149,8 @@ a file". The dialog sends nothing:
   again.
 - The browser cannot read the file. Choose it again.
 
-The server can find an error in the file. Then the dialog shows its words above the fields, with the name of the file, such
+The server can find an error in the file. Then the dialog shows its words above the fields, with the
+name of the file, such
 as "home.arpa.zone: line 7: ...". Fix the file, then choose it again. A large file
 over a slow link can end in a time-out. Then run `tadoru zone import` on the server.
 
@@ -297,6 +301,19 @@ off while a change or a read is in progress, so you cannot send two changes at o
   History". If the server refuses the files, the dialog stays open and the focus moves to the
   words. It shows the words of the server, which name the file and the line. The zone stays
   frozen. Fix the file and click "Thaw" again.
+- "Replace records from a file" opens a dialog that asks "Replace the records of home.arpa?" The
+  server deletes every record of the zone, also the records that are off, and serves the records of
+  your file in their place. The serial comes from the file. The dialog offers "Download zone file"
+  first, so you can keep a copy. Click "Choose a file", pick a zone file, and click "Replace
+  records". The file must be UTF-8 text, up to 16 MiB. The toast says "Records of home.arpa
+  replaced" with "Show in History", and the page reads the zone and its records again. If the
+  server refuses the file, the dialog stays open with your file, and the focus moves to the words
+  of the server. They name the file and the line. Fix the file, choose it again, and click
+  "Replace records". A file over the limit (413), a slow link (408) or a busy server (503) shows a
+  toast with the words
+  of the server. The dialog stays open with your file. A zone that is off stays off with its new
+  records. A frozen zone has no
+  "Replace records from a file".
 - "Takes updates: replace its records on the server." is a disabled line. A zone with an update
   rule takes changes from other programs, so the console cannot replace its records. To replace
   them, freeze the zone, copy the file to its `records.zone` on the server, and thaw the zone.
@@ -310,8 +327,10 @@ Somebody else can change the zone at the same time. Then the page says so and re
 
 - If the zone froze after the page read it, "Turn off", "Turn on" and "Remove zone" show "Thaw the
   zone first." and the page reads the zone again.
-- If the zone changed after the page read it, a turn or a removal closes the question. The page
-  reads the zone again. Look at the zone, then try again.
+- If the zone changed after the page read it, the page reads the zone again. A turn or a removal
+  closes the question. Look at the zone, then try again. "Replace records" keeps the dialog and
+  your file. It says: home.arpa changed after the page read it. Look at its records. Then click
+  "Replace records" again.
 - "Another change froze home.arpa first" and "Another change thawed home.arpa first" say that the
   zone was already in the state you asked for.
 - If somebody removed the zone, the page shows "home.arpa is gone. Another change removed it." and
@@ -319,7 +338,9 @@ Somebody else can change the zone at the same time. Then the page says so and re
 
 If the server does not say whether a change worked, a toast shows the words of the server. Click
 the same item again to send the same request. It cannot apply twice. The Thaw dialog says so in
-its own lines and stays open.
+its own lines and stays open. The Replace dialog does the same, with its own line: The server did
+not say whether it replaced the records. Click "Replace records" to ask again. The same request
+cannot apply twice.
 
 ## What the page cannot do yet
 

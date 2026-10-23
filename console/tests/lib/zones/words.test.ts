@@ -65,6 +65,7 @@ test("the page and the table use the keys of the table", () => {
     "components/zones/aname-table.tsx",
     "components/zones/zone-menu.tsx",
     "components/zones/thaw-dialog.tsx",
+    "components/zones/replace-dialog.tsx",
     "hooks/use-remove-zone.ts",
     "hooks/use-zone-change.ts",
     "lib/zones/change.ts",
@@ -159,6 +160,14 @@ test("the page and the table use the keys of the table", () => {
     "zones.file.choose",
     "zones.file.chosen",
     "zones.file.help",
+    "zones.replace",
+    "zones.replaceTitle",
+    "zones.replaceDescription",
+    "zones.replaceCopy",
+    "zones.replaceAction",
+    "zones.replaced",
+    "zones.replaceStale",
+    "zones.replaceUnknown",
   ]
   for (const key of used) {
     assert.ok(source.includes(`"${key}"`), `the page does not use ${key}`)
