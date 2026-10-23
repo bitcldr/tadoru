@@ -1697,10 +1697,22 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       stopped through a generation, for each kind, which keeps its head and its entry; a zone
       deleted, made again over the kept journal and made again with another journal, each held until
       the try; and a disagreement of a deleted zone.
-- [ ] The record change of ADR-095, task 7a2b1 and 7a2b2: `config`: the try of a change served
-      with no version known (`Landed`): its version from the files of the revision of its row,
-      and its settlement from the row read by its key (`ControlStore::record_change_of`, L-A3);
-      7a2c: its tests of the row, of the zones gone and of the prunes.
+- [x] The record change of ADR-095, task 7a2b1: `config`: the version of a change served with no
+      version known (`Landed`), from the files of the revision of its row (ADR-095 Decision 6), at
+      the head that the try puts back, through the view of the zones as they stand
+      (`ZoneView::records_version_at`), which sets no head and stores no view. The version of a head
+      is one function (`version_head`), for the view and for the try. Where the revision that runs
+      is another, or the zone is stopped, the version is not known: the result stays owed with no
+      call of the ledger, no read of the clock, and a warning of its own (`Owing::Unversioned`); the
+      words of each warning come from one function. A version that is known holds the result until
+      7a2b2. Tests: the version at a head equal to the version of the view once the head is set; a
+      zone stopped, a restore of another revision, a generation, and a zone held stopped through a
+      generation, each owed with no call of the ledger, no read of the clock and its own warning;
+      and the words of each warning, whole.
+- [ ] The record change of ADR-095, task 7a2b2: `config`: the settlement of a change with no
+      version known, from the row that the ledger passes, at one time of the clock.
+- [ ] The record change of ADR-095, task 7a2c: `config`: the tests of the row of a change with
+      no version known, of the zones gone, and of the prunes.
 - [ ] The record change of ADR-095, task 7a3: `config`: the try in every writer of a journal, right
       after each lock and before any read, in place of the refusal of 6b1: a client update and an
       ACME record before `wanted`, a change of records at step 1, a checkpoint by hand, the tick
