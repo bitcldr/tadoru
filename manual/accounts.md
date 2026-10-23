@@ -75,6 +75,18 @@ header. A browser sends a cookie whether or not the page meant to. So a cookie o
 lets another site make a request in your name. A change without the header answers 403. A
 bearer token needs no forgery token, because a browser does not send one by itself.
 
+A page reads its session back with `GET /api/session` and the cookie alone. The answer is the one
+the login gave: the account, the role, the forgery token, and `expires_at`, the time the session
+ends in seconds since the Unix epoch. So a reload of a page, or a new tab, keeps the session. The
+read does not make the session last longer: a session still ends eight hours after the login, and
+a logout or a new password ends it at once. With no session the answer is 401, and a bearer token
+gets 400. Because the cookie alone gets the forgery token back, somebody who steals the cookie can
+make changes until the session ends.
+
+The login answer and the read of the session send `Cache-Control: no-store` and `Vary: Cookie`.
+A proxy that keeps a copy of an answer despite `no-store` keeps one per cookie, and so stores
+forgery tokens. Do not put such a proxy in front of the server.
+
 The cookie of a session carries no `Secure` flag on the socket, so a bridge of plain HTTP on the
 same machine still works in every browser. If you put a TLS proxy in front of `api.sock`, make the
 proxy add `Secure` to the cookie, or the browser sends it to any plain HTTP port of the same host
