@@ -270,6 +270,16 @@ pub const ANAME_SETS: &str = "dns_aname_sets";
 /// series by name.
 pub const JOURNAL_TRANSACTIONS: &str = "dns_journal_transactions";
 
+/// Rows that the prunes of the record changes deleted, labelled by `kind`: `window` for the rows
+/// of `record_changes` past their window of 24 hours, and `audit` for the commands of the audit
+/// past their age or their bound (ADR-095 Decision 10). Counted from each batch after its commit
+/// alone (`09-authoritative-zones/07-zone-types.md`, task 9b).
+pub const RECORD_CHANGES_PRUNED: &str = "dns_record_changes_pruned_total";
+
+/// Batches of the prunes of the record changes that failed, labelled by `kind`, `window` or
+/// `audit`. A batch of the audit whose bases of the journals did not read counts here too.
+pub const RECORD_CHANGES_PRUNE_FAILURES: &str = "dns_record_changes_prune_failures_total";
+
 /// Bucket edges for [`QUERY_DURATION`], in seconds.
 ///
 /// The default buckets of most exporters start at a few milliseconds, which is
@@ -332,6 +342,8 @@ mod tests {
         ANAME_REFRESHES,
         ANAME_SETS,
         JOURNAL_TRANSACTIONS,
+        RECORD_CHANGES_PRUNED,
+        RECORD_CHANGES_PRUNE_FAILURES,
     ];
 
     /// Counters, named apart from the rest because only they end in `_total`.
@@ -365,6 +377,8 @@ mod tests {
         DESIGNATION_ANSWERS,
         TRUST_ANCHOR_REFRESHES,
         ANAME_REFRESHES,
+        RECORD_CHANGES_PRUNED,
+        RECORD_CHANGES_PRUNE_FAILURES,
     ];
 
     /// A dashboard breaks when a metric is renamed, so the names follow one rule

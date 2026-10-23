@@ -365,6 +365,59 @@ mod tests {
         assert!(!held(&manager, &loose));
     }
 
+    /// The start runs one batch of each prune after the recovery and the replay: the window takes
+    /// a row past its window, and the audit, with the bases of the revision that the replay
+    /// published, takes an old command that no journal pins and keeps one that the replayed chain
+    /// pins. Before the replay, the audit has no revision to read and deletes nothing (task 9b).
+    /// Break: the batch of the start before the replay.
+    #[test]
+    fn the_start_prunes_after_the_recovery_and_the_replay() {
+        use crate::command::updates::tests::restarted_with;
+        let (dir, manager, journal) = serving_a_journal();
+        let pinned = kept(&manager, 1, (journal, 1));
+        let loose = kept(&manager, 2, ([7; 16], 2));
+        settled(&manager, 3, OLD - 2 * DAY);
+        drop(manager);
+        let early = RefCell::new(None);
+        let (manager, _live, _replayed) = restarted_with(&dir, |manager| {
+            *early.borrow_mut() = Some(manager.prune_at_start(&|| OLD));
+            // The early batch of the window went; the next start finds a row again.
+            settled(manager, 4, OLD - 2 * DAY);
+        });
+        let early = early.into_inner().unwrap();
+        let audit = of_kind(&early.events, PruneKind::Audit);
+        assert!(
+            matches!(
+                &audit[..],
+                [PruneEvent {
+                    outcome: Err(_),
+                    ..
+                }]
+            ),
+            "{early:?}"
+        );
+        assert!(
+            held(&manager, &loose),
+            "nothing of the audit before the replay"
+        );
+        let rounds = manager.prune_at_start(&|| OLD);
+        assert_eq!(
+            rounds.events,
+            [
+                PruneEvent {
+                    kind: PruneKind::Window,
+                    outcome: Ok(1)
+                },
+                PruneEvent {
+                    kind: PruneKind::Audit,
+                    outcome: Ok(1)
+                },
+            ]
+        );
+        assert!(held(&manager, &pinned));
+        assert!(!held(&manager, &loose));
+    }
+
     thread_local! {
         static CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     }

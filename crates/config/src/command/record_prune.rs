@@ -348,4 +348,32 @@ pub(super) mod tests {
         assert!(rounds.events.is_empty());
         assert_eq!(rounds.end, crate::command::prune_rounds::RoundsEnd::Closed);
     }
+
+    fn rows(manager: &ConfigManager) -> i64 {
+        manager
+            .control
+            .lock_for_tests()
+            .query_row("SELECT count(*) FROM record_changes", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    /// Thirty days of record changes, one an hour, with a tick of the rounds each hour on a clock
+    /// of the test, keep about one day of rows: those still in their window (task 9b). Break: a
+    /// window that the clock does not move.
+    #[test]
+    fn thirty_days_of_changes_keep_one_day_of_rows() {
+        let (_dir, manager) = super::super::tests::manager();
+        let start = Instant::now();
+        let hour = 60 * 60;
+        for at in 0..30 * 24 {
+            let now = DAY + at * hour;
+            let mut key = [0x50; 16];
+            key[..8].copy_from_slice(&at.to_be_bytes());
+            settled_key(&manager, key, now);
+            let turn = usize::try_from(at).unwrap();
+            manager.prune_rounds(&|| now, &|| false, &|| start, turn);
+        }
+        // The rows of the last day, its edge included, and no more.
+        assert!((24..=25).contains(&rows(&manager)), "{}", rows(&manager));
+    }
 }

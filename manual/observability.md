@@ -461,6 +461,8 @@ These count the work of the recursive mode, which asks the authoritative servers
 | `dns_aname_refreshes_total`       | counter | `result` | Lookups that keep the addresses of an ANAME record fresh: `ok`, `failed` or `skipped` |
 | `dns_aname_sets`                  | gauge   | `state`  | ANAME owners by the state of their addresses: `fresh`, `stale` or `missing` |
 | `dns_journal_transactions`        | gauge   | `zone`   | Transactions of the journal of each zone past its base: what the next start replays, and what the limits of a checkpoint count. `zone` is the zone id, the name of its directory under `zones/` |
+| `dns_record_changes_pruned_total` | counter | `kind`   | Rows that the prunes of the record changes deleted: `window` for keys past their 24 hours, `audit` for commands of the audit past their age or its bound |
+| `dns_record_changes_prune_failures_total` | counter | `kind` | Batches of those prunes that failed before they committed, so they deleted nothing: `window` or `audit` |
 | `dns_acme_orders_total`           | counter | `result` | Certificate orders that ended: `issued`, `failed` or `rate_limited` |
 | `dns_acme_next_attempt_seconds`   | gauge   |          | When the next certificate order or renewal check is planned       |
 
@@ -472,6 +474,26 @@ server cannot know keeps its last value, or has no series yet: a journal that do
 damaged before its end or written for another zone, a journal missing for a moment while it is
 replaced, and a zone that the running revision lists with no anchor. A zone that a revision deletes reads 0 until the server
 stops, because the exporter removes no series by name.
+
+The prunes of the record changes run at each tick of the checkpoints, once a minute, and once at a
+start. A batch counts its rows after its commit, and a batch that fails before it commits counts
+once as a failure. While a kind fails, the server logs one warning an hour for it, "the prune of
+the record changes (window) failed, and the next tick tries again", with the error. A batch that
+commits starts the hour again. A batch that stops with an error of the program logs "the prune of
+the record changes stopped, and the next tick tries again". Read the error to know what to do:
+
+- For `window`, the error is of the disk or of the lock of `control.sqlite`.
+- For `audit`, the prune reads the journals of the running revision to know which commands a
+  journal still needs, and it keeps every command until it can. Each kind of error has its own
+  way out:
+  - The record of the running revision does not read. The error says "the record of revision N
+    does not read" and names no zone. The record lives in the state root with the generation, so
+    restore the state root from a backup, or roll back to a revision whose record reads.
+  - A journal of a zone does not read. The error names the zone, and `tadoru zone list` and the
+    health report name it too. A checkpoint, or `tadoru zone journal cut` or `remake` with the
+    server stopped, repairs it.
+
+  Until then the audit keeps every command, and its bound holds through the starts.
 
 ### The query log and the configuration
 
