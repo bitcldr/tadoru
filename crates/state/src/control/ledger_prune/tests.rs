@@ -1,0 +1,540 @@
+#![allow(clippy::unwrap_used)]
+
+use rusqlite::params;
+
+use super::super::ControlStore;
+use super::LEDGER_PRUNE_IDS;
+use crate::error::StoreError;
+
+/// The time of the prune, its cutoff 7 days of 86,400 s before it, and a second before the cutoff,
+/// written out rather than computed from the constants of the prune, so a wrong keep fails.
+const NOW: i64 = 1_800_000_000;
+const CUT: i64 = 1_799_395_200;
+const OLD: i64 = 1_799_395_199;
+
+fn fresh() -> (tempfile::TempDir, ControlStore) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ControlStore::open(dir.path()).unwrap();
+    (dir, store)
+}
+
+fn count(store: &ControlStore, sql: &str, id: &str) -> i64 {
+    store
+        .lock_for_tests()
+        .query_row(sql, [id], |row| row.get(0))
+        .unwrap()
+}
+
+/// Every row of every table but `schema_version`, as text, each table sorted, so two reads of
+/// one ledger are equal and a changed, a lost or an added row is not.
+fn snapshot(connection: &rusqlite::Connection) -> Vec<(String, Vec<String>)> {
+    let mut tables = connection
+        .prepare(
+            "SELECT name FROM sqlite_schema WHERE type = 'table'
+               AND name NOT LIKE 'sqlite_%' AND name <> 'schema_version' ORDER BY name",
+        )
+        .unwrap();
+    let names: Vec<String> = tables
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    names
+        .into_iter()
+        .map(|name| {
+            let mut statement = connection
+                .prepare(&format!("SELECT * FROM \"{name}\""))
+                .unwrap();
+            let columns = statement.column_count();
+            let mut rows: Vec<String> = statement
+                .query_map([], |row| {
+                    let values: Vec<rusqlite::types::Value> = (0..columns)
+                        .map(|at| row.get(at))
+                        .collect::<Result<_, _>>()?;
+                    Ok(format!("{values:?}"))
+                })
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            rows.sort();
+            (name, rows)
+        })
+        .collect()
+}
+
+/// A command with one zone and one place in a journal of its own, whose highest sequence is past
+/// the place.
+fn command(
+    store: &ControlStore,
+    id: &str,
+    (origin, revision, state, finished): (&str, Option<i64>, &str, Option<i64>),
+    journal: u8,
+) {
+    let connection = store.lock_for_tests();
+    connection
+        .execute(
+            "INSERT INTO commands (id, revision, origin, summary, state, received_at, finished_at)
+             VALUES (?1, ?2, ?3, 'a change', ?4, ?5, ?6)",
+            params![
+                id,
+                revision,
+                origin,
+                state,
+                finished.unwrap_or(OLD),
+                finished
+            ],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO command_zones VALUES (?1, 'example-test')",
+            [id],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO journal_places VALUES (?1, ?2, ?3)",
+            params![id, [journal; 16].as_slice(), i64::from(journal)],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO journal_highest VALUES (?1, ?2)",
+            params![[journal; 16].as_slice(), i64::from(journal) + 10],
+        )
+        .unwrap();
+}
+
+/// The keep matrix: the origin, the revision, the state, when it finished (`old` is a second
+/// before the cutoff, `cut` the cutoff, `new` a second after, `-` never), its row of
+/// `acme_records` (`add`, `held`, `remove` or `-`), and whether the prune at `NOW` takes it.
+const MATRIX: &str = "
+    dynamic-update | - | activated | old | -      | goes
+    dynamic-update | - | failed    | old | -      | goes
+    acme           | - | activated | old | add    | goes
+    acme           | - | failed    | old | add    | goes
+    acme           | - | activated | old | remove | goes
+    aging          | - | activated | old | -      | goes
+    aging          | - | failed    | old | -      | goes
+    dynamic-update | - | received  | old | -      | stays
+    dynamic-update | - | staged    | old | -      | stays
+    acme           | - | received  | old | add    | stays
+    aging          | - | received  | old | -      | stays
+    dynamic-update | - | activated | cut | -      | stays
+    acme           | - | failed    | cut | remove | stays
+    aging          | - | activated | cut | -      | stays
+    dynamic-update | - | activated | new | -      | stays
+    dynamic-update | - | activated | -   | -      | stays
+    dynamic-update | 1 | activated | old | -      | stays
+    acme           | - | activated | old | held   | stays
+    acme           | - | failed    | old | held   | stays
+    api            | - | activated | old | -      | stays
+    api            | - | failed    | old | -      | stays
+    api            | 2 | activated | old | -      | stays
+    filesystem     | - | activated | old | -      | stays
+    filesystem     | 3 | failed    | old | -      | stays
+    cluster        | - | activated | old | -      | stays
+    cluster        | 4 | activated | old | -      | stays
+";
+
+/// Each row of [`MATRIX`] (ADR-157 point 2, review LPP-011). For every row, the command, its
+/// zone, its place and its row of `acme_records` go together or stay together, each counted
+/// apart; `journal_highest` stays whole, and so do an old finished command of the audit of record
+/// changes and the count of that audit. Breaks: the cutoff taken as closed; a row at `received`
+/// or `staged` taken; a held add taken; another origin or a row with a revision taken.
+#[test]
+fn the_prune_takes_exactly_the_rows_that_adr_157_names() {
+    let (_dir, store) = fresh();
+    let mut cases = Vec::new();
+    for (line, journal) in MATRIX
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .zip(1u8..)
+    {
+        let parts: Vec<&str> = line.split('|').map(str::trim).collect();
+        let [origin, revision, state, finished, acme, result] = parts[..] else {
+            panic!("{line}");
+        };
+        let finished = match finished {
+            "old" => Some(OLD),
+            "cut" => Some(CUT),
+            "new" => Some(CUT + 1),
+            _ => None,
+        };
+        let id = format!("{origin}:{journal:02}");
+        let revision = revision.parse::<i64>().ok();
+        command(&store, &id, (origin, revision, state, finished), journal);
+        let row = match acme {
+            "add" => Some(("add", None, false)),
+            "held" => Some(("add", None, true)),
+            "remove" => Some(("remove", Some("acme:gone"), false)),
+            _ => None,
+        };
+        if let Some((action, removes, held)) = row {
+            store
+                .lock_for_tests()
+                .execute(
+                    "INSERT INTO acme_records (command, action, digest, removes, held)
+                     VALUES (?1, ?2, zeroblob(32), ?3, ?4)",
+                    params![id, action, removes, held],
+                )
+                .unwrap();
+        }
+        cases.push((id, row.is_some(), result == "goes"));
+    }
+    let audit = format!("records:{}:{}", "01".repeat(16), "02".repeat(16));
+    command(&store, &audit, ("api", None, "failed", Some(OLD)), 200);
+    let audit_count = "SELECT commands FROM record_audit WHERE id = ?1";
+    let audit_before = count(&store, audit_count, "1");
+    let highest = |store: &ControlStore| {
+        snapshot(&store.lock_for_tests())
+            .into_iter()
+            .find(|(name, _)| name == "journal_highest")
+    };
+    let highest_before = highest(&store);
+
+    let goes = cases.iter().filter(|case| case.2).count();
+    assert_eq!(store.prune_journal_commands(NOW, 100).unwrap(), goes);
+    for (id, acme, goes) in &cases {
+        let kept = i64::from(!goes);
+        for (table, column, rows) in [
+            ("commands", "id", kept),
+            ("command_zones", "command", kept),
+            ("journal_places", "command", kept),
+            ("acme_records", "command", kept * i64::from(*acme)),
+        ] {
+            let sql = format!("SELECT count(*) FROM {table} WHERE {column} = ?1");
+            assert_eq!(count(&store, &sql, id), rows, "{id} {table}");
+        }
+    }
+    let commands = "SELECT count(*) FROM commands WHERE id = ?1";
+    assert_eq!(count(&store, commands, &audit), 1);
+    assert_eq!(count(&store, audit_count, "1"), audit_before);
+    assert_eq!(highest(&store), highest_before);
+    assert_eq!(store.prune_journal_commands(NOW, 100).unwrap(), 0);
+}
+
+/// A batch takes the oldest first, then by id, at most its limit and never more than
+/// 1,000. A held add passes over and counts against nothing. A limit of 0, and a
+/// cutoff that does not fit, delete nothing.
+#[test]
+fn a_batch_takes_the_oldest_first_up_to_its_limit() {
+    let (_dir, store) = fresh();
+    for (id, finished, journal) in [
+        ("update:c", OLD - 5, 1),
+        ("update:e", OLD - 9, 2),
+        ("update:a", OLD - 5, 3),
+        ("update:d", OLD, 4),
+    ] {
+        command(
+            &store,
+            id,
+            ("dynamic-update", None, "activated", Some(finished)),
+            journal,
+        );
+    }
+    command(
+        &store,
+        "acme:x",
+        ("acme", None, "activated", Some(OLD - 20)),
+        5,
+    );
+    store
+        .lock_for_tests()
+        .execute(
+            "INSERT INTO acme_records (command, action, digest, held)
+             VALUES ('acme:x', 'add', zeroblob(32), 1)",
+            [],
+        )
+        .unwrap();
+    let left = |store: &ControlStore| -> Vec<String> {
+        let connection = store.lock_for_tests();
+        let mut statement = connection
+            .prepare("SELECT id FROM commands ORDER BY id")
+            .unwrap();
+        statement
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    assert_eq!(store.prune_journal_commands(NOW, 0).unwrap(), 0);
+    assert_eq!(store.prune_journal_commands(i64::MIN, 10).unwrap(), 0);
+    assert_eq!(store.prune_journal_commands(i64::MIN + 5, 10).unwrap(), 0);
+    assert_eq!(store.prune_journal_commands(NOW, 2).unwrap(), 2);
+    assert_eq!(left(&store), ["acme:x", "update:c", "update:d"]);
+    assert_eq!(store.prune_journal_commands(NOW, 2).unwrap(), 2);
+    assert_eq!(left(&store), ["acme:x"]);
+
+    let (_dir, store) = fresh();
+    {
+        let connection = store.lock_for_tests();
+        connection
+            .execute_batch("PRAGMA synchronous = OFF; BEGIN")
+            .unwrap();
+        for index in 0..1_002 {
+            connection
+                .execute(
+                    "INSERT INTO commands (id, origin, summary, state, received_at, finished_at)
+                     VALUES (?1, 'dynamic-update', 'an update', 'activated', 1, 1)",
+                    [format!("update:{index:05}")],
+                )
+                .unwrap();
+        }
+        connection.execute_batch("COMMIT").unwrap();
+    }
+    assert_eq!(
+        store.prune_journal_commands(NOW, usize::MAX).unwrap(),
+        1_000
+    );
+    assert_eq!(store.prune_journal_commands(NOW, usize::MAX).unwrap(), 2);
+}
+
+/// The query of the batch, the very constant that the prune runs, reads the index of the prune
+/// in its order, with no scan of a table and no sort, and the check of a held add is a search by
+/// key (review LPP-006).
+#[test]
+fn the_prune_reads_its_index() {
+    let (_dir, store) = fresh();
+    let connection = store.lock_for_tests();
+    let mut statement = connection
+        .prepare(&format!("EXPLAIN QUERY PLAN {LEDGER_PRUNE_IDS}"))
+        .unwrap();
+    let details: Vec<String> = statement
+        .query_map(params![CUT, 1000], |row| row.get::<_, String>(3))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert!(
+        details
+            .iter()
+            .any(|detail| detail.starts_with("SEARCH c USING INDEX commands_ledger_prune")),
+        "{details:?}"
+    );
+    assert!(
+        details
+            .iter()
+            .any(|detail| detail.starts_with("SEARCH a USING INDEX sqlite_autoindex_acme_records")),
+        "{details:?}"
+    );
+    assert!(
+        !details
+            .iter()
+            .any(|detail| detail.contains("TEMP B-TREE") || detail.starts_with("SCAN")),
+        "{details:?}"
+    );
+}
+
+/// Without its index, the prune fails and writes nothing: `INDEXED BY` refuses a plan with no
+/// index rather than scan the ledger (review LPP-006). Break: the query with no `INDEXED BY`.
+#[test]
+fn without_its_index_the_prune_fails_and_writes_nothing() {
+    let (_dir, store) = fresh();
+    command(
+        &store,
+        "update:a",
+        ("dynamic-update", None, "activated", Some(OLD)),
+        1,
+    );
+    store
+        .lock_for_tests()
+        .execute_batch("DROP INDEX commands_ledger_prune")
+        .unwrap();
+    let before = snapshot(&store.lock_for_tests());
+    let pruned = store.prune_journal_commands(NOW, 10);
+    assert!(
+        matches!(&pruned, Err(StoreError::Failed { problem, .. })
+            if problem.contains("commands_ledger_prune")),
+        "{pruned:?}"
+    );
+    assert_eq!(snapshot(&store.lock_for_tests()), before);
+}
+
+/// Fill a ledger of the current schema with a row in every table, as a ledger that the server
+/// used holds them.
+fn filled(store: &ControlStore) {
+    command(
+        store,
+        "update:a",
+        ("dynamic-update", None, "activated", Some(OLD)),
+        1,
+    );
+    command(
+        store,
+        "update:b",
+        ("dynamic-update", None, "received", None),
+        2,
+    );
+    command(
+        store,
+        "fs:1",
+        ("filesystem", Some(1), "activated", Some(OLD)),
+        3,
+    );
+    command(store, "acme:a", ("acme", None, "activated", Some(OLD)), 4);
+    command(store, "acme:r", ("acme", None, "failed", Some(OLD)), 5);
+    let audit = format!("records:{}:{}", "01".repeat(16), "02".repeat(16));
+    command(store, &audit, ("api", None, "failed", Some(OLD)), 6);
+    let connection = store.lock_for_tests();
+    connection
+        .execute_batch(
+            "INSERT INTO acme_records (command, action, digest, removes, held, zone, owner, value)
+               VALUES ('acme:a', 'add', zeroblob(32), NULL, 1, 'example-test', 'a', 'v'),
+                      ('acme:r', 'remove', zeroblob(32), 'acme:a', 0, 'example-test', 'a', 'v');
+             INSERT INTO journal_first_revision VALUES (x'01010101010101010101010101010101', 1);
+             INSERT INTO journals (journal, zone, base, base_checksum, remake, in_place)
+               VALUES (x'01010101010101010101010101010101', 'example-test', 0, zeroblob(32), 0, 1),
+                      (x'02020202020202020202020202020202', 'example-test', 4, zeroblob(32), 0, 1);
+             INSERT INTO journal_links VALUES
+               (x'02020202020202020202020202020202', 0, x'01010101010101010101010101010101', 4);",
+        )
+        .unwrap();
+}
+
+/// The record changes of a ledger that the server used, in an era that a restore moved: one
+/// settled, as a zone not held settles at once, and one pending at its place in a journal.
+fn with_record_changes(store: &ControlStore) {
+    use crate::{JournalPlace, RecordKey, RecordLimits, RecordRequest, RecordStart};
+    let most = std::num::NonZeroU64::MAX;
+    let limits = RecordLimits {
+        caller_journal: most,
+        caller_quiet: most,
+        zone_journal: most,
+        server_journal: most,
+        audit_rows: most,
+        audit_seconds: most,
+        zone_pinned: most,
+        server_pinned: most,
+    };
+    assert_eq!(store.advance_record_change_era().unwrap(), 2);
+    for (octet, pending) in [(3_u8, false), (4, true)] {
+        let request = RecordRequest {
+            key: RecordKey::new([octet; 16]),
+            caller: "alice",
+            fingerprint: [0x11; 32],
+            precondition: None,
+            revision: 1,
+            zone: "example-test",
+            user: "operator",
+            summary: "zone records",
+            counts_shared_quotas: true,
+        };
+        let body = crate::AnswerBody::new(b"{}".to_vec()).unwrap();
+        let start = |_: &tadoru_core::CommandId| match pending {
+            true => RecordStart::Pending {
+                place: crate::RecordPlace::new(JournalPlace {
+                    journal: [9; 16],
+                    sequence: 7,
+                })
+                .unwrap(),
+                outcomes: crate::RecordOutcomes::new(
+                    vec![crate::RecordOutcome {
+                        list: crate::RecordList::Add,
+                        acted: true,
+                    }],
+                    1,
+                )
+                .unwrap(),
+            },
+            false => RecordStart::NotHeld {
+                problem: String::from("the zone is not held"),
+                body,
+            },
+        };
+        let bases = crate::JournalBases::new(1);
+        store
+            .start_record_change(&request, &limits, &bases, NOW, start)
+            .unwrap();
+    }
+}
+
+/// Each object of `sqlite_schema` with its SQL, the runs of white space made one space.
+fn schema(connection: &rusqlite::Connection) -> Vec<String> {
+    let mut statement = connection
+        .prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name")
+        .unwrap();
+    statement
+        .query_map([], |row| {
+            let sql: Option<String> = row.get(3)?;
+            let sql = sql.map(|sql| sql.split_whitespace().collect::<Vec<_>>().join(" "));
+            Ok(format!(
+                "{} {} {} {sql:?}",
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?
+            ))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// Migration 13 adds the index of the prune and changes no row of any table (reviews LPP-005,
+/// L1C-001, L1C-005). The ledger holds a row in every table, a staged command, a settled and a
+/// pending record change in era 2, and the count of their audit. Taken back to version 12, its
+/// schema is the one that migrations 1 to 12 make on a new file, SQL and all. After the open,
+/// every table reads the same, `schema_version` gains 13 alone, and `sqlite_schema` gains one
+/// object: the index with the condition of the query. Breaks: a migration that deletes the
+/// record changes, and an index with no condition.
+#[test]
+fn migration_13_adds_the_index_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rows, objects) = {
+        let store = ControlStore::open(dir.path()).unwrap();
+        filled(&store);
+        let id = tadoru_core::CommandId::new("fs:2").unwrap();
+        let origin = tadoru_core::ChangeOrigin::Filesystem;
+        store.record(&id, &origin, "a change", NOW).unwrap();
+        store.stage(&id, b"a generation").unwrap();
+        with_record_changes(&store);
+        let connection = store.lock_for_tests();
+        let counted: i64 = connection
+            .query_row(
+                "SELECT count(*) FROM record_changes WHERE era = 2",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(counted, 2);
+        connection
+            .execute_batch(
+                "DROP INDEX commands_ledger_prune;
+                 DELETE FROM schema_version WHERE version = 13;",
+            )
+            .unwrap();
+        (snapshot(&connection), schema(&connection))
+    };
+    let other = tempfile::tempdir().unwrap();
+    let twelve = super::super::open(
+        &other.path().join("twelve.sqlite"),
+        super::super::Durability::Flush,
+        &super::super::MIGRATIONS[..12],
+    )
+    .unwrap();
+    assert_eq!(schema(&twelve), objects, "the ledger is at version 12");
+
+    let store = ControlStore::open(dir.path()).unwrap();
+    let connection = store.lock_for_tests();
+    assert_eq!(snapshot(&connection), rows);
+    // Written out, not read from the migration, so an index with another condition fails.
+    let index = "CREATE INDEX commands_ledger_prune ON commands (finished_at, id) \
+                 WHERE revision IS NULL AND origin IN ('dynamic-update', 'acme', 'aging') \
+                 AND state IN ('activated', 'failed')";
+    let mut grown = objects;
+    grown.push(format!(
+        "index commands_ledger_prune commands {:?}",
+        Some(index.split_whitespace().collect::<Vec<_>>().join(" "))
+    ));
+    grown.sort();
+    let mut after = schema(&connection);
+    after.sort();
+    assert_eq!(after, grown);
+    let versions: Vec<i64> = connection
+        .prepare("SELECT version FROM schema_version ORDER BY version")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(versions, (1..=13).collect::<Vec<i64>>());
+}

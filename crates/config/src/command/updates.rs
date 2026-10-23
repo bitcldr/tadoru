@@ -1188,6 +1188,12 @@ impl ConfigManager {
     /// place of the transaction.
     ///
     /// `now` is the moment of the ledger, and of the serial too.
+    ///
+    /// The row of an update stays at least 7 days after it finishes, and then the prune of the
+    /// ledger can delete it, so the same id is a new command after that (ADR-157). The query path
+    /// draws 128 random bits for each new update, so no other command takes its id. A retry of
+    /// the same update repeats its id, and the 7 days cover those repeats. A caller that passes an
+    /// id of its own is outside that guarantee.
     pub fn submit_update(&self, command: Command, now: i64) -> Result<UpdateDone, UpdateFailed> {
         self.submit_update_while(command, now, &|| true, &|| now)
     }
@@ -1207,6 +1213,8 @@ impl ConfigManager {
     /// for the lock gets the time it applied rather than the time it arrived: under `date`, the
     /// day after a midnight that passed while it waited. An update dropped before it never reads
     /// it.
+    ///
+    /// The row of the update stays at least 7 days, as [`ConfigManager::submit_update`] says.
     pub fn submit_update_while(
         &self,
         command: Command,

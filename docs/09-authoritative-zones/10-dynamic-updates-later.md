@@ -311,35 +311,61 @@ the design of each stays in `05-dynamic-updates.md`.
       sweep a tick in fair order, each zone hourly and an hour after a pass or a failure, staggered
       at a start, and giving way to updates. `dns_aging_removed_total`, `dns_aging_kept`,
       `dns_aging_clock_held` and `manual/zones.md`.
-- [ ] The prune of the ledger, L1 of ADR-157: `ControlStore::prune_journal_commands` deletes the
-      rows of origin `dynamic-update`, `acme` and `aging` with no revision that finished before now
-      less 7 days, in batches of 1,000 in the order of `finished_at` and the id, over a partial
-      index of migration 12, after migration 11 of the record changes. The row of `acme_records`
-      goes first. The row of `control.sqlite` in `05-storage-layout.md` and the doc comments of
-      `submit_update`, `submit_update_while` and `submit_acme_record`. Tests: each row of the ACME
-      matrix; a finished `aging` row past the cutoff goes; a row at the cutoff exactly stays; a row
-      at `received`, a row with a revision, a `records:` row and a freeze stay; the limit of a
-      batch; a cutoff past the range of `i64`; `journal_highest` keeps the lost rule after the
-      places go; failure at each statement and at the commit; two stores at once; the migration on
-      a ledger of the migration before it; and the plan of the query names the index. Breaks: a
-      row at `received` taken, a held add taken, `acme_records` deleted after its command, the
-      cutoff taken as closed, and the `aging` origin left out of the query.
-- [ ] The prune of the ledger, L2 (needs task 9a3 of `07-zone-types.md`): the ledger arm of the
-      rounds of the prunes, `ConfigManager::prune_rounds`. L2 builds the batch of the arm
-      (`batch_of` of `prune_rounds.rs` gives none for the ledger until then), so it takes part.
-      Its batch takes the lock of the applier and reads the clock right after it. The arm shares the budget of a tick, 10 batches and 50 ms, with the window and the audit of
-      the record changes (ADR-163, which supersedes ADR-157 point 6), and the rounds turn
-      their order from tick to tick. The binary of task 9b counts its events:
-      `dns_ledger_rows_pruned_total` after a commit alone, `dns_ledger_prune_failures_total`, and a
-      warning at most once an hour that starts again after a batch commits. The start runs one
-      batch of it after the recovery and the replay, as for the other arms. `manual/backup.md` and
-      `manual/observability.md`. Tests: 30 days of renewals with a clock in the test keep about 7
-      days of rows; a row past the cutoff goes within one tick and at a start; with a backlog of
-      every kind, the ledger takes its share of a tick (four batches of ten where all three arms
-      have a backlog, with the order not turned) and more once the others are out; a start with a
-      backlog deletes exactly one batch; the counters move after a commit alone; one warning an
-      hour while it fails, and again after a success. Breaks: a counter moved before the commit,
-      a ledger arm that takes the whole budget, and a second batch at a start.
+- [x] The prune of the ledger, L1a1 of ADR-157: `ControlStore::prune_journal_commands` deletes
+      the rows of origin `dynamic-update`, `acme` and `aging` with no revision, `activated` or
+      `failed`, that finished before now less 7 days and are no held ACME add, at most 1,000 a
+      batch in the order of `finished_at` and the id. The row of `acme_records` goes first, and
+      the cascades take the zones and the places. The index is migration 13, not 12 as ADR-157
+      says: migration 12 went to the audit of record changes, which landed first. One constant,
+      `LEDGER_PRUNE_IDS`, is the query and the text that the plan test reads, and `INDEXED BY`
+      makes a plan without the index an error. The row of `control.sqlite` in
+      `05-storage-layout.md`, and the doc comments of `submit_update`, `submit_update_while` and
+      `submit_acme_record`. Tests: the keep matrix of every origin, state, revision, age and ACME
+      role, with each child row; the order and the limit of a batch; a cutoff that does not fit;
+      the plan of the query; the prune with its index dropped; the migration, with every table
+      equal after it. Breaks: the cutoff taken as closed, a held add taken, a row at `received`
+      taken, the `aging` origin left out, the order by id alone, and no cap.
+- [ ] The prune of the ledger, L1a2: the time of migration 13 on a large ledger. The runner of
+      migrations gives the connection a page cache of 128 MiB while its steps run and gives the
+      old size back after them, because the check of every foreign key after a step took about
+      10 s on 1,000,000 commands with the default cache. It logs `migrating` before each step. An
+      ignored test measures the open on 100,000 and 1,000,000 commands, with the numbers in
+      `docs/99-reference/benchmarks.md`. `manual/install.md` (the slow first start) and
+      `manual/troubleshooting.md` (`migration to version 13 failed`). Tests: the cache during a
+      step, and the size it had after steps that ran, that failed and that were not due. Breaks:
+      no larger cache, and a cache left large.
+- [ ] The prune of the ledger, L1b: the ACME matrix and the readers of `removes` at the store (a
+      held add, an add that a removal released, a removal while its add is held, a removal whose
+      add went, an add of `fail_releasing` and of `fail_unwritten`); `acme_records` deleted
+      before its command; a failure at each statement, and at the commit through a deferred
+      foreign key, with every table as it was; two stores of one file at once.
+- [ ] The prune of the ledger, L2a: the batch of the ledger arm in config, which takes the lock of
+      the applier, reads the clock right after it, and prunes only where the clock gate says
+      `Synchronized`. At `Wrong`, `Unconfirmed` and `Assumed`, and with no gate, it deletes
+      nothing, and its event names the state. A wall clock more than 5 minutes ahead of an anchor
+      of its own holds it until a restart, and below that the cutoff takes the earlier of the two
+      times. `batch_of` still gives none for the ledger. Tests: the gate states, a step forward and
+      back, hooks before the store and after the commit with the lock held, a panic after the
+      commit, the lost rule after a prune (a journal cut short below `journal_highest`, no
+      append at a freed place, the recovery claims nothing), and an ACME add retried with its id
+      across a prune and a recovery.
+- [ ] The prune of the ledger, L2b: `batch_of` gives the ledger batch, so the arm takes part in the
+      rounds of the prunes and shares the budget of a tick, 10 batches and 50 ms, with the window
+      and the audit of the record changes (ADR-163, which supersedes ADR-157 point 6). The binary
+      of task 9b counts its events: `dns_ledger_rows_pruned_total` after a commit alone,
+      `dns_ledger_prune_failures_total`, and a warning at most once an hour that starts again
+      after a batch commits. A clock hold is not a failure: the gauge
+      `dns_ledger_prune_clock_held` shows it, with a warning an hour that names the reason.
+      `manual/observability.md`, `manual/troubleshooting.md` (a node with no clock witness file
+      never prunes its ledger) and `manual/backup.md`. Tests with real rows: with 4,000 rows of
+      each arm, the ledger takes four batches of ten with the order not turned, and more once the
+      others are out; a start with a backlog deletes exactly one batch; the counters move after a
+      commit alone; one warning an hour, again after a commit of no rows; the rows at the cutoff.
+- [ ] The prune of the ledger, L2c: a restore of an archive whose ledger is at migration 12, with
+      an old update, a held add, a removal and commands with a revision: the start migrates, runs
+      the recovery and the replay before its one batch, the next ticks take the rest, and the held
+      add and the revisions stay. And 30 days of renewals with a clock in the test keep the rows
+      of the last 7 days.
 - [ ] The restore replaces and removes journals, with the note in
       `03-config-store-and-api/14-backup-restore.md`. The restore records the marks of its
       generation, which clears the zones it lists. Until then, a journal from after the backup
