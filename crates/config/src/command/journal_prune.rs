@@ -105,6 +105,9 @@ thread_local! {
     pub(crate) static RECORD_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// How many journals this thread read whole while it held the lock of the applier.
     pub(crate) static WHOLE_UNDER_LOCK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The zones whose journal the plans of this thread read, in order.
+    pub(crate) static PLANNED: std::cell::RefCell<Vec<zone::ZoneId>> =
+        const { std::cell::RefCell::new(Vec::new()) };
     /// Whether this thread holds the lock of the applier for a prune now.
     static LOCKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -179,6 +182,12 @@ impl ConfigManager {
             // the list of the zones (ADR-095 Decision 6).
             if self.owes_for_every_zone() {
                 return None;
+            }
+            // Each zone that owes a result tries it, from the map alone, before any read (task
+            // 7a3). A zone that still owes it is left waiting by the plans.
+            // A zone that its try stops is held stopped, and the plans leave it with no read.
+            for id in self.owed_zones() {
+                let _ = self.tried_barrier(&id, &|| self.wall_now());
             }
             match self.plans(None) {
                 Ok(reads) => reads,
@@ -392,16 +401,30 @@ impl ConfigManager {
             }
         };
         // A zone that owes the result of a change of records waits, before any read of it
-        // (ADR-095 Decision 6). Where every zone waits, nothing else is read.
+        // (ADR-095 Decision 6). Where every zone waits, nothing else is read. A zone that this
+        // process holds stopped, as a try that the ledger disagrees with stops it, is held before
+        // any read of it too (task 7a3).
+        let held_stopped = |id: &zone::ZoneId| {
+            self.stopped
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_key(id)
+        };
         let (owed, ids): (Vec<zone::ZoneId>, Vec<zone::ZoneId>) = ids
             .into_iter()
-            .partition(|id| self.owed_barrier(id).is_some());
+            .partition(|id| self.owed_barrier(id).is_some() || held_stopped(id));
         let mut reads: Vec<Read> = owed
             .into_iter()
-            .map(|id| Read {
-                id,
-                plan: Plan::Left(Left::Waiting),
-                file_base: 0,
+            .map(|id| {
+                let left = match held_stopped(&id) {
+                    true => Left::Held,
+                    false => Left::Waiting,
+                };
+                Read {
+                    id,
+                    plan: Plan::Left(left),
+                    file_base: 0,
+                }
             })
             .collect();
         if ids.is_empty() {
@@ -427,6 +450,8 @@ impl ConfigManager {
             .unwrap_or_default();
         let waiters = self.waiters();
         for id in ids {
+            #[cfg(test)]
+            PLANNED.with(|planned| planned.borrow_mut().push(id.clone()));
             let path = zones_dir.join(id.as_str()).join(FILE);
             if std::fs::symlink_metadata(&path).is_err() {
                 continue;
@@ -619,6 +644,11 @@ impl ConfigManager {
             let Some(held) = Held::take(self) else {
                 return Ok(Pruned::Changed);
             };
+            // A result that the zone came to owe during the copy is tried first, before any read
+            // (task 7a3), and one that stays owed leaves the zone as it is.
+            if self.tried_barrier(id, &|| self.wall_now()) != super::record_submit::Barrier::Open {
+                return Ok(Pruned::Changed);
+            }
             // The chosen zone again, under the lock, from its header: the same journal, the
             // gates open, and a base still at or past the base of the copy.
             match self.plans(Some(id)).ok().and_then(|mut reads| reads.pop()) {

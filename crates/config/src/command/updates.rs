@@ -27475,6 +27475,113 @@ pub(super) mod tests {
         ));
     }
 
+    /// The time at which the row of `key` settled, where it did.
+    fn settled_at(manager: &ConfigManager, key: &state::RecordKey) -> Option<i64> {
+        match manager
+            .control
+            .stored_record_change(key, 9_999)
+            .unwrap()
+            .unwrap()
+            .result()
+        {
+            state::RecordResult::Settled { at, .. } => Some(*at),
+            state::RecordResult::Pending { .. } => None,
+        }
+    }
+
+    /// The prune tries what a zone owes at its first lock, before the list of the zones (task
+    /// 7a3): a result that the ledger takes settles at the wall clock, and the journal is pruned.
+    #[test]
+    fn the_prune_tries_at_its_first_lock() {
+        let (dir, manager, _live, _) = due_for_a_prune();
+        manager.set_wall_clock_for_tests(|| 4242);
+        let key = manager.owe_refused_change_for_tests(&example_test(), "k0");
+        assert!(matches!(
+            prune_now(&manager),
+            Some(super::super::Pruned::Done { base: 5, .. })
+        ));
+        assert!(manager.owed.lock().unwrap().is_empty());
+        assert_eq!(settled_at(&manager, &key), Some(4242));
+        assert_eq!(journal_frames(&dir).0, 5);
+    }
+
+    /// A result that the zone came to owe while the prune copied its journal is tried at the final
+    /// lock (task 7a3): one that the ledger takes settles at the wall clock and lets the prune go
+    /// on, and so does one whose row and command the audit took.
+    #[test]
+    fn the_prune_tries_again_at_its_final_lock() {
+        for audited in [false, true] {
+            let (dir, manager, _live, _) = due_for_a_prune();
+            manager.set_wall_clock_for_tests(|| 4242);
+            let key = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let owed_key = std::rc::Rc::clone(&key);
+            super::super::journal_prune::AFTER_COPY.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move |manager: &ConfigManager| match audited {
+                    true => {
+                        let head = manager.head(&example_test()).unwrap();
+                        manager.owe_audited_change_for_tests(&example_test(), head);
+                    }
+                    false => {
+                        *owed_key.borrow_mut() =
+                            Some(manager.owe_refused_change_for_tests(&example_test(), "k0"));
+                    }
+                }));
+            });
+            assert!(
+                matches!(
+                    prune_now(&manager),
+                    Some(super::super::Pruned::Done { base: 5, .. })
+                ),
+                "{audited}"
+            );
+            assert!(manager.owed.lock().unwrap().is_empty(), "{audited}");
+            if let Some(key) = *key.borrow() {
+                assert_eq!(settled_at(&manager, &key), Some(4242));
+            }
+            assert_eq!(journal_frames(&dir).0, 5, "{audited}");
+        }
+    }
+
+    /// A zone that the try of the prune stops, as the ledger disagrees, is held stopped and left
+    /// with no read of its journal: the journal keeps every frame.
+    #[test]
+    fn the_prune_leaves_a_zone_that_its_try_stops() {
+        let (dir, manager, _live, _) = due_for_a_prune();
+        let key = manager.owe_refused_change_for_tests(&example_test(), "k0");
+        let row = manager
+            .control
+            .stored_record_change(&key, 130)
+            .unwrap()
+            .unwrap();
+        manager
+            .control
+            .settle_record_change(&key, row.command(), 125, |_| {
+                state::RecordSettlement::Failed {
+                    status: state::ProblemStatus::new(500).unwrap(),
+                    problem: String::from("another writer refused it"),
+                    body: state::AnswerBody::new(b"{}".to_vec()).unwrap(),
+                }
+            })
+            .unwrap();
+        let frames = journal_frames(&dir);
+        super::super::journal_prune::PLANNED.with(|planned| planned.borrow_mut().clear());
+        assert_eq!(prune_now(&manager), None);
+        assert!(
+            super::super::journal_prune::PLANNED
+                .with(|planned| !planned.borrow().contains(&example_test())),
+            "the journal of the stopped zone is not read"
+        );
+        assert!(
+            manager
+                .stopped
+                .lock()
+                .unwrap()
+                .contains_key(&example_test())
+        );
+        assert!(manager.owed.lock().unwrap().is_empty());
+        assert_eq!(journal_frames(&dir), frames);
+    }
+
     /// A failed sync of the directory after the rename leaves the zone unsettled at the place of
     /// its head, though the new file reads, so an update is refused as unsettled until the next
     /// start. The ledger keeps its base. The start reads the file that the disk kept, and takes its

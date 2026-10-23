@@ -4014,22 +4014,50 @@ impl ConfigManager {
             .contains_key(&None)
     }
 
+    /// The zones that owe the result of a change of records, each of its own, in the order of
+    /// their ids.
+    pub(crate) fn owed_zones(&self) -> Vec<zone::ZoneId> {
+        self.owed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .flatten()
+            .cloned()
+            .collect()
+    }
+
     /// The barrier of [`ConfigManager::owed_barrier`] as the refusal of a writer of the
     /// configuration of the zone: the state of the zone is in the way, for now.
     pub(crate) fn owed_refusal(&self, id: &zone::ZoneId) -> Result<(), CommandError> {
         match self.owed_barrier(id) {
             None => Ok(()),
-            Some((_, reason)) => Err(CommandError::ZoneState(ConfigError::invalid(
-                &self
-                    .roots
-                    .config
-                    .path
-                    .join(crate::zones::DIR)
-                    .join(id.as_str()),
-                "zone",
-                reason,
-            ))),
+            Some((_, reason)) => Err(self.refusal_in_the_way(id, reason)),
         }
+    }
+
+    /// [`ConfigManager::owed_refusal`] after the try of what zone `id` owes, at the wall clock of
+    /// the checkpoints, for a writer of its journal right after it takes the lock of the applier
+    /// (task 7a3). A zone that the try stopped goes on to the answer of the writer for a stopped
+    /// zone, which comes before it reads the zone, and is kept under its key as that answer is.
+    pub(crate) fn tried_refusal(&self, id: &zone::ZoneId) -> Result<(), CommandError> {
+        match self.tried_barrier(id, &|| self.wall_now()) {
+            record_submit::Barrier::Open | record_submit::Barrier::Stopped { .. } => Ok(()),
+            record_submit::Barrier::Owed { reason, .. } => Err(self.refusal_in_the_way(id, reason)),
+        }
+    }
+
+    /// The refusal of a writer of zone `id` that a result owed is in the way of, as `reason` says.
+    fn refusal_in_the_way(&self, id: &zone::ZoneId, reason: String) -> CommandError {
+        CommandError::ZoneState(ConfigError::invalid(
+            &self
+                .roots
+                .config
+                .path
+                .join(crate::zones::DIR)
+                .join(id.as_str()),
+            "zone",
+            reason,
+        ))
     }
 
     /// Hold the head of each zone that owes a result `Unsettled` at the place that it serves, so

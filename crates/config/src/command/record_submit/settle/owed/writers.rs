@@ -13,7 +13,15 @@ use crate::command::updates::tests::{add, command as update};
 use crate::live::Live;
 
 /// The writers of a journal, as [`write`] runs them.
-const WRITERS: [&str; 3] = ["update", "acme", "record change"];
+const WRITERS: [&str; 7] = [
+    "update",
+    "acme",
+    "record change",
+    "checkpoint",
+    "freeze",
+    "thaw",
+    "prune",
+];
 
 /// A value of a challenge.
 const VALUE: &str = "JeUeUdF39EZk2D5NExf0aKLwhnjoNk6Pl4QuOeofDQk";
@@ -124,7 +132,8 @@ impl Owing {
 /// The writer `writer` of the journal of `example-test`, run once: `Ok` where it did its work,
 /// and `Err` with its words where it was refused.
 fn write(owing: &Owing, writer: &str) -> Result<(), String> {
-    let manager = &owing.manager;
+    let (manager, id) = (&owing.manager, &example());
+    let by_hand = crate::command::tests::by_hand;
     let words = |error: &dyn std::fmt::Display| error.to_string();
     match writer {
         "update" => manager
@@ -154,7 +163,39 @@ fn write(owing: &Owing, writer: &str) -> Result<(), String> {
                 other => Err(format!("{other:?}")),
             }
         }
-        _ => panic!("no writer {writer}"),
+        "checkpoint" => match manager.checkpoint(id, by_hand(), 130) {
+            Ok(crate::command::checkpoint::Checkpointed::Made(_)) => Ok(()),
+            Ok(other) => Err(format!("{other:?}")),
+            Err(error) => Err(words(&error)),
+        },
+        "freeze" => match manager.freeze(
+            id,
+            tadoru_core::CommandId::new("f7").unwrap(),
+            by_hand(),
+            130,
+        ) {
+            Ok(crate::command::freeze::Freeze::Made(_)) => Ok(()),
+            Ok(other) => Err(format!("{other:?}")),
+            Err(error) => Err(words(&error)),
+        },
+        // The zone is not frozen, so a thaw that goes past its barrier answers so.
+        "thaw" => manager
+            .thaw(
+                id,
+                tadoru_core::CommandId::new("t7").unwrap(),
+                by_hand(),
+                130,
+                crate::command::thaw::ThawSerial::AsWritten,
+            )
+            .map(drop)
+            .map_err(|error| words(&error)),
+        _ => {
+            // The lock file of the prune, which the start of a server makes. The journal of the
+            // zone has nothing to drop, so the prune answers nothing either way.
+            state::prune_lock::PruneLock::make(&owing._dir.path().join("state")).unwrap();
+            manager.run_one_due_prune(std::time::Instant::now(), false);
+            Ok(())
+        }
     }
 }
 
@@ -236,4 +277,178 @@ fn a_client_update_tries_before_wanted() {
         .submit_update_while(update("u7", add("w", 3)), 130, &wanted, &|| 130)
         .unwrap();
     assert!(asked.get());
+}
+
+/// The checkpoint with the server stopped keeps its refusal: it calls no settlement, and the row
+/// stays pending.
+#[test]
+fn the_checkpoint_with_the_server_stopped_settles_nothing() {
+    let owing = owing(false);
+    let owed = owing
+        .manager
+        .owed
+        .lock()
+        .unwrap()
+        .get(&Some(example()))
+        .cloned()
+        .unwrap();
+    let live = Arc::new(Live::starting());
+    let stopped = ConfigManager::open(&crate::command::tests::roots_of(&owing._dir))
+        .unwrap()
+        .with_live(Arc::clone(&live));
+    stopped.owed.lock().unwrap().insert(Some(example()), owed);
+    LEDGER_CALLS.with(|calls| calls.set(0));
+    let refused = stopped
+        .checkpoint_with_server_stopped(&example(), crate::command::tests::by_hand(), 130)
+        .expect_err("the zone owes a result");
+    assert!(refused.to_string().contains("owes the result"), "{refused}");
+    assert_eq!(LEDGER_CALLS.with(std::cell::Cell::get), 0);
+    assert_eq!(owing.settled_at(), None);
+}
+
+/// A freeze tries again at its second lock: a result that the zone came to owe between its two
+/// locks is settled there, in the ledger at the wall clock, and the freeze goes on; a row that a
+/// start left refuses it.
+#[test]
+fn a_freeze_tries_again_at_its_second_lock() {
+    for settles in [true, false] {
+        let (_dir, manager, _live) = crate::command::updates::tests::serving();
+        manager.set_wall_clock_for_tests(|| WALL);
+        manager
+            .submit_update(update("u0", add("z", 9)), 100)
+            .unwrap();
+        let key = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let owed_key = std::rc::Rc::clone(&key);
+        crate::command::freeze::BETWEEN_LOCKS.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |manager: &ConfigManager| {
+                match settles {
+                    true => {
+                        *owed_key.borrow_mut() =
+                            Some(manager.owe_refused_change_for_tests(&example(), "k0"));
+                    }
+                    false => {
+                        let command = tadoru_core::CommandId::new(format!(
+                            "records:{}:{}",
+                            "ab".repeat(16),
+                            "cd".repeat(16)
+                        ))
+                        .unwrap();
+                        manager
+                            .owed
+                            .lock()
+                            .unwrap()
+                            .insert(Some(example()), crate::command::Owed::Started { command });
+                    }
+                }
+                LEDGER_CALLS.with(|calls| calls.set(0));
+            }));
+        });
+        let frozen = manager.freeze(
+            &example(),
+            tadoru_core::CommandId::new("f1").unwrap(),
+            crate::command::tests::by_hand(),
+            200,
+        );
+        match settles {
+            true => {
+                assert!(
+                    matches!(frozen, Ok(crate::command::freeze::Freeze::Made(_))),
+                    "{frozen:?}"
+                );
+                assert!(manager.owed.lock().unwrap().is_empty());
+                assert!(LEDGER_CALLS.with(std::cell::Cell::get) >= 1);
+                let key = key.borrow().unwrap();
+                let row = manager
+                    .control
+                    .stored_record_change(&key, 9_999)
+                    .unwrap()
+                    .unwrap();
+                assert!(
+                    matches!(row.result(), state::RecordResult::Settled { at: WALL, .. }),
+                    "{row:?}"
+                );
+            }
+            false => {
+                let refused = frozen.expect_err("a row that a start left");
+                assert!(refused.to_string().contains("owes the result"), "{refused}");
+            }
+        }
+    }
+}
+
+/// A keyed writer of the configuration of a zone, as a test runs it.
+type KeyedWriter<'a> = dyn Fn() -> Result<(), crate::CommandError> + 'a;
+
+/// A try that the ledger disagrees with answers exactly `Barrier::Stopped`, a change of records
+/// answers it with no rule of a result owed, and the keyed checkpoint, freeze and thaw keep their
+/// refusal of a stopped zone under the key, so a repeat of the key gets it again (R73F-004).
+#[test]
+fn a_stop_at_the_try_is_answered_as_a_stop() {
+    let owing = owing(true);
+    {
+        let _held = owing.manager.hold_applying().unwrap();
+        let barrier = owing.manager.tried_barrier(&example(), &|| WALL);
+        assert!(
+            matches!(barrier, super::Barrier::Stopped { .. }),
+            "{barrier:?}"
+        );
+    }
+    let sent = super::super::super::tests::submission("example-test", "k7", None, "op");
+    let answered = owing
+        .manager
+        .submit_record_change(&sent, &|| REQUEST, &|| true, &|| SERIAL);
+    assert!(
+        matches!(
+            &answered,
+            super::super::super::RecordChangeOutcome::Answered(
+                super::super::super::RecordChangeAnswer::Again {
+                    status: 503,
+                    rule: None,
+                    command: None,
+                    ..
+                }
+            )
+        ),
+        "{answered:?}"
+    );
+    let by_hand = crate::command::tests::by_hand;
+    let id = |name: &str| tadoru_core::CommandId::new(name).unwrap();
+    let writers: [(&str, &KeyedWriter); 3] = [
+        ("cp-9", &|| {
+            owing
+                .manager
+                .checkpoint_keyed(&example(), id("cp-9"), by_hand(), 130)
+                .map(drop)
+        }),
+        ("f-9", &|| {
+            owing
+                .manager
+                .freeze_keyed(&example(), id("f-9"), by_hand(), 130)
+                .map(drop)
+        }),
+        ("t-9", &|| {
+            owing
+                .manager
+                .thaw_keyed(
+                    &example(),
+                    id("t-9"),
+                    by_hand(),
+                    130,
+                    crate::command::thaw::ThawSerial::AsWritten,
+                )
+                .map(drop)
+        }),
+    ];
+    for (key, write) in writers {
+        let first = write().expect_err(key);
+        assert!(first.to_string().contains("stopped"), "{key}: {first}");
+        let kept = owing.manager.control.get(&id(key)).unwrap();
+        assert!(
+            kept.as_ref()
+                .is_some_and(|row| row.state == tadoru_core::CommandState::Failed),
+            "{key}: {kept:?}"
+        );
+        let again = write().expect_err(key);
+        assert!(again.to_string().contains("stopped"), "{key}: {again}");
+    }
 }
