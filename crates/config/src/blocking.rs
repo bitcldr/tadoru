@@ -26,6 +26,7 @@ use blocklist::{
 
 use crate::error::ConfigError;
 use crate::raw;
+use crate::rules::{Limit, Rule, between, between_u64};
 
 /// The name of this file inside the config root.
 pub const FILE: &str = "blocking.toml";
@@ -297,6 +298,9 @@ const MAX_ANSWER_TTL_SECONDS: u32 = 86_400;
 /// decade is a source nobody notices is gone.
 const MAX_REFRESH_HOURS: u32 = 365 * 24;
 
+/// What a percentage of a gate can be.
+const PERCENT: (u32, u32) = (0, 100);
+
 /// The numbers a body is held to, as far as one file or one source names them.
 ///
 /// Every field is optional because there are three answers to "what is the floor for this source":
@@ -504,33 +508,39 @@ impl Blocking {
         Self::from_text(&text, path)
     }
 
-    /// Every setting whose prose in the default file must state a range, and the range it must
-    /// state. Read by the test that checks the words against the numbers.
+    /// The rule of each setting of this file that has a range, and only those for now: the schema
+    /// of this file is the work of `10-web-console/05-blocking-and-clients.md`.
     ///
-    /// `min_refresh_minutes` is not here: its ceiling is whatever `refresh_hours` says, so the
-    /// prose names a setting rather than a number and there is nothing for that test to match.
-    #[cfg(test)]
-    pub(crate) const DOCUMENTED_RANGES: &'static [(&'static str, u64, u64)] = &[
-        ("refresh_hours", 1, MAX_REFRESH_HOURS as u64),
-        (
+    /// The ceiling of `min_refresh_minutes` is whatever `refresh_hours` says, so its limit is the
+    /// fixed floor alone, and its description says the rest.
+    pub const RULES: &'static [Rule] = &[
+        Rule::of("refresh_hours", &[between((1, MAX_REFRESH_HOURS))]),
+        Rule::of("min_refresh_minutes", &[Limit::AtLeast(1)]),
+        Rule::of(
             "max_source_bytes",
-            blocklist::gate::Limits::BYTES_FLOOR,
-            blocklist::gate::Limits::BYTES_CEILING,
+            &[between_u64((
+                blocklist::gate::Limits::BYTES_FLOOR,
+                blocklist::gate::Limits::BYTES_CEILING,
+            ))],
         ),
-        ("max_invalid_percent", 0, 100),
-        (
+        Rule::of("max_invalid_percent", &[between(PERCENT)]),
+        Rule::of(
             "min_rules",
-            1,
-            blocklist::gate::Limits::RULES_CEILING as u64,
+            &[between((1, blocklist::gate::Limits::RULES_CEILING))],
         ),
-        ("min_share_percent", 0, 100),
-        (
+        Rule::of("min_share_percent", &[between(PERCENT)]),
+        Rule::of(
             "max_compiled_bytes",
-            blocklist::gate::Limits::BYTES_FLOOR,
-            COMPILED_CEILING,
+            &[between_u64((
+                blocklist::gate::Limits::BYTES_FLOOR,
+                COMPILED_CEILING,
+            ))],
         ),
-        ("max_count_drift_percent", 0, 100),
-        ("answer_ttl_seconds", 0, MAX_ANSWER_TTL_SECONDS as u64),
+        Rule::of("max_count_drift_percent", &[between(PERCENT)]),
+        Rule::of(
+            "answer_ttl_seconds",
+            &[between((0, MAX_ANSWER_TTL_SECONDS))],
+        ),
     ];
 
     /// Parse and validate text that is this file, without reading a file.
@@ -1198,8 +1208,17 @@ fn percent(
 ) -> Result<Option<u32>, ConfigError> {
     value
         .map(|value| {
-            bounded(u64::from(value), 0, 100, "percent", file, setting, who)
-                .map(|value| u32::try_from(value).unwrap_or(100))
+            let (low, high) = PERCENT;
+            bounded(
+                u64::from(value),
+                low.into(),
+                high.into(),
+                "percent",
+                file,
+                setting,
+                who,
+            )
+            .map(|value| u32::try_from(value).unwrap_or(high))
         })
         .transpose()
 }

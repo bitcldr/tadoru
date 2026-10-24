@@ -12,6 +12,7 @@ use std::path::Path;
 use crate::check;
 use crate::error::ConfigError;
 use crate::raw;
+use crate::rules::{Applies, Limit, Rule, between};
 
 /// The name of this file inside the config root.
 pub const FILE: &str = "node.toml";
@@ -69,6 +70,14 @@ const HTTP_CLIENT_HEADER: &str = "X-Forwarded-For";
 /// ranges, and an operator who needs more than this is describing something other than one
 /// house (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
 pub const MAX_ALLOW_RECURSION: usize = 64;
+
+/// How many bytes a name of a node holds, from the least to the most: one label of DNS at most.
+/// [`is_node_name`] reads it, and so does the rule of `name`.
+pub const NODE_NAME_LENGTH: (usize, usize) = (1, 63);
+
+/// [`is_node_name`] as a regular expression in the syntax of JSON Schema, for the schema. The
+/// length is the other limit of the rule of `name`.
+pub const NODE_NAME_PATTERN: &str = "^[A-Za-z0-9_.-]+$";
 
 /// How many UDP workers to run.
 ///
@@ -464,41 +473,98 @@ impl Node {
     /// Connection attempts that wait for the accept loop of a QUIC listener.
     const QUIC_BACKLOG: (u32, u32) = (16, 4_096);
 
-    /// Every setting whose prose in the default file must state a range, and
-    /// the range it must state. Read by the test that checks the words against
-    /// the numbers.
-    #[cfg(test)]
-    pub(crate) const DOCUMENTED_RANGES: &'static [(&'static str, u64, u64)] = &[
-        (
-            "udp_workers",
-            Self::WORKERS.0 as u64,
-            Self::WORKERS.1 as u64,
+    /// The rule of each setting of this file, for the schema and for the test of the default file.
+    ///
+    /// Three settings can wait for a restart (`10-web-console/03-settings-forms.md`). The
+    /// recorder of `metrics_listen` keeps one address for the life of the process, and an address
+    /// that is served keeps its count of `udp_workers`
+    /// (`03-config-store-and-api/07-hot-reload.md`). The clock gate only shortens its window, so a
+    /// longer `clock_grace_minutes` waits for the next start
+    /// (`07-dnssec-validation/05-clock-sanity-gate.md`). Every other setting applies at once.
+    pub const RULES: &'static [Rule] = &[
+        Rule::of(
+            "name",
+            &[
+                Limit::Length {
+                    least: NODE_NAME_LENGTH.0,
+                    most: NODE_NAME_LENGTH.1,
+                },
+                Limit::Pattern(NODE_NAME_PATTERN),
+            ],
         ),
-        (
-            "cache_snapshot_minutes",
-            Self::SNAPSHOT_MINUTES.0 as u64,
-            Self::SNAPSHOT_MINUTES.1 as u64,
+        Rule::of("listen", &[Limit::LeastItems(1)]),
+        Rule::of("tls_listen", &[]),
+        Rule::of("tls_certificate_file", &[]),
+        Rule::of("tls_private_key_file", &[]),
+        Rule::of(
+            "acme_names",
+            &[Limit::MostItems(crate::certificate::MAX_NAMES)],
         ),
-        (
-            "clock_grace_minutes",
-            Self::GRACE_MINUTES.0 as u64,
-            Self::GRACE_MINUTES.1 as u64,
+        // A name of an authority or a URL, which is open text.
+        Rule::of("acme_directory", &[]),
+        Rule::of("acme_terms_agreed", &[]),
+        Rule::of("acme_contact", &[]),
+        Rule::of(
+            "acme_challenge",
+            &[Limit::Choices(&["http-01", "tls-alpn-01", "dns-01"])],
         ),
-        (
+        Rule::of("acme_http_listen", &[]),
+        Rule::of(
+            "acme_dns01_skip",
+            &[Limit::MostItems(crate::certificate::MAX_DNS01_SKIP)],
+        ),
+        Rule::of("https_listen", &[]),
+        Rule::of("http_listen", &[]),
+        Rule::of("http_socket", &[]),
+        Rule::of("http_path", &[]),
+        Rule::of("http_trust", &[Limit::MostItems(MAX_ALLOW_RECURSION)]),
+        Rule::of("http_client_header", &[]),
+        Rule::of("quic_listen", &[]),
+        Rule::of("http3_listen", &[]),
+        Rule::of(
             "quic_idle_timeout_seconds",
-            Self::QUIC_IDLE_SECONDS.0 as u64,
-            Self::QUIC_IDLE_SECONDS.1 as u64,
+            &[between(Self::QUIC_IDLE_SECONDS)],
         ),
-        (
-            "quic_max_streams",
-            Self::QUIC_STREAMS.0 as u64,
-            Self::QUIC_STREAMS.1 as u64,
+        Rule::of("quic_max_streams", &[between(Self::QUIC_STREAMS)]),
+        Rule::of("quic_backlog", &[between(Self::QUIC_BACKLOG)]),
+        Rule::of("tls_server_name", &[]),
+        Rule::of("advertise_encrypted", &[]),
+        Rule::of("allow_recursion", &[Limit::MostItems(MAX_ALLOW_RECURSION)]),
+        Rule::of(
+            "encrypted_allow_recursion",
+            &[Limit::MostItems(MAX_ALLOW_RECURSION)],
         ),
-        (
-            "quic_backlog",
-            Self::QUIC_BACKLOG.0 as u64,
-            Self::QUIC_BACKLOG.1 as u64,
+        Rule::of("rate_bypass", &[Limit::MostItems(MAX_ALLOW_RECURSION)]),
+        Rule::of("ecs_trust", &[Limit::MostItems(MAX_ALLOW_RECURSION)]),
+        Rule::of(
+            "proxy_protocol_from",
+            &[Limit::MostItems(MAX_ALLOW_RECURSION)],
         ),
+        Rule::of("metrics_listen", &[]).with_applies(Applies::SometimesAfterRestart),
+        Rule::of("console_listen", &[]),
+        Rule::of("api_listen", &[]),
+        Rule::of("api_trust", &[Limit::MostItems(MAX_API_TRUST)]),
+        Rule::of("api_client_header", &[]),
+        Rule::of("udp_workers", &[between(Self::WORKERS)])
+            .with_applies(Applies::SometimesAfterRestart),
+        Rule::of("exclude_ports", &[]),
+        Rule::of(
+            "outbound_addresses",
+            &[Limit::MostItems(MAX_ALLOW_RECURSION)],
+        ),
+        Rule::of("cache_snapshot_minutes", &[between(Self::SNAPSHOT_MINUTES)]),
+        Rule::of(
+            "clock_grace_names",
+            &[Limit::MostItems(Self::MOST_GRACE_NAMES)],
+        ),
+        Rule::of("clock_grace_minutes", &[between(Self::GRACE_MINUTES)])
+            .with_applies(Applies::SometimesAfterRestart),
+        Rule::of("clock_synchronized_file", &[]),
+        Rule::of(
+            "log_level",
+            &[Limit::Choices(&["error", "warn", "info", "debug", "trace"])],
+        ),
+        Rule::of("log_format", &[Limit::Choices(&["text", "json"])]),
     ];
 
     /// Read, parse and validate the file.
@@ -1373,7 +1439,7 @@ fn url_path(file: &Path, path: String) -> Result<String, ConfigError> {
 /// `.`. The rule of `name`, which the start also holds the host name of the machine to, so that a
 /// control character or a long line reaches no log line and no top bar of the console.
 pub fn is_node_name(text: &str) -> bool {
-    (1..=63).contains(&text.len())
+    (NODE_NAME_LENGTH.0..=NODE_NAME_LENGTH.1).contains(&text.len())
         && text
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
@@ -1850,6 +1916,17 @@ mod tests {
                 error.problem
             );
             assert!(!is_node_name(bad), "{bad:?}");
+        }
+    }
+
+    /// A name of a node takes an ASCII letter, a digit, `-`, `_` and `.`, and no other byte of
+    /// ASCII. The whole range, so a byte the pattern of the rule refuses cannot pass the check.
+    #[test]
+    fn a_name_of_a_node_takes_its_alphabet_and_no_other_byte() {
+        for byte in 0..=127u8 {
+            let sign = char::from(byte);
+            let takes = sign.is_ascii_alphanumeric() || "-_.".contains(sign);
+            assert_eq!(is_node_name(&format!("a{sign}")), takes, "{byte:#04x}");
         }
     }
 
