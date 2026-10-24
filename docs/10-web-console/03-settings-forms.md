@@ -589,15 +589,24 @@ second list of steps beside the save. It is the first half of the save itself.
 
 **The refactor of the save.** `stage_and_flip` splits into three steps:
 
-1. `next_set(&command, current) -> Result<FileSet, CommandError>`: the check of a stale revision,
-   then `next_files` or the file of a checkpoint. A set that does not build meets the check of a
-   frozen zone first, as today. It writes nothing.
-2. `judge(&command, revision, current, &files, now) -> Result<Judged, CommandError>`: the check of a
-   frozen zone, `validate`, the rule of a new negative trust anchor and the check of a hand edit.
-   Then `journal::marks`, and `replay_for_generation`, which runs the rules of the set of the zones.
-   It gives the snapshot, the marks and the replay. It writes nothing, and the replay reads the
-   journals with `ReadFor::Generation`.
+1. `next_set(&command, current, now) -> Result<NextSet, CommandError>`: the check of a stale
+   revision, then `next_files` or the file of a checkpoint. A set that does not build meets the
+   check of a frozen zone first, as today. It takes `now`, because the serials of a rollback need
+   it. `NextSet` holds the files, the paths that the generation deletes, the zone and head of a
+   checkpoint, and the notes of the serials of a rollback. Task 5 of `04-revision-history.md` reads
+   the deletions beside the files. It writes nothing.
+2. `judge(&command, revision, current, &NextSet, now) -> Result<Judged, CommandError>`: the check
+   of a frozen zone, `validate`, the rule of a new negative trust anchor and the check of a hand
+   edit. Then `journal::marks`, `replay_for_generation`, which runs the rules of the set of the
+   zones, and the room of the set (ADR-096), which binds nothing. `Judged` holds the snapshot, the
+   marks, the replay, and the zones of a hand edit whose serial did not move, which the save warns
+   of after the flip. It writes nothing, and the replay reads the journals with
+   `ReadFor::Generation`.
 3. The rest: the preflight, the stage, the fsync and the flip, as today.
+
+Two effects of steps 1 and 2 stay in memory, as in the save, and the dry run has to deal with both.
+`judge` notes each zone due for room through `note_room` where the room check refuses or warns. And
+`next_set` of a checkpoint takes `checkpoints.prepared`, the build that `checkpoint` prepared.
 
 The save runs step 1, writes what the set changed into the row of its command
 (`04-revision-history.md`), then runs steps 2 and 3. So a refusal in step 2 or 3 keeps the record
@@ -747,7 +756,7 @@ the build. It also updates the manual page that names the route or the setting.
       `settings_payload`, which becomes `pub`. It is a pure function from the headers, the file and
       the body to a payload or a problem. `config` cannot depend on `api` to reach it.
       `AGENTS.md` names it.
-- [ ] The three steps of the save in `config`: `next_set` and `judge` out of `stage_and_flip`,
+- [x] The three steps of the save in `config`: `next_set` and `judge` out of `stage_and_flip`,
       and the hook of `with_check`, which nothing calls yet but a test. No answer of a save changes:
       the tests of the write path pass as they are.
 - [ ] The check half of the preflight in the binary: `check_for`, `Checked` and `bind_checked`,
