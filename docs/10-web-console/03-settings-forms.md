@@ -415,22 +415,36 @@ applies. This is RFC 7396 section 2.
   - A key of a table, such as `zones.retry`, follows the same rule inside its table. The header of
     the table stays, also where the table is then empty.
   - An array of tables follows the rule of the next section.
-- Task 7 built the variant and the cut of the text, and task 8 adds the rest. `unset_in_text` cuts
-  the text at the place that the parser gives the key and the value. The cut runs from the line of
-  the key to the end of the line of the value, with the comment after the value. A byte order mark
-  in front of the first line stays. It does not write a document out again: there the comment above
-  a key belongs to the key, and goes with it. Until task 8, a dotted key such as `zones.retry` is
-  refused, and so is a key that names a table. A key that only a table holds, or only an inline
-  table, is not found, so the text comes back as it is. The documented commented line comes back in
-  task 8 too. Until then, the key goes and its documented line goes with it. `edited_paths` and
-  `is_hand_edit` name every variant. `holds_zone_update` is `no_revision_reason` in the code. It,
-  `deletions_in`, the payload `match` of `stage_and_flip` and the `match` of `command/thaw.rs` keep
-  their wildcard arms. An `Unset` gets what the column "After" says through them. The `match` of
-  `command/thaw.rs` never meets an `Unset`, because the `Thaw` arm of `apply_payload` refuses any
-  member that is not a whole file.
-- So an `Unset` of a key of a frozen `zone.toml` is refused as a `Set` of it is, and an `Unset` of
-  a key of a dynamic zone meets the rule of a hand edit as a `Set` does
-  (`09-authoritative-zones/06-freeze-thaw.md`).
+- What tasks 7 and 8a built. `unset_in_text` cuts the text at the place that the parser gives the
+  key and the value. The cut runs from the line of the key to the end of the line of the value, with
+  the comment after the value. A byte order mark in front of the first line stays. It does not write
+  a document out again: there the comment above a key belongs to the key, and goes with it. The
+  commented lines come from `ConfigFile::default_text` of `server.toml`, `node.toml` or
+  `blocking.toml`: the one place `# key =` before the first header, or under the header of the
+  table, live or commented. A value over several lines comes back whole, up to the line where it
+  reads. One test of a commented line of a key and one of a header serve this and the two
+  `uncomment_` functions of a `Set`: `#`, blanks, the key, blanks and `=`. They come back only where
+  the file holds no such line of its own. With two such lines, the next `Set` has no one line to
+  bring to life. `zone.toml` has no default file, so its key just goes. Some keys are refused: a key
+  of a table that the file writes as dotted keys, as an inline table or as an array of tables. A key
+  deeper than one table is refused too. `names_a_table` refuses a key that names a table or an array
+  of tables of the file, whether the file holds it or not. Such a key has a rule of `Limit::Tables`,
+  such as `forward`, or rules of keys under it, such as `zones`. `update` of `zone.toml` is one too.
+  A key that only another table holds is not found. The Design did not say how a key that the file
+  does not hold meets the refusal of an unknown key, so `check_known` was added. It reads the file
+  with that key alone in it, through the `deny_unknown_fields` of its raw type. Only the refusal of
+  an unknown field counts, so a key the file can hold is no change. In a frozen zone, a key that is
+  not there is no change too, and answers 200 as a `Set` of the running value does. A key that the
+  zone cannot hold meets the freeze first, as a `Set` of it does. `edited_paths` and `is_hand_edit`
+  name every variant. `holds_zone_update` is `no_revision_reason` in the code. It, `deletions_in`,
+  the payload `match` of `stage_and_flip` and the `match` of `command/thaw.rs` keep their wildcard
+  arms. An `Unset` gets what the column "After" says through them. The `match` of `command/thaw.rs`
+  never meets an `Unset`, because the `Thaw` arm of `apply_payload` refuses any member that is not a
+  whole file.
+- So an `Unset` that changes the text of a frozen `zone.toml` is refused as a `Set` of it is. An
+  `Unset` that takes nothing out is no change and answers 200, frozen or not, as a `Set` of the
+  running value does. An `Unset` of a key of a dynamic zone meets the rule of a hand edit as a
+  `Set` does (`09-authoritative-zones/06-freeze-thaw.md`).
 
 ### An array of tables
 
@@ -638,9 +652,10 @@ the build. It also updates the manual page that names the route or the setting.
       `match`, and the seven `match`es of the table above, with no wildcard arm in `edited_paths`
       and `is_hand_edit`. `unset_in_text` takes the key out and keeps the comment lines above it.
       Tests through a `Command`: the frozen zone, the dynamic zone, and the batch.
-- [ ] `null` in the API: `settings_payload` turns it into an `Unset`, `keep_name_and_kind` becomes
-      exhaustive and refuses an `Unset` of `name` or `kind`, and `unset_in_text` puts the
-      documented commented line back and handles a key of a table. `manual/api.md` written again,
+- [x] `unset_in_text` puts the documented commented line back, takes a key of a table, and
+      `check_known` refuses a key the file cannot hold. Tests in `config`.
+- [ ] `null` in the API: `settings_payload` turns it into an `Unset`, and `keep_name_and_kind`
+      becomes exhaustive and refuses an `Unset` of `name` or `kind`. `manual/api.md` written again,
       and `manual/configuration.md` and `manual/zones.md` say what `null` does. (#331)
 - [ ] Arrays of tables in `PATCH`. Objects in an array go to a `Limit::Tables` setting alone,
       and an equal array changes nothing. The blocks are `[[name]]`, in the order of the rules, with
@@ -782,8 +797,8 @@ the build. It also updates the manual page that names the route or the setting.
   ["10.0.0.1"]` gets a `PATCH` with `"to": ["10.0.0.1:53"]`, and its bytes stay. A file whose
   negative trust anchor writes `until = 2026-10-21T08:00:00+02:00`, unquoted, gets a `PATCH` with
   `"until": "2026-10-21T06:00:00Z"`, and its bytes stay. Control: `"10.0.0.2"` writes blocks.
-- **`null` meets the rules of a zone.** An `Unset` of a key of a frozen zone answers 409
-  `zone-frozen`. An `Unset` of a key of a dynamic zone meets the refusal of a hand edit. A `Set` of
+- **`null` meets the rules of a zone.** An `Unset` that changes the text of a frozen zone answers
+  409 `zone-frozen`. An `Unset` of a key of a dynamic zone meets the refusal of a hand edit. A `Set` of
   the same key gets the same answer in both cases.
 - **The fuzz targets never panic** in a bounded smoke run of 60 seconds each. For `setting_write`,
   an answer that is `Ok` reads as TOML, with the setting at the value sent or gone after an
