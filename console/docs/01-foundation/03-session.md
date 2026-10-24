@@ -8,25 +8,25 @@ memory, in a small store with a React context over it.
 
 ## Why
 
-Every route except four answers 401 without a session. Without this feature, a user cannot see
+Every route except five answers 401 without a session. Without this feature, a user cannot see
 any page of the console, and a new server has no administrator.
 
 ## Routes
 
 | Route                 | Role                       | What the console does with the answer                                                                                        |
 | --------------------- | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/session`    | Any role, with the cookie  | Once when the page loads. Puts the identity, the forgery token and the end of the session in the store (ADR-030)             |
 | `POST /api/setup`     | Open, with the setup token | Sends `token`, `user` and `password`. The answer is the identity, with no cookie and no forgery token. The store stays empty |
 | `POST /api/session`   | Open                       | Sends `user` and `password`. Puts the identity and the forgery token `csrf` in the store. The server sets the cookie         |
 | `DELETE /api/session` | Any role, own session      | Sends `x-csrf-token`. Clears the store on success. Shows the problem of the server on a refusal                              |
 
-`POST /api/session` answers `{ id, user, role, csrf }`. The role is `admin`, `operator` or
+`POST /api/session` and `GET /api/session` answer `{ id, user, role, csrf, expires_at }`.
+`expires_at` is the end of the session, in seconds since the Unix epoch. The role is `admin`, `operator` or
 `viewer`. `POST /api/setup` answers `{ id, user, role }`. It sets no cookie and sends no `csrf`, so
 it does not start a session. After a setup, the setup page opens the login page.
 
-Two routes do not exist yet:
+One route does not exist yet:
 
-- `GET /api/session` (E3 in `docs/99-reference/server-requests.md`). Without it, a reload loses
-  the identity, and the console opens the login page.
 - An open answer that says whether setup is still needed (E5). Without it, the login page always
   links to setup. If an administrator exists, setup shows the refusal of the server.
 
@@ -40,6 +40,8 @@ it leaves. Nothing goes to `localStorage`, `sessionStorage` or `indexedDB` (ADR-
 
 The state is a union with a tag:
 
+- `reading`: the page loaded, and the console asks the server for the session of the cookie. The
+  store starts here. A `clear` ends it with the reason `start`.
 - `active`: a session.
 - `leaving`: a session that the user asked to end. `beginLogout` sets it, and `cancelLogout`
   sets it back to `active`.
@@ -54,9 +56,17 @@ of an older session does not end a newer session.
 
 ### The route functions
 
-`logIn`, `setUp` and `logOut` are in `lib/api/session.ts`. Each one calls `request` of
-`02-api-client.md`.
+`readSession`, `logIn`, `setUp` and `logOut` are in `lib/api/session.ts`. Each one calls `request`
+of `02-api-client.md`.
 
+- `readSession` sends `GET /api/session`. The session context calls it once on mount. An answer
+  with an identity fills the store as a login does. Any refusal leaves the store empty with the
+  reason `start`, and the dashboard opens the login page. A server older than the route also
+  refuses. The read sends `ignoreUnauthorized`. It keeps the generation of the time it went out,
+  so a login or setup that starts while it runs wins. A second call while it runs sends no
+  request. With a session in the store, it reads nothing.
+- `logIn` and `readSession` keep `expires_at` as `expiresAt` in the store. A value that is not a
+  number counts as absent.
 - `logIn` puts the identity and the forgery token in the store.
 - `setUp` answers the identity and puts nothing in the store, because the server starts no
   session.
@@ -119,7 +129,7 @@ before it comes. If the store kept the old token until the answer, a login that 
 put a new cookie next to the old token. The console prefers an old session that stays open on
 the server to a store that pairs a forgery token with the cookie of another session.
 
-The tabs of one browser share the cookie, but each tab has its own store. A login in one tab
+The tabs of one browser share the cookie, but each tab has its own store. When a new tab loads, it reads the session of the cookie back. A login in one tab
 replaces the session of the other tabs. The other tab still shows its old identity until its
 next change. The server then refuses its old forgery token with a 403 of the type
 `/problems/forgery-token`. The console takes that as an ended session: the store is cleared, and
@@ -132,7 +142,8 @@ tab (ADR-003).
 
 `contexts/session.tsx` gives the store to the components. React code reads the store only
 through it: `useSession()` gives the session or null, and `useSessionState()` gives the whole
-state. On mount, it registers `store.clear` as
+state. The static HTML renders with the state `reading`, so the dashboard opens no page before
+the read. On mount, it calls `readSession` and registers `store.clear` as
 the 401 handler with `setUnauthorizedHandler`. On unmount, it removes the handler. The handler
 only clears the store. On the login and setup pages, a 401 is the answer to a wrong password or a
 wrong setup token. Those requests do not call the handler, and the page shows the problem.
@@ -152,8 +163,8 @@ view after login. It drops the fragment. It refuses another origin, a path that 
 or holds a `\`, a path with a `.` or `..` part, and a path outside the page map. A refused `next`
 becomes `/`.
 
-A reload still opens the login page, because the console cannot read the session back without
-`GET /api/session` (E3). After the login, the same address opens again.
+A reload keeps the session, because the console reads it back (ADR-030). If the session ended,
+the login page opens, and after the login the same address opens again.
 
 ### The pages
 
@@ -212,10 +223,13 @@ A reload still opens the login page, because the console cannot read the session
 - [x] Make the dashboard layout the one place that opens the login page, with no `next` after a
       logout. Take a 401 on logout as done.
 - [x] Show the contract line on the login and setup pages.
+- [x] Read the session back with `GET /api/session` when the page loads (ADR-030).
+- [x] Show the end of the session in the user menu.
 
 ## Testing
 
-- `tests/lib/session/store.test.ts`: the store keeps the identity and the token after a login,
+- `tests/lib/session/store.test.ts`: the store starts in `reading`, and a `clear` ends it with the
+  reason `start`. The store keeps the end of a session. The store keeps the identity and the token after a login,
   and clears both. A subscriber hears each change, and stops hearing after it leaves. A
   subscriber that leaves during a change does not stop the others. A new session removes the
   logout mark. `set` and `clear` change the generation, and a `clear` with an older generation
@@ -223,6 +237,11 @@ A reload still opens the login page, because the console cannot read the session
   `indexedDB`.
 - `tests/lib/api/client.test.ts`: a 401 to a request that went out before a newer login does not
   clear the newer session.
+- `tests/lib/api/session.test.ts`: `readSession` sends `GET /api/session` and fills the store
+  with the identity, the token and the end. A 401 leaves the store empty and does not call the
+  401 handler. A refusal and an answer without an identity leave the store empty. With a session
+  in the store, it sends nothing. Two calls while it runs send one request. A login that starts
+  while it runs wins. `logIn` keeps the end of the session.
 - `tests/lib/api/session.test.ts`: `logIn` and `setUp` call the right method and path. `logIn`
   fills the store, and `setUp` leaves it empty. `setUp` sends `token`, `user` and `password`.
   `logOut` sends the token and clears the store. `logOut` takes a 401 as done. A refusal answers

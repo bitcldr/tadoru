@@ -18,8 +18,8 @@ import { sidebarOpenFromCookie } from "@/lib/sidebar-state"
 // and the page share one copy of it. UnsavedProvider is the leave guard of
 // the links of the shell and of "Log out".
 // A visitor without a session goes to the login page, with this page and its
-// query string in next. The session lives in memory, so a reload goes there
-// too. This layout is the one place that opens the login page when a session
+// query string in next. After a reload, the frame waits for the read of the
+// session, and shows nothing until it comes back. This layout is the one place that opens the login page when a session
 // ends: after a 401, and after Log out, which opens it with no next.
 // The sidebar shows only with a session, which exists only in the browser.
 // So the layout can read the sidebar cookie here, before the first paint of
@@ -36,12 +36,12 @@ export default function DashboardLayout({ children }: Readonly<{ children: React
     router.replace(loginAddress(`${pathname}${window.location.search}`, state.reason))
   }, [state, router, pathname])
 
-  if (state.kind === "none") return null
+  if (state.kind === "reading" || state.kind === "none") return null
 
   return (
     <UnsavedProvider>
       <SidebarProvider defaultOpen={sidebarOpenFromCookie(document.cookie)}>
-        <ShellSidebar identity={state.session.identity} />
+        <ShellSidebar session={state.session} />
         <SidebarInset>
           <ContractLine />
           <BlockingProvider>

@@ -8,7 +8,6 @@ maintainer decides where each request goes there. This file only tracks what the
 | Request                                                                    | Gap     | Needed by                             |
 | -------------------------------------------------------------------------- | ------- | ------------------------------------- |
 | `console_listen` with TLS, and the console embedded behind a Cargo feature | A1, A2  | Every page                            |
-| `GET /api/session`: the account, the role, the expiry, the forgery token   | E3      | A reload that keeps the session       |
 | An open answer that says whether setup is still needed                     | E5      | Setup and login                       |
 | The version, the build, the start time and the node name                   | D6      | The top bar, the overview             |
 | SHA-256 of inline scripts in `script-src`, Sonner's style in `style-src`   | none    | Every page                            |
@@ -136,10 +135,6 @@ console keeps a table of each setting, copied by hand from the descriptions of t
 (ADR-022). A test holds the table to the schema. A default or a limit that the server changes in
 its code and not in its description is not found. The schema also does not say which settings
 wait for a restart (C7), so the table keeps that flag too.
-
-`GET /api/session` is still missing (E3). After a reload, the forms, the History page and the
-Accounts page open the login page, and an edit that was not saved is lost. The leave guard asks
-before a reload, but it cannot keep the session.
 
 An `admin` makes a token only for their own account (E11). So the Accounts page lists and revokes
 the tokens of every account, but offers no new token for another account. This needs no new row

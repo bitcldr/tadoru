@@ -232,9 +232,8 @@ legend and the tip are HTML of the console, so the tokens follow the theme.
   on web storage in `lib/`.
 - `lib/session/store.ts` holds the session: the identity and the forgery token. It is a small store
   with `get`, `set`, `clear` and `subscribe`, and `contexts/session.tsx` reads it with
-  `useSyncExternalStore`. A reload loses the store, so a reload opens the login page. The server
-  has no route yet that tells the console who is logged in (E3 in
-  `99-reference/server-requests.md`).
+  `useSyncExternalStore`. A reload loses the store. When the page loads, the console reads the
+  session of the cookie back with `GET /api/session` (ADR-030).
 - `BlockingProvider` in `contexts/blocking.tsx` holds the state of the blocking switch. It sits in
   the dashboard layout, around the top bar and the page, so they share one copy. `useBlocking()`
   gives the state, the problem of the last read, `readNow` and `change`. A change takes the answer

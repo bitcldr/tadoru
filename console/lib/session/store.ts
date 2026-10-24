@@ -1,5 +1,6 @@
 // The session of the user, kept in memory only. Nothing here goes to
-// localStorage, sessionStorage or indexedDB (ADR-003), so a reload loses it.
+// localStorage, sessionStorage or indexedDB (ADR-003). After a reload, the
+// console reads the session of the cookie back from the server (ADR-030).
 
 export type Role = "admin" | "operator" | "viewer"
 
@@ -17,10 +18,12 @@ export type Identity = {
 }
 
 // The forgery token is optional, because the server sends none for a bearer
-// token.
+// token. expiresAt is when the server ends the session, in seconds since the
+// Unix epoch.
 export type Session = {
   identity: Identity
   csrf?: string
+  expiresAt?: number
 }
 
 // Why the store holds no session. "start": nobody has logged in since the
@@ -28,14 +31,18 @@ export type Session = {
 // out. "expired": the server answered 401, or refused the forgery token.
 export type EndReason = "start" | "logout" | "expired"
 
-// "leaving" is a session that the user asked to end. It stays until the
-// server answers the logout.
+// "reading": the page loaded, and the console asks the server for the
+// session of the cookie. "leaving": a session that the user asked to end. It
+// stays until the server answers the logout.
 export type SessionState =
-  { kind: "active"; session: Session } | { kind: "leaving"; session: Session } | { kind: "none"; reason: EndReason }
+  | { kind: "reading" }
+  | { kind: "active"; session: Session }
+  | { kind: "leaving"; session: Session }
+  | { kind: "none"; reason: EndReason }
 
 type Listener = () => void
 
-let current: SessionState = { kind: "none", reason: "start" }
+let current: SessionState = { kind: "reading" }
 let currentGeneration = 0
 const listeners = new Set<Listener>()
 
@@ -46,7 +53,7 @@ export function state(): SessionState {
 
 // The session, also while the user logs out, or null.
 export function get(): Session | null {
-  return current.kind === "none" ? null : current.session
+  return current.kind === "active" || current.kind === "leaving" ? current.session : null
 }
 
 // A number that changes on each set and each clear, but not on the logout
@@ -67,11 +74,17 @@ export function set(session: Session): void {
 // not land on the page of the last one. With a generation, clear ends the
 // session only if it is still that generation. So a late answer to an older
 // session does not end a newer one. A caller that knows the reason gives it.
+// A read that found no session ends with the reason "start".
 export function clear(sentUnder?: number, reason?: EndReason): void {
   if (current.kind === "none") return
   if (sentUnder !== undefined && sentUnder !== currentGeneration) return
   currentGeneration += 1
-  change({ kind: "none", reason: reason ?? (current.kind === "leaving" ? "logout" : "expired") })
+  change({ kind: "none", reason: reason ?? defaultReason(current) })
+}
+
+function defaultReason(state: SessionState): EndReason {
+  if (state.kind === "reading") return "start"
+  return state.kind === "leaving" ? "logout" : "expired"
 }
 
 // Marks that the user asked to log out.

@@ -3,7 +3,7 @@ import { afterEach, test } from "node:test"
 
 import { request, setUnauthorizedHandler } from "../../../lib/api/client.ts"
 import { BAD_BODY_PROBLEM_TYPE, SUPERSEDED_PROBLEM_TYPE, UNKNOWN_ROLE_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
-import { logIn, logOut, setUp, stopSessionCalls } from "../../../lib/api/session.ts"
+import { logIn, logOut, readSession, setUp, stopSessionCalls } from "../../../lib/api/session.ts"
 import * as session from "../../../lib/session/store.ts"
 import { type Call, heldFetch, json, stubFetch } from "../../helpers.ts"
 
@@ -20,10 +20,75 @@ function bodyOf(call: Call | undefined): unknown {
 }
 
 const ADMIN = { id: "b470dfe3a6d01b92", user: "alice", role: "admin" as const }
+const BOB = { id: "c581e0f4b7e12c03", user: "bob", role: "viewer" as const }
 
 afterEach(() => {
   session.clear()
   setUnauthorizedHandler(null)
+})
+
+test("readSession sends GET /api/session and fills the store with the session of the cookie", async () => {
+  const { calls, send } = stubFetch(() => json({ ...ADMIN, csrf: "token-1", expires_at: 1789166216 }))
+  await readSession(send)
+  assert.equal(calls[0]?.url, "/api/session")
+  assert.equal(calls[0]?.init.method, "GET")
+  assert.deepEqual(session.state(), {
+    kind: "active",
+    session: { identity: ADMIN, csrf: "token-1", expiresAt: 1789166216 },
+  })
+})
+
+test("readSession leaves the store empty on a 401, and does not call the 401 handler", async () => {
+  let handled = false
+  setUnauthorizedHandler(() => {
+    handled = true
+  })
+  const { send } = stubFetch(() => problem(401, "No session", "no cookie"))
+  await readSession(send)
+  assert.equal(handled, false)
+  assert.equal(session.get(), null)
+})
+
+test("readSession ends the read on a server without the route, and on an answer without an identity", async () => {
+  for (const answer of [() => problem(405, "Method not allowed", "GET"), () => json({ user: "alice" })]) {
+    const { send } = stubFetch(answer)
+    await readSession(send)
+    assert.equal(session.get(), null)
+  }
+})
+
+test("readSession sends nothing while the store holds a session", async () => {
+  session.set({ identity: ADMIN, csrf: "token-1" })
+  const { calls, send } = stubFetch(() => json({ ...BOB, csrf: "token-2" }))
+  await readSession(send)
+  assert.equal(calls.length, 0)
+  assert.equal(session.get()?.identity.user, "alice")
+})
+
+test("readSession sends one request for two calls while it runs", async () => {
+  const held = heldFetch()
+  const first = readSession(held.send)
+  const second = readSession(held.send)
+  held.answer(json({ ...ADMIN, csrf: "token-1" }))
+  await Promise.all([first, second])
+  assert.equal(held.calls.length, 1)
+  assert.equal(session.get()?.identity.user, "alice")
+})
+
+test("a read that answers after a login starts changes nothing", async () => {
+  const held = heldFetch()
+  const read = readSession(held.send)
+  const login = stubFetch(() => json({ ...BOB, csrf: "token-2" }))
+  await logIn({ user: "bob", password: "a long enough passphrase" }, login.send)
+  held.answer(json({ ...ADMIN, csrf: "token-1" }))
+  await read
+  assert.deepEqual(session.state(), { kind: "active", session: { identity: BOB, csrf: "token-2" } })
+})
+
+test("logIn keeps the end of the session that the answer gives", async () => {
+  const { send } = stubFetch(() => json({ ...ADMIN, csrf: "token-1", expires_at: 1789166216 }))
+  await logIn({ user: "alice", password: "a long enough passphrase" }, send)
+  assert.equal(session.get()?.expiresAt, 1789166216)
 })
 
 test("logIn sends POST /api/session with the user and the password", async () => {
@@ -174,8 +239,6 @@ test("a 401 to another request through the handler ends with the reason expired"
   await request("GET", "/api/health", {}, send)
   assert.deepEqual(session.state(), { kind: "none", reason: "expired" })
 })
-
-const BOB = { id: "c581e0f4b7e12c03", user: "bob", role: "viewer" as const }
 
 // The user sends a login, goes to setup and back, and logs in again. The
 // first answer comes last. It must not clear or replace the newer session.

@@ -69,7 +69,7 @@ script.
 - `POST /api/tokens` takes `{ label? }`, at most 200 characters, or no body. `createToken` sends
   no body for a token with no label. It answers `Created`: `{ id, token }`. The server shows the
   token this once only, and the token acts as the account.
-- An `admin` makes a token only for their own account (E11). A reload loses the session (E3).
+- An `admin` makes a token only for their own account (E11).
 
 ## Design
 

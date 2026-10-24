@@ -27,7 +27,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
 - **Consequences:** The server serves the files as they are. A path with a file extension and no
   file answers 404. Every other unknown path answers `index.html`.
 
-## ADR-003: The session is a cookie that the server keeps
+## ADR-003: The session is a cookie that the server keeps (the reload consequence superseded by ADR-030)
 
 - **Context:** RustFS keeps an access key, a secret and a session token in `localStorage`, and
   signs each request in the browser. A script that runs in the page can read them. Tadoru already
@@ -620,3 +620,30 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - A tag read from one node does not match on another (server ADR-099). Today the console reads
     and changes through one server, so each tag goes back to the node that gave it. Phase 05
     decides what a forwarded change sends.
+
+## ADR-030: The console reads the session back after a reload (supersedes a consequence of ADR-003)
+
+- **Context:** The server answers `GET /api/session` now (E3). The route reads the session of the
+  cookie and answers the identity, the forgery token and `expires_at`, the end of the session. A
+  read does not move that end. A session ends eight hours after its login. The login answer also
+  carries `expires_at`. Before, a reload lost the forgery token, and the console opened the login
+  page after each reload (ADR-003).
+- **Decision:**
+  1. When the page loads, the console sends `GET /api/session` once. The store starts in the state
+     `reading`. The dashboard shows nothing and opens no page until the answer comes.
+  2. An answer with an identity fills the store as a login does. The forgery token stays in memory
+     only, as ADR-003 says.
+  3. Any refusal, a 401 included, leaves the store empty with the reason `start`. The 401 handler
+     is not called. A server of contract 2 that is older than the route also refuses. So the console needs no probe of the OpenAPI document.
+  4. A login or a setup that starts while the read runs wins. The answer of the read then changes
+     nothing.
+  5. The user menu says when the server ends the session, from `expires_at`. The console does not
+     end the session itself at that time. The browser clock can differ from the clock of the
+     server, and the next answer of the server is the authority.
+- **Consequences:**
+  - A reload, a link and a new tab keep the session. Each tab has its own copy of the forgery
+    token, which it read from the server.
+  - A login in one tab still replaces the cookie of the other tabs. The other tab finds out at its
+    next change, as `03-session.md` says.
+  - A user who does not save a form for eight hours still loses the changes. The line in the user
+    menu tells the user when that happens.

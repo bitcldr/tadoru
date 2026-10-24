@@ -54,7 +54,8 @@ on to the socket, so the console and the server meet as they do in a release.
 
 ## What to expect
 
-- The console asks you to log in after each reload, because it keeps your session in memory only.
+- A reload keeps your session, because the console reads it back from the server. A server older
+  than `GET /api/session` cannot give it back, and then the console asks you to log in again.
 - If the server has no account yet, open "First time here? Set up the first administrator" on the
   login page. Read [Setting Up the First Administrator](setup.md).
 - If `socat` stops, or the server stops, each read of the console fails with a network error. Start

@@ -3,20 +3,25 @@
 import { createContext, use, useEffect, useSyncExternalStore } from "react"
 
 import { setUnauthorizedHandler } from "@/lib/api/client"
+import { readSession } from "@/lib/api/session"
 import * as store from "@/lib/session/store"
 
-const NO_SESSION: store.SessionState = { kind: "none", reason: "start" }
+// The static HTML holds no session. It renders as a read that has not come
+// back, so the dashboard does not open the login page before the read.
+const READING: store.SessionState = { kind: "reading" }
 
-const SessionContext = createContext<store.SessionState>(NO_SESSION)
+const SessionContext = createContext<store.SessionState>(READING)
 
-// Gives the session store to the components. On a 401 from the server, it
-// clears the store. The dashboard layout then opens the login page, so one
-// place moves the user.
+// Gives the session store to the components. On mount, it reads the session
+// of the cookie back from the server. On a 401 from the server, it clears
+// the store. The dashboard layout then opens the login page, so one place
+// moves the user.
 export function SessionProvider({ children }: Readonly<{ children: React.ReactNode }>) {
-  const state = useSyncExternalStore(store.subscribe, store.state, () => NO_SESSION)
+  const state = useSyncExternalStore(store.subscribe, store.state, () => READING)
 
   useEffect(() => {
     setUnauthorizedHandler(store.clear)
+    void readSession()
     return () => setUnauthorizedHandler(null)
   }, [])
 
@@ -27,10 +32,11 @@ export function SessionProvider({ children }: Readonly<{ children: React.ReactNo
 // nobody is logged in.
 export function useSession(): store.Session | null {
   const state = use(SessionContext)
-  return state.kind === "none" ? null : state.session
+  return state.kind === "active" || state.kind === "leaving" ? state.session : null
 }
 
 // The whole state of the session. Without a session, it holds the reason.
+// While the read of the session runs, it is "reading".
 export function useSessionState(): store.SessionState {
   return use(SessionContext)
 }
