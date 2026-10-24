@@ -78,6 +78,10 @@ The range is `24h`, `7d` or `30d`, from `?range=`. `parseRange(text)` gives `24h
 value. The range control reads the query string inside `<Suspense>`, as the login page reads
 `next`.
 
+The range control and the poll bar share one row, the range at the left and the poll bar at the
+right. The row wraps, so on a narrow screen the poll bar goes under the range. The range control
+goes to the panels as a prop, because the poll bar belongs to the poll of the panels.
+
 `rangeOf(range, now)` in `lib/overview/range.ts` gives `{ from, to }`. `to` is `now`. `from` is
 `now` floored to a whole hour in epoch milliseconds, minus 23, 167 or 719 hours. So `from` is a
 UTC hour, as each `hour` of the server is. The local `startOfHour` of `date-fns` is not used. In
@@ -297,6 +301,7 @@ its field is not known. The first panel that draws content adds it to `WaitingPa
       `manual/overview.md`.
 - [x] Write the chart and the waiting panel. Append the ADR for the colors of the series.
 - [x] Write the top lists and the donut.
+- [x] Put the range control and the poll bar on one row, at the request of the maintainer.
 
 ## Testing
 

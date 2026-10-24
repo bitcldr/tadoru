@@ -48,27 +48,26 @@ export function Overview() {
 }
 
 // Reads the range from `?range=`. A new range mounts a new poll, so the read
-// of the old range stops, and its answer never fills the new one.
+// of the old range stops, and its answer never fills the new one. The range
+// control goes to the panels, so it shares one row with the poll bar.
 function RangedOverview() {
   const { t } = useTranslation()
   const range = parseRange(useSearchParams().get("range"))
-  return (
-    <>
-      <RangeControl
-        label={t("overview.range.label")}
-        ranges={OVERVIEW_RANGES}
-        current={range}
-        href={(each) => ({ pathname: "/", query: { range: each } })}
-        text={(each) => t(`overview.range.${each}`)}
-      />
-      <OverviewPanels key={range} range={range} />
-    </>
+  const control = (
+    <RangeControl
+      label={t("overview.range.label")}
+      ranges={OVERVIEW_RANGES}
+      current={range}
+      href={(each) => ({ pathname: "/", query: { range: each } })}
+      text={(each) => t(`overview.range.${each}`)}
+    />
   )
+  return <OverviewPanels key={range} range={range} control={control} />
 }
 
 // One poll cycle reads every route of the panels in parallel. Each route
 // fills its own panel, so a failed route fails only its panel.
-function OverviewPanels({ range }: { range: OverviewRange }) {
+function OverviewPanels({ range, control }: { range: OverviewRange; control: React.ReactNode }) {
   const [health, setHealth] = useState<Panel<HealthRead>>(EMPTY_PANEL)
   const [hours, setHours] = useState<Panel<Hour[]>>(EMPTY_PANEL)
   const [series, setSeries] = useState<Panel<SeriesPoint[]>>(EMPTY_PANEL)
@@ -122,7 +121,12 @@ function OverviewPanels({ range }: { range: OverviewRange }) {
 
   return (
     <>
-      <PollBar polling={polling} failure={pollFailure([health, hours, rules, topNames, topDevices])} />
+      {/* One row on a wide screen: the range at the left, the poll bar at
+          the right. On a narrow screen, the poll bar goes under the range. */}
+      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+        {control}
+        <PollBar polling={polling} failure={pollFailure([health, hours, rules, topNames, topDevices])} />
+      </div>
       <HealthLine panel={health} retry={retry} />
       <Cards hours={hours} rules={rules} range={range} retry={retry} />
       <QueriesChart panel={series} range={range} retry={retry} />

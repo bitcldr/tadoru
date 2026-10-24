@@ -3,14 +3,15 @@
 The overview is the first page after you log in. It tells you whether the server is healthy, and
 how many queries it answered. To open it, click "Overview" in the sidebar.
 
-From top to bottom, the page shows the time range, the poll bar, the health line and five cards.
+From top to bottom, the page shows the time range and the poll bar on one row, the health line
+and five cards. On a narrow screen, such as a phone, the poll bar is under the time range.
 Under the cards are the chart "Queries per hour, by answer" and the panel "Active devices per
 hour". Under them are three top lists. At the bottom are the ring "How answered" and two panels
 that arrive later.
 
 ## Choose the time range
 
-Above the poll bar are three buttons: "24 hours", "7 days" and "30 days". The page starts with
+At the left of the poll bar are three buttons: "24 hours", "7 days" and "30 days". The page starts with
 "24 hours". Click a button to count the queries of that time range. The button of the range that
 is open is shaded.
 
