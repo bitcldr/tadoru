@@ -2094,9 +2094,11 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       at its end. An ANAME and a type that a signer makes are named apart. Tests: each form that
       reads, the escapes `\;`, `\(`, `\)`, `\@` and `\$` in an owner and in a name of the data, and
       the owner of a `set_ttl` item.
-- [ ] The record change of ADR-095, task 10a1b: `zone`: tests of the reader of a line: each
-      refusal, the names of each held type relative and absolute, and an ANAME and a type that a
-      signer makes named apart.
+- [x] The record change of ADR-095, task 10a1b: `zone`: tests of the reader of a line: each
+      refusal; the names of each held type relative and absolute; an ANAME and a type that a signer
+      makes named apart, with the names of NSEC and RRSIG relative and absolute (review of task 10,
+      R10A-2); a dangling backslash (R10AA-003); and a count of the steps of the check on the
+      longest lines, which is linear (R10A-1).
 - [ ] The record change of ADR-095, task 10a2: `zone`: a line of `Zone::master_line` of each record
       of a zone of every held type, served or turned off, reads back to its record, and the fuzz
       target `edit_line` holds the reader to that on any text, with its seeds, in `ci.yml`,
