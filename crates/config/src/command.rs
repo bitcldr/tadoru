@@ -493,6 +493,9 @@ pub struct ConfigManager {
     /// the zone's journal passes (ADR-095 Decision 6, [`ConfigManager::owed_barrier`]). `None`
     /// holds every zone: a command whose zone the ledger does not give.
     owed: Mutex<std::collections::BTreeMap<Option<zone::ZoneId>, Owed>>,
+    /// The zones that the recovery of the start stopped, and whether it stopped every zone, which
+    /// the replay of the start and every generation keep ([`record_recovery::StartStops`]).
+    start_stops: Mutex<record_recovery::StartStops>,
     /// The zones that the replay of the start left serving their files, or whose missing journal an
     /// update could not make again, with the reason: one source of the zones the health report
     /// names at their files. A zone leaves it when the check of a remake passes, when `bound`
@@ -654,6 +657,7 @@ impl ConfigManager {
             heads: view::Counted::default(),
             stopped: Mutex::default(),
             owed: Mutex::default(),
+            start_stops: Mutex::default(),
             at_files: view::Counted::default(),
             frozen: Mutex::default(),
             view: arc_swap::ArcSwapOption::empty(),
