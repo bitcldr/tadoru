@@ -23,11 +23,13 @@ type AskProps = {
   // The button says what it does: "Flush cache".
   action: string
   onConfirm: () => void
+  // A choice that goes with the action, such as a checkbox, between the question and the buttons.
+  children?: React.ReactNode
 }
 
 // The question before a destructive action. It opens with the focus on Cancel, so a
 // key press by mistake does not run the action.
-export function Ask({ open, onOpenChange, question, description, action, onConfirm }: AskProps) {
+export function Ask({ open, onOpenChange, question, description, action, onConfirm, children }: AskProps) {
   const { t } = useTranslation()
   const cancelRef = useRef<HTMLButtonElement>(null)
 
@@ -43,6 +45,7 @@ export function Ask({ open, onOpenChange, question, description, action, onConfi
           <AlertDialogTitle>{question}</AlertDialogTitle>
           {description ? <AlertDialogDescription>{description}</AlertDialogDescription> : null}
         </AlertDialogHeader>
+        {children}
         <AlertDialogFooter>
           <AlertDialogCancel ref={cancelRef}>{t("feedback.cancel")}</AlertDialogCancel>
           <AlertDialogAction variant="destructive" onClick={confirm}>

@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import { consoleProblem, NETWORK_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
-import { clearedPhrases, clearWords, readsAgain } from "../../../lib/queries/clear.ts"
+import { clearedPhrases, clearWords, readsAgain, STILL_CLEARING_TYPE } from "../../../lib/queries/clear.ts"
 
 test("clearWords gives the words of each column", () => {
   assert.deepEqual(clearWords("name"), {
@@ -34,4 +34,5 @@ test("readsAgain reads the rows after a clear and after a failure of the server,
   assert.equal(readsAgain(consoleProblem(NETWORK_PROBLEM_TYPE, "offline")), true)
   assert.equal(readsAgain(problem(403)), false)
   assert.equal(readsAgain(problem(400)), false)
+  assert.equal(readsAgain({ type: STILL_CLEARING_TYPE, title: "", status: 503 }), false)
 })

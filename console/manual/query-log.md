@@ -210,4 +210,7 @@ The poll bar shows the time of the last read, for example "Read at 21:40:12".
   the range again, or check the address.
 - "The console cannot reach the server." The network or the server is down. The page tries again
   at the next read.
+- "The server still clears the rows. Reload in a minute." A clear of names or
+  devices took more than 20 seconds, and the server goes on with it. Reload the page after a
+  minute to see the cleared rows.
 - If your session ends, the console opens the "Log in to Tadoru" page.

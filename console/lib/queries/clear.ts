@@ -34,10 +34,20 @@ export function clearedPhrases(cleared: Cleared): { message: Phrase; still: Phra
   }
 }
 
+// The server gave up the wait after 20 seconds, and the clear goes on.
+export const STILL_CLEARING_TYPE = "/problems/still-clearing"
+
+export function isStillClearing(problem: Problem): boolean {
+  return problem.type === STILL_CLEARING_TYPE
+}
+
 // After a clear, the rows on the page are old, so the page reads them again.
-// After a failure of the server or of the network, the rows can differ too:
-// a 503 of type `still-clearing` says that the clear goes on. A refusal
-// (4xx) changed nothing.
+// After a failure of the server or of the network, the rows can differ too.
+// A refusal (4xx) changed nothing. While the clear goes on, a read now gives
+// the old rows, and the poll never reads them again, so the page waits for
+// the user.
 export function readsAgain(problem: Problem | null): boolean {
-  return problem === null || problem.status < 400 || problem.status >= 500
+  if (problem === null) return true
+  if (isStillClearing(problem)) return false
+  return problem.status < 400 || problem.status >= 500
 }

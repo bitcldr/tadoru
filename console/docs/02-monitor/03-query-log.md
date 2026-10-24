@@ -37,8 +37,8 @@ log, the user cannot see what a device asked, what was blocked, or which rule bl
   `client_name`, `via` and `block_group`. `purge` also drops the hourly lists that the column
   feeds: the top names and top blocked names, or the top devices. The answer is
   `{ column, rows, still_carried }`. `still_carried` counts the rows that the server wrote during
-  the clear and that still hold the value. A clear that takes too long answers 503 of type
-  `still-clearing`, and the clear goes on.
+  the clear and that still hold the value. A clear that takes more than 20 seconds answers 503 of
+  type `/problems/still-clearing`, and the clear goes on.
 
 These do not exist yet. Each one has a row in `docs/99-reference/server-requests.md`:
 
@@ -224,9 +224,13 @@ devices". Both are in the color of an action that removes.
 - After a clear, a toast counts the rows: "Names cleared from 1,204 rows". If `still_carried` is
   more than 0, a second toast counts the newer rows that still hold the value.
 - After a clear, and after a failure of the server or of the network, the page reads the rows
-  again. The rows on the page are old then, and a 503 can mean that the clear goes on. A refusal
-  (4xx) changed nothing, so the rows stay.
-- The helpers are `clearWords`, `clearedPhrases` and `readsAgain` in `lib/queries/clear.ts`, and
+  again, because the rows on the page can be old. A refusal (4xx) changed nothing, so the rows
+  stay.
+- After a 503 of type `/problems/still-clearing`, a read gives the old rows, and the poll reads
+  only newer rows. So the page does not read, and a toast says "The server still clears the rows.
+  Reload in a minute."
+- The question is `Ask` of `components/feedback/ask.tsx`, with the box as its child.
+- The helpers are `clearWords`, `clearedPhrases`, `isStillClearing` and `readsAgain` in `lib/queries/clear.ts`, and
   `clearColumn` in `lib/api/queries.ts`.
 
 ### Deferred
@@ -282,6 +286,7 @@ devices". Both are in the color of an action that removes.
 | `queries.clear.devicesDone`         | Devices cleared from {{count, number}} rows              |
 | `queries.clear.namesStill`          | {{count, number}} newer rows still hold a name.          |
 | `queries.clear.devicesStill`        | {{count, number}} newer rows still hold a device.        |
+| `queries.clear.stillClearing`       | The server still clears the rows. Reload in a minute.    |
 | `queries.path.title`                | Path of this answer                                      |
 | `queries.path.byDevice`             | Show queries of this device                              |
 | `queries.path.close`                | Close                                                    |
