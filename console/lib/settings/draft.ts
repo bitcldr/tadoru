@@ -99,17 +99,17 @@ export function restartPhrase(changes: readonly Change[]): Phrase | null {
 }
 
 // The field of the setting name in a problem of the server, such as
-// max_retries, forwarders[2] or zones.retry. An index at the end goes. Only a
-// field of the file of the form counts: a check across both files can refuse
-// a save of node.toml with a setting of server.toml, and that refusal shows
-// above the form. A problem that names another file gives null too. A name
-// that no editable field of the file holds, such as forward[0].to, gives
-// null.
+// max_retries, forwarders[2], forward[0].to or zones.retry. An index and
+// all after it go, so a member of an entry names its table. Only a field of
+// the file of the form counts: a check across both files can refuse a save
+// of node.toml with a setting of server.toml, and that refusal shows above
+// the form. A problem that names another file gives null too. A name that no
+// editable field of the file holds gives null.
 export function fieldOfProblem(file: SettingsFile, problem: Pick<Problem, "setting" | "file">): Field | null {
   const { setting } = problem
   if (setting === undefined) return null
   if (problem.file !== undefined && problem.file.split("/").pop() !== `${file}.toml`) return null
-  const field = EDITABLE.get(setting.replace(/\[\d+\]$/, ""))
+  const field = EDITABLE.get(setting.replace(/\[\d+\].*$/, ""))
   return field !== undefined && field.file === file ? field : null
 }
 

@@ -28,8 +28,9 @@ size or of a forwarder needs a shell on the server. The user then edits the TOML
 
 The server could not do four things when this page was built. Each one shapes this page:
 
-- C3: `PATCH` refuses an array of tables, also as a `null`. So `forward` and `negative_trust_anchor`
-  are read-only tables, and the form never sends back the whole answer (ADR-008).
+- C3: done. `PATCH` takes a list of tables whole, and a read sent back as it came is no change.
+  It still refuses a `null` for a list of tables. The form never sends back the whole answer
+  (ADR-008), but it sends the whole list of a table that changed (ADR-033).
 - C4: done. The schema gives the limits, the defaults and the closed choices, and the form reads
   them at run time (ADR-031).
 - C5: no dry run. A refused value shows only after "Save changes".
@@ -50,9 +51,9 @@ section of its own.
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Resolution                | `resolution`, `forwarders`, `root_hints`, `qname_minimization`, `ipv6`, `local_zones`                                                                                                                       |
 | Upstreams                 | `max_retries`, `upstream_timeout_ms`, `resolution_deadline_ms`, `latency_alpha`, `hedge`, `case_randomization`, `max_concurrent_resolutions`, `lame_interval_minutes`                                       |
-| Forwarding by name        | `forward` (read-only)                                                                                                                                                                                       |
+| Forwarding by name        | `forward`                                                                                                                                                                                                   |
 | Cache                     | `cache_bytes`, `delegation_bytes`, `minimum_ttl`, `maximum_ttl`, `failure_ttl`, `prefetch_minimum_ttl`, `prefetch_trigger_percent`, `stale_ttl`, `stale_answer_ttl`, `stale_max_wait_ms`, `stale_reset_ttl` |
-| DNSSEC                    | `dnssec_validation`, `dnssec_sha1`, `aggressive_nsec`, `negative_trust_anchor` (read-only)                                                                                                                  |
+| DNSSEC                    | `dnssec_validation`, `dnssec_sha1`, `aggressive_nsec`, `negative_trust_anchor`                                                                                                                              |
 | Client subnet             | `ecs_accept`, `ecs_send`, `ecs_exclude`                                                                                                                                                                     |
 | Rebinding protection      | `rebind_protection`, `rebind_allow`, `rebind_inside`, `rebind_nat64`                                                                                                                                        |
 | Rate limits               | `rate_queries_per_minute`, `rate_resolutions_per_minute`, `rate_resolutions_in_flight`, `rate_connections`                                                                                                  |
@@ -60,9 +61,36 @@ section of its own.
 | Zone defaults (`[zones]`) | The ten `zones.*` settings                                                                                                                                                                                  |
 
 - `root_hints` is `null` while the file leaves it out. The field then says "Not set".
-- `forward` and `negative_trust_anchor` show their entries in small read-only tables, with "Edit
-  these in server.toml on the server. The console cannot change them yet."
+- `forward` and `negative_trust_anchor` are lists of tables. Each entry is a row with its suffix
+  and one line, and a dialog edits it. See "Lists of tables" below.
 - `cache_bytes` and `delegation_bytes` show the size in words, such as "64 MiB".
+
+### Lists of tables
+
+`forward` (`[[forward]]`) and `negative_trust_anchor` (`[[negative_trust_anchor]]`) hold one table
+for each entry. A `PATCH` takes the whole list, and the server writes the `[[name]]` blocks of
+the file again (C3, ADR-033).
+
+- `lib/settings/tables.ts` names the members of each entry: their kind, the required ones, the
+  closed words and the value of the server where an entry leaves a member out. A test holds them
+  to the schemas `Forward` and `NegativeTrustAnchor`.
+- The input of the field in the draft is the JSON text of the list. So the draft, the review
+  list, the merge after a 409 and the save treat it as one value, and a list sent back as it came
+  is no change.
+- Each entry is a row: the suffix in the mono face, and one line that says where its names go,
+  "To 192.168.1.1, 10.0.0.1", or when it ends, "No checks until 2026-10-25 18:00". A writer has
+  "Edit" and "Remove" on each row, and "Add a forward" or "Add a suffix" under the list. A viewer
+  sees the rows alone. With no entry, the field says "No entries."
+- "Edit" and "Add" open a dialog with one input for each member. "Done" puts the entry in the
+  list of the form. Nothing goes to the server until "Review and save".
+- `entryOf` starts from the entry that the dialog opened, so a member that the console does not
+  know stays. An empty text or list leaves its member out. A switch or a choice at the value of
+  the server leaves it out too, unless the entry held it.
+- The note of a forward goes only with `dnssec = "insecure"`, so the dialog shows it only then.
+- The end of an anchor is a `datetime-local` input in the time of the browser. The entry holds it
+  in UTC, such as `2026-10-25T18:00:00Z`. The server refuses an end in the past or more than 7
+  days ahead, and names the member, such as `negative_trust_anchor[0].until`. `fieldOfProblem`
+  takes the index and the member away, so the refusal shows under the field.
 
 ### The tabs
 
@@ -94,28 +122,46 @@ rows.
 
 The label and the help of each field are not in this table. Each field has
 `settingsFields.server.<key>.label` and `settingsFields.server.<key>.help`, such as
-`settingsFields.server.zones.retry.label`. The words test makes sure that each field has both
-keys, and that neither is empty.
+`settingsFields.server.zones.retry.label`. A member of an entry of a list of tables has
+`settingsTableMembers.<table>.<member>.label` and `.help`. The words test makes sure that each
+field and each member has both keys, and that neither is empty.
 
-| Key                                  | Text                              |
-| ------------------------------------ | --------------------------------- |
-| `settings.dns.title`                 | DNS                               |
-| `settings.dns.file`                  | server.toml, shared by every node |
-| `settingsSections.server.resolution` | Resolution                        |
-| `settingsSections.server.upstreams`  | Upstreams                         |
-| `settingsSections.server.forwarding` | Forwarding by name                |
-| `settingsSections.server.cache`      | Cache                             |
-| `settingsSections.server.dnssec`     | DNSSEC                            |
-| `settingsSections.server.subnet`     | Client subnet                     |
-| `settingsSections.server.rebinding`  | Rebinding protection              |
-| `settingsSections.server.rateLimits` | Rate limits                       |
-| `settingsSections.server.privacy`    | Query log and privacy             |
-| `settingsSections.server.zones`      | Zone defaults                     |
-| `settingsTabs.server.resolving`      | Resolving                         |
-| `settingsTabs.server.cacheAndDnssec` | Cache and DNSSEC                  |
-| `settingsTabs.server.safety`         | Safety                            |
-| `settingsTabs.server.privacy`        | Privacy                           |
-| `settingsTabs.server.zones`          | Zones                             |
+| Key                                              | Text                                                                                   |
+| ------------------------------------------------ | -------------------------------------------------------------------------------------- |
+| `settings.dns.title`                             | DNS                                                                                    |
+| `settings.dns.file`                              | server.toml, shared by every node                                                      |
+| `settingsSections.server.resolution`             | Resolution                                                                             |
+| `settingsSections.server.upstreams`              | Upstreams                                                                              |
+| `settingsSections.server.forwarding`             | Forwarding by name                                                                     |
+| `settingsSections.server.cache`                  | Cache                                                                                  |
+| `settingsSections.server.dnssec`                 | DNSSEC                                                                                 |
+| `settingsSections.server.subnet`                 | Client subnet                                                                          |
+| `settingsSections.server.rebinding`              | Rebinding protection                                                                   |
+| `settingsSections.server.rateLimits`             | Rate limits                                                                            |
+| `settingsSections.server.privacy`                | Query log and privacy                                                                  |
+| `settingsSections.server.zones`                  | Zone defaults                                                                          |
+| `settingsTabs.server.resolving`                  | Resolving                                                                              |
+| `settingsTabs.server.cacheAndDnssec`             | Cache and DNSSEC                                                                       |
+| `settingsTabs.server.safety`                     | Safety                                                                                 |
+| `settingsTabs.server.privacy`                    | Privacy                                                                                |
+| `settingsTabs.server.zones`                      | Zones                                                                                  |
+| `settings.table.empty`                           | No entries.                                                                            |
+| `settings.table.add.forward`                     | Add a forward                                                                          |
+| `settings.table.add.negative_trust_anchor`       | Add a suffix                                                                           |
+| `settings.table.editTitle.forward`               | Edit the forward of {{suffix}}                                                         |
+| `settings.table.editTitle.negative_trust_anchor` | Edit the checks of {{suffix}}                                                          |
+| `settings.table.about.forward`                   | The names under the suffix go to these servers instead of the forwarders.              |
+| `settings.table.about.negative_trust_anchor`     | The server does not check the signatures of names under the suffix until the end time. |
+| `settings.table.edit`                            | Edit                                                                                   |
+| `settings.table.remove`                          | Remove                                                                                 |
+| `settings.table.editLabel`                       | Edit {{suffix}}                                                                        |
+| `settings.table.removeLabel`                     | Remove {{suffix}}                                                                      |
+| `settings.table.done`                            | Done                                                                                   |
+| `settings.table.required`                        | Fill this in.                                                                          |
+| `settings.table.forwardTo`                       | To {{to}}                                                                              |
+| `settings.table.forwardInsecure`                 | To {{to}}, not validated                                                               |
+| `settings.table.until`                           | No checks until {{time}}                                                               |
+| `settings.table.untilUnknown`                    | No end time                                                                            |
 
 ## Tasks
 
@@ -125,8 +171,14 @@ keys, and that neither is empty.
 - [x] Group the sections into five tabs (task 14a).
 - [x] Check the page in Chrome against a scratch Tadoru, and write what the check found under
       Testing (task 24).
+- [x] Edit `forward` and `negative_trust_anchor` as lists of entries, each in a dialog, with
+      `lib/settings/tables.ts` and its tests. Write ADR-033.
 
 ## Testing
+
+- `tests/lib/settings/tables.test.ts`: the members against the fixture, the inputs of a new
+  entry and of a read one, an entry built back, a member kept or taken out, the required errors,
+  the end of an anchor in UTC, and the summary of each kind.
 
 - `tests/lib/settings/fields.test.ts`: each section of the table above holds its keys.
 - `tests/lib/settings/words.test.ts`: holds `common.json` to the table above. It checks by key

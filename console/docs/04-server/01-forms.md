@@ -504,7 +504,6 @@ These are the words of the frame of the form. The words of each page, section an
 | `settings.off`                    | Off                                                                                                                |
 | `settings.otherSettings`          | Other settings                                                                                                     |
 | `settings.otherHelp`              | The console does not know these settings yet. Edit them in the file on the server.                                 |
-| `settings.tableReadOnly`          | Edit these in {{file}} on the server. The console cannot change them yet.                                          |
 | `settings.wholeNumber`            | Enter a whole number                                                                                               |
 | `settings.wholeTooLarge`          | This number is too large                                                                                           |
 | `settings.limits.range`           | From {{least}} to {{most}}.                                                                                        |

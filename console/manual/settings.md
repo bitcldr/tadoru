@@ -89,9 +89,8 @@ marks are missing.". Reload the page to try again.
 If the file leaves a setting out and the setting has no default, the field says "Not set". A list
 of words then starts on "Not set" too. If you empty such a field, the form counts no change.
 
-Some settings show a small table, such as "Forwarding by name". The console cannot change these
-settings yet. The line under the table says "Edit these in server.toml on the server. The
-console cannot change them yet".
+Some settings are a list of entries, such as "Forwarding by name". Each entry is a row with its
+suffix and one line that says what it does. See "Lists of entries" below.
 
 If the server sends a setting that the console does not know, the form shows it in the last
 tab, "Other settings". The tab shows only when there is such a setting. That tab shows the name and the value, and you cannot change them
@@ -272,17 +271,34 @@ The sections hold these settings:
 - "Resolution": how the server answers a name that it does not hold. It forwards the question to
   other resolvers, or it asks the servers of the DNS itself, from the root down.
 - "Upstreams": the tries, the waits and the limits of the questions that the server sends.
-- "Forwarding by name": the names that go to a resolver that you pick. You can only read this
-  table here.
+- "Forwarding by name": the names that go to a resolver that you pick, such as the names of your
+  router under `home.lan`.
 - "Cache": how much memory the cache uses, and how long it keeps an answer.
-- "DNSSEC": the check of the DNSSEC signatures. The table "Names not checked" holds the names that
-  the server does not check for a time. You can only read this table here.
+- "DNSSEC": the check of the DNSSEC signatures. The list "Names not checked" holds the names that
+  the server does not check for a time, because their signatures are broken.
 - "Client subnet": whether a query carries a part of the address of the client.
 - "Rebinding protection": the server refuses an answer from the internet that points to an address
   of your network.
 - "Rate limits": how many queries and connections one client address can use.
 - "Query log and privacy": what the query log stores, and how long it keeps each row.
 - "Zone defaults": the values of a zone that nobody wrote a value for.
+
+### Lists of entries
+
+"Forwarding by name" and "Names not checked" are lists. Each entry has a suffix: a name and every
+name under it.
+
+1. To add an entry, click "Add a forward" or "Add a suffix" under the list.
+2. Fill in the dialog. For a forward, type the suffix, such as `home.lan`, and one server on each
+   line. For a name not checked, type the suffix and the time when the checks start again.
+3. Click "Done". The entry goes into the list of the form.
+4. Click "Review and save" to send the change, as for any other setting.
+
+To change an entry, click "Edit" on its row. To take it out, click "Remove". A forward with
+"DNSSEC" set to `insecure` also takes a note, which says why.
+
+The end of a name not checked is in the time of your browser, and at most 7 days ahead. If the
+server refuses the end, the reason shows under the list.
 
 ### The privacy settings
 

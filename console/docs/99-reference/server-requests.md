@@ -9,7 +9,6 @@ maintainer decides where each request goes there. This file only tracks what the
 | -------------------------------------------------------------------------- | ------- | ------------------------------------- |
 | `console_listen` with TLS, and the console embedded behind a Cargo feature | A1, A2  | Every page                            |
 | SHA-256 of inline scripts in `script-src`, Sonner's style in `style-src`   | none    | Every page                            |
-| `PATCH` of an array of tables, such as `[[forward]]`                       | C3      | Forwarders                            |
 | A dry run of a change                                                      | C5      | The forms of phase 04                 |
 | The revisions that a rollback can still reach                              | C8      | Roll back on the History page         |
 | The files and the settings that each revision changed                      | C8      | The What column of the History page   |

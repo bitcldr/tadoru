@@ -57,7 +57,17 @@ test("an empty input on a null value is no change", () => {
 })
 
 test("an edit of a read-only or unknown setting is no change", () => {
-  assert.deepEqual(draftWith({ forward: "x", api_listen: "0.0.0.0:1", unknown_key: "1" }).edits, {})
+  assert.deepEqual(draftWith({ api_listen: "0.0.0.0:1", unknown_key: "1" }).edits, {})
+})
+
+test("an edit of a table sends the whole list, and the same list is no change", () => {
+  const entries = [{ suffix: "home.lan", to: ["192.168.1.1"] }]
+  const draft = newDraft({ forward: entries }, serverTag(7))
+  assert.deepEqual(editDraft(draft, "forward", JSON.stringify(entries)).edits, {})
+  const added = editDraft(draft, "forward", JSON.stringify([...entries, { suffix: "corp.lan", to: ["10.0.0.1"] }]))
+  assert.deepEqual(bodyOf(changesOf(added).changes), {
+    forward: [...entries, { suffix: "corp.lan", to: ["10.0.0.1"] }],
+  })
 })
 
 test("an empty edits drops the pending save", () => {
@@ -129,8 +139,8 @@ test("fieldOfProblem finds the field of a setting name of the server", () => {
   assert.equal(fieldOfProblem("server", { setting: "max_retries" })?.key, "max_retries")
   assert.equal(fieldOfProblem("server", { setting: "forwarders[2]" })?.key, "forwarders")
   assert.equal(fieldOfProblem("server", { setting: "zones.retry" })?.key, "zones.retry")
-  assert.equal(fieldOfProblem("server", { setting: "forward[0].to" }), null)
-  assert.equal(fieldOfProblem("server", { setting: "forward" }), null)
+  assert.equal(fieldOfProblem("server", { setting: "forward[0].to" })?.key, "forward")
+  assert.equal(fieldOfProblem("server", { setting: "forward" })?.key, "forward")
   assert.equal(fieldOfProblem("server", { setting: "no_such_setting" }), null)
   assert.equal(fieldOfProblem("server", {}), null)
 })

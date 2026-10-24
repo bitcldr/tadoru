@@ -701,3 +701,23 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - A file that holds a value equal to the default shows no button. The value runs the same, but
     the file keeps the line, so a new default of a later release does not reach it.
   - Before the OpenAPI document loads, or when it fails, no setting shows the button.
+
+## ADR-033: A list of tables is one value of the form, edited one entry at a time
+
+- **Context:** `server.toml` holds two lists of tables, `[[forward]]` and
+  `[[negative_trust_anchor]]`. The server now takes such a list in a `PATCH` (C3). It writes the
+  blocks of the file again from the list, and a read sent back as it came is no change. Before,
+  the DNS page showed both lists read-only.
+- **Decision:**
+  1. The list is one value of the draft, kept as JSON text. A save sends the whole list of a
+     table that changed. The form still sends no other setting that did not change (ADR-008).
+  2. Each entry is a row of the field. A dialog edits one entry, and "Done" puts it in the list
+     of the form. "Remove" takes it out. Nothing goes to the server before "Review and save".
+  3. The members of each entry are in `lib/settings/tables.ts`. A test holds them to the schemas
+     of the server.
+  4. An entry keeps the members that the console does not know, and leaves out a member at the
+     value of the server unless the entry held it.
+- **Consequences:**
+  - A conflict after a 409 is on the whole list, not on one entry. The user picks one list.
+  - A new member of an entry in a later server stays as it was, and has no input until the
+    console adds it.

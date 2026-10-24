@@ -3,6 +3,7 @@
 import { useTranslation } from "react-i18next"
 
 import { ConflictChoice, conflictId } from "@/components/settings/conflict"
+import { TableField, tableInput } from "@/components/settings/table-field"
 import { Unit, ValueView } from "@/components/settings/value"
 import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
@@ -74,7 +75,13 @@ export function Setting(props: SettingProps) {
           <ConflictChoice id={conflictId(id)} field={field} conflict={conflict} theirs={value} onPick={onPick} />
         ) : null}
         {field.kind === "table" ? (
-          <TableValue value={value} file={field.file} />
+          <TableField
+            field={field}
+            value={value}
+            input={tableInput(field, value, shownInput(field, input))}
+            writer={editable}
+            onInput={onInput}
+          />
         ) : editable ? (
           <>
             <SettingInput
@@ -239,57 +246,6 @@ function SettingInput({ id, field, value, input, invalid, describedBy, onInput }
         />
       )
   }
-}
-
-// An array of tables in a small read-only table, one column for each key
-// of its entries. The PATCH route refuses an array of tables (C3, ADR-008),
-// so a line says where to edit them.
-function TableValue({ value, file }: { value: unknown; file: SettingField["file"] }) {
-  const { t } = useTranslation()
-  const rows = Array.isArray(value)
-    ? value.filter((row): row is Record<string, unknown> => typeof row === "object" && row !== null)
-    : []
-  const columns = [...new Set(rows.flatMap((row) => Object.keys(row)))]
-  return (
-    <div className="flex w-full flex-col gap-2">
-      {rows.length === 0 ? (
-        <p className="text-muted-foreground text-sm">{t("settings.notSet")}</p>
-      ) : (
-        <div className="max-w-full overflow-x-auto rounded-lg border">
-          <table className="w-full text-sm">
-            <thead className="bg-muted/50 text-left">
-              <tr>
-                {columns.map((column) => (
-                  <th key={column} scope="col" className="px-3 py-1.5 font-mono font-medium">
-                    {column}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row, index) => (
-                <tr key={index} className="border-t">
-                  {columns.map((column) => (
-                    <td key={column} className="px-3 py-1.5 align-top font-mono break-all">
-                      {cellText(row[column])}
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-      <p className="text-muted-foreground text-sm">{t("settings.tableReadOnly", { file: `${file}.toml` })}</p>
-    </div>
-  )
-}
-
-function cellText(value: unknown): string {
-  if (value === null || value === undefined) return ""
-  if (Array.isArray(value)) return value.map(String).join(", ")
-  if (typeof value === "object") return JSON.stringify(value)
-  return String(value)
 }
 
 // "From 1 to 300 seconds. Default: 60." The unit of a part is its id, and

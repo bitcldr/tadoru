@@ -14,7 +14,7 @@ export type SettingsFile = "server" | "node"
 // `whole` is a whole number. `list` is a list of text, one entry on each
 // line. `ports` is exclude_ports: a number for one port, or text such as
 // 8000-8100 for a range. `table` is an array of tables, which the form shows
-// read-only (C3).
+// a list of entries, each edited in a dialog (C3).
 export type FieldKind = "switch" | "whole" | "text" | "choice" | "list" | "ports" | "table"
 
 export type FieldUnit = "bytes" | "seconds" | "milliseconds" | "minutes" | "days" | "percent"
@@ -106,7 +106,7 @@ function choice(key: string): Entry {
 }
 
 function table(key: string): Entry {
-  return { key, kind: "table", readOnly: true }
+  return { key, kind: "table" }
 }
 
 // The entries in the order of the page, so the review list keeps that order.
