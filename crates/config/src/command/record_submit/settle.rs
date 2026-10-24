@@ -482,7 +482,7 @@ fn decided(
 
 /// How the ledger holds `row`, in words: pending, or settled with its result and its status.
 /// The body of the answer stays out, so a reason is short and names no bytes of an answer.
-fn settled_words(row: &state::RecordChange) -> String {
+pub(in crate::command) fn settled_words(row: &state::RecordChange) -> String {
     match row.result() {
         state::RecordResult::Pending { .. } => String::from("pending"),
         state::RecordResult::Settled { settled, .. } => {

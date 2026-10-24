@@ -4,6 +4,7 @@
 use tadoru_core::{CommandId, CommandState};
 
 use super::super::decide::{DROPPED, NO_FRAME, OTHER_FRAME};
+use super::super::settle::{BEFORE_SETTLE, SETTLE_FAILS};
 use super::{answer, file_journal, id, state_of, stop_of, two_zones};
 use crate::command::ConfigManager;
 use crate::command::record_submit::tests::submission;
@@ -533,6 +534,62 @@ fn a_ledger_that_cannot_name_the_commands_of_rows_decides_nothing() {
     assert_eq!(state_of(&manager, &command), CommandState::Received);
     assert_eq!(state_of(&manager, &landed), CommandState::Received);
     assert!(manager.owed_barrier(&id()).is_some());
+}
+
+/// A row that goes before its settlement, as another writer of the ledger can delete it, leaves
+/// the start a settlement of nothing: the zone stops, and the command stays at `received`, which
+/// the next start takes by the rule of a command of a change of records with no row (R8Q-002,
+/// break B4). A settlement that the ledger does not take twice leaves the row pending, and the
+/// zone held.
+#[test]
+fn a_settlement_that_does_not_land_holds_or_stops_the_zone() {
+    for case in ["gone", "fails twice"] {
+        let (dir, manager, _live) = two_zones();
+        let (key, command) = crashed(&manager, "k1", LandStep::Row);
+        drop(manager);
+        match case {
+            "gone" => {
+                let deleted = key;
+                BEFORE_SETTLE.with(|hook| {
+                    *hook.borrow_mut() = Some(Box::new(move |manager: &ConfigManager| {
+                        let connection = manager.control.lock_for_tests();
+                        connection
+                            .execute_batch("DROP TRIGGER record_change_pending_stays")
+                            .unwrap();
+                        connection
+                            .execute(
+                                "DELETE FROM record_changes WHERE key_id = ?1",
+                                [deleted.octets().as_slice()],
+                            )
+                            .unwrap();
+                    }));
+                });
+            }
+            _ => SETTLE_FAILS.with(|fails| fails.set(2)),
+        }
+        let (manager, live, _replayed, recovered) = restarted_recovered(&dir);
+        assert!(recovered.settled.is_empty(), "{case}");
+        assert_eq!(
+            state_of(&manager, &command),
+            CommandState::Received,
+            "{case}"
+        );
+        assert!(manager.owed_barrier(&id()).is_some(), "{case}");
+        match case {
+            "gone" => {
+                let reason = stop_of(&live, &id()).unwrap_or_else(|| panic!("{case}"));
+                assert!(reason.contains("holds no row of it"), "{case}: {reason}");
+                assert!(manager.control.record_change_of(&key).unwrap().is_none());
+            }
+            _ => {
+                assert_eq!(stop_of(&live, &id()), None, "{case}");
+                assert!(matches!(
+                    row(&manager, &key).result(),
+                    state::RecordResult::Pending { .. }
+                ));
+            }
+        }
+    }
 }
 
 /// A pending row of example-test under `key` at `sequence` of the journal of its file, as a
