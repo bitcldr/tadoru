@@ -1,0 +1,200 @@
+//! The input of the fuzz target `settings_body`, and what it holds `api::routes::settings_payload`
+//! to. The target and `tests/regressions.rs` share this file, so a replay under `cargo test`
+//! checks what the fuzzer checks.
+//!
+//! An input is one byte, then the body as UTF-8. The two low bits of the byte choose a file of
+//! [`FILES`], and the next two a content type of [`TYPES`]. The seeds come from
+//! `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p api seeds`.
+//!
+//! What a payload must hold:
+//!
+//! - The body reads as a JSON object of at least one member, and was sent as JSON.
+//! - Each member is one `Set` or one `Unset`, in the order that `serde_json` gives the members
+//!   (sorted by name, as the crate is built without `preserve_order`), of the file chosen, at
+//!   the name of the member as it was sent: one change for one member, a `Batch` for more. A
+//!   `null` is an `Unset`, and any other value a `Set`.
+//! - The value of each `Set` reads as TOML and is the value sent. A list of objects is one `Set`
+//!   of a list of tables of the file, with one table per object, holding its keys that are not
+//!   `null`.
+//!
+//! What a problem must hold:
+//!
+//! - It is 415 for a body not sent as JSON, and 400 for one that was.
+//! - Its detail is at most [`DETAIL_SLACK`] bytes longer than the body. The detail names at most
+//!   the setting and one key of an entry, which are parts of the body, around a fixed sentence.
+//! - A body sent as JSON that is a non-empty object of `null`, a string, a boolean, a number that
+//!   TOML holds, or a list of those with no `null` and no object, is not refused.
+
+use axum::http::{HeaderMap, HeaderValue, header};
+use config::Payload;
+use serde_json::{Map, Value};
+
+/// The files of the `PATCH` routes, by the two low bits of the first byte. The last slot reads
+/// as the zone, so a route added in it takes it over alone.
+pub const FILES: [&str; 3] = ["server.toml", "node.toml", "zones/home/zone.toml"];
+
+/// The content types, by the next two bits, and whether each says JSON.
+pub const TYPES: [(Option<&str>, bool); 4] = [
+    (Some("application/json"), true),
+    (Some("application/merge-patch+json"), true),
+    (None, false),
+    (Some("text/plain"), false),
+];
+
+/// How much longer than the body the detail of a problem may be.
+pub const DETAIL_SLACK: usize = 512;
+
+/// A decoded input.
+#[derive(Debug)]
+pub struct Input {
+    pub file: &'static str,
+    pub headers: HeaderMap,
+    pub json: bool,
+    pub body: String,
+}
+
+/// The input that `data` holds, or `None` where it is empty or the body is not text.
+pub fn decode(data: &[u8]) -> Option<Input> {
+    let (choice, rest) = data.split_first()?;
+    let file = FILES[usize::from(choice & 0b11).min(FILES.len() - 1)];
+    let (kind, json) = TYPES[usize::from((choice >> 2) & 0b11)];
+    let mut headers = HeaderMap::new();
+    if let Some(kind) = kind {
+        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+    }
+    let body = std::str::from_utf8(rest).ok()?.to_string();
+    Some(Input {
+        file,
+        headers,
+        json,
+        body,
+    })
+}
+
+/// Whether the TOML value `toml` is the JSON value `json`. An inline table is an object less its
+/// `null` keys.
+fn same(json: &Value, toml: &toml_edit::Value) -> bool {
+    match (json, toml) {
+        (Value::Bool(sent), toml_edit::Value::Boolean(read)) => sent == read.value(),
+        (Value::String(sent), toml_edit::Value::String(read)) => sent == read.value(),
+        (Value::Number(sent), toml_edit::Value::Integer(read)) => {
+            sent.as_i64() == Some(*read.value())
+        }
+        (Value::Number(sent), toml_edit::Value::Float(read)) => {
+            sent.is_f64() && sent.as_f64() == Some(*read.value())
+        }
+        (Value::Array(sent), toml_edit::Value::Array(read)) => {
+            sent.len() == read.len() && sent.iter().zip(read.iter()).all(|(a, b)| same(a, b))
+        }
+        (Value::Object(sent), toml_edit::Value::InlineTable(read)) => {
+            let kept: Vec<(&String, &Value)> =
+                sent.iter().filter(|(_, value)| !value.is_null()).collect();
+            kept.len() == read.len()
+                && kept
+                    .iter()
+                    .all(|(key, value)| read.get(key).is_some_and(|read| same(value, read)))
+        }
+        _ => false,
+    }
+}
+
+/// Whether the model says the body can carry `value`, a member that is no list of objects.
+fn carriable(value: &Value, top: bool) -> bool {
+    match value {
+        Value::Null => top,
+        Value::Bool(_) | Value::String(_) => true,
+        Value::Number(number) => number.as_i64().is_some() || number.is_f64(),
+        Value::Array(items) => items.iter().all(|item| carriable(item, false)),
+        Value::Object(_) => false,
+    }
+}
+
+/// Run `settings_payload` on `input`, panic where its answer breaks a rule above, and give it.
+// The answer of `settings_payload` as it is, for the reason that `api` allows the lint.
+#[allow(clippy::result_large_err)]
+pub fn check(input: &Input) -> Result<Payload, api::Problem> {
+    let answer = api::routes::settings_payload(&input.headers, input.file, &input.body);
+    let object = serde_json::from_str::<Map<String, Value>>(&input.body).ok();
+    let payload = match answer {
+        Ok(payload) => payload,
+        Err(problem) => {
+            // A parse into `Value` gives syntax errors alone, so the 422 of `json_of` for a data
+            // error is unreachable here. Should one arrive, this says so rather than passing it.
+            let wanted = if input.json { 400 } else { 415 };
+            assert_eq!(problem.status, wanted, "{problem:?}");
+            assert!(
+                problem.detail.len() <= input.body.len() + DETAIL_SLACK,
+                "a detail of {} bytes for a body of {}",
+                problem.detail.len(),
+                input.body.len()
+            );
+            let model = object.as_ref().filter(|object| {
+                !object.is_empty() && object.values().all(|value| carriable(value, true))
+            });
+            assert!(
+                !input.json || model.is_none(),
+                "a body the model carries was refused: {problem:?}"
+            );
+            return Err(problem);
+        }
+    };
+    assert!(input.json, "a body not sent as JSON gave {payload:?}");
+    let object = object.expect("a payload from a body that is no JSON object");
+    let members = match &payload {
+        Payload::Batch(members) => {
+            assert!(members.len() > 1, "a batch of {}", members.len());
+            members.as_slice()
+        }
+        one => std::slice::from_ref(one),
+    };
+    assert_eq!(members.len(), object.len(), "one change per member");
+    for (member, (name, sent)) in members.iter().zip(&object) {
+        let (path, setting) = match member {
+            Payload::Set { path, setting, .. } | Payload::Unset { path, setting } => {
+                (path, setting)
+            }
+            other => panic!("{name} gave {other:?}"),
+        };
+        assert_eq!(path.to_str(), Some(input.file), "{name}");
+        assert_eq!(setting, name, "the setting is the name sent");
+        let value = match member {
+            Payload::Set { value, .. } => value,
+            _ => {
+                assert!(sent.is_null(), "{name} is unset and was sent as {sent}");
+                continue;
+            }
+        };
+        assert!(!sent.is_null(), "{name} was sent as null and is set");
+        // A table is a group of settings, which a body names one at a time.
+        assert!(!sent.is_object(), "{name} was sent as an object and is set");
+        let document: toml_edit::DocumentMut = format!("value = {value}")
+            .parse()
+            .unwrap_or_else(|error| panic!("{name} = {value} does not read as TOML: {error}"));
+        // One value and nothing after it, as `set_in_text` refuses more.
+        assert_eq!(
+            document.len(),
+            1,
+            "{name} = {value} holds more than a value"
+        );
+        let read = document
+            .get("value")
+            .and_then(toml_edit::Item::as_value)
+            .unwrap_or_else(|| panic!("{name} = {value} holds no value"));
+        assert!(
+            same(sent, read),
+            "{name} was sent as {sent} and set to {value}"
+        );
+        if sent
+            .as_array()
+            .is_some_and(|items| items.iter().any(Value::is_object))
+        {
+            let arrays = config::rules::arrays_of(std::path::Path::new(input.file));
+            assert!(
+                arrays.iter().any(|array| array.setting == name),
+                "{name} takes no tables in {}",
+                input.file
+            );
+        }
+    }
+    Ok(payload)
+}

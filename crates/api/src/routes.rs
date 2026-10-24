@@ -5074,12 +5074,12 @@ pub(crate) async fn patch_file(
 
 /// The `Set` of each setting of a JSON object in `body`, for `file`, and the `Unset` of each one
 /// sent as `null`: one, or a `Batch` of them. A `null` inside an array is refused with the rest of
-/// what the body cannot carry. The refusals are the answers of [`patch_file`].
-pub(crate) fn settings_payload(
-    headers: &HeaderMap,
-    file: &str,
-    body: &str,
-) -> Result<Payload, Problem> {
+/// what the body cannot carry. The refusals are the answers of `patch_file`.
+///
+/// Public for the fuzz target `settings_body` alone: a pure function of the headers, the file and
+/// the body, which reads no state, so the target and `tests/regressions.rs` call it as the routes
+/// do. Its rules are in `tests/support/settings_body.rs`.
+pub fn settings_payload(headers: &HeaderMap, file: &str, body: &str) -> Result<Payload, Problem> {
     // The content type is checked here, not only the body. Every other route that
     // takes JSON checks it through this function, and these two declare the 415 it
     // gives. Parsing a body labelled TOML as JSON is the confusion that costs an
