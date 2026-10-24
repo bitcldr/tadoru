@@ -6,6 +6,7 @@
 //! This module reads the request alone ([`request`]), before any lock, and gives each answer that
 //! no row of the key keeps as a [`RecordProblem`]. A stored answer goes out as the row keeps it.
 
+pub mod answer;
 pub mod request;
 
 use axum::http::{HeaderValue, StatusCode, header};
