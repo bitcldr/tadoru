@@ -55,3 +55,7 @@ or name. If that page is not a page of the console, it opens the overview.
 A reload of the page, a link and a new tab keep your session. When a page loads, the console asks the server for your session. The server ends each session eight hours after its login. To see
 when, click your user name at the bottom of the sidebar. The menu says, for example, "Logged in
 until 16:32".
+
+If the server does not answer when a page loads, the console shows "Tadoru does not answer" and
+does not ask you to log in. Your session can still be open. When the server is back, click "Try
+again".

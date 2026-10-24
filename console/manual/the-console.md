@@ -118,4 +118,4 @@ console did not reach the server. The console reads the contract again after you
 - "This page does not exist" opens for an address that is not a page of the console. Click "Go to
   the overview".
 - If a part of the console breaks, "The console failed" opens. Click "Try again". If it fails
-  again, reload the page. After a reload, you must log in again.
+  again, reload the page. A reload keeps your session.

@@ -8,16 +8,14 @@ import * as store from "@/lib/session/store"
 
 // The static HTML holds no session. It renders as a read that has not come
 // back, so the dashboard does not open the login page before the read.
-const READING: store.SessionState = { kind: "reading" }
-
-const SessionContext = createContext<store.SessionState>(READING)
+const SessionContext = createContext<store.SessionState>(store.READING)
 
 // Gives the session store to the components. On mount, it reads the session
 // of the cookie back from the server. On a 401 from the server, it clears
 // the store. The dashboard layout then opens the login page, so one place
 // moves the user.
 export function SessionProvider({ children }: Readonly<{ children: React.ReactNode }>) {
-  const state = useSyncExternalStore(store.subscribe, store.state, () => READING)
+  const state = useSyncExternalStore(store.subscribe, store.state, () => store.READING)
 
   useEffect(() => {
     setUnauthorizedHandler(store.clear)

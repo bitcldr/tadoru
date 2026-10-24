@@ -9,6 +9,8 @@ import {
   BAD_BODY_PROBLEM_TYPE,
   consoleProblem,
   endsSession,
+  NETWORK_PROBLEM_TYPE,
+  type Problem,
   SUPERSEDED_PROBLEM_TYPE,
   UNKNOWN_ROLE_PROBLEM_TYPE,
 } from "./problem.ts"
@@ -65,32 +67,48 @@ export function stopSessionCalls(): void {
 // The read that runs, so a second call while it runs sends no request.
 let reading: Promise<void> | null = null
 
+// How long the read of the session waits for the server. After that, the
+// dashboard shows the failure and offers to read again, and not a blank page.
+const READ_DEADLINE_MS = 10_000
+
 // GET /api/session, once when the page loads (ADR-030). The cookie outlives
 // the page, so the server knows the session after a reload or in a new tab.
-// The answer fills the store as a login does. Any refusal, a 401 included,
-// leaves the store empty with the reason "start": the server knows no
-// session for this browser, or is older than the route. A login or setup
-// that starts while the read runs changes the generation, and the answer of
-// the read then changes nothing. With a session in the store, nothing is
-// read.
-export function readSession(send?: typeof fetch): Promise<void> {
+// The answer fills the store as a login does. A network failure, a read
+// past the deadline and a server error (5xx) make the state "unreachable":
+// the session can still be open, so the login page does not open. Any other
+// refusal, a 401 included, leaves the store empty with the reason "start":
+// the server knows no session for this browser, or is older than the route.
+// A login or setup that starts while the read runs changes the generation,
+// and the answer of the read then changes nothing. With a session in the
+// store, nothing is read.
+export function readSession(send?: typeof fetch, deadline = READ_DEADLINE_MS): Promise<void> {
   if (session.get() !== null) return Promise.resolve()
-  reading ??= readBack(send).finally(() => {
+  reading ??= readBack(send, deadline).finally(() => {
     reading = null
   })
   return reading
 }
 
-async function readBack(send?: typeof fetch): Promise<void> {
+async function readBack(send: typeof fetch | undefined, deadline: number): Promise<void> {
+  session.beginRead()
   const generation = session.generation()
-  const answer = await request<unknown>("GET", "/api/session", { ignoreUnauthorized: true }, send)
+  const signal = AbortSignal.timeout(deadline)
+  const answer = await request<unknown>("GET", "/api/session", { ignoreUnauthorized: true, signal }, send)
   if (session.generation() !== generation) return
+  if (!answer.ok && notReached(answer.problem)) {
+    session.unreachable(generation, answer.problem)
+    return
+  }
   const identity = answer.ok ? toIdentity(answer.data) : answer
   if (!answer.ok || !identity.ok) {
     session.clear(generation, "start")
     return
   }
   session.set(toSession(identity.data, answer.data))
+}
+
+function notReached(problem: Problem): boolean {
+  return problem.type === NETWORK_PROBLEM_TYPE || problem.status >= 500
 }
 
 // POST /api/session. The server sets the cookie, and the console keeps the

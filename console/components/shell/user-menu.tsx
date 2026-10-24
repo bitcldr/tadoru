@@ -3,6 +3,7 @@
 import { RiExpandUpDownLine, RiLogoutBoxRLine, RiPaletteLine, RiUserLine } from "@remixicon/react"
 import Link from "next/link"
 import { useTheme } from "next-themes"
+import { useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Avatar, AvatarFallback } from "@/components/ui/avatar"
@@ -25,8 +26,8 @@ import { useLeaveGuard } from "@/contexts/unsaved"
 import { SUPERSEDED_PROBLEM_TYPE } from "@/lib/api/problem"
 import { logOut } from "@/lib/api/session"
 import { failed } from "@/lib/feedback/toast"
-import { formatHour } from "@/lib/format"
 import { ACCOUNT_PATH } from "@/lib/navigation"
+import { sessionEnd } from "@/lib/session/end"
 import type { Session } from "@/lib/session/store"
 
 const THEMES = [
@@ -44,6 +45,9 @@ export function UserMenu({ session }: { session: Session }) {
   const { isMobile, setOpenMobile } = useSidebar()
   const { theme, setTheme } = useTheme()
   const { leave, guardLink } = useLeaveGuard()
+  // The time when the menu opened, so the end of the session shows with its
+  // date when it falls on another day.
+  const [openedAt, setOpenedAt] = useState<number | null>(null)
 
   function closeOnMobile() {
     if (isMobile) setOpenMobile(false)
@@ -71,7 +75,7 @@ export function UserMenu({ session }: { session: Session }) {
   return (
     <SidebarMenu>
       <SidebarMenuItem>
-        <DropdownMenu>
+        <DropdownMenu onOpenChange={(open: boolean) => open && setOpenedAt(Date.now())}>
           <DropdownMenuTrigger render={<SidebarMenuButton size="lg" />}>
             <Avatar className="rounded-lg">
               <AvatarFallback className="rounded-lg">{identity.user.slice(0, 1).toUpperCase()}</AvatarFallback>
@@ -83,12 +87,12 @@ export function UserMenu({ session }: { session: Session }) {
             <RiExpandUpDownLine aria-hidden="true" className="ml-auto" />
           </DropdownMenuTrigger>
           <DropdownMenuContent side={isMobile ? "bottom" : "right"} align="end" className="w-56">
-            {expiresAt === undefined ? null : (
+            {expiresAt === undefined || openedAt === null ? null : (
               <>
                 {/* Plain text, because a menu label of Base UI must sit in a
                     group, and this line labels nothing. */}
                 <p className="text-muted-foreground px-1.5 py-1 text-xs">
-                  {t("userMenu.until", { time: formatHour(expiresAt * 1000) })}
+                  {t("userMenu.until", { time: sessionEnd(expiresAt, openedAt) })}
                 </p>
                 <DropdownMenuSeparator />
               </>

@@ -40,8 +40,8 @@ examples:
 The page then reads nothing until you fix the name.
 
 The address of the page keeps the name, for example `/cache/?name=example.com.`. A link or a
-bookmark to that address opens the same name. A link, a bookmark or a reload first asks you to log
-in. After the login, the page opens with the same name.
+bookmark to that address opens the same name. If your session ended, a link or a bookmark first asks you
+to log in. After the login, the page opens with the same name.
 
 ## The labels of the name
 

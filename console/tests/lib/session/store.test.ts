@@ -5,6 +5,7 @@ import { afterEach, test } from "node:test"
 
 import {
   beginLogout,
+  beginRead,
   canWrite,
   cancelLogout,
   clear,
@@ -14,6 +15,7 @@ import {
   set,
   state,
   subscribe,
+  unreachable,
 } from "../../../lib/session/store.ts"
 import { ROOT, sourceFiles } from "../../helpers.ts"
 
@@ -45,6 +47,24 @@ test("the store reads the session first, and a clear then ends it with the reaso
   clear()
   assert.deepEqual(state(), { kind: "none", reason: "start" })
   assert.notEqual(generation(), before)
+})
+
+test("beginRead and unreachable change no session that the store holds", () => {
+  set(SESSION)
+  const now = generation()
+  beginRead()
+  unreachable(now, { type: "console/network", title: "Network failure", status: 0, detail: "down" })
+  assert.deepEqual(get(), SESSION)
+})
+
+test("unreachable acts only on the generation of its read", () => {
+  clear()
+  beginRead()
+  const before = generation()
+  set(SESSION)
+  clear()
+  unreachable(before, { type: "console/network", title: "Network failure", status: 0, detail: "down" })
+  assert.equal(state().kind, "none")
 })
 
 test("the store keeps the end of a session", () => {

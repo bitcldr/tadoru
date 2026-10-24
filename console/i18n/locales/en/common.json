@@ -62,7 +62,9 @@
     "history": "History"
   },
   "shell": {
-    "toggleSidebar": "Show or hide the sidebar"
+    "toggleSidebar": "Show or hide the sidebar",
+    "unreachable": "Tadoru does not answer",
+    "unreachableHelp": "The console did not get your session from the server. The session can still be open. When the server answers, try again."
   },
   "blocking": {
     "on": "Blocking on",
