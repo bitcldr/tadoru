@@ -222,7 +222,7 @@ impl ConfigManager {
     /// not read: it answers SERVFAIL, takes no change, and the health report names it, until the
     /// process ends. The zone goes to the query path stopped, through its hook. The other zones go
     /// on. Called under the lock of the applier, which holds every other publish back.
-    pub(super) fn stop_zone(&self, id: &zone::ZoneId, reason: &str) {
+    pub(in crate::command) fn stop_zone(&self, id: &zone::ZoneId, reason: &str) {
         let reason: Arc<str> = Arc::from(reason);
         tracing::error!(zone = %id, %reason, "the zone is stopped");
         self.stopped

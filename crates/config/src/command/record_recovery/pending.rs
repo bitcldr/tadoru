@@ -5,7 +5,8 @@
 use state::PlacedRecordChange;
 
 use super::super::remake::hex;
-use super::super::{ConfigManager, Until};
+use super::super::{ConfigManager, Owed, Until};
+use super::after::{Recovering, Waits};
 use super::decide::{Decision, decide, not_in_journal, unknown};
 use super::reading::{Reading, stop_reason};
 use super::rows::RecordsRecovered;
@@ -106,8 +107,7 @@ impl ConfigManager {
     /// Do what `decision` says of the pending row `row` of zone `id`, at `now`: `failed` and
     /// `unknown` settle here. A row that stays pending holds the zone, until a later build where
     /// the running revision does not read its journal, and else until the next start. A candidate
-    /// and a torn frame wait for a later build, whose replay settles them. A stop stops the zone,
-    /// and holds it.
+    /// and a torn frame wait for the replay of this start. A stop stops the zone, and holds it.
     fn settle_decided(
         &self,
         now: i64,
@@ -135,8 +135,8 @@ impl ConfigManager {
                 return hold(recovered, Until::LaterBuild);
             }
             Decision::Torn => {
-                tracing::warn!(%command, zone = %id, "a torn frame is at the place of a pending change of records, which a later build settles");
-                return hold(recovered, Until::LaterBuild);
+                tracing::warn!(%command, zone = %id, "a torn frame is at the place of a pending change of records, which the start settles after its replay");
+                return self.wait_for_the_replay(row, id, Waits::Torn, recovered);
             }
             Decision::Stop(reason) => {
                 self.stop_at_start(id, &reason);
@@ -163,6 +163,30 @@ impl ConfigManager {
                 hold(recovered, Until::NextStart);
             }
         }
+    }
+
+    /// Hold zone `id` as owing the pending row `row`, which waits for the replay of the start, as
+    /// `waits` says (task 8b). A zone that owes a result already keeps it.
+    fn wait_for_the_replay(
+        &self,
+        row: &PlacedRecordChange,
+        id: &zone::ZoneId,
+        waits: Waits,
+        recovered: &mut RecordsRecovered,
+    ) {
+        let waiting = Recovering::new(
+            row.key(),
+            row.command().clone(),
+            id.clone(),
+            row.place(),
+            waits,
+        );
+        self.owed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(Some(id.clone()))
+            .or_insert_with(|| Owed::Recovering(Box::new(waiting)));
+        recovered.held.push(row.command().clone());
     }
 }
 
