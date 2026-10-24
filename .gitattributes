@@ -1,3 +1,8 @@
 # The generated API reference is compared byte for byte with what the build
 # renders, so a line ending it did not render fails the test.
 manual/api.md text eol=lf
+
+# Fuzz inputs are bytes. A text patch would carry them as text, and a tool on the way can change
+# their encoding, as it did to a seed of journal_read.
+crates/*/fuzz/seeds/** binary
+crates/*/fuzz/regressions/** binary
