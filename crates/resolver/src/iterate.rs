@@ -7892,6 +7892,12 @@ mod tests {
         /// A server that rewrites the case is measured as a silent one. It otherwise stayed
         /// without a sample, and a server without one leads every choice, so every resolution
         /// paid for its reply. Found by review.
+        ///
+        /// The hedge is off, so every query the rewriting server hears is one where it led. With
+        /// the hedge on, a reply from the measured server that took three times its loopback
+        /// average, a few milliseconds, sent the same question to the next server in the order,
+        /// which is the rewriting one. That is the hedge doing its job, and it failed this test
+        /// about one run in ten.
         #[tokio::test]
         async fn a_server_that_rewrites_the_case_stops_leading() {
             let root = FakeServer::serve(Box::new(|query| {
@@ -7907,10 +7913,11 @@ mod tests {
             .await;
             let rewriting = FakeServer::serve(Box::new(lowering)).await;
             let example = example_com().await;
-            let namespace = randomising(Namespace::new(
+            let mut namespace = randomising(Namespace::new(
                 &[(ip(1), &root), (ip(6), &rewriting), (ip(3), &example)],
                 Limits::default(),
             ));
+            namespace.iteration = namespace.iteration.clone().with_hedge(false);
 
             for _ in 0..5 {
                 namespace
@@ -7919,7 +7926,16 @@ mod tests {
                     .unwrap();
             }
 
-            assert_eq!(rewriting.queries(), 1);
+            assert_eq!(
+                rewriting.queries(),
+                1,
+                "asked on the first turn, and never led again"
+            );
+            assert!(
+                namespace.iteration.health.latency(IpAddr::V4(ip(6)))
+                    > namespace.iteration.health.latency(IpAddr::V4(ip(3))),
+                "the rewriting server is measured behind the one that answers"
+            );
         }
 
         /// A zone whose only reachable server rewrites the case still resolves. The walk moves on
