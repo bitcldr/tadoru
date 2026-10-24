@@ -13,6 +13,7 @@ import { bodyOf, changesOf, type Draft, editDraft, fieldOfProblem, newDraft, typ
 import type { SettingsFile } from "./fields.ts"
 import { canSave, savedPhrase, stillStoredPhrase } from "./form.ts"
 import { keyFor, pendingAfter, type Random } from "./key.ts"
+import { NO_RULES, type RuleBook } from "./rules.ts"
 import type { SaveOutcome, StillStored } from "./save.ts"
 
 // The refusal of the last save. field is the key of the setting that the
@@ -59,13 +60,21 @@ export function saveRequest(draft: Draft | null, conflicts: readonly Conflict[],
 
 // The form after the outcome of the save that sent this pending save. state
 // is the form when the answer came, so an edit made during the save stays.
-export function afterSave(file: SettingsFile, state: FormState, sent: Pending, outcome: Settled): AfterSave {
+// `rules` gives the default that a null of the body put back, so the form
+// shows it until the read again.
+export function afterSave(
+  file: SettingsFile,
+  state: FormState,
+  sent: Pending,
+  outcome: Settled,
+  rules: RuleBook = NO_RULES,
+): AfterSave {
   const draft: Draft = { ...state.draft, pending: pendingAfter(outcome, sent) }
   const known = { ...state, draft, unknown: false, refusal: null, readAgain: false, notices: [] }
   switch (outcome.kind) {
     case "saved":
       return {
-        draft: savedDraft(draft, sent.body, outcome.revision),
+        draft: savedDraft(draft, sent.body, outcome.revision, rules),
         conflicts: [],
         unknown: false,
         refusal: null,
@@ -110,9 +119,14 @@ export function stillStoredNotices(entries: readonly StillStored[]): Notice[] {
 // server took. Applied carries no tag, and no code builds one from a
 // revision (ADR-029). So the draft has no tag, and the form cannot save
 // until the read again gives it one. An edit made during the save stays
-// when it differs from the saved value.
-function savedDraft(draft: Draft, body: SettingsBody, revision: number): Draft {
-  let next: Draft = { ...newDraft({ ...draft.base, ...body }, undefined), revision }
+// when it differs from the saved value. A null of the body put the setting
+// back to its default, so base takes the default of the rules: the read again
+// then gives the same value, and the merge finds no conflict.
+function savedDraft(draft: Draft, body: SettingsBody, revision: number, rules: RuleBook): Draft {
+  const saved = Object.fromEntries(
+    Object.entries(body).map(([key, value]) => [key, value === null ? (rules.get(key)?.initial ?? null) : value]),
+  )
+  let next: Draft = { ...newDraft({ ...draft.base, ...saved }, undefined), revision }
   for (const [key, input] of Object.entries(draft.edits)) next = editDraft(next, key, input)
   return next
 }

@@ -105,7 +105,7 @@ test("changesOf gives a field error for an input that does not parse, and no cha
   assert.deepEqual(errors, { max_retries: { key: "settings.wholeNumber", values: {} } })
 })
 
-test("bodyOf holds only the changed keys, never a null, and zones.retry by its dotted name", () => {
+test("bodyOf holds only the changed keys, and an empty input on a null value sends no null", () => {
   const draft = draftWith({ "zones.retry": "600", forwarders: "8.8.8.8", root_hints: "", max_retries: "x" })
   const body = bodyOf(changesOf(draft).changes)
   assert.deepEqual(body, { forwarders: ["8.8.8.8"], "zones.retry": 600 })

@@ -40,11 +40,13 @@ network. So every save shows its changes first (ADR-016), and a save can never a
 - Every setting is in the answer, with its default filled in. `root_hints` is the one exception.
   It is `null` while the file leaves it out.
 - The body of a `PATCH` is a JSON object of settings. A setting of `[zones]` goes by its dotted
-  name, such as `zones.default_ttl`. An object, a `null` and an empty body each answer 400. The
-  server refuses an unknown key.
+  name, such as `zones.default_ttl`. An object and an empty body each answer 400. A `null` puts
+  the setting back to its default (ADR-032). The server refuses an unknown key.
 - The type of the body is `Record<string, SettingValue>`. `SettingValue` is a boolean, a number,
-  a string, or an array of numbers and strings. So the type itself keeps a `null` and an object
-  out of the body.
+  a string, an array of numbers and strings, or `null`. So the type itself keeps an object out of
+  the body.
+- After a save, the draft takes the saved values as its base until the read again. A `null` of
+  the body takes the default of the rules there, so the read again finds no conflict.
 - One `PATCH` is one revision. A success answers 200 with `Applied`: `{ revision, command,
 still_stored? }`. `still_stored` lists `{ column, rows?, clear_with }` for each privacy setting
   that the change turned off. `column` is `name` or `client`.
