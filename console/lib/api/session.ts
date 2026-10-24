@@ -1,5 +1,6 @@
-// The three session routes: log in, set up the first administrator, and
-// log out. Tests give their own fetch as the last parameter.
+// The session routes: read the session back, log in, set up the first
+// administrator, and log out. Tests give their own fetch as the last
+// parameter.
 import { latest } from "../latest.ts"
 import * as session from "../session/store.ts"
 import type { Identity, Role } from "../session/store.ts"
@@ -61,8 +62,39 @@ export function stopSessionCalls(): void {
   sessionCalls.stop()
 }
 
+// The read that runs, so a second call while it runs sends no request.
+let reading: Promise<void> | null = null
+
+// GET /api/session, once when the page loads (ADR-030). The cookie outlives
+// the page, so the server knows the session after a reload or in a new tab.
+// The answer fills the store as a login does. Any refusal, a 401 included,
+// leaves the store empty with the reason "start": the server knows no
+// session for this browser, or is older than the route. A login or setup
+// that starts while the read runs changes the generation, and the answer of
+// the read then changes nothing. With a session in the store, nothing is
+// read.
+export function readSession(send?: typeof fetch): Promise<void> {
+  if (session.get() !== null) return Promise.resolve()
+  reading ??= readBack(send).finally(() => {
+    reading = null
+  })
+  return reading
+}
+
+async function readBack(send?: typeof fetch): Promise<void> {
+  const generation = session.generation()
+  const answer = await request<unknown>("GET", "/api/session", { ignoreUnauthorized: true }, send)
+  if (session.generation() !== generation) return
+  const identity = answer.ok ? toIdentity(answer.data) : answer
+  if (!answer.ok || !identity.ok) {
+    session.clear(generation, "start")
+    return
+  }
+  session.set(toSession(identity.data, answer.data))
+}
+
 // POST /api/session. The server sets the cookie, and the console keeps the
-// identity and the forgery token in the store.
+// identity, the forgery token and the end of the session in the store.
 export async function logIn(login: Schemas["Login"], send?: typeof fetch): Promise<Result<Identity>> {
   const { isNewest, signal } = startSessionCall()
   const answer = await request<unknown>("POST", "/api/session", { body: login, ignoreUnauthorized: true, signal }, send)
@@ -70,9 +102,19 @@ export async function logIn(login: Schemas["Login"], send?: typeof fetch): Promi
   if (!answer.ok) return answer
   const identity = toIdentity(answer.data)
   if (!identity.ok) return identity
-  const { csrf } = answer.data as { csrf?: unknown }
-  session.set({ identity: identity.data, csrf: typeof csrf === "string" ? csrf : undefined })
+  session.set(toSession(identity.data, answer.data))
   return identity
+}
+
+// The session of an identity that the server answered. The forgery token
+// and the end are optional, and a value of another type counts as absent.
+function toSession(identity: Identity, answer: unknown): session.Session {
+  const { csrf, expires_at: expiresAt } = answer as { csrf?: unknown; expires_at?: unknown }
+  return {
+    identity,
+    csrf: typeof csrf === "string" ? csrf : undefined,
+    ...(typeof expiresAt === "number" ? { expiresAt } : {}),
+  }
 }
 
 // POST /api/setup. The server answers the identity of the new administrator,

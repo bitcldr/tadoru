@@ -38,9 +38,18 @@ afterEach(() => {
 })
 
 // This test runs first, so the store has not changed yet.
-test("the store is empty before a sign-in, with the reason start", () => {
+test("the store reads the session first, and a clear then ends it with the reason start", () => {
   assert.equal(get(), null)
+  assert.deepEqual(state(), { kind: "reading" })
+  const before = generation()
+  clear()
   assert.deepEqual(state(), { kind: "none", reason: "start" })
+  assert.notEqual(generation(), before)
+})
+
+test("the store keeps the end of a session", () => {
+  set({ ...SESSION, expiresAt: 1789166216 })
+  assert.equal(get()?.expiresAt, 1789166216)
 })
 
 test("the store keeps the identity and the token after a sign-in", () => {
