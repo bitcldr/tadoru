@@ -2,9 +2,6 @@
 //! before any repair of its command (ADR-095 Decision 6, R8P-001). It reads no file and no
 //! database.
 
-// The recovery of `recover` reads it from task 8a4d on.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use state::{JournalPlace, PlacedResult};
 use tadoru_core::CommandId;
 use zone::journal::Kind;

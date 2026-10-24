@@ -1,31 +1,32 @@
 //! The steps of `recover` for the changes of records (plan 3 of tasks 8a and 8b, section 1): after
 //! the commands with a revision, the running generation is read again, its thaws go into the
-//! journals, and a new journal of each zone of a row with a place is finished, before any row is
-//! read for its decision. The journal of each zone with rows is read once, by the rules of the
-//! start (`read_zone`).
+//! journals, a new journal of each zone of a row with a place is finished, and then every row with
+//! a place is read once, checked against the journal of its zone, and its command held.
 
+use std::collections::BTreeMap;
 use std::io::Read as _;
 
 use super::super::ConfigManager;
 use super::reading::{FileOf, Reading};
+use super::rows::RecordsRecovered;
 
 impl ConfigManager {
-    /// The steps between the commands with a revision and the rest, which `recover` runs once:
-    /// the thaws that the running generation commits ([`ConfigManager::finish_running_thaws`]),
-    /// and then the finish of each new journal of a zone of a row with a place
-    /// ([`ConfigManager::finish_row_journals`]). Each reads the pointer and the record of the
-    /// running generation again, after the commands with a revision moved it. Gives the zones
-    /// whose thaw went in.
-    pub(in crate::command) fn between_passes(&self) -> Vec<zone::ZoneId> {
+    /// The steps between the commands with a revision and the rest, which `recover` runs once: the
+    /// thaws that the running generation commits ([`ConfigManager::finish_running_thaws`]), the
+    /// finish of each new journal of a zone of a row with a place
+    /// ([`ConfigManager::finish_row_journals`]), and the recovery of the rows
+    /// ([`ConfigManager::recover_records`]). Each reads the pointer and the record of the running
+    /// generation again, after the commands with a revision moved it. Gives the zones whose thaw
+    /// went in, and what the recovery of the rows did.
+    pub(in crate::command) fn between_passes(&self) -> (Vec<zone::ZoneId>, RecordsRecovered) {
         let thawed = self.finish_running_thaws();
-        self.finish_row_journals();
-        thawed
+        let unfinished = self.finish_row_journals();
+        let records = self.recover_records(&unfinished);
+        (thawed, records)
     }
 
     /// The running revision and its record, or `None` where the pointer or the record does not
     /// read, or nothing runs.
-    // The recovery of the rows reads it from task 8a4d on.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn running_record(&self) -> Option<(u64, crate::ConfigGeneration)> {
         let revision = self.generations.current().ok()??;
         let record = self.recorded_generation(revision).ok()??;
@@ -38,20 +39,18 @@ impl ConfigManager {
     /// leaves pending holds every writer back, and the replay of the start finishes no journal.
     /// So the start finishes it before it reads the rows (R8P-004). The zones come from a first
     /// read of the rows, and the rows are read again for their decisions after it (R8Q-006). A
-    /// zone of a row that does not read is not known, and a finish that fails is logged; the
-    /// reading of the zone then says why its rows wait.
-    fn finish_row_journals(&self) {
-        let Ok(Some(revision)) = self.generations.current() else {
-            return;
-        };
-        let Ok(Some(record)) = self.recorded_generation(revision) else {
-            return;
+    /// zone of a row that does not read is not known. Gives each zone whose finish failed, with
+    /// the reason, for the recovery of its rows.
+    fn finish_row_journals(&self) -> BTreeMap<zone::ZoneId, String> {
+        let mut failed = BTreeMap::new();
+        let Some((revision, record)) = self.running_record() else {
+            return failed;
         };
         let rows = match self.control.placed_record_changes() {
             Ok(rows) => rows,
             Err(error) => {
                 tracing::error!(%error, "the ledger cannot list the changes of records, so the start finishes no new journal of their zones");
-                return;
+                return failed;
             }
         };
         let zones: std::collections::BTreeSet<zone::ZoneId> = rows
@@ -61,10 +60,21 @@ impl ConfigManager {
             .filter(|id| holds_zone(&record, id))
             .collect();
         for id in zones {
-            if let Err(failure) = self.finish_journal(&id, revision) {
+            #[cfg(test)]
+            let finished = match FAIL_FINISH.with(|fail| fail.replace(false)) {
+                true => Err(super::super::UpdateFailed::failed(
+                    "a finish that fails, for a test",
+                )),
+                false => self.finish_journal(&id, revision),
+            };
+            #[cfg(not(test))]
+            let finished = self.finish_journal(&id, revision);
+            if let Err(failure) = finished {
                 tracing::error!(zone = %id, %failure, "the new journal of a zone of a change of records cannot be finished");
+                failed.insert(id, failure.to_string());
             }
         }
+        failed
     }
 
     /// What the start reads of zone `id` under `running`: the chain, with the header of the file of
@@ -74,8 +84,6 @@ impl ConfigManager {
     /// zone that did not finish (`unfinished`), and a ledger that cannot give the chain, make the
     /// zone one that the start cannot read. A zone with no chain keeps its file, where it is a
     /// journal of the zone (R8B-001).
-    // The recovery of the rows reads it from task 8a4d on.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn read_zone(
         &self,
         id: &zone::ZoneId,
@@ -208,7 +216,6 @@ impl ConfigManager {
 /// The octets of the file at `path`, synced with its directory before the read, so a frame that
 /// the last run wrote and did not sync is not read from the cache alone, as the scan of the start
 /// reads it. `None` where no file is there.
-#[cfg_attr(not(test), allow(dead_code))]
 fn read_synced(path: &std::path::Path) -> Result<Option<Vec<u8>>, std::io::Error> {
     let mut file = match std::fs::File::open(path) {
         Ok(file) => file,
@@ -242,4 +249,11 @@ fn holds_zone(record: &crate::ConfigGeneration, id: &zone::ZoneId) -> bool {
             .manifest
             .iter()
             .any(|entry| entry.path.starts_with(&directory))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by a test to make the next finish of a new journal of a zone of a row fail.
+    pub(in crate::command) static FAIL_FINISH: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
 }
