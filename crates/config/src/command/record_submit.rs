@@ -3931,7 +3931,9 @@ pub(super) mod tests {
 
     /// An owed row holds its zone alone where the ledger gives that one zone for its command and
     /// the journal of its row is of that zone: by the ledger, or by the header of the file of the
-    /// zone where the ledger does not know the journal. A change of another zone goes on.
+    /// zone where the ledger does not know the journal. A change of another zone goes on. The row
+    /// is at sequence 3, past the end of the journal and the transaction after it, so the start
+    /// leaves it pending (task 8a5a).
     #[test]
     fn an_owed_row_holds_its_zone_alone_where_the_ledger_agrees() {
         for header in [false, true] {

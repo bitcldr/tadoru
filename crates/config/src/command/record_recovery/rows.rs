@@ -15,8 +15,12 @@ use super::check::{Check, Settled, check};
 pub(in crate::command) struct RecordsRecovered {
     /// The commands of settled rows that stayed at `received`, now moved on.
     pub(in crate::command) repaired: Vec<CommandId>,
-    /// The commands that stay at `received`, each holding its zone, or every zone.
+    /// The commands that stay at `received`, each holding its zone, or every zone. A row that
+    /// waits for the replay of the start is here too, and the replay can settle it.
     pub(in crate::command) held: Vec<CommandId>,
+    /// The commands of pending rows that the start settled `failed` or `unknown` from the journal
+    /// of their zone.
+    pub(in crate::command) settled: Vec<CommandId>,
     /// The zones that the start stops, each with the reason.
     pub(in crate::command) stopped: Vec<(zone::ZoneId, String)>,
 }
@@ -24,7 +28,9 @@ pub(in crate::command) struct RecordsRecovered {
 impl RecordsRecovered {
     /// Whether the recovery read the row of `command` and settled what it could of it.
     pub(in crate::command) fn handled(&self, command: &CommandId) -> bool {
-        self.repaired.contains(command) || self.held.contains(command)
+        self.repaired.contains(command)
+            || self.held.contains(command)
+            || self.settled.contains(command)
     }
 }
 
@@ -47,10 +53,11 @@ impl ConfigManager {
     ///   its zone. Only after every row is checked, a command of a row that agrees and stayed at
     ///   `received` is repaired, where its zone does not stop, `decides` holds, and no zone stops
     ///   for every zone. A row whose check does not run, or whose repair fails, holds its zone.
-    /// - Each pending row holds its zone until a later build decides it.
+    /// - Each pending row is decided from the same reading, where `decides` holds and the checks
+    ///   of its zone did not stop it ([`ConfigManager::decide_pending`]). Else it holds its zone.
     ///
     /// `decides` is false where the start could not tell which commands rows name: every command
-    /// at `received` then waits, so the start repairs nothing (R8AA-009).
+    /// at `received` then waits, so the start decides and repairs nothing (R8AA-009).
     pub(super) fn recover_records(
         &self,
         now: i64,
@@ -97,8 +104,9 @@ impl ConfigManager {
                 rows,
                 running: running.as_ref(),
                 unfinished,
+                decides,
             };
-            self.recover_zone(&at, &mut recovered, &mut repair);
+            self.recover_zone(now, &at, &mut recovered, &mut repair);
         }
         let stopped = |id: &zone::ZoneId| recovered.stopped.iter().any(|(zone, _)| zone == id);
         let every = self.every_zone_stopped().is_some();
@@ -128,10 +136,12 @@ impl ConfigManager {
         recovered
     }
 
-    /// The recovery of the rows of `zone`. A settled row that agrees and whose command stayed at
-    /// `received` goes to `repair`. Each pending row holds its zone.
+    /// The recovery of the rows of `zone` at `now`. A settled row that agrees and whose command
+    /// stayed at `received` goes to `repair`. The settled rows are checked first, and the pending
+    /// rows of a zone that a check stops wait undecided (R8AA-004).
     fn recover_zone(
         &self,
+        now: i64,
         zone: &Zone<'_>,
         recovered: &mut RecordsRecovered,
         repair: &mut Vec<Repair>,
@@ -191,6 +201,7 @@ impl ConfigManager {
         let (settled, pending): (Vec<&PlacedRecordChange>, Vec<&PlacedRecordChange>) = rows
             .iter()
             .partition(|row| Settled::of(row.result()).is_some());
+        let mut stops = false;
         for row in settled {
             let Some(settled) = Settled::of(row.result()) else {
                 continue;
@@ -209,16 +220,22 @@ impl ConfigManager {
                     self.hold_rows(Some(&id), [row], recovered);
                 }
                 Check::Stop(reason) => {
+                    stops = true;
                     self.stop_at_start(&id, &reason);
                     recovered.stopped.push((id.clone(), reason));
                     self.hold_rows(Some(&id), [row], recovered);
                 }
             }
         }
-        // A later build decides each pending row from the journal (task 8a5a).
-        for row in pending {
-            self.hold_at_start(Some(id.clone()), row.command(), Until::LaterBuild);
-            recovered.held.push(row.command().clone());
+        match (zone.decides, stops) {
+            (true, false) => self.decide_pending(now, &id, &pending, &reading, recovered),
+            (false, _) => self.hold_rows(Some(&id), pending, recovered),
+            (true, true) => {
+                for row in &pending {
+                    tracing::warn!(command = %row.command(), zone = %id, "the start stops the zone of a pending change of records for another change, so it decides it at the next start");
+                }
+                self.hold_rows(Some(&id), pending, recovered);
+            }
         }
     }
 
@@ -290,6 +307,7 @@ struct Zone<'a> {
     rows: &'a [PlacedRecordChange],
     running: Option<&'a (u64, crate::ConfigGeneration)>,
     unfinished: &'a BTreeMap<zone::ZoneId, String>,
+    decides: bool,
 }
 
 #[cfg(test)]

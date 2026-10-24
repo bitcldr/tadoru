@@ -2275,7 +2275,8 @@ mod landing {
 
     /// An append that the journal refuses after the row, whose settlement the ledger does not take
     /// twice, owes the refused result: the row pending, the head as it was, the barrier for the
-    /// next writers. A start then holds the zone as owing the pending row.
+    /// next writers. A start then finds no frame of the change at its place, and settles the row
+    /// `failed` with `not-in-journal` (task 8a5a), so the zone takes changes again.
     #[test]
     fn a_refusal_that_does_not_settle_owes_its_result() {
         let (dir, manager, _live) = serving();
@@ -2309,10 +2310,20 @@ mod landing {
         barred(&manager, &command);
         drop(manager);
         let (manager, _live, _) = restarted(&dir);
-        assert!(matches!(
-            manager.owed.lock().unwrap().get(&Some(id())),
-            Some(super::super::super::Owed::Started { command: held, .. }) if *held == command
-        ));
-        barred(&manager, &command);
+        assert!(manager.owed.lock().unwrap().is_empty());
+        let row = manager
+            .control
+            .record_change_of(&sent.key())
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(row.result(), state::RecordResult::Settled { body, .. }
+                if String::from_utf8_lossy(body.as_bytes()).contains("not-in-journal")),
+            "{:?}",
+            row.result()
+        );
+        manager
+            .submit_update(update("u2", add("b", 2)), 300)
+            .unwrap();
     }
 }

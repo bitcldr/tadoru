@@ -7,8 +7,10 @@
 
 mod check;
 mod decide;
+mod pending;
 mod reading;
 mod rows;
+mod settle;
 mod start;
 mod stops;
 
