@@ -80,6 +80,62 @@ impl Rule {
     }
 }
 
+/// One array of tables of a file, such as `[[forward]]` of `server.toml`: the setting, whose rule
+/// is [`Limit::Tables`], the rules of the keys of one entry, in the order that a `PATCH` writes
+/// them in each block, and how two lists of it compare after the check (ADR-092).
+#[derive(Debug, Clone, Copy)]
+pub struct ArrayOfTables {
+    /// The setting as the file spells it, such as `forward`.
+    pub setting: &'static str,
+    /// The rules of the keys of one entry, with the default that the check gives a key the entry
+    /// leaves out.
+    pub keys: &'static [Rule],
+    /// Whether two checked files hold the same entries of this array. A list equal to the one of
+    /// the file keeps the text, so an array cannot be added without it.
+    pub same: Same,
+}
+
+/// Whether two checked texts of one file hold the same entries of one array of tables, by the
+/// checked type of that file. One variant per file with an array of tables.
+#[derive(Debug, Clone, Copy)]
+pub enum Same {
+    /// An array of `server.toml`, compared on two checked [`crate::Server`]s.
+    Server(fn(&crate::Server, &crate::Server) -> bool),
+}
+
+/// Whether two checked `server.toml` files hold the same forwards.
+fn same_forwards(old: &crate::Server, new: &crate::Server) -> bool {
+    old.forwards() == new.forwards()
+}
+
+/// Whether two checked `server.toml` files hold the same negative trust anchors.
+fn same_anchors(old: &crate::Server, new: &crate::Server) -> bool {
+    old.negative_anchors() == new.negative_anchors()
+}
+
+/// The arrays of tables of `server.toml`.
+const SERVER_ARRAYS: &[ArrayOfTables] = &[
+    ArrayOfTables {
+        setting: "forward",
+        keys: crate::raw::Forward::RULES,
+        same: Same::Server(same_forwards),
+    },
+    ArrayOfTables {
+        setting: "negative_trust_anchor",
+        keys: crate::raw::NegativeTrustAnchor::RULES,
+        same: Same::Server(same_anchors),
+    },
+];
+
+/// The arrays of tables of the file at `path`, by the name of the file: the settings that take a
+/// list of tables in a `PATCH`. Empty for a file with none, such as `node.toml` and `zone.toml`.
+pub fn arrays_of(path: &std::path::Path) -> &'static [ArrayOfTables] {
+    match path.file_name().and_then(std::ffi::OsStr::to_str) {
+        Some(crate::server::FILE) => SERVER_ARRAYS,
+        _ => &[],
+    }
+}
+
 /// The limit of a range of `u32` of the checks of a file.
 pub(crate) const fn between((least, most): (u32, u32)) -> Limit {
     Limit::Range {
@@ -606,6 +662,40 @@ mod tests {
         );
         properties.retain(|property| ruled.contains(property));
         assert_eq!(properties, ruled, "{table:?}: rules of no setting");
+    }
+
+    /// `arrays_of` names each setting whose rule is `Limit::Tables`, and no other, for each file
+    /// with rules, and the keys of each entry are the rules of its table.
+    #[test]
+    fn the_arrays_of_tables_are_the_settings_of_tables() {
+        for (file, rules) in [
+            ("server.toml", Server::RULES),
+            ("node.toml", Node::RULES),
+            ("blocking.toml", Blocking::RULES),
+            ("zone.toml", &[][..]),
+        ] {
+            let ruled: Vec<&str> = rules
+                .iter()
+                .filter(|rule| rule.limits.iter().any(|l| matches!(l, Limit::Tables(_))))
+                .map(|rule| rule.setting)
+                .collect();
+            let named: Vec<&str> = arrays_of(Path::new(file))
+                .iter()
+                .map(|array| array.setting)
+                .collect();
+            assert_eq!(named, ruled, "{file}");
+        }
+        let keys = |setting: &str| {
+            arrays_of(Path::new("server.toml"))
+                .iter()
+                .find(|array| array.setting == setting)
+                .map(|array| array.keys)
+        };
+        assert_eq!(keys("forward"), Some(raw::Forward::RULES));
+        assert_eq!(
+            keys("negative_trust_anchor"),
+            Some(raw::NegativeTrustAnchor::RULES)
+        );
     }
 
     /// Every property of `raw::Server`, of `[zones]`, of a `[[forward]]`, of a
