@@ -197,7 +197,7 @@ This takes no parameters and no body.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | [`Info`](#schema-info) as `application/json` | What runs. `build` is absent where the build did not know its commit. `node` is `name` of `node.toml`, or the host name of the machine, and absent with neither |
+| 200 | [`Info`](#schema-info) as `application/json` | What runs. `build` is absent where the build did not know its commit. `node` is `name` of `node.toml`, or the host name of the machine, and absent with neither. `waits_for_restart` names the settings of `node.toml` whose change waits for a restart, and is absent while none waits |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
@@ -216,7 +216,10 @@ curl -s --unix-socket $S -H "$A" \
   "node": "dns1",
   "started_at": 1789137416,
   "uptime_seconds": 3600,
-  "version": "0.1.0"
+  "version": "0.1.0",
+  "waits_for_restart": [
+    "udp_workers"
+  ]
 }
 ```
 
@@ -2354,6 +2357,7 @@ What a change answers with.
 | `command` | string | yes | The identifier it was recorded under, so a client can ask about it. |
 | `revision` | integer | yes | The revision the change became. |
 | `still_stored` | array of [`StillStored`](#schema-stillstored) | no | What the rows already written still carry. Present for a change that turned a privacy setting off. Turning `store_names` off stops new rows carrying the name. It does not erase the ones already there, so this field names what is left. |
+| `waits_for_restart` | array of string | no | The settings of `node.toml` whose change waits for a restart, as they stand when the answer is made, in the order of its rules. Absent while none waits. Another change can land between this one and the answer, so the list is of the revision that runs then, and not of this change alone. |
 
 <a id="schema-belowentry"></a>
 
@@ -2844,6 +2848,7 @@ What runs: the version of the binary and of the API, the build, and since when.
 | `started_at` | integer | yes | The wall clock at the start of the process, in seconds since the Unix epoch. |
 | `uptime_seconds` | integer | yes | The seconds since the start, by the monotonic clock. A move of the wall clock leaves it alone. |
 | `version` | string | yes | The version of the binary. |
+| `waits_for_restart` | array of string | no | The settings of the running revision whose change waits for a restart, in the order of the rules of `node.toml`. Absent while none waits. |
 
 <a id="schema-lastattempt"></a>
 

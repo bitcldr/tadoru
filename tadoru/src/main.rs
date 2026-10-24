@@ -796,6 +796,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         runtime: runtime.handle().clone(),
         renewal: renewal::Renewal::new(&roots.state.path),
         log,
+        serving: nothing_served(&clock),
     });
 
     // Finish what the last run left half done, before anything else writes.
@@ -1182,6 +1183,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
             listeners: &listeners,
             zones: zone_handles(&service, aname_read),
             started,
+            serving: Arc::clone(&reload.serving),
         },
         &roots.runtime.path,
         stopping,
@@ -2006,6 +2008,52 @@ fn not_held(addresses: &[std::net::IpAddr]) -> Result<(), String> {
     Ok(())
 }
 
+/// What a process serves before its first commit: no recorder, no address, and the window that
+/// the gate starts with.
+fn nothing_served(clock: &tadoru_core::ClockGate) -> Arc<arc_swap::ArcSwap<tadoru_core::Serving>> {
+    Arc::new(arc_swap::ArcSwap::from_pointee(tadoru_core::Serving {
+        metrics: None,
+        udp_workers: std::collections::BTreeMap::new(),
+        clock_grace: clock.window(),
+    }))
+}
+
+/// The warning for `setting` of `node`, which waits for a restart against `serving`. One line for
+/// each of the four changes that wait (`10-web-console/03-settings-forms.md`).
+fn warn_restart(setting: &str, node: &config::Node, serving: &tadoru_core::Serving) {
+    let workers = node.udp_workers().count();
+    match (setting, node.metrics_listen(), serving.metrics) {
+        ("metrics_listen", Some(address), Some(installed)) => tracing::warn!(
+            setting, %address, %installed,
+            "the metrics endpoint moved, and moving it needs a restart"
+        ),
+        ("metrics_listen", None, Some(installed)) => tracing::warn!(
+            setting, %installed,
+            "the metrics endpoint was turned off, and turning it off needs a restart"
+        ),
+        ("udp_workers", ..) => {
+            // Each address of the revision that is served with another count, and its count.
+            let kept: Vec<String> = node
+                .listen()
+                .iter()
+                .filter_map(|address| {
+                    let served = serving.udp_workers.get(address)?;
+                    (*served != workers).then(|| format!("{address} keeps {served}"))
+                })
+                .collect();
+            tracing::warn!(
+                setting, workers, kept = %kept.join(", "),
+                "an address that is served keeps its UDP workers, and a new count for it needs a restart"
+            );
+        }
+        ("clock_grace_minutes", ..) => tracing::warn!(
+            setting, asked = ?node.clock_grace(), window = ?serving.clock_grace,
+            "the grace window of the clock only shortens, and a longer one needs a restart"
+        ),
+        _ => tracing::warn!(setting, "this change needs a restart"),
+    }
+}
+
 struct Reload {
     /// What the stub zones that learn their servers kept in `stub.zone`, which each commit of the
     /// start loads before the pipeline reloads (`09-authoritative-zones/07-zone-types.md`).
@@ -2050,6 +2098,9 @@ struct Reload {
     renewal: renewal::Renewal,
     /// The log, which each commit gives the level and the format of `node.toml`.
     log: logging::Log,
+    /// What the process serves that only a restart moves, which each commit writes and the API
+    /// reads for `waits_for_restart` (`10-web-console/03-settings-forms.md`).
+    serving: Arc<arc_swap::ArcSwap<tadoru_core::Serving>>,
 }
 
 impl Reload {
@@ -2220,25 +2271,26 @@ impl Reload {
         // Installed once, and the exporter is why: it installs a process-wide
         // recorder that takes one address for the life of the process. So a
         // generation that moves the endpoint, or turns it off, is applied in
-        // every other way and says what is left to do.
-        match (snapshot.node.metrics_listen(), self.metrics.get()) {
-            (Some(address), None) => {
-                if let Err(error) = install_metrics(address) {
-                    tracing::error!(%address, %error, "could not serve /metrics");
-                } else {
-                    let _ = self.metrics.set(address);
-                }
+        // every other way and says what is left to do, in the warning below.
+        if let (Some(address), None) = (snapshot.node.metrics_listen(), self.metrics.get()) {
+            if let Err(error) = install_metrics(address) {
+                tracing::error!(%address, %error, "could not serve /metrics");
+            } else {
+                let _ = self.metrics.set(address);
             }
-            (Some(address), Some(installed)) if address != *installed => tracing::warn!(
-                %address, %installed,
-                "the metrics endpoint moved, and moving it needs a restart"
-            ),
-            (None, Some(installed)) => tracing::warn!(
-                %installed,
-                "the metrics endpoint was turned off, and turning it off needs a restart"
-            ),
-            _ => {}
         }
+
+        // What runs now, from the recorder, the binds and the gate rather than from the revision,
+        // and each setting of the revision that it does not follow.
+        let serving = tadoru_core::Serving {
+            metrics: self.metrics.get().copied(),
+            udp_workers: self.listeners.udp_workers(),
+            clock_grace: self.clock.window(),
+        };
+        for setting in snapshot.node.waits_for_restart(&serving) {
+            warn_restart(setting, &snapshot.node, &serving);
+        }
+        self.serving.store(Arc::new(serving));
 
         // Nothing about the accounts here. A configuration change cannot touch one
         // since ADR-021, so the setup token is settled at a start and after an account
@@ -2313,6 +2365,8 @@ struct Parts<'a> {
     zones: ZoneHandles,
     /// When `main` started, for `GET /api/info`.
     started: api::info::Started,
+    /// What the process serves that only a restart moves, which each commit writes.
+    serving: Arc<arc_swap::ArcSwap<tadoru_core::Serving>>,
 }
 
 /// The two read-only handles of the zone routes of the API: the stub routes that the query path has
@@ -2369,6 +2423,7 @@ async fn run(
         listeners,
         zones: (stubs_in_force, anames),
         started,
+        serving,
     } = parts;
     let snapshot = live.snapshot();
     let listen = snapshot
@@ -2462,6 +2517,7 @@ async fn run(
         stubs_in_force,
         anames,
         info: Some(Arc::new(process(started))),
+        serving: Some(serving),
     };
     // Outside the refresh-task block below, because the switch exists whether or not anything
     // is keeping a list current.
@@ -3646,6 +3702,7 @@ mod tests {
             runtime.handle().clone(),
             config_root.to_path_buf(),
         );
+        let clock = clock::gate(std::time::Duration::ZERO);
         Reload {
             learned: learned::Start::new(config_root.to_path_buf(), Arc::default()),
             trust: trust_store::TrustStore::load(),
@@ -3656,7 +3713,8 @@ mod tests {
             queries: None,
             walking: std::sync::Mutex::default(),
             metrics: std::sync::OnceLock::new(),
-            clock: clock::gate(std::time::Duration::ZERO),
+            serving: nothing_served(&clock),
+            clock,
             signatures: Arc::default(),
             runtime: runtime.handle().clone(),
             renewal: renewal::Renewal::new(config_root),
@@ -3741,6 +3799,84 @@ mod tests {
         let wanted = [("corp", "corp.example", &primaries[..], true)];
         reload.commit(&learned::tests::revision(1, &wanted));
         assert_eq!(held.get(&corp).as_deref(), Some(&file));
+    }
+
+    /// Each commit writes what runs, from the binds and the gate rather than from the revision,
+    /// and warns once for each setting of the revision that waits for a restart. A setting that
+    /// applies at once names nothing.
+    #[test]
+    fn a_commit_writes_what_runs_and_warns_for_what_waits() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let gate = clock::gate(config::Node::LONGEST_GRACE);
+        let reload = Reload {
+            serving: nothing_served(&gate),
+            clock: gate,
+            ..test_reload(&runtime, dir.path())
+        };
+        let address = listeners::tests::free_address();
+        let kept = aname::tests::Kept::default();
+        // The lines that each commit logged with "needs a restart".
+        let commit = |revision: u64, lines: &str| {
+            let text = format!("listen = [\"{address}\"]\nmetrics_listen = \"\"\n{lines}");
+            let raw: config::raw::Node = toml::from_str(&text).unwrap();
+            let node = config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
+            let snapshot = config::Snapshot::new(
+                revision,
+                node,
+                config::Server::default(),
+                config::Blocking::default(),
+                config::clients::Checked::default(),
+                std::collections::BTreeMap::new(),
+                Arc::default(),
+            );
+            reload.listeners.bind_for(&snapshot, None).unwrap();
+            let before = kept.text().len();
+            tracing::subscriber::with_default(kept.subscriber(tracing::Level::WARN), || {
+                reload.commit(&snapshot);
+            });
+            let logged = kept.text()[before..].to_string();
+            logged
+                .lines()
+                .filter(|line| line.contains("needs a restart"))
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        let minutes = |count: u64| std::time::Duration::from_secs(count * 60);
+
+        assert_eq!(
+            commit(1, "udp_workers = 1\nclock_grace_minutes = 10"),
+            [""; 0]
+        );
+        let first = tadoru_core::Serving {
+            metrics: None,
+            udp_workers: [(address, 1)].into(),
+            clock_grace: minutes(10),
+        };
+        assert_eq!(**reload.serving.load(), first);
+        let at_once = "udp_workers = 1\nclock_grace_minutes = 10\nname = \"dns1\"";
+        assert_eq!(commit(2, at_once), [""; 0], "a change that applies at once");
+
+        let workers = commit(3, "udp_workers = 2\nclock_grace_minutes = 10");
+        assert_eq!(workers.len(), 1, "{workers:?}");
+        assert!(workers[0].contains("udp_workers"), "{workers:?}");
+        assert!(
+            workers[0].contains(&format!("{address} keeps 1")),
+            "{workers:?}"
+        );
+        assert_eq!(
+            **reload.serving.load(),
+            first,
+            "the address keeps its count"
+        );
+
+        let grace = commit(4, "udp_workers = 1\nclock_grace_minutes = 20");
+        assert_eq!(grace.len(), 1, "{grace:?}");
+        assert!(grace[0].contains("clock_grace_minutes"), "{grace:?}");
+        assert_eq!(**reload.serving.load(), first, "the window only shortens");
     }
 
     /// The discovery report and the designation follow an update of the TLS name. The local

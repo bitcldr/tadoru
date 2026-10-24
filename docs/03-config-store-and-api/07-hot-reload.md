@@ -246,7 +246,7 @@ The listener reconciler lives in the **binary**, not in `config`. It has to bind
 sockets, which means calling `server`, and `config` is below `server` in the crate
 map. So the config manager takes a preflight closure and the binary hands one in.
 
-Two things are restart-only, and both are named here rather than left to be
+Three things are restart-only, and all three are named here rather than left to be
 discovered. The metrics endpoint installs a process-wide recorder that takes one
 address for the life of the process, so moving it **or turning it off** is a
 restart. The UDP worker count is read when an

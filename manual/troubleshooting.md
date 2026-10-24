@@ -1371,10 +1371,11 @@ silently serves a configuration nobody asked for.
 
 ## A change that seems to do nothing
 
-Three changes take effect at the next start: moving the metrics endpoint, turning it off,
-and changing `udp_workers` for an address that is already served. The log names the change
-and says a restart is needed. Everything else takes effect as soon as the revision is
-current.
+Four changes take effect at the next start: moving the metrics endpoint, turning it off,
+changing `udp_workers` for an address that is already served, and a longer
+`clock_grace_minutes`. The log names the change and says a restart is needed. The answer of a
+change through the API names each one in `waits_for_restart`, and so does `GET /api/info`.
+Everything else takes effect as soon as the revision is current.
 
 A read of `GET /api/server` answers from the snapshot the query path is using. If it does
 not show your edit, the edit is not a revision yet. `GET /api/revisions` says whether it was

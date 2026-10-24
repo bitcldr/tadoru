@@ -336,13 +336,24 @@ knows what it serves, and `config` knows what a revision asks for, so each half 
   at once. The names come in the order of `Node::RULES`. After the count of cores of the machine
   changes, a revision with `udp_workers = 0` names `udp_workers` for an address that is served,
   because a restart takes the new count.
-- The commit logs a warning for each name that it gives. Today `udp_workers` and
-  `clock_grace_minutes` log nothing.
+- At the end of each commit, `Reload::commit` builds `Serving` and logs a warning for each name
+  that the revision gives against it, with the setting named. Then it stores `Serving`. One
+  function, `warn_restart`, words the four warnings, and the two warnings of the metrics endpoint
+  moved there from the match that installs the recorder. A setting that still waits warns again at
+  each later commit, as the metrics endpoint did before.
 - `Applied` gains `waits_for_restart`, the list after the change, absent while empty. Every route
   that answers `Applied` gives it, the rollback too, because a rollback can move `udp_workers` as
-  well.
-- `GET /api/info` gains the same list for the running revision (`02-session-and-node.md`). That
-  read needs a credential. The open half of `/api/health` holds no new field.
+  well. The API works the list out at each answer: `routes::waits_for_restart` reads
+  `ApiState::serving` and the running snapshot, which the write path published before the submit
+  returned. So the list is the one that stands at the answer. Another change that lands between
+  this one and the answer moves it, and the field says so. A repeat of a keyed change answers the
+  list of now too.
+- `GET /api/info` gains the same list for the running revision (`02-session-and-node.md`), read at
+  each request as `node` is. `Process::info` takes it as a third argument. That read needs a
+  credential. The open half of `/api/health` holds no new field.
+- The listener set keeps the count of each bind: `Sockets::Plain` of a `Prepared` holds `workers`,
+  and `Running` holds `udp_workers`, `None` for every other kind. `Listeners::udp_workers` gives
+  the map of the plain addresses that are served.
 
 A test in `node.rs` holds `waits_for_restart` to the table. A list of the test gives one change of
 each setting of `Node::RULES`, and the test holds its keys to those of the table both ways. For
@@ -598,7 +609,7 @@ the build. It also updates the manual page that names the route or the setting.
       and `manual/api.md` written again. (#329)
 - [x] `tadoru_core::Serving` and `Node::waits_for_restart`, with the test that holds it to the
       rules. `clock_grace_minutes` has its rule of a restart from task 3.
-- [ ] The binary writes `Serving` at the start and after each commit, the commit warns for each
+- [x] The binary writes `Serving` at the start and after each commit, the commit warns for each
       setting that waits, and `waits_for_restart` goes in `Applied` and in `GET /api/info` (needs
       task 3 of `02-session-and-node.md`). `Prepared` and `Running` keep the worker count of each
       bind, and `Serving::udp_workers` comes from them, not from the revision. `clock_grace` comes
