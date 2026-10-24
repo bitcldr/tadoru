@@ -4813,6 +4813,11 @@ pub struct Revision {
     /// sends the `tag` of this row in `If-Match`. Where the running row is not on the page, no
     /// row of the page says `true`.
     pub running: bool,
+    /// `true` where a rollback to this revision can find its content now: the row holds a record
+    /// that names the revision, `generations/<revision>/` is on disk, the revision does not run,
+    /// and the row does not say `failed`. A fact of the moment of the read, not a promise: a prune
+    /// can delete the directory before the rollback, which then answers 422.
+    pub restorable: bool,
 }
 
 /// What `GET /api/revisions` asks for: one page of the history.
@@ -4869,10 +4874,10 @@ impl RevisionPage {
     tag = "revisions",
     params(RevisionPage),
     responses(
-        (status = 200, body = Vec<Revision>, description = "One page of the history, newest first. A refused change is here too, with the reason. An empty array is the end of the history", example = json!([{"revision": 2, "command": "api:2644e6b680cedf4d73fba923", "summary": "set max_retries to 4 in server.toml", "origin": "api", "actor": "alice", "state": "activated", "at": 1789137416, "tag": "\"2.4f1c09a2be57d3e8106fa9c4d2b0e771\"", "running": true}])),
+        (status = 200, body = Vec<Revision>, description = "One page of the history, newest first. A refused change is here too, with the reason. An empty array is the end of the history", example = json!([{"revision": 2, "command": "api:2644e6b680cedf4d73fba923", "summary": "set max_retries to 4 in server.toml", "origin": "api", "actor": "alice", "state": "activated", "at": 1789137416, "tag": "\"2.4f1c09a2be57d3e8106fa9c4d2b0e771\"", "running": true, "restorable": false}])),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "`before` is not a revision, or `limit` is not a number from 1 to 1000"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the history failed"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the history failed, or the listing of the kept configurations did not read (`storage`). A listing that fails is never a page where every row reads `restorable` false"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
@@ -4900,14 +4905,17 @@ async fn revisions(
     };
     // On a blocking thread, because SQLite is synchronous and a transaction must
     // never span an `await` (`08-state-stores.md`).
-    // The tag of each row reads its record, so it is made on the same thread.
+    // The tag of each row reads its record, so it is made on the same thread. The listing of the
+    // kept directories comes after the rows, once for the page, so a prune in between reads as
+    // what a rollback would find.
     let config = std::sync::Arc::clone(&state.config);
     let read = tokio::task::spawn_blocking(move || {
-        config.revisions(before, limit).map(|rows| {
+        let rows = config.revisions(before, limit).map(|rows| {
             rows.into_iter()
-                .map(|row| (config::record_tag_of(&row), row))
+                .map(|row| (config::record_tag_of(&row), config::holds_record(&row), row))
                 .collect::<Vec<_>>()
-        })
+        });
+        rows.map(|rows| (rows, config.kept()))
     })
     .await;
     // Read after the rows: a change that lands in between runs a revision that is not on the
@@ -4915,14 +4923,26 @@ async fn revisions(
     let running = state.live.revision();
 
     match read {
-        Ok(Ok(rows)) => {
+        Ok(Ok((_, Err(error)))) => Problem::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "storage",
+            "The kept configurations could not be listed",
+            error.to_string(),
+        )
+        .into_response(),
+        Ok(Ok((rows, Ok(kept)))) => {
             // `revisions` reads the rows with a revision alone, so `filter_map` drops nothing.
             let history: Vec<Revision> = rows
                 .into_iter()
-                .filter_map(|(tag, row)| {
+                .filter_map(|(tag, recorded, row)| {
+                    let revision = row.revision?;
+                    let restorable = recorded
+                        && kept.binary_search(&revision).is_ok()
+                        && revision != running
+                        && row.state != tadoru_core::CommandState::Failed;
                     Some(Revision {
                         tag: tag.as_ref().map(crate::entity_tag::header),
-                        revision: row.revision?,
+                        revision,
                         command: row.id.to_string(),
                         summary: row.summary,
                         origin: row.origin.label().to_string(),
@@ -4930,7 +4950,8 @@ async fn revisions(
                         state: row.state.label().to_string(),
                         problem: row.problem,
                         at: row.received_at,
-                        running: row.revision == Some(running),
+                        running: revision == running,
+                        restorable,
                     })
                 })
                 .collect();
@@ -7848,6 +7869,155 @@ mod tests {
         assert_eq!(rows[0]["running"], false, "{body}");
         let (_, body) = call(&router, get("/api/revisions?limit=1")).await;
         assert!(body.contains(r#""running":true"#), "control: {body}");
+    }
+
+    /// The rows of the newest page of the history, by revision.
+    async fn history_by_revision(
+        router: &Router,
+    ) -> std::collections::BTreeMap<u64, serde_json::Value> {
+        let (status, body) = call(router, get("/api/revisions?limit=1000")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let rows: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+        rows.into_iter()
+            .map(|row| (row["revision"].as_u64().unwrap(), row))
+            .collect()
+    }
+
+    /// The revisions of `rows` whose `restorable` is true, newest first.
+    fn restorable_of(rows: &std::collections::BTreeMap<u64, serde_json::Value>) -> Vec<u64> {
+        let restorable = rows.iter().filter(|(_, row)| row["restorable"] == true);
+        restorable.map(|(revision, _)| *revision).rev().collect()
+    }
+
+    /// `restorable` follows the disk: after 12 applied revisions, the 10 below the running one read
+    /// true, and the running one and the older ones, whose directories the prune deleted, read
+    /// false. A directory deleted by hand reads false at the next read, and a rollback to it
+    /// answers 422. Control: the row below it, whose directory stays, reads true.
+    #[tokio::test]
+    async fn restorable_follows_the_kept_generations() {
+        let (dir, router, _) = served();
+        for at in 0..12 {
+            let (status, body) = call(
+                &router,
+                patch(&format!(r#"{{"max_retries":{}}}"#, 7 + at % 2)),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+        let rows = history_by_revision(&router).await;
+        let running = *rows
+            .iter()
+            .find(|(_, row)| row["running"] == true)
+            .unwrap()
+            .0;
+        assert!(running >= 13, "12 revisions and the first: {running}");
+        assert!(rows.values().all(|row| row["restorable"].is_boolean()));
+        let below: Vec<u64> = (running - 10..running).rev().collect();
+        assert_eq!(restorable_of(&rows), below);
+
+        let gone = running - 4;
+        let directory = dir.path().join("state/generations").join(gone.to_string());
+        std::fs::remove_dir_all(directory).unwrap();
+        let rows = history_by_revision(&router).await;
+        assert_eq!(rows[&gone]["restorable"], false);
+        assert_eq!(rows[&(gone - 1)]["restorable"], true, "control");
+        let rollback = signed()
+            .method("POST")
+            .uri(format!("/api/revisions/{gone}/rollback"))
+            .header("if-match", rows[&running]["tag"].as_str().unwrap())
+            .body(Body::empty())
+            .unwrap();
+        let (status, body) = call(&router, rollback).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert!(body.contains(&format!("generations/{gone}")), "{body}");
+    }
+
+    /// A listing of `generations/` that fails answers 500 `storage`, not a page where every row
+    /// reads `restorable` false. Control: the same read with the mode back answers 200.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_listing_of_the_kept_generations_that_fails_answers_500() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, router, _) = served();
+        call(&router, patch(r#"{"max_retries":3}"#)).await;
+        let store = dir.path().join("state/generations");
+        let mode = std::fs::metadata(&store).unwrap().permissions();
+        std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read_dir(&store).is_ok() {
+            // Running as root. Nothing here can be asserted.
+            std::fs::set_permissions(&store, mode).unwrap();
+            return;
+        }
+        let response = router.clone().oneshot(get("/api/revisions")).await.unwrap();
+        std::fs::set_permissions(&store, mode).unwrap();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let problem: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(problem["type"], "/problems/storage", "{problem}");
+        assert_eq!(
+            problem["title"],
+            "The kept configurations could not be listed"
+        );
+        let (status, body) = call(&router, get("/api/revisions")).await;
+        assert_eq!(status, StatusCode::OK, "control: {body}");
+    }
+
+    /// The state and the record of a row decide too: a kept row that says `failed` reads false,
+    /// and the same row at `received`, with its record, reads true. A row with a directory and no
+    /// record reads false, and so does a refused change, which made no generation.
+    #[tokio::test]
+    async fn restorable_needs_a_record_and_a_row_that_did_not_fail() {
+        let (dir, router, _) = served();
+        call(&router, patch(r#"{"max_retries":3}"#)).await;
+        call(&router, patch(r#"{"max_retries":4}"#)).await;
+        call(&router, patch(r#"{"max_retries":900}"#)).await;
+        let rows = history_by_revision(&router).await;
+        let refused = rows.values().find(|row| row["state"] == "failed").unwrap();
+        assert_eq!(refused["restorable"], false);
+        assert_eq!(rows[&2]["restorable"], true, "control: {:?}", rows[&2]);
+
+        let ledger = state::ControlStore::open(&dir.path().join("state")).unwrap();
+        let id = tadoru_core::CommandId::new(rows[&2]["command"].as_str().unwrap().to_owned());
+        let id = id.unwrap();
+        let set = |state| ledger.set_state(&id, state, None, 200).unwrap();
+        set(tadoru_core::CommandState::Failed);
+        assert_eq!(history_by_revision(&router).await[&2]["restorable"], false);
+        set(tadoru_core::CommandState::Received);
+        assert_eq!(history_by_revision(&router).await[&2]["restorable"], true);
+
+        // The record decides too: one that does not parse, and the record of revision 3 on the row
+        // of revision 2, each read false. Control: its own record back reads true.
+        let own = ledger.by_revision(2).unwrap().unwrap().generation.unwrap();
+        let other = ledger.by_revision(3).unwrap().unwrap().generation.unwrap();
+        for (record, restorable) in [
+            (b"not a record".to_vec(), false),
+            (other, false),
+            (own, true),
+        ] {
+            ledger.stage_again_for_tests(&id, &record);
+            let rows = history_by_revision(&router).await;
+            assert_eq!(rows[&2]["state"], "staged");
+            assert_eq!(rows[&2]["restorable"], restorable, "{:?}", rows[&2]);
+        }
+
+        let bare = tadoru_core::CommandId::new("no-record".to_owned()).unwrap();
+        let api = tadoru_core::ChangeOrigin::Api {
+            user: "admin".into(),
+        };
+        ledger.record(&bare, &api, "a change", 300).unwrap();
+        let rows = history_by_revision(&router).await;
+        let newest = *rows.keys().next_back().unwrap();
+        std::fs::create_dir(
+            dir.path()
+                .join("state/generations")
+                .join(newest.to_string()),
+        )
+        .unwrap();
+        let rows = history_by_revision(&router).await;
+        assert_eq!(rows[&newest]["state"], "received");
+        assert_eq!(rows[&newest]["restorable"], false);
     }
 
     /// A `PUT` is the file's text, and it replaces the whole file. So what the

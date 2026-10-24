@@ -45,7 +45,7 @@ pub use command::{
     CutDecision, Freeze, Gone, HandCheckpoint, JournalCommandError, JournalCount, Overwrite,
     Payload, Projected, RecordTag, Remake, RemakeDecision, Replayed, StoppedCheckpoint, Thaw,
     ThawSerial, UpdateDone, UpdateFailed, UpdatesWaiting, ZoneState, command_id,
-    command_id_against, command_id_for_key, edit_text, record_tag_of,
+    command_id_against, command_id_for_key, edit_text, holds_record, record_tag_of,
 };
 // Re-exported so a caller that builds a command does not need `tadoru-core`
 // for one enum. There stays one definition of it.
