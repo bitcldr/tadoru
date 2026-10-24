@@ -1862,7 +1862,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
 - [x] The record change of ADR-095, task 8a2d: `config`: tests of the decision of a pending row:
       each stop of ADR-170 points 2 and 5, with a place that the ledger gives to the command in the
       intended journal and in the journal of a cut, and the bytes of the two answers.
-- [ ] The record change of ADR-095, task 8a3: `config`: the check of a settled row against the
+- [x] The record change of ADR-095, task 8a3: `config`: the check of a settled row against the
       reading of its zone, with no write (`record_recovery/check.rs`). An `applied` row agrees
       with its frame at its place alone, where the chain reads the place past the base, and with
       no frame of it otherwise; a `failed` or `unknown` row agrees with no frame of it, also in the
