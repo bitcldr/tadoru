@@ -175,7 +175,7 @@ impl ConfigManager {
             .entry(id.clone())
             .or_insert_with(|| {
                 tracing::warn!(zone = ?id, %command, "a change of records of another writer is pending, so its zone takes no change of its journal until a start decides it");
-                super::super::Owed::Started { command: command.clone() }
+                super::super::Owed::started(command.clone(), super::super::Until::NextStart)
             });
         self.hold_owed_heads();
     }
@@ -2017,7 +2017,7 @@ mod landing {
             assert!(
                 matches!(
                     manager.owed.lock().unwrap().get(&Some(id())),
-                    Some(super::super::super::Owed::Started { command: held }) if *held == command
+                    Some(super::super::super::Owed::Started { command: held, .. }) if *held == command
                 ),
                 "{at}"
             );
@@ -2141,7 +2141,7 @@ mod landing {
                     );
                     assert!(matches!(
                         manager.owed.lock().unwrap().get(&Some(id())),
-                        Some(super::super::super::Owed::Started { command: held }) if *held == command
+                        Some(super::super::super::Owed::Started { command: held, .. }) if *held == command
                     ));
                     barred(&manager, &command);
                 }
@@ -2311,7 +2311,7 @@ mod landing {
         let (manager, _live, _) = restarted(&dir);
         assert!(matches!(
             manager.owed.lock().unwrap().get(&Some(id())),
-            Some(super::super::super::Owed::Started { command: held }) if *held == command
+            Some(super::super::super::Owed::Started { command: held, .. }) if *held == command
         ));
         barred(&manager, &command);
     }

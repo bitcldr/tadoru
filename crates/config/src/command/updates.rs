@@ -8686,9 +8686,7 @@ pub(super) mod tests {
         );
         manager.owed.lock().unwrap().insert(
             Some(example_test()),
-            crate::command::Owed::Started {
-                command: id("rc-1"),
-            },
+            crate::command::Owed::started(id("rc-1"), crate::command::Until::LaterBuild),
         );
         let owed = stopped_checkpoint(&manager, 310).expect_err("the zone owes a result");
         assert!(owed.to_string().contains("owes the result"), "{owed}");
@@ -8706,9 +8704,7 @@ pub(super) mod tests {
         manager.note_due_for_tests(&example_test());
         manager.owed.lock().unwrap().insert(
             Some(example_test()),
-            crate::command::Owed::Started {
-                command: id("rc-1"),
-            },
+            crate::command::Owed::started(id("rc-1"), crate::command::Until::LaterBuild),
         );
         let pointer = dir.path().join("state").join("generations").join("current");
         let kept = std::fs::read(&pointer).unwrap();
@@ -28432,9 +28428,7 @@ pub(super) mod tests {
         let owe = |manager: &ConfigManager| {
             manager.owed.lock().unwrap().insert(
                 Some(example_test()),
-                crate::command::Owed::Started {
-                    command: id("rc-1"),
-                },
+                crate::command::Owed::started(id("rc-1"), crate::command::Until::LaterBuild),
             );
         };
         owe(&manager);

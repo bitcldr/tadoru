@@ -1499,7 +1499,7 @@ mod tests {
             CommandId::new(format!("records:{}:{}", "ab".repeat(16), "cd".repeat(16))).unwrap();
         manager.owed.lock().unwrap().insert(
             Some(example_test()),
-            crate::command::Owed::Started { command: owed },
+            crate::command::Owed::started(owed, crate::command::Until::LaterBuild),
         );
         let waiting = acme_id();
         let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();

@@ -333,11 +333,13 @@ fn a_freeze_tries_again_at_its_second_lock() {
                             "cd".repeat(16)
                         ))
                         .unwrap();
-                        manager
-                            .owed
-                            .lock()
-                            .unwrap()
-                            .insert(Some(example()), crate::command::Owed::Started { command });
+                        manager.owed.lock().unwrap().insert(
+                            Some(example()),
+                            crate::command::Owed::started(
+                                command,
+                                crate::command::Until::LaterBuild,
+                            ),
+                        );
                     }
                 }
                 LEDGER_CALLS.with(|calls| calls.set(0));
