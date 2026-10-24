@@ -1283,7 +1283,7 @@ node.toml, setting quic_idle_timeout_seconds: 4 seconds is outside 5 to 300 seco
 node.toml, setting api_listen: names an address, and the management API on the network needs a certificate. Name tls_certificate_file and tls_private_key_file, or acme_names
 node.toml, setting api_listen: 0.0.0.0:8453 listens on every address. Answering from an address the query did not arrive on makes a client discard the reply. Name each address instead
 node.toml, setting api_listen: 192.168.1.2:853 is also in tls_listen, and one TCP port serves one protocol
-tadoru: ./data/config, setting configuration: console_listen names 192.168.1.2:8443, and this build holds no console. Build with the console feature, or use api_listen
+tadoru: ./data/config, setting configuration: console_listen names 192.168.1.2:5343, and this build holds no console. Build with the console feature, or use api_listen
 ```
 
 - Name the two certificate files, or `acme_names`, the same as for DNS over TLS.

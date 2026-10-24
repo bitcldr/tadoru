@@ -2793,7 +2793,7 @@ mod tests {
         // A build without the feature holds no console, refuses an address of console_listen and
         // says what to build. A build with it serves the console there.
         let (node, server) = checked(
-            "listen = [\"127.0.0.1:5300\"]\nconsole_listen = [\"127.0.0.1:8443\"]\ntls_certificate_file = \"/etc/tadoru/tls/chain.pem\"\ntls_private_key_file = \"/etc/tadoru/tls/key.pem\"\n",
+            "listen = [\"127.0.0.1:5300\"]\nconsole_listen = [\"127.0.0.1:5343\"]\ntls_certificate_file = \"/etc/tadoru/tls/chain.pem\"\ntls_private_key_file = \"/etc/tadoru/tls/key.pem\"\n",
             "# nothing\n",
         );
         #[cfg(not(feature = "console"))]
@@ -2801,7 +2801,7 @@ mod tests {
             let refusal = node_refusals(root, &server, &node, &none).expect_err("console_listen");
             assert_eq!(
                 refusal,
-                "console_listen names 127.0.0.1:8443, and this build holds no console. Build with \
+                "console_listen names 127.0.0.1:5343, and this build holds no console. Build with \
                  the console feature, or use api_listen"
             );
         }
