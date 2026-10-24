@@ -97,6 +97,8 @@ Rules:
 - Deleting a config file loses nothing: the generation holds it, and the next pass over
   the config root judges the deletion as an edit (`03-config-store-and-api/03-generations.md`).
 - Programmatic edits (API, CLI) use `toml_edit` so comments and formatting survive.
+  A `PATCH` that changes an array of tables keeps the comments above each block by its place,
+  and loses the comments inside a block (ADR-092).
 
 ## State root
 

@@ -1013,9 +1013,10 @@ because that is what it explains. For anything else you want to write down, use 
 signatures are broken goes in a `[[negative_trust_anchor]]` instead, which the next section
 describes. That entry ends by itself, and a forward does not.
 
-Send a `[[forward]]` by editing the file, or by sending the whole file over the API. The
-JSON body of a change to one setting cannot carry a table, so it cannot carry one of these.
-That is true of every `[[table]]` in these files.
+Change the forwards by editing the file, or over the API. A `PATCH` of `server.toml` takes the
+whole list as `forward`, a list of objects, and replaces every `[[forward]]` block.
+[Changing a file over the API](#changing-a-file-over-the-api) says what that does to your comments.
+The arrays of tables of `blocking.toml` and `clients.toml` go in the whole file for now.
 
 `store_names`, `store_clients` and `retention_days` are about the query log.
 [The query log](query-log.md) says what they do to the rows you already have.
@@ -1096,8 +1097,8 @@ keep the entry until its `until` in any case. For example, turn it off where the
 validates and `www` does not. Turn it off also for a suffix below the apex of its zone. There the
 check reads a proof that no SOA record exists, and that proof does not test the other records.
 
-Send a `[[negative_trust_anchor]]` the same way as a `[[forward]]`: edit the file, or send the
-whole file over the API.
+Change the `[[negative_trust_anchor]]` entries the same way as the `[[forward]]` entries: edit the
+file, or send the whole list as `negative_trust_anchor` in a `PATCH`.
 
 `GET /api/health` lists each entry under `dnssec.negative_trust_anchors`, with its state. An entry
 is `active`, `lifted` where the check ended it early, or `expired` past its `until`. An entry that
@@ -1204,7 +1205,7 @@ does. A change counts from the next query, with no restart. [Zones](zones.md) sa
 does not hide.
 
 `PATCH /api/server` changes one key of the table by its dotted name, such as
-`{"zones.default_ttl": 600}`. The table sent whole as an object is refused, as a `[[forward]]` is.
+`{"zones.default_ttl": 600}`. The table sent whole as an object is refused.
 `{"zones.default_ttl": null}` takes the key out of the table, and the header `[zones]` stays.
 
 ## `blocking.toml`: the lists this server blocks from
@@ -1974,6 +1975,42 @@ spends no revision. A setting that the file cannot hold is refused, as it is wit
 inside a list is refused. The table `zones` takes no `null` whole, whether the file holds it or not.
 A `null` of `forward` or `negative_trust_anchor` takes every block of it out of the file, and keeps
 the comments above the first block.
+
+`forward` and `negative_trust_anchor` take the whole list, as a list of objects:
+
+```bash
+curl -s -X PATCH --unix-socket $S -H "$A" \
+  -H 'content-type: application/json' \
+  -d '{"forward":[{"suffix":"home.lan","to":["192.168.1.1"],"rebind_protection":false}]}' \
+  http://localhost/api/server
+```
+
+The list replaces every block of the setting. A `PATCH` cannot change one entry alone. The server
+writes one `[[forward]]` block per entry, with `suffix`, `to`, `dnssec`, `note` and
+`rebind_protection` in that order, and leaves out a key at its default, such as
+`dnssec = "validate"`, unless the old block at the same place wrote it. A
+`[[negative_trust_anchor]]` gets `suffix`, `until`, `note` and `probe`.
+A key sent as `null` inside an entry is left out of it.
+
+What happens to your comments:
+
+- The comment lines above the first block stay above the first new block, those above the second
+  stay above the second, and so on, for each place that the old and the new list both have.
+- The comment lines inside a block are lost, and so is a comment after one of its values.
+- Where the list gets shorter, the comment lines above each block that goes are lost too. An empty
+  list keeps the comments above the first block.
+- A block past the old ones goes at the end of the file, below a comment after the last block,
+  where no table follows the blocks. Where one follows, it goes after the last block. A file with
+  no block gets the blocks at its end.
+- A list written in the file on one line, such as `forward = [{ ... }]`, is not replaced, and the
+  change is refused. Write it as blocks, or send the whole file with `PUT`.
+
+A list equal to the one that runs is no change: the file stays as it is, comments inside the blocks
+too, and without an idempotency key it spends no revision. Equal means equal after the check, so
+`10.0.0.1` and `10.0.0.1:53` in `to` are the same, and so are two spellings of one `until`. A form
+that sends back the list it read costs nothing. An empty list, and `null`, take every block out of
+the file. A list of objects for any other setting is refused. To keep notes inside your blocks, edit
+the file, or send the whole file with `PUT`, which keeps the text as you wrote it.
 
 A read answers from the snapshot the query path is using, rather than from the file on
 disk. The two differ for the moment between a write and its activation, which is exactly

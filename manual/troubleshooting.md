@@ -1081,6 +1081,26 @@ is true too of a name this server answers itself, such as `home.arpa`. A `[[forw
 before those names. So where a forward with `dnssec = "validate"` takes the name, the entry is
 accepted. Delete an entry that is refused.
 
+## A list of forwards that a `PATCH` does not write
+
+A `PATCH` that sends `forward` or `negative_trust_anchor` as a list writes one block per entry in
+the place of the blocks of the file. Two layouts of the file have no blocks to write in place of,
+and the change is refused with 422, naming the setting:
+
+```
+setting forward: is written in this file as something other than [[forward]] blocks, so it is not replaced here. Send the whole file
+setting forward: has a [[forward]] block that holds a table of its own, so the blocks are not replaced here. Send the whole file
+```
+
+The first is a list written on one line, such as `forward = [{ suffix = "home.lan", ... }]`. The
+second is a block with a table under it, such as a `[forward.x]` header or a dotted key such as
+`x.y = 1`, which no forward takes. Rewrite the entries in the file as `[[forward]]` blocks, with
+`tadoru config edit` or a `PUT` of the whole file, and send the `PATCH` again. An empty list on a
+file that holds `forward = []` is no change, and is not refused.
+
+A key that a block does not take is refused by its place, such as `forward[0].nosuch`, and the
+message lists the keys that the block takes.
+
 ## A certificate file the server will not take
 
 The running server reads the two files that `tls_certificate_file` and `tls_private_key_file` name
