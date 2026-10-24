@@ -1366,23 +1366,26 @@ curl -s -X POST --unix-socket $S -H "$A" \
 
 ### GET /api/revisions
 
-The generation history, newest first.
+The generation history, newest first, one page at a time.
 
 Role: any role.
 
-This takes no parameters and no body.
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| query | `before` | integer | no | List the rows with a smaller revision than this one. The next page takes the smallest `revision` of the page before. Absent, the page starts at the newest row. |
+| query | `limit` | integer | no | The most rows the page holds, from 1 to 1000, and 200 by default. |
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | array of [`Revision`](#schema-revision) as `application/json` | What was asked for, newest first, and at most 200 of them. A refused change is here too, with the reason |
-| 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 200 | array of [`Revision`](#schema-revision) as `application/json` | One page of the history, newest first. A refused change is here too, with the reason. An empty array is the end of the history |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | `before` is not a revision, or `limit` is not a number from 1 to 1000. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the history failed |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
-  http://localhost/api/revisions
+  "http://localhost/api/revisions?before=38&limit=200"
 ```
 
 ```json
@@ -1393,6 +1396,7 @@ curl -s --unix-socket $S -H "$A" \
     "command": "api:2644e6b680cedf4d73fba923",
     "origin": "api",
     "revision": 2,
+    "running": true,
     "state": "activated",
     "summary": "set max_retries to 4 in server.toml",
     "tag": "\"2.4f1c09a2be57d3e8106fa9c4d2b0e771\""
@@ -3257,6 +3261,7 @@ One revision, as the history shows it.
 | `origin` | string | yes | Where it came from: `api`, `filesystem` or `cluster`. |
 | `problem` | string | no | Why it was refused. Absent for a change that was applied. |
 | `revision` | integer | yes | The number this change became. Numbers only ever go up, including for a rollback and for a change that was refused. |
+| `running` | boolean | yes | `true` on the row of the revision that runs, and `false` on every other row. A rollback sends the `tag` of this row in `If-Match`. Where the running row is not on the page, no row of the page says `true`. |
 | `state` | string | yes | Where it got to: `activated` for a change that is running, `failed` for one that was refused, and `staged` or `received` for one a crash interrupted. |
 | `summary` | string | yes | What the change was, in words. |
 | `tag` | string | no | The entity tag of this revision, as a read of it carries in `ETag`, quotes and all: the value that `If-Match` takes. Absent for a change that made no generation, such as a refused one, and where the record does not read. |

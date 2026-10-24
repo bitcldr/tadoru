@@ -1059,9 +1059,16 @@ impl ConfigManager {
         self.control.audit(since, limit).map_err(CommandError::from)
     }
 
-    /// Every command that made a revision, newest first, as [`ControlStore::revisions`] reads them.
-    pub fn revisions(&self, limit: usize) -> Result<Vec<Recorded>, CommandError> {
-        self.control.revisions(limit).map_err(CommandError::from)
+    /// Every command that made a revision, newest first, one page below `before`, as
+    /// [`ControlStore::revisions`] reads them.
+    pub fn revisions(
+        &self,
+        before: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<Recorded>, CommandError> {
+        self.control
+            .revisions(before, limit)
+            .map_err(CommandError::from)
     }
 
     /// The newest change of the configuration that was refused, for `/health` to report.
