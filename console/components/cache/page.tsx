@@ -215,7 +215,7 @@ function busyProblem(problem: Problem, t: Translate): Problem {
 }
 
 // The labels of the name from the root down. Each label but the last opens
-// its own name.
+// its own name. The root shows as "All names", not as its dot.
 function Crumbs({ name }: { name: string }) {
   const { t } = useTranslation()
   const crumbs = crumbsOf(name)
@@ -226,15 +226,24 @@ function Crumbs({ name }: { name: string }) {
           <BreadcrumbItem key={crumb.name}>
             {index > 0 ? <BreadcrumbSeparator /> : null}
             {index === crumbs.length - 1 ? (
-              <BreadcrumbPage>{crumb.label}</BreadcrumbPage>
+              <BreadcrumbPage className={index === 0 ? "font-sans" : undefined}>{crumbLabel(crumb, t)}</BreadcrumbPage>
             ) : (
-              <BreadcrumbLink render={<Link href={cacheHref(crumb.name, true)} />}>{crumb.label}</BreadcrumbLink>
+              <BreadcrumbLink
+                className={index === 0 ? "font-sans" : undefined}
+                render={<Link href={cacheHref(crumb.name, true)} />}
+              >
+                {crumbLabel(crumb, t)}
+              </BreadcrumbLink>
             )}
           </BreadcrumbItem>
         ))}
       </BreadcrumbList>
     </Breadcrumb>
   )
+}
+
+function crumbLabel(crumb: { label: string; name: string }, t: Translate): string {
+  return crumb.name === ROOT ? t("cache.root") : crumb.label
 }
 
 // The names and the size of the answer cache, and the other three stores as

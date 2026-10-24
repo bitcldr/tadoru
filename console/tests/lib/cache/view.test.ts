@@ -9,6 +9,7 @@ import {
   cacheHref,
   childName,
   crumbsOf,
+  rootHelp,
   entryPart,
   entryWhat,
   flushQuestion,
@@ -308,4 +309,11 @@ test("entryPart names the part of an entry only where the name is in another par
   })
   assert.deepEqual(entryPart({ forward: null }, { forward: "corp.example." }), { kind: "main" })
   assert.deepEqual(entryPart({}, { forward: "corp.example." }), { kind: "main" })
+})
+
+test("rootHelp names the list below only when the page shows it", () => {
+  const below = [{ label: "com", names: 3 }]
+  assert.equal(rootHelp({ below, names_hidden: false }), "cache.rootHelp")
+  assert.equal(rootHelp({ below: [], names_hidden: true }), "cache.rootHelp")
+  assert.equal(rootHelp({ below: [], names_hidden: false }), "cache.rootHelpAlone")
 })

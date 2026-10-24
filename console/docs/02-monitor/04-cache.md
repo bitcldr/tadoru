@@ -90,7 +90,11 @@ The design stays small, so a change after the review is cheap.
   or a `%`. It refuses an empty label, a label of more than 63 octets, and a name of more than
   253 octets.
 - `crumbsOf(name)` gives the labels from the root down, each with its own name, for the links of
-  the breadcrumb.
+  the breadcrumb. The breadcrumb shows the root as "All names", in the sans face, not as a dot.
+- At the root, the heading is "All names", with a line that says the root ends every name. The
+  line points at "Below this name" only when the page shows it (`rootHelp(view)`). An empty root
+  shows no empty box. Another empty name shows the box with a line that says how an answer gets
+  into the cache.
 
 ### The entries
 
@@ -153,6 +157,10 @@ The design stays small, so a change after the review is cheap.
 | `cache.crumbs`                   | The labels of the name                                            |
 | `cache.readAgain`                | Read again                                                        |
 | `cache.empty`                    | The cache holds nothing for this name.                            |
+| `cache.emptyHelp`                | A device that asks for the name puts its answer here.             |
+| `cache.root`                     | All names                                                         |
+| `cache.rootHelp`                 | The root <dot>.</dot> ends every name. Open a name below.         |
+| `cache.rootHelpAlone`            | The root <dot>.</dot> ends every name. Look up a name above.      |
 | `cache.type`                     | Type                                                              |
 | `cache.what`                     | What                                                              |
 | `cache.ttl`                      | TTL                                                               |
@@ -211,6 +219,8 @@ in the form of the language, such as "4,120".
       this name". Write `manual/cache.md`.
 - [x] Write the flush, with its question, its toast and its errors.
 - [x] Show the forwarder whose part of the cache holds the name, and an entry of another forwarder.
+- [x] Name the root "All names" in the breadcrumb and the heading, with a line that says what the
+      root is. Give the empty box of a name a line that says how an answer gets in.
 
 ## Testing
 

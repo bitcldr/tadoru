@@ -23,8 +23,9 @@ click "Read again" or "Show more", and after a flush. It does not read again by 
 1. In the field "Look up a name", type the name, for example `example.com`.
 2. Click "Look up", or press Enter.
 
-The page then shows what the cache holds for that name. If the field is empty, the page shows the
-root of the DNS, `.`.
+The page then shows what the cache holds for that name. If the field is empty, the page shows "All
+names", the root of the DNS. Every name ends at the root, which DNS writes as a dot, `.`. The
+root holds no answer of its own, so the page shows the names below it.
 
 You can type a name with letters that are not ASCII, such as `bücher.example`. The page changes it
 to the form that DNS uses, such as `xn--bcher-kva.example`, before it asks the server.
@@ -45,8 +46,8 @@ to log in. After the login, the page opens with the same name.
 
 ## The labels of the name
 
-Under the field, the page shows the labels of the name from the root down, for example `.`,
-`com` and `example`. Click a label to open that name. The last label is the name that is open.
+Under the field, the page shows the labels of the name from the root down, for example "All
+names", `com` and `example`. Click a label to open that name. The last label is the name that is open.
 
 On the right is "Read again". Click it to read the name again, for example after a change at the
 source.
@@ -92,6 +93,7 @@ The page can also show the parts below. The cache does not always hold them, and
   zone fails now." in red means that the server cannot reach any of them.
 
 When the cache holds nothing for the name, the page says "The cache holds nothing for this name.".
+The server puts an answer in the cache the next time a device asks for the name.
 
 ## Below this name
 
