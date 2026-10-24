@@ -34,6 +34,9 @@ import {
 import { inputOf } from "@/lib/settings/values"
 
 type TableFieldProps = {
+  // The id of the setting, which a refusal scrolls to, and of its label
+  // and help.
+  id: string
   field: SettingField
   // The value of the server, for a viewer.
   value: unknown
@@ -47,7 +50,7 @@ type TableFieldProps = {
 // row with its suffix in the mono face and one line that says what it does.
 // A writer edits an entry in a dialog, removes it, or adds one. The change
 // goes into the draft as the whole list, and "Review and save" sends it.
-export function TableField({ field, value, input, writer, onInput }: TableFieldProps) {
+export function TableField({ id, field, value, input, writer, onInput }: TableFieldProps) {
   const { t } = useTranslation()
   // The dialog: the index of the entry that it edits, or "new".
   const [open, setOpen] = useState<number | "new" | null>(null)
@@ -57,7 +60,14 @@ export function TableField({ field, value, input, writer, onInput }: TableFieldP
   const put = (next: readonly Entry[]) => onInput(field.key, JSON.stringify(next))
 
   return (
-    <div className="flex w-full max-w-xl flex-col items-start gap-3 @4xl:max-w-none">
+    <div
+      id={id}
+      tabIndex={-1}
+      role="group"
+      aria-labelledby={`${id}-label`}
+      aria-describedby={`${id}-help`}
+      className="flex w-full max-w-xl flex-col items-start gap-3 outline-none @4xl:max-w-none"
+    >
       {entries.length === 0 ? (
         <p className="text-muted-foreground text-sm">{t("settings.table.empty")}</p>
       ) : (
@@ -137,14 +147,14 @@ function EntryDialog({ table, entry, onClose, onDone }: EntryDialogProps) {
   const [inputs, setInputs] = useState<EntryInputs>(() => entryInputs(table, entry))
   const [errors, setErrors] = useState<Record<string, Phrase>>({})
   const set = (key: string, input: string | boolean) => setInputs((old) => ({ ...old, [key]: input }))
-  // A note of a forward goes only with an entry that is not validated.
-  const shown = TABLE_MEMBERS[table].filter(
-    (member) => !(table === "forward" && member.key === "note" && inputs.dnssec !== "insecure"),
-  )
+  // A note of a forward does not go with an entry that is validated. A word
+  // of a newer server keeps the note.
+  const noNote = table === "forward" && inputs.dnssec === "validate"
+  const shown = TABLE_MEMBERS[table].filter((member) => !(noNote && member.key === "note"))
 
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const sent = table === "forward" && inputs.dnssec !== "insecure" ? { ...inputs, note: "" } : inputs
+    const sent = noNote ? { ...inputs, note: "" } : inputs
     const built = entryOf(table, sent, entry)
     if (built.ok) onDone(built.entry)
     else setErrors(built.errors)
@@ -207,7 +217,8 @@ function MemberField({ id, table, member, input, error, onInput }: MemberFieldPr
     case "choice":
       control = (
         <NativeSelect {...common} value={text} onChange={(event) => onInput(member.key, event.target.value)}>
-          {(member.choices ?? []).map((word) => (
+          {/* A word of a newer server stays as one more choice. */}
+          {[...(member.choices ?? []), ...(member.choices?.includes(text) || text === "" ? [] : [text])].map((word) => (
             <NativeSelectOption key={word} value={word}>
               {word}
             </NativeSelectOption>
@@ -232,6 +243,7 @@ function MemberField({ id, table, member, input, error, onInput }: MemberFieldPr
         <TextInput
           {...common}
           type="datetime-local"
+          step={1}
           className="w-fit"
           value={text}
           onChange={(event) => onInput(member.key, event.target.value)}

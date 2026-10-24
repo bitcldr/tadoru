@@ -298,7 +298,7 @@ test("limitsPhrase counts the characters of a text field, then the default", () 
   ])
 })
 
-test("limitsPhrase counts the entries of a read-only table", () => {
+test("limitsPhrase counts the entries of a list of tables", () => {
   assert.deepEqual(limitsPhrase(fieldOf("forward")), [{ key: "settings.limits.items.most", values: { count: 32 } }])
 })
 

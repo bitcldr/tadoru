@@ -16,7 +16,7 @@ An administrator manages accounts and tokens.
 
 1. `01-forms.md` - the form pattern: fields from the schema, the revision guard, the conflict, and
    the link from a save to its revision.
-2. `02-dns.md` - `server.toml`: the resolver, the cache, DNSSEC, the forwarders read-only, and
+2. `02-dns.md` - `server.toml`: the resolver, the cache, DNSSEC, the forwarders, and
    the privacy of the query log. The server keeps the privacy settings in `server.toml`, so they
    are on the DNS page (`02-dns.md`).
 3. `03-this-node.md` - `node.toml`: listeners, TLS, logging.

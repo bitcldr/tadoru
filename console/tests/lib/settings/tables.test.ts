@@ -146,3 +146,36 @@ test("entrySummary says where a forward goes, and when an anchor ends", () => {
     values: {},
   })
 })
+
+test("entryOf of an entry as the server reads it, with no change, gives the same entry", () => {
+  const read = {
+    suffix: "home.lan.",
+    to: ["192.168.1.1:53"],
+    dnssec: "validate",
+    note: null,
+    rebind_protection: true,
+  }
+  assert.deepEqual(entryOf("forward", entryInputs("forward", read), read), { ok: true, entry: read })
+})
+
+test("entryOf keeps the end of an anchor as it came when the instant is the same", () => {
+  const read = { suffix: "broken.example.", until: "2026-10-25T18:00:30Z", note: null, probe: true }
+  const inputs = entryInputs("negative_trust_anchor", read)
+  assert.equal(inputs.until, "2026-10-25T18:00:30")
+  assert.deepEqual(entryOf("negative_trust_anchor", inputs, read), { ok: true, entry: read })
+  const changed = { ...inputs, until: "2026-10-25T19:00" }
+  assert.deepEqual(entryOf("negative_trust_anchor", changed, read), {
+    ok: true,
+    entry: { ...read, until: "2026-10-25T19:00:00Z" },
+  })
+})
+
+test("an end that is not a time gives an empty input, and the required error", () => {
+  const read = { suffix: "broken.example.", until: "soon" }
+  const inputs = entryInputs("negative_trust_anchor", read)
+  assert.equal(inputs.until, "")
+  assert.deepEqual(entryOf("negative_trust_anchor", inputs, read), {
+    ok: false,
+    errors: { until: { key: "settings.table.required", values: {} } },
+  })
+})

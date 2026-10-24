@@ -118,23 +118,23 @@ it. The choices below go past the page map, and the maintainer reviews them:
 (ADR-022). An entry is data. The rules of a setting come from the schema of the server at run
 time, and `withRules` puts them on the field (ADR-031):
 
-| Part       | Holds                                                                          |
-| ---------- | ------------------------------------------------------------------------------ |
-| `key`      | The name in the body of a `PATCH`, such as `cache_bytes` or `zones.retry`      |
-| `file`     | `server` or `node`                                                             |
-| `section`  | The id of its section on the page                                              |
-| `kind`     | `switch`, `whole`, `text`, `choice`, `list`, `ports` or `table`                |
-| `unit`     | `bytes`, `seconds`, `milliseconds`, `minutes`, `days` or `percent`             |
-| `readOnly` | True for `forward`, `negative_trust_anchor`, `api_listen` and `console_listen` |
-| `least`    | From the rules: the smallest number, count of entries or count of characters   |
-| `most`     | From the rules: the largest number, count of entries or count of characters    |
-| `fallback` | From the rules: the default of a number or a text                              |
-| `choices`  | From the rules: the closed words of a `choice`, such as `forward`              |
-| `restart`  | From the rules: true where the schema says `x-restart`                         |
+| Part       | Holds                                                                        |
+| ---------- | ---------------------------------------------------------------------------- |
+| `key`      | The name in the body of a `PATCH`, such as `cache_bytes` or `zones.retry`    |
+| `file`     | `server` or `node`                                                           |
+| `section`  | The id of its section on the page                                            |
+| `kind`     | `switch`, `whole`, `text`, `choice`, `list`, `ports` or `table`              |
+| `unit`     | `bytes`, `seconds`, `milliseconds`, `minutes`, `days` or `percent`           |
+| `readOnly` | True for `api_listen` and `console_listen`                                   |
+| `least`    | From the rules: the smallest number, count of entries or count of characters |
+| `most`     | From the rules: the largest number, count of entries or count of characters  |
+| `fallback` | From the rules: the default of a number or a text                            |
+| `choices`  | From the rules: the closed words of a `choice`, such as `forward`            |
+| `restart`  | From the rules: true where the schema says `x-restart`                       |
 
 - `whole` is a whole number. `list` is a list of text, one entry on each line. `ports` is
-  `exclude_ports`: a number for one port, or text such as `8000-8100` for a range. `table` is an
-  array of tables that the form shows read-only.
+  `exclude_ports`: a number for one port, or text such as `8000-8100` for a range. `table` is a
+  list of tables, edited one entry at a time (`02-dns.md`, "Lists of tables", ADR-033).
 - The label and the help of a field are keys of `common.json`, such as
   `settingsFields.server.cache_bytes.label` and `settingsFields.server.cache_bytes.help`. The
   console writes the help in plain words. It is not the description of the schema.
@@ -154,7 +154,7 @@ time, and `withRules` puts them on the field (ADR-031):
   no rules gives empty rules, and a `choice` with no closed words becomes a `text` field. If the
   document did not load, the form says "The console cannot read the rules of the server. Limits,
   defaults and restart marks are missing." above the tabs.
-- A read-only `table` counts its entries too: "Up to 32 entries."
+- A `table` counts its entries too: "Up to 32 entries."
 - A test reads `ServerPatch` and `NodePatch` from the fixture. Each name of the schema is in the
   table, and each key of the table is in the schema. The kind matches the type of the schema:
 
@@ -262,9 +262,8 @@ time, and `withRules` puts them on the field (ADR-031):
   with one entry on each line.
 - A changed field has a mark at its left edge in the color `primary`, and "Changed" for screen
   readers. A state color is not used, because a change is not a fault.
-- A `table` field shows its entries in a small read-only table. A line under it says "Edit these
-  in server.toml on the server. The console cannot change them yet." `PATCH` refuses an array of
-  tables (C3, ADR-008).
+- A `table` field shows one row for each entry, with "Edit" and "Remove", and a button that adds
+  an entry. `02-dns.md` has the design, under "Lists of tables" (C3, ADR-033).
 - If the answer holds a setting that the table does not know, it shows in a last tab, "Other
   settings". The section is read-only, with the name and the value as JSON text in the mono face.
 - The save bar sticks to the bottom while the draft has changes. It says "2 changes", and offers
