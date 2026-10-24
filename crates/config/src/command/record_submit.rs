@@ -1303,7 +1303,7 @@ fn repeat_of(row: Option<&state::RecordChange>, caller: &str, fingerprint: [u8; 
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::Payload;
     use crate::command::record_change::{CallerId, IdempotencyKey, Precondition};
@@ -1331,7 +1331,7 @@ mod tests {
         }
     }
 
-    pub(super) fn submission(
+    pub(in crate::command) fn submission(
         zone: &str,
         key: &str,
         precondition: Option<&str>,
@@ -4224,7 +4224,7 @@ mod tests {
     }
 
     /// A change that landed: the stored `200` of a change applied.
-    pub(super) fn landed(answer: &RecordChangeAnswer) -> bool {
+    pub(in crate::command) fn landed(answer: &RecordChangeAnswer) -> bool {
         matches!(answer, RecordChangeAnswer::Stored(stored) if stored.status == 200
             && serde_json::from_slice::<serde_json::Value>(&stored.body)
                 .is_ok_and(|body| body["result"] == "applied"))

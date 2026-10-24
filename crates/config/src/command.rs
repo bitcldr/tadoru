@@ -4966,9 +4966,17 @@ impl ConfigManager {
         // command with a revision first, so a staged one is settled before the marks of the
         // running generation are read. Review found the scan reading the marks before that.
         let mut scan: Option<updates::Scan> = None;
-        // The thaws appended before the scan, where a command without a revision waits.
-        let mut thawed: Vec<zone::ZoneId> = Vec::new();
+        // The steps between the commands with a revision and the rest, which run once, before the
+        // first command without a revision or after the last command (plan 3 of tasks 8a and 8b,
+        // section 1): the running generation is read again, the thaws that it commits go into
+        // the journals, and a new journal of each zone of a change of records is finished. So
+        // the scan and the rows of the changes of records read the journals as the start serves
+        // them. The thaws appended give `thawed`.
+        let mut between: Option<Vec<zone::ZoneId>> = None;
         for command in unfinished {
+            if command.revision.is_none() && between.is_none() {
+                between = Some(self.between_passes());
+            }
             match command.state {
                 CommandState::Staged => match self.finish(&command) {
                     Ok(Finished::Activated) => {
@@ -5069,16 +5077,12 @@ impl ConfigManager {
                     recovered.waiting.push(command.id);
                 }
                 CommandState::Received if command.revision.is_none() => {
-                    let scan = scan.get_or_insert_with(|| {
-                        // The scan counts the marks of the running generation, and the head of
-                        // a thaw generation is its thaw. So a thaw that the last run committed
-                        // and did not append goes into the journal first, or the scan reads the
-                        // journal as lost and the command waits for one more start. Every
-                        // command with a revision came before, so the running generation is
-                        // known.
-                        thawed = self.finish_running_thaws();
-                        self.scan_journals(&wanted)
-                    });
+                    // The scan counts the marks of the running generation, and the head of a
+                    // thaw generation is its thaw. So a thaw that the last run committed and did
+                    // not append went into the journal before this command (`between_passes`),
+                    // or the scan would read the journal as lost and the command would wait for
+                    // one more start.
+                    let scan = scan.get_or_insert_with(|| self.scan_journals(&wanted));
                     let digest = updates::row_digest(&self.control, &command)?;
                     // Where the ledger cannot give the zones of the command, it waits, as a
                     // decision waits on any other failure of the ledger here.
@@ -5196,7 +5200,10 @@ impl ConfigManager {
             }
         }
 
-        recovered.thawed = thawed;
+        recovered.thawed = match between {
+            Some(thawed) => thawed,
+            None => self.between_passes(),
+        };
 
         // Whatever the last run left, the config root now follows what is
         // running. A projection interrupted by the crash is finished here, and
@@ -5210,11 +5217,11 @@ impl ConfigManager {
             self.prune(revision);
 
             // A thaw that the generation commits goes into the journal before anything reads the
-            // journal, the watcher pass and the replay included (`06-freeze-thaw.md`). Where a
-            // command without a revision waited, the thaws went in before the scan, above. They
-            // are tried again here all the same: a thaw in the journal is left alone, so a second
-            // try changes nothing, and a read of the generation that failed before the scan does
-            // not skip the append. Review found the second try skipped (RON1-01).
+            // journal, the watcher pass and the replay included (`06-freeze-thaw.md`). The thaws
+            // went in before the scan and the rows of the changes of records, above. They are
+            // tried again here all the same: a thaw in the journal is left alone, so a second try
+            // changes nothing, and a read of the generation that failed before does not skip the
+            // append. Review found the second try skipped (RON1-01).
             recovered.thawed.extend(self.finish_thaws(&generation));
 
             // No usable record with a generation running means the record was

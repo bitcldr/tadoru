@@ -1868,7 +1868,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       no frame of it otherwise; a `failed` or `unknown` row agrees with no frame of it, also in the
       file of a zone with no chain. A file that does not read says nothing, and a chain that does
       not read stops the zone. Tests of each case.
-- [ ] The record change of ADR-095, task 8a4a: `config`: the order of `recover`. The commands with
+- [x] The record change of ADR-095, task 8a4a: `config`: the order of `recover`. The commands with
       a revision come first. Then, once, the thaws that the running generation commits go into
       the journals, and the `updates.jnl.new` of each zone of a row with a place that the running
       generation holds is finished (`record_recovery/start.rs`). Tests: a recorded `.new` of a
