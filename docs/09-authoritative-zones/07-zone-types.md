@@ -1908,7 +1908,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       `Recovered::stopped_every` and the log of the start name it. `manual/troubleshooting.md`,
       with the cases and the check of the file. Tests: each case, with SERVFAIL for every zone and
       a zone added after, and no repair while every zone stops.
-- [ ] The record change of ADR-095, task 8a4g: `config`: a benchmark of the start with 20,000 and
+- [x] The record change of ADR-095, task 8a4g: `config`: a benchmark of the start with 20,000 and
       50,000 settled rows, in one zone and in four, in `docs/99-reference/benchmarks.md`
       (`the_start_checks_a_full_window`).
 - [ ] The record change of ADR-095, task 8a5a: `config`: `recover` decides each pending row of a

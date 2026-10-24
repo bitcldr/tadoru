@@ -778,3 +778,249 @@ fn a_ledger_that_does_not_read_stops_every_zone() {
         );
     }
 }
+
+/// A zone `<label>-test` of the name `<label>.test`, made by a generation, whose journal one update
+/// starts at sequence 1. Gives its id.
+fn bench_zone(manager: &ConfigManager, label: &str) -> zone::ZoneId {
+    let path = |file: &str| std::path::PathBuf::from(format!("zones/{label}-test/{file}"));
+    let name = format!("{label}.test");
+    generation(
+        manager,
+        &format!("add-{label}"),
+        crate::Payload::Batch(vec![
+            crate::Payload::CreateFile {
+                path: path("zone.toml"),
+                content: crate::command::tests::ZONE_META.replace("example.test", &name),
+            },
+            crate::Payload::CreateFile {
+                path: path("records.zone"),
+                content: crate::command::tests::ZONE_RECORDS.replace("example.test", &name),
+            },
+        ]),
+        150,
+    );
+    let id = zone::ZoneId::new(&format!("{label}-test")).unwrap();
+    let mut bytes = vec![0x12, 0x34, 0x28, 0x00, 0, 1, 0, 0, 0, 1, 0, 0];
+    let mut owner = vec![u8::try_from(label.len()).unwrap()];
+    owner.extend_from_slice(label.as_bytes());
+    owner.extend_from_slice(b"\x04test\x00");
+    bytes.extend_from_slice(&owner);
+    bytes.extend_from_slice(&[0, 6, 0, 1]);
+    bytes.extend_from_slice(b"\x01a");
+    bytes.extend_from_slice(&owner);
+    bytes.extend_from_slice(&[0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, 1]);
+    let update_of = dns_proto::Update::parse(&bytes).unwrap().into_owned();
+    let mut change = update(&format!("u-{label}"), update_of);
+    if let crate::Payload::ZoneUpdate { zone, .. } = &mut change.payload {
+        *zone = id.clone();
+    }
+    change.origin = tadoru_core::ChangeOrigin::DynamicUpdate {
+        zone: id.as_str().into(),
+    };
+    manager.submit_update(change, 160).unwrap();
+    id
+}
+
+/// The cost of the recovery of every settled row at a start (R8Q-007, R8A-009, R8AA-011):
+/// `TADORU_RECOVERY_ROWS` settled rows, 20,000 by default, over `TADORU_RECOVERY_ZONES` zones, 1 by
+/// default, each row `applied` at its own frame of the journal of its zone, read by `recover` once.
+/// Each zone with rows costs two syncs of its file and the finish of its new journal at every
+/// start. The rows are copies of one landed row, written in one transaction past the triggers of
+/// the ledger, which the read does not run. Run it in release mode:
+/// `cargo test --release -p config --lib -- --ignored the_start_checks_a_full_window --nocapture`.
+#[test]
+#[ignore]
+fn the_start_checks_a_full_window() {
+    let count = |name: &str, default: u64| -> u64 {
+        std::env::var(name)
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(default)
+    };
+    let rows = count("TADORU_RECOVERY_ROWS", 20_000);
+    let zones = count("TADORU_RECOVERY_ZONES", 1).max(1);
+    let (dir, manager, _live) = serving();
+    manager
+        .submit_update(update("u1", add("a", 1)), 100)
+        .unwrap();
+    let mut ids = vec![id()];
+    for zone in 1..zones {
+        ids.push(bench_zone(&manager, &format!("bench{zone}")));
+    }
+    let sent = submission("example-test", "k0", None, "op");
+    assert!(landed(&answer(&manager, &sent, 200)));
+    let template = manager
+        .control
+        .record_change_of(&sent.key())
+        .unwrap()
+        .unwrap()
+        .command()
+        .clone();
+    let setup = std::time::Instant::now();
+    let journals: Vec<[u8; 16]> = ids
+        .iter()
+        .map(|zone| {
+            let path = dir
+                .path()
+                .join("state")
+                .join(crate::zones::DIR)
+                .join(zone.as_str())
+                .join(crate::journal::FILE);
+            zone::journal::read(&std::fs::read(path).unwrap())
+                .unwrap()
+                .header
+                .id
+                .octets()
+        })
+        .collect();
+    let mut frames: Vec<Vec<u8>> = vec![Vec::new(); ids.len()];
+    let mut last: Vec<u64> = ids
+        .iter()
+        .map(|zone| if *zone == id() { 2 } else { 1 })
+        .collect();
+    {
+        let mut connection = manager.control.lock_for_tests();
+        let names: Vec<String> = connection
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger'")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        for name in names {
+            connection
+                .execute_batch(&format!("DROP TRIGGER {name}"))
+                .unwrap();
+        }
+        let columns = |table: &str| -> Vec<String> {
+            connection
+                .prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        let commands = columns("commands");
+        let changes = columns("record_changes");
+        let transaction = connection.transaction().unwrap();
+        let copy = |table: &str, columns: &[String], set: &[(&str, &str)], key: &str| {
+            let chosen: Vec<String> = columns
+                .iter()
+                .map(|column| {
+                    set.iter()
+                        .find(|(name, _)| name == column)
+                        .map_or_else(|| column.clone(), |(_, value)| (*value).to_owned())
+                })
+                .collect();
+            format!(
+                "INSERT INTO {table} ({}) SELECT {} FROM {table} WHERE {key} = ?1",
+                columns.join(", "),
+                chosen.join(", ")
+            )
+        };
+        let into_commands = copy("commands", &commands, &[("id", "?2")], "id");
+        let into_changes = copy(
+            "record_changes",
+            &changes,
+            &[
+                ("key_id", "?3"),
+                ("command", "?2"),
+                ("journal", "?4"),
+                ("sequence", "?5"),
+            ],
+            "command",
+        );
+        for at in 0..rows {
+            let zone = usize::try_from(at % zones).unwrap();
+            last[zone] += 1;
+            let sequence = last[zone];
+            let key = (u128::from(at) + 1).to_be_bytes();
+            let command = CommandId::new(format!(
+                "records:{}:{}",
+                crate::command::remake::hex(&key),
+                "ab".repeat(16)
+            ))
+            .unwrap();
+            let sequence_sql = i64::try_from(sequence).unwrap();
+            transaction
+                .execute(&into_commands, (template.as_str(), command.as_str()))
+                .unwrap();
+            transaction
+                .execute(
+                    &into_changes,
+                    (
+                        template.as_str(),
+                        command.as_str(),
+                        key.as_slice(),
+                        journals[zone].as_slice(),
+                        sequence_sql,
+                    ),
+                )
+                .unwrap();
+            transaction
+                .execute(
+                    "INSERT INTO command_zones VALUES (?1, ?2)",
+                    (command.as_str(), ids[zone].as_str()),
+                )
+                .unwrap();
+            transaction
+                .execute(
+                    "INSERT INTO journal_places (command, journal, sequence) VALUES (?1, ?2, ?3)",
+                    (command.as_str(), journals[zone].as_slice(), sequence_sql),
+                )
+                .unwrap();
+            zone::journal::Transaction {
+                kind: zone::journal::Kind::Change,
+                sequence,
+                serial_before: 2,
+                serial_after: 2,
+                time: 150,
+                command: crate::command::updates::command_digest(&command),
+                removed: Vec::new(),
+                added: Vec::new(),
+            }
+            .write(&mut frames[zone])
+            .unwrap();
+        }
+        for (journal, sequence) in journals.iter().zip(&last) {
+            transaction
+                .execute(
+                    "INSERT INTO journal_highest (journal, sequence) VALUES (?1, ?2)
+                     ON CONFLICT (journal) DO UPDATE SET sequence = excluded.sequence",
+                    (journal.as_slice(), i64::try_from(*sequence).unwrap()),
+                )
+                .unwrap();
+        }
+        transaction.commit().unwrap();
+    }
+    let mut octets = 0;
+    for (zone, frames) in ids.iter().zip(&frames) {
+        let path = dir
+            .path()
+            .join("state")
+            .join(crate::zones::DIR)
+            .join(zone.as_str())
+            .join(crate::journal::FILE);
+        let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+        std::io::Write::write_all(&mut file, frames).unwrap();
+        octets += frames.len();
+    }
+    drop(manager);
+    let built = setup.elapsed();
+    let manager = reopened(&dir);
+    let listed = std::time::Instant::now();
+    let placed = manager.control.placed_record_changes().unwrap();
+    let listed = listed.elapsed();
+    assert_eq!(placed.len(), usize::try_from(rows + 1).unwrap());
+    assert!(placed.iter().all(Result::is_ok));
+    let recovering = std::time::Instant::now();
+    let recovered = manager.recover(190).unwrap();
+    let recovering = recovering.elapsed();
+    assert!(recovered.stopped.is_empty(), "{:?}", recovered.stopped);
+    assert!(recovered.stopped_every.is_none());
+    eprintln!(
+        "rows {rows}, zones {zones}, journals {octets} octets, setup {built:?}, list {listed:?}, \
+         recover {recovering:?}"
+    );
+}
