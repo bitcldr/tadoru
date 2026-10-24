@@ -733,9 +733,12 @@ end of a line escapes nothing, and the cut drops it, so the line is refused (R10
 lifetime is optional, and so is the class `IN`; no `$TTL` gives a lifetime. An ANAME line is
 `Line::Aname`, and a type that a signer makes, in either form, is `Line::Signed`, so the route
 refuses each with its rule and its line. The reader of a zone file refuses those types with a
-message of its own, and ADR-095 makes `signer-type` a `422`. After the review of task 10, task
-10a1 was over the size of one commit, so the tests of the refusals, of the names of a signer type,
-of a dangling backslash and of the count of the steps of the check are task 10a1b.
+message of its own, and ADR-095 makes `signer-type` a `422`. After the review of task 10, task 10a1
+was over the size of one commit, so the tests of the refusals, of the names of a signer type, of a
+dangling backslash and of the count of the steps of the check are task 10a1b. The line of
+`Zone::master_line` of each record of a zone of every held type reads back to its record (task
+10a2), and the fuzz target `edit_line` holds the reader to the master line of each record that it
+reads, on any text.
 
 The working sets of an update give a record change four things more: the record that a set holds
 as the zone wrote it, whether an add would replace a record of its set, the lifetime of a whole
@@ -2099,10 +2102,11 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       makes named apart, with the names of NSEC and RRSIG relative and absolute (review of task 10,
       R10A-2); a dangling backslash (R10AA-003); and a count of the steps of the check on the
       longest lines, which is linear (R10A-1).
-- [ ] The record change of ADR-095, task 10a2: `zone`: a line of `Zone::master_line` of each record
+- [x] The record change of ADR-095, task 10a2: `zone`: a line of `Zone::master_line` of each record
       of a zone of every held type, served or turned off, reads back to its record, and the fuzz
-      target `edit_line` holds the reader to that on any text, with its seeds, in `ci.yml`,
-      `nightly-fuzz.yml` and `08-fuzzing.md`.
+      target `edit_line` holds the reader to that on any text, and to no name that an origin
+      completed, with its seeds, a long line of quoted `;` and a dangling backslash among them, in
+      `ci.yml`, `nightly-fuzz.yml` and `08-fuzzing.md`.
 - [ ] The record change of ADR-095, task 10b: `config`: an `If-Match` that is an empty list (RFC
       9110 section 13.1.1, `#entity-tag`) holds for no version, and the row keeps it as `,`: the
       joined field lines with their blanks trimmed at both ends, which the state bounds keep. Under

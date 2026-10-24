@@ -1,0 +1,1 @@
+home.arpa. 60 IN TXT "v=spf1 -all" "say \"hi\"; \200"
