@@ -94,12 +94,16 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
       if (signal.aborted) return
       // The panel keeps the answer, not the problems. The health line builds
       // them at each render, with the switch of the top bar (ADR-020). A
-      // failed read of the info leaves the line without it.
-      const info = infoResult.ok ? infoResult.data : null
+      // failed read of the info keeps the info of the read before, so a
+      // short failure does not hide a restart that still waits.
       setHealth((panel) =>
         nextPanel(
           panel,
-          mapOutcome(healthResult, (health) => ({ health, readAt: now, info })),
+          mapOutcome(healthResult, (health) => ({
+            health,
+            readAt: now,
+            info: infoResult.ok ? infoResult.data : (panel.data?.info ?? null),
+          })),
         ),
       )
       setHours((panel) => nextPanel(panel, hoursResult))
