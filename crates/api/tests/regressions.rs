@@ -1,0 +1,220 @@
+//! Every input that ever failed the `settings_body` fuzz target, replayed under `cargo test`, and
+//! the seeds of the target, written and replayed here.
+//!
+//! Two layers, for the reason given in `crates/dns-proto/tests/regressions.rs`: a named test per
+//! input stating what it must do, and a replay of every file so a new crash file joins by being
+//! copied in.
+
+// Tests panic on purpose: an input that will not load, or an assertion that does not hold, is a
+// failure and not something to recover from.
+#![allow(clippy::expect_used)]
+
+use std::path::PathBuf;
+
+/// The input of the target and what it holds the answer to.
+#[path = "support/settings_body.rs"]
+mod settings_body;
+
+fn fuzz_dir(kind: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("fuzz")
+        .join(kind)
+        .join("settings_body")
+}
+
+/// Every input file of `dir`, in a stable order. The README is not an input.
+fn inputs(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+    let entries =
+        std::fs::read_dir(dir).unwrap_or_else(|error| panic!("reading {}: {error}", dir.display()));
+    let mut found = Vec::new();
+    for entry in entries {
+        let path = entry.expect("an entry of the directory").path();
+        let name = path
+            .file_name()
+            .expect("a file name")
+            .to_string_lossy()
+            .into_owned();
+        // A file of the system, such as `.DS_Store`, is not an input either.
+        if !path.is_file()
+            || name.starts_with('.')
+            || path.extension().is_some_and(|extension| extension == "md")
+        {
+            continue;
+        }
+        found.push((name, std::fs::read(&path).expect("an input file")));
+    }
+    found.sort();
+    found
+}
+
+/// One seed of the target: its file name, the first byte, the body, and the status of the
+/// problem it gives, or `None` for a payload.
+struct Seed {
+    name: &'static str,
+    choice: u8,
+    body: &'static str,
+    refused: Option<u16>,
+}
+
+const SERVER: u8 = 0;
+const NODE: u8 = 1;
+const ZONE: u8 = 2;
+/// The bits of the first byte for `text/plain`, slot 3 of `TYPES`.
+const TEXT_PLAIN: u8 = 3 << 2;
+/// The bits for no content type, slot 2.
+const NO_TYPE: u8 = 2 << 2;
+/// The bits for `application/merge-patch+json`, slot 1.
+const MERGE_PATCH: u8 = 1 << 2;
+
+const fn seed(name: &'static str, choice: u8, body: &'static str, refused: Option<u16>) -> Seed {
+    Seed {
+        name,
+        choice,
+        body,
+        refused,
+    }
+}
+
+/// A small body for each branch of `settings_payload`.
+const SEEDS: [Seed; 19] = [
+    seed("value", SERVER, r#"{"max_retries": 4}"#, None),
+    seed("null", SERVER, r#"{"max_retries": null}"#, None),
+    seed("list", NODE, r#"{"listen": ["127.0.0.1:53"]}"#, None),
+    seed(
+        "tables",
+        SERVER,
+        r#"{"forward": [{"suffix": "lan", "to": ["192.168.1.1"], "note": null}]}"#,
+        None,
+    ),
+    // An empty list holds no object, so it takes the path of a plain list by design, and goes
+    // to the file as `[]`.
+    seed("empty-list", SERVER, r#"{"forward": []}"#, None),
+    seed(
+        "null-in-list",
+        NODE,
+        r#"{"listen": ["127.0.0.1:53", null]}"#,
+        Some(400),
+    ),
+    seed(
+        "null-in-entry-list",
+        SERVER,
+        r#"{"forward": [{"suffix": "lan", "to": [null]}]}"#,
+        Some(400),
+    ),
+    seed(
+        "nested-object",
+        SERVER,
+        r#"{"zones": {"retry": 900}}"#,
+        Some(400),
+    ),
+    seed(
+        "object-in-entry",
+        SERVER,
+        r#"{"forward": [{"to": {}}]}"#,
+        Some(400),
+    ),
+    seed(
+        "mixed-list",
+        SERVER,
+        r#"{"forward": [{"suffix": "lan"}, 1]}"#,
+        Some(400),
+    ),
+    seed(
+        "tables-elsewhere",
+        NODE,
+        r#"{"listen": [{"at": 1}]}"#,
+        Some(400),
+    ),
+    seed("dotted-key", SERVER, r#"{"zones.default_ttl": 600}"#, None),
+    seed("quoted-key", ZONE, r#"{"\"default_ttl\"": 600}"#, None),
+    seed(
+        "huge-number",
+        SERVER,
+        r#"{"max_retries": 18446744073709551615}"#,
+        Some(400),
+    ),
+    seed("huge-float", SERVER, r#"{"max_retries": 1.5e308}"#, None),
+    seed(
+        "batch",
+        SERVER | MERGE_PATCH,
+        r#"{"max_retries": 3, "zones.retry": null}"#,
+        None,
+    ),
+    seed("empty-body", SERVER, "", Some(400)),
+    seed(
+        "text-plain",
+        SERVER | TEXT_PLAIN,
+        r#"{"max_retries": 4}"#,
+        Some(415),
+    ),
+    seed(
+        "no-content-type",
+        SERVER | NO_TYPE,
+        r#"{"max_retries": 4}"#,
+        Some(415),
+    ),
+];
+
+/// The bytes of a seed, as `settings_body::decode` reads them.
+fn bytes(seed: &Seed) -> Vec<u8> {
+    let mut data = vec![seed.choice];
+    data.extend_from_slice(seed.body.as_bytes());
+    data
+}
+
+/// The seeds of the target: written where `TADORU_WRITE_FUZZ_SEEDS` is set, and else held to the
+/// files, which the target reads alike. Each gives the answer it was written for.
+#[test]
+fn seeds_are_written_and_hold() {
+    let dir = fuzz_dir("seeds");
+    for seed in &SEEDS {
+        let bytes = bytes(seed);
+        let input = settings_body::decode(&bytes).expect("a seed decodes");
+        let answer = settings_body::check(&input);
+        let status = answer.as_ref().err().map(|problem| problem.status);
+        assert_eq!(status, seed.refused, "{}: {answer:?}", seed.name);
+        let path = dir.join(seed.name);
+        if std::env::var_os("TADORU_WRITE_FUZZ_SEEDS").is_some() {
+            std::fs::create_dir_all(&dir).expect("the seed directory");
+            std::fs::write(&path, &bytes).expect("a seed written");
+        }
+        assert_eq!(
+            std::fs::read(&path).ok(),
+            Some(bytes),
+            "{} is stale: TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p api seeds",
+            seed.name
+        );
+    }
+}
+
+/// An empty object names nothing to change, and a body that is no object is refused, both
+/// before any member is read.
+#[test]
+fn a_body_of_no_settings_is_refused() {
+    for body in ["{}", "[1]", "4"] {
+        let input = settings_body::decode(&[[SERVER].as_slice(), body.as_bytes()].concat())
+            .expect("an input");
+        let problem = settings_body::check(&input).expect_err("refused");
+        assert_eq!(problem.status, 400, "{body}");
+    }
+}
+
+/// Every file under `regressions/settings_body/` holds the rules of the target. The target has
+/// found no crash, so the directory holds no input, and this says so rather than passing on
+/// nothing. When the first crash file arrives with its named test, replace the first assertion
+/// with the one of the other crates: at least one input.
+#[test]
+fn every_regression_holds() {
+    let dir = fuzz_dir("regressions");
+    assert!(
+        inputs(&dir).is_empty(),
+        "flip this assertion with the first crash file"
+    );
+    for (name, bytes) in inputs(&dir) {
+        if let Some(input) = settings_body::decode(&bytes) {
+            // A refusal is an answer; a broken rule panics, after the name of its file.
+            eprintln!("replaying {name}");
+            let _ = settings_body::check(&input);
+        }
+    }
+}
