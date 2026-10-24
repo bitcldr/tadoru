@@ -179,8 +179,9 @@ writes nothing: no file, no row and no change of mode. An open route that a stra
 not write a secret. The handler runs it on a blocking thread, as the other reads of the store do.
 A store that cannot be read answers 500 `storage`. The cause goes to the log and not to the
 detail of the answer, because a stranger reads the answer, and the text of a store error can
-name a path. Only `status` builds a `SetupState`, so `token_usable` is never there without
-`needed`.
+name a path. `POST /api/setup` follows the same rule: a stranger reads its 500 too, so the answer
+holds no cause and the log does. Only `status` builds a `SetupState`, so `token_usable` is never
+there without `needed`.
 
 This is a new disclosure. Today `POST /api/setup` gives one 401 for a wrong token and for a server
 that has an administrator (`refuse_setup`). A stranger cannot tell the two apart. With this
@@ -372,8 +373,10 @@ changes a type.
       `manual/building.md` names the variable.
 - [x] `name` in `node.toml`: the raw field, the check, the default file, `Node::name`, the host
       name that the start reads, `node` in `GET /api/info`, and `manual/configuration.md`. (#327)
-- [ ] The 500 of `POST /api/setup` names no store error, as the 500 of `GET /api/setup` does,
+- [x] The 500 of `POST /api/setup` names no store error, as the 500 of `GET /api/setup` does,
       because a stranger reads it. The cause goes to the log.
+- [ ] The 500s of `POST /api/session` name no store error, as those of `POST /api/setup` do,
+      because a stranger reads them. The cause goes to the log.
 - [ ] The pinned console uses these routes (needs a console release that does). The console
       reads its session back after a reload, picks setup or login from `GET /api/setup`, and shows
       `GET /api/info` in the top bar. The browser check of `01-console-listener.md` covers it.

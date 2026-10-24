@@ -1603,6 +1603,38 @@ fn allowed_display(display: &str) -> Result<(), StoreError> {
     tadoru_core::check_display(display).map_err(|error| StoreError::refused(&error))
 }
 
+/// What the tests of another crate need of the account store. Only the feature `test-support`
+/// builds it.
+#[cfg(feature = "test-support")]
+pub mod testing {
+    use std::path::Path;
+
+    use crate::error::StoreError;
+
+    /// The tables that [`break_table`] takes, the ones that the store checks at its open.
+    const TABLES: [&str; 4] = ["accounts", "tokens", "sessions", "account_changes"];
+
+    /// Rename `table` of the `auth.sqlite` under `state_root`, through a connection of its own,
+    /// while a store may have it open. Every later read or write of that table fails with a store
+    /// error. Only `state` touches the file, so a test of the API that needs a store which fails
+    /// at one step calls this and not SQLite. A name that is not a table of the store is refused,
+    /// so the call runs one statement on a known table and nothing else.
+    pub fn break_table(state_root: &Path, table: &str) -> Result<(), StoreError> {
+        if !TABLES.contains(&table) {
+            return Err(StoreError::refused(&format!(
+                "{table} is not a table of the store"
+            )));
+        }
+        let path = state_root.join(super::FILE);
+        let connection = super::Connection::open(&path)
+            .map_err(|error| StoreError::unopenable(&path, &error))?;
+        connection
+            .execute(&format!("ALTER TABLE {table} RENAME TO {table}_broken"), [])
+            .map(|_| ())
+            .map_err(|error| StoreError::failed("breaking a table", &error))
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 pub(crate) mod tests {

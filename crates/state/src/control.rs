@@ -2315,7 +2315,7 @@ fn uri_path(path: &Path) -> String {
 }
 
 /// What the tests of another crate need of the ledger. Only the feature `test-support` builds it,
-/// and only the tests of `tadoru` turn that on.
+/// and only the tests of `tadoru` and `api` turn that on.
 #[cfg(feature = "test-support")]
 pub mod testing {
     use std::path::Path;

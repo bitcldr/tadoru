@@ -351,7 +351,7 @@ This takes no parameters and no body.
 | --- | --- | --- |
 | 200 | [`SetupState`](#schema-setupstate) as `application/json` | Where setup stands. `token_usable` is there while `needed` is true |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
-| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the store failed |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the store failed. The answer names no cause, and the log of the server says why |
 
 ```bash
 curl -s --unix-socket $S \
@@ -398,7 +398,7 @@ Open: no credentials, because the token is the credential and it works once.
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A name this server will not carry, or a password too short to be one |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait |
-| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading or writing the store failed |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading or writing the store failed, or hashing the password. The answer names no cause, and the log of the server says why |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
 
 ```bash
