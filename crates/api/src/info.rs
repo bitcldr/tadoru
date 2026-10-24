@@ -45,11 +45,15 @@ pub struct Process {
     pub build: Option<&'static str>,
     /// When the process started.
     pub started: Started,
+    /// The host name of the machine, read once at the start, where it fits the rule of `name` in
+    /// `node.toml` ([`config::node::is_node_name`]).
+    pub host_name: Option<String>,
 }
 
 impl Process {
-    /// The answer of `GET /api/info` at `now`, a reading of the monotonic clock.
-    pub fn info(&self, now: Instant) -> Info {
+    /// The answer of `GET /api/info` at `now`, a reading of the monotonic clock, for a running
+    /// snapshot whose `node.toml` names the node `name`.
+    pub fn info(&self, now: Instant, name: Option<&str>) -> Info {
         Info {
             version: self.version.to_string(),
             build: self.build.map(str::to_string),
@@ -64,6 +68,7 @@ impl Process {
             uptime_seconds: now
                 .saturating_duration_since(self.started.monotonic)
                 .as_secs(),
+            node: name.or(self.host_name.as_deref()).map(str::to_string),
         }
     }
 }
@@ -83,6 +88,10 @@ pub struct Info {
     /// The seconds since the start, by the monotonic clock. A move of the wall clock leaves it
     /// alone.
     pub uptime_seconds: u64,
+    /// The name of the node: `name` of `node.toml`, or else the host name of the machine. Absent
+    /// with neither.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
 }
 
 /// What runs, and since when.
@@ -94,7 +103,7 @@ pub struct Info {
     path = "/api/info",
     tag = "health",
     responses(
-        (status = 200, body = Info, description = "What runs. `build` is absent where the build did not know its commit", example = json!({"version": "0.1.0", "build": "c1847881", "contract": "2", "started_at": 1789137416, "uptime_seconds": 3600})),
+        (status = 200, body = Info, description = "What runs. `build` is absent where the build did not know its commit. `node` is `name` of `node.toml`, or the host name of the machine, and absent with neither", example = json!({"version": "0.1.0", "build": "c1847881", "contract": "2", "started_at": 1789137416, "uptime_seconds": 3600, "node": "dns1"})),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or credentials this server does not accept"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the store failed"),
@@ -112,7 +121,9 @@ pub(crate) async fn read(
     let Some(process) = state.info.as_deref() else {
         return Problem::unavailable("nothing handed the API what runs").into_response();
     };
-    Json(process.info(Instant::now())).into_response()
+    // The running snapshot at each read, so a new `name` applies with no restart.
+    let snapshot = state.live.snapshot();
+    Json(process.info(Instant::now(), snapshot.node.name())).into_response()
 }
 
 #[cfg(test)]
@@ -138,6 +149,7 @@ mod tests {
                     .checked_sub(Duration::from_secs(3600))
                     .expect("this clock reads an hour back"),
             ),
+            host_name: None,
         }
     }
 
@@ -186,6 +198,46 @@ mod tests {
         }
     }
 
+    /// `node` is `name` of the running `node.toml` at each read, so a new name applies with no
+    /// restart. Without one it is the host name of the start, and with neither it is absent.
+    #[tokio::test]
+    async fn the_node_follows_the_file_and_then_the_host_name() {
+        let (_dir, mut state, _manager, token) =
+            crate::testing::served_as(tadoru_core::Role::Viewer);
+        let bearer = || Some(format!("Bearer {token}"));
+        let publish = |name: Option<&str>| {
+            let mut snapshot = (*state.live.snapshot()).clone();
+            let raw = config::raw::Node {
+                name: name.map(str::to_owned),
+                ..config::raw::Node::default()
+            };
+            snapshot.node = config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
+            snapshot.revision += 1;
+            state.live.publish(snapshot);
+        };
+
+        state.info = Some(Arc::new(Process {
+            host_name: Some("host-a".to_owned()),
+            ..an_hour_ago()
+        }));
+        let (status, body) = ask(state.clone(), crate::Door::Api, bearer()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["node"], "host-a", "{body}");
+
+        publish(Some("dns1"));
+        let (_, body) = ask(state.clone(), crate::Door::Api, bearer()).await;
+        assert_eq!(body["node"], "dns1", "{body}");
+
+        publish(None);
+        let (_, body) = ask(state.clone(), crate::Door::Api, bearer()).await;
+        assert_eq!(body["node"], "host-a", "{body}");
+
+        state.info = Some(Arc::new(an_hour_ago()));
+        let (status, body) = ask(state.clone(), crate::Door::Api, bearer()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.get("node").is_none(), "{body}");
+    }
+
     /// A build that did not know its commit says nothing about it.
     #[test]
     fn no_commit_is_no_build() {
@@ -194,7 +246,7 @@ mod tests {
             ..an_hour_ago()
         };
         let later = process.started.monotonic + Duration::from_secs(90);
-        let answer = serde_json::to_value(process.info(later)).unwrap();
+        let answer = serde_json::to_value(process.info(later, None)).unwrap();
         assert!(answer.get("build").is_none(), "{answer}");
         assert_eq!(answer["uptime_seconds"], 90, "{answer}");
     }

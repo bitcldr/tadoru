@@ -107,13 +107,31 @@ const BUILD: Option<&str> = match env!("TADORU_BUILD").as_bytes() {
 static VERSION: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| version_line(env!("CARGO_PKG_VERSION"), BUILD));
 
-/// What `GET /api/info` describes: this build, and the start of this run.
+/// What `GET /api/info` describes: this build, the start of this run, and the host name of the
+/// machine, read here once.
 fn process(started: api::info::Started) -> api::info::Process {
     api::info::Process {
         version: env!("CARGO_PKG_VERSION"),
         build: BUILD,
         started,
+        host_name: read_host_name(std::path::Path::new(HOST_NAME_FILE)),
     }
+}
+
+/// Where Linux gives the host name. A plain read needs no new dependency, where the `uname` of
+/// `rustix` needs a feature that ADR-030 does not cover (`10-web-console/02-session-and-node.md`).
+const HOST_NAME_FILE: &str = "/proc/sys/kernel/hostname";
+
+/// The host name in the file at `path`. None where it cannot be read, as on macOS.
+fn read_host_name(path: &std::path::Path) -> Option<String> {
+    host_name(&std::fs::read_to_string(path).ok()?)
+}
+
+/// The host name in `text`, trimmed. None where it breaks the rule of `name` in `node.toml`, so
+/// a control character or a long line reaches no answer of `GET /api/info`.
+fn host_name(text: &str) -> Option<String> {
+    let name = text.trim();
+    config::node::is_node_name(name).then(|| name.to_string())
 }
 
 fn version_line(version: &str, build: Option<&str>) -> String {
@@ -2630,6 +2648,29 @@ mod tests {
             Some(build) => format!("tadoru 0.1.0 ({build})"),
         };
         assert_eq!(printed.trim_end(), want);
+    }
+
+    /// The host name is the trimmed text of the file, where it fits the rule of `name`. A file
+    /// that cannot be read, and a name that breaks the rule, give none.
+    #[test]
+    fn the_host_name_is_read_trimmed_and_held_to_the_rule_of_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("hostname");
+        assert_eq!(read_host_name(&file), None, "no file");
+        std::fs::write(&file, "dns1.example.net\n").unwrap();
+        assert_eq!(read_host_name(&file).as_deref(), Some("dns1.example.net"));
+        assert_eq!(host_name("3f2a9c1d7b44").as_deref(), Some("3f2a9c1d7b44"));
+        let too_long = "a".repeat(64);
+        for bad in [
+            "",
+            "\n",
+            "dns 1\n",
+            "dns\u{1b}1",
+            "dn\u{e9}1",
+            too_long.as_str(),
+        ] {
+            assert_eq!(host_name(bad), None, "{bad:?}");
+        }
     }
 
     /// The process the API describes carries the version of the workspace, written here by hand.

@@ -34,6 +34,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Node {
+    /// The name of this node, as a person reads it, such as `dns1`: a label for the console and a
+    /// list of nodes, and not an identity. 1 to 63 characters, of ASCII letters, digits, `-`, `_`
+    /// and `.`. None by default, and then `GET /api/info` names the host name of the machine.
+    pub name: Option<String>,
     /// Where to answer DNS, on UDP and TCP for every entry. An address with a port
     /// after it, or without one to default to 5300. A name, a wildcard address and
     /// port zero are all refused. The default is `["127.0.0.1:5300"]`.
