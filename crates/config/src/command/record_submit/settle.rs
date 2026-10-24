@@ -175,9 +175,7 @@ impl ConfigManager {
             .entry(id.clone())
             .or_insert_with(|| {
                 tracing::warn!(zone = ?id, %command, "a change of records of another writer is pending, so its zone takes no change of its journal until a start decides it");
-                super::super::Owed::Started {
-                    command: command.clone(),
-                }
+                super::super::Owed::Started { command: command.clone() }
             });
         self.hold_owed_heads();
     }
@@ -330,7 +328,7 @@ impl Settlement {
 /// A fault that a test puts in the next settlement of its thread.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy)]
-pub(super) enum Fault {
+pub(in crate::command) enum Fault {
     /// The first settlement commits, and its call answers with an error.
     AfterCommit,
     /// The first settlement does not reach the ledger. The second does.
@@ -348,7 +346,7 @@ thread_local! {
     pub(super) static NO_VERSION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Set by a test to end the next landing right after a step, as a crash of the process
     /// leaves it: nothing after the step is written, and the test drops the manager.
-    pub(super) static CRASH_AFTER: std::cell::Cell<Option<LandStep>> =
+    pub(in crate::command) static CRASH_AFTER: std::cell::Cell<Option<LandStep>> =
         const { std::cell::Cell::new(None) };
     /// What a test runs once after the version of a landing is read and before its settlement,
     /// under the lock, as a reader of the view would see the zone then.
@@ -358,7 +356,8 @@ thread_local! {
     /// another writer of the ledger would.
     pub(super) static BEFORE_START: std::cell::RefCell<Option<super::BeforeAdmission>> =
         const { std::cell::RefCell::new(None) };
-    pub(super) static FAULT: std::cell::Cell<Option<Fault>> = const { std::cell::Cell::new(None) };
+    pub(in crate::command) static FAULT: std::cell::Cell<Option<Fault>> =
+        const { std::cell::Cell::new(None) };
     /// Set by a test to make the next witness of an owed `applied` fail.
     pub(super) static FAULT_WITNESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -366,7 +365,7 @@ thread_local! {
 /// A step of a landing after which a test makes the process crash.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum LandStep {
+pub(in crate::command) enum LandStep {
     /// The journal is made, and the row is not.
     Journal,
     /// The pending row is written, and the append is not.
@@ -450,8 +449,8 @@ pub(super) fn settled_answer(
 }
 
 /// The reason of the stop of a zone where the ledger and this process disagree on the change of
-/// records `command`, as `what` says. It names only what works now: until the start checks the
-/// rows against the journals (task 8a), the next start reads the zone again.
+/// records `command`, as `what` says. The next start reads the zone again, and checks each row of
+/// a change of records against its journal (task 8a).
 fn stop_reason(command: &CommandId, what: &str) -> String {
     format!(
         "the ledger and this process disagree on the change of records {command}: {what}. The \
@@ -833,8 +832,8 @@ impl ConfigManager {
     }
 
     /// The ledger and this process disagree on the row of `of`, as `what` says: stop its zone,
-    /// with its head `Unsettled` at `known`. The reason names only what works now: until the
-    /// start checks the rows against the journals (task 8a), the next start reads the zone again.
+    /// with its head `Unsettled` at `known`. The next start reads the zone again, and checks each
+    /// row against its journal (task 8a).
     fn disagree(&self, of: &Settling<'_>, known: state::JournalPlace, what: &str) -> Settled {
         let (command, zone) = (of.command, of.zone);
         let reason = stop_reason(command, what);

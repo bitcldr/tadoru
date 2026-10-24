@@ -24,8 +24,6 @@ impl ConfigManager {
     /// Stop zone `id` for `reason` at a start: it answers SERVFAIL and takes no change until the
     /// process ends, as a zone that the replay of the start stops. A zone stopped already keeps
     /// its first reason.
-    // The recovery of the rows calls it from task 8a4d on.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(in crate::command) fn stop_at_start(&self, id: &zone::ZoneId, reason: &str) {
         let reason: Arc<str> = Arc::from(reason);
         tracing::error!(zone = %id, %reason, "the start stops the zone");

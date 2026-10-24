@@ -600,6 +600,21 @@ change of records in `control.sqlite` that does not read, the request answers 50
 Nothing then says which journal that change can change, so every zone is held until the server
 stops, and each refusal says `does not read`. The next start reads the ledger again.
 
+Each start checks every change of records that `control.sqlite` keeps with a place in a journal
+against the journal of its zone, before it moves the command of any change on. Where they
+disagree, the start stops the zone. For example, `control.sqlite` says that a change failed and
+the journal holds it, or says that it applied and the journal lacks it. The zone answers SERVFAIL
+and takes no change until the server stops, and the other zones go on. A change that waits in that
+zone stays pending. The health report names the zone `stopped`, and the reason starts with `the
+ledger and the journal disagree on the change of records` and the command id. Each start checks
+the zone again. Where `control.sqlite` cannot say whether the journal of a change is a journal of
+its zone, the start checks no change of that zone and stops it the same way, and the reason says
+`cannot say whether a journal`. Where the start reads the journal of a zone and stops it too, the
+reason gives the reason of the start first, then `The replay of the start stops it too:` and the
+reason of the journal. Where the new journal of a zone, which a cut or a remake left, does not finish at
+the start, the reason says `the new journal of the zone does not finish`, and the next start tries
+it again.
+
 Where `control.sqlite` and the server disagree on a change of records, for example where the row
 of the change says it settled another way, the server stops that zone. It answers SERVFAIL and
 takes no change until the server stops, and the other zones go on. The health report names the
