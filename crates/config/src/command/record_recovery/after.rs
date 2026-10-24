@@ -89,6 +89,10 @@ impl ConfigManager {
         replayed: &Replayed,
         revision: u64,
     ) -> Vec<(zone::ZoneId, String)> {
+        #[cfg(test)]
+        if let Some(hook) = AFTER_HEADS.with(|hook| hook.borrow_mut().take()) {
+            hook(self);
+        }
         let rows: Vec<Recovering> = self
             .owed
             .lock()
@@ -351,6 +355,14 @@ fn unproved(
             "the journal holds another frame at its place than the one the recovery read",
         )),
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What a test runs once at the start of the settlement after the replay, after the heads of
+    /// the replay are set and held.
+    pub(in crate::command) static AFTER_HEADS: std::cell::RefCell<Option<super::settle::Hook>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]

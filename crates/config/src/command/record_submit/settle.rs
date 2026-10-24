@@ -107,6 +107,18 @@ impl OwedResult {
         &self.command
     }
 
+    /// The version and the body of a settlement `applied` that the ledger did not take, as the
+    /// live change built them, for a test that holds a recovered answer to it.
+    #[cfg(test)]
+    pub(in crate::command) fn applied_for_tests(
+        &self,
+    ) -> Option<(state::RecordsVersion, state::AnswerBody)> {
+        match &self.kind {
+            OwedKind::Applied { version, body, .. } => Some((*version, body.clone())),
+            _ => None,
+        }
+    }
+
     /// What is owed, in the words of the barrier.
     pub(in crate::command) fn what(&self) -> &'static str {
         match self.kind {

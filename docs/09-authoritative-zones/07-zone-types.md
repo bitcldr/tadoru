@@ -2015,7 +2015,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       start held beside the row keeps it held. Each check reads the revision that the replay
       published, and its record. `manual/troubleshooting.md`. Tests: each crash point whose frame
       is whole, and a cut at its frame, with the version that the view names and its ETag.
-- [ ] The record change of ADR-095, task 8b1e: `config`: tests of the settlement after the replay:
+- [x] The record change of ADR-095, task 8b1e: `config`: tests of the settlement after the replay:
       the proof of a candidate, with a remake that reaches the place again; a zone that the start
       stops; a generation between the recovery and the replay that lists the zone; the head of a
       held zone read after the replay sets the heads; a candidate while every zone is held; a
