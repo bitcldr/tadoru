@@ -45,14 +45,13 @@ export function rulesOf(spec: OpenApiDocument, file: SettingsFile): RuleBook {
   return book
 }
 
-// The field with the rules of its setting. A choice with no closed words in
-// the schema becomes a text field, so an older server still gets an input.
+// The field with the rules of its setting. A choice with no closed words
+// becomes a text field, so the user can still type a value: with an older
+// server, and when the OpenAPI document did not load.
 export function withRules(field: Field, book: RuleBook): Field {
   const rules = book.get(field.key)
-  if (rules === undefined) return field
-  const ruled: Field = { ...field, ...rules }
-  if (field.kind === "choice" && rules.choices === undefined) ruled.kind = "text"
-  return ruled
+  const ruled: Field = rules === undefined ? field : { ...field, ...rules }
+  return field.kind === "choice" && rules?.choices === undefined ? { ...ruled, kind: "text" } : ruled
 }
 
 function rulesOfProperty(property: Property, read: Property): Rules {

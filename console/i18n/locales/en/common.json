@@ -125,6 +125,7 @@
       "conflict": "Has a conflict"
     },
     "notSet": "Not set",
+    "noRules": "The console cannot read the rules of the server. Limits, defaults and restart marks are missing.",
     "changed": "Changed",
     "on": "On",
     "off": "Off",

@@ -82,7 +82,9 @@ If a number field holds text that is not a whole number, the field turns red and
 whole number". A number past 9007199254740991 says "This number is too large", because the
 console cannot send it exactly. The form checks only the shape of a value. The server checks the
 limits at the save of the change. The limits and the defaults come from the server, so they are
-always the ones of the server that runs.
+always the ones of the server that runs. If the console cannot read them, a line above the
+settings says "The console cannot read the rules of the server. Limits, defaults and restart
+marks are missing.". Reload the page to try again.
 
 If the file leaves a setting out and the setting has no default, the field says "Not set". A list
 of words then starts on "Not set" too. The console cannot remove a setting from the file. If you

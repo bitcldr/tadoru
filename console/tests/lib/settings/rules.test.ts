@@ -86,6 +86,11 @@ test("withRules keeps a field with no rules as it is", () => {
   assert.equal(withRules(field("udp_workers"), NO_RULES), field("udp_workers"))
 })
 
+test("withRules makes a choice a text field when the document gave no rules", () => {
+  assert.equal(withRules(field("log_format"), NO_RULES).kind, "text")
+  assert.equal(withRules(field("log_format"), NODE).kind, "choice")
+})
+
 test("withRules makes a choice with no closed words a text field", () => {
   const book = new Map([["log_format", { restart: false }]])
   assert.equal(withRules(field("log_format"), book).kind, "text")
