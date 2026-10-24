@@ -1,0 +1,194 @@
+//! The input of the fuzz target `setting_write`, and what it holds `config::edit_text` to. The
+//! target and `tests/regressions.rs` share this file, so a replay under `cargo test` checks what
+//! the fuzzer checks.
+//!
+//! An input is one byte that chooses a file of [`FILES`], then UTF-8: the text of the file, a NUL,
+//! the setting, and where a second NUL follows, the value as TOML text. With no value the change
+//! is an `Unset`. The seeds come from `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p config seeds`.
+//!
+//! What a text that `edit_text` gives must hold:
+//!
+//! - It reads as TOML.
+//! - A `Set` of a setting of one value reads back as the value sent, and an `Unset` leaves no
+//!   such key. Every other value of the file is as it was.
+//! - A `Set` of an array of tables that changes the text writes one entry per table sent, with
+//!   each key written as sent, and a key sent and left out at the default of its rule. An
+//!   `Unset` leaves no entry. Every other value of the file is as it was.
+
+use std::path::PathBuf;
+
+use config::{CommandError, Payload};
+
+/// The files that take settings, by the first byte of an input modulo [`SLOTS`]. A slot past the
+/// list reads as the last file, so a file added in the next slot takes over spare slots alone and
+/// leaves the meaning of every seed as it is.
+pub const FILES: [&str; 4] = [
+    "server.toml",
+    "node.toml",
+    "blocking.toml",
+    "zones/home/zone.toml",
+];
+
+/// The slots of the first byte.
+pub const SLOTS: usize = 8;
+
+/// A decoded input: the text of the file and the change.
+#[derive(Debug)]
+pub struct Input {
+    pub text: String,
+    pub payload: Payload,
+}
+
+/// The input that `data` holds, or `None` where it holds no setting or is not text.
+pub fn decode(data: &[u8]) -> Option<Input> {
+    let (choice, rest) = data.split_first()?;
+    let slot = usize::from(*choice) % SLOTS;
+    let path = PathBuf::from(FILES.get(slot).unwrap_or(&FILES[FILES.len() - 1]));
+    let mut parts = std::str::from_utf8(rest).ok()?.splitn(3, '\0');
+    let text = parts.next()?.to_string();
+    let setting = parts.next()?.to_string();
+    let payload = match parts.next() {
+        Some(value) => Payload::Set {
+            path,
+            setting,
+            value: value.to_string(),
+        },
+        None => Payload::Unset { path, setting },
+    };
+    Some(Input { text, payload })
+}
+
+/// A value as text with the keys of each table in order, so two values compare whatever the
+/// order of their keys, and a NaN equals a NaN.
+fn canon(value: &toml::Value) -> String {
+    match value {
+        toml::Value::Table(table) => {
+            let mut keys: Vec<(&String, &toml::Value)> = table.iter().collect();
+            keys.sort_by(|left, right| left.0.cmp(right.0));
+            let keys: Vec<String> = keys
+                .into_iter()
+                .map(|(key, value)| format!("{key:?}={}", canon(value)))
+                .collect();
+            format!("{{{}}}", keys.join(","))
+        }
+        toml::Value::Array(items) => {
+            let items: Vec<String> = items.iter().map(canon).collect();
+            format!("[{}]", items.join(","))
+        }
+        toml::Value::Float(float) if float.is_nan() => "nan".to_string(),
+        // `-0.0 + 0.0` is `0.0`, so the two zeros print alike, as the writer reads them equal.
+        toml::Value::Float(float) => format!("{:?}", float + 0.0),
+        other => format!("{other:?}"),
+    }
+}
+
+fn read(text: &str, what: &str) -> toml::Table {
+    toml::from_str(text).unwrap_or_else(|error| panic!("{what} does not read as TOML: {error}"))
+}
+
+/// The table that holds the last key of `keys`, made where `make`, or `None`.
+fn parent_of<'a>(
+    mut table: &'a mut toml::Table,
+    keys: &[String],
+    make: bool,
+) -> Option<&'a mut toml::Table> {
+    for key in keys {
+        if make && !table.contains_key(key) {
+            table.insert(key.clone(), toml::Value::Table(toml::Table::new()));
+        }
+        table = table.get_mut(key)?.as_table_mut()?;
+    }
+    Some(table)
+}
+
+/// Run `edit_text` on `input`, panic where a text it gives breaks a rule above, and give what it
+/// gave.
+pub fn check(input: &Input) -> Result<String, CommandError> {
+    let (path, setting) = match &input.payload {
+        Payload::Set { path, setting, .. } | Payload::Unset { path, setting } => (path, setting),
+        other => panic!("an input decodes to {other:?}"),
+    };
+    let after = config::edit_text(path, &input.text, &input.payload)?;
+    let mut before = read(&input.text, "the text that edit_text took");
+    let mut written = read(&after, "the text that edit_text gave");
+    let keys: Vec<String> = toml_edit::Key::parse(setting)
+        .unwrap_or_else(|error| panic!("edit_text took the setting {setting:?}: {error}"))
+        .iter()
+        .map(|key| key.get().to_string())
+        .collect();
+    let (last, parents) = keys.split_last().expect("a setting of no key");
+    let array = config::rules::arrays_of(path)
+        .iter()
+        .find(|array| parents.is_empty() && array.setting == last);
+    let sent = match &input.payload {
+        Payload::Set { value, .. } => Some(
+            read(&format!("value = {value}"), "the value that edit_text took")
+                .remove("value")
+                .expect("a value"),
+        ),
+        _ => None,
+    };
+    let Some(array) = array else {
+        // One value: the text before with that one change.
+        match sent {
+            Some(sent) => {
+                parent_of(&mut before, parents, true)
+                    .unwrap_or_else(|| panic!("edit_text set {setting} under a value\n{after}"))
+                    .insert(last.clone(), sent);
+            }
+            None => {
+                if let Some(parent) = parent_of(&mut before, parents, false) {
+                    parent.remove(last);
+                }
+            }
+        }
+        assert_eq!(
+            canon(&toml::Value::Table(written)),
+            canon(&toml::Value::Table(before)),
+            "the text written is not the text before with {setting} changed alone\n{after}"
+        );
+        return Ok(after);
+    };
+    before.remove(array.setting);
+    let new = written.remove(array.setting);
+    assert_eq!(
+        canon(&toml::Value::Table(written)),
+        canon(&toml::Value::Table(before)),
+        "the blocks of {setting} changed another value\n{after}"
+    );
+    if after == input.text {
+        return Ok(after);
+    }
+    let blocks = new.map_or_else(Vec::new, |new| {
+        new.as_array().expect("blocks written as an array").clone()
+    });
+    let entries = sent.map_or_else(Vec::new, |sent| {
+        sent.as_array().expect("a list sent for blocks").clone()
+    });
+    assert_eq!(blocks.len(), entries.len(), "one block per entry\n{after}");
+    for (block, entry) in blocks.iter().zip(&entries) {
+        let (Some(block), Some(entry)) = (block.as_table(), entry.as_table()) else {
+            panic!("an entry or a block that is not a table\n{after}");
+        };
+        for (key, value) in block {
+            let wanted = entry.get(key).map(canon);
+            assert_eq!(Some(canon(value)), wanted, "{key} of a block\n{after}");
+        }
+        // A key sent and not written is one at the default of its rule.
+        for (key, value) in entry.iter().filter(|(key, _)| !block.contains_key(*key)) {
+            let default = array
+                .keys
+                .iter()
+                .find(|rule| rule.setting == key)
+                .and_then(|rule| rule.default)
+                .map(|default| read(&format!("value = {default}"), "a default"))
+                .and_then(|mut table| table.remove("value"));
+            assert_eq!(
+                default.as_ref().map(canon),
+                Some(canon(value)),
+                "{key} was sent and left out of a block, and is not at its default\n{after}"
+            );
+        }
+    }
+    Ok(after)
+}

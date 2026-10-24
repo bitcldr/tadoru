@@ -1,0 +1,389 @@
+#: node.toml - what this machine does.
+#:
+#: Node-local. Nothing here travels to another server in a cluster, because
+#: every setting in this file is about this machine's own network.
+
+#: Name {{{
+
+#: The name of this node, as a person reads it: a label for the console and
+#: for a list of nodes. It is not an identity, so a rename changes this alone.
+#: 1 to 63 characters, of ASCII letters, digits, a hyphen, an underscore and a
+#: dot, such as dns1 or dns1.example.net. None by default, so this file has no
+#: line for it, and the console shows the host name of the machine. A first
+#: change through the API writes the key at the top of the file. To set it by
+#: hand, add a line like this one:
+#:
+#:     name = "dns1"
+
+#: }}}
+
+#: Listening {{{
+
+#: The addresses to answer DNS on, each with its port. Both UDP and TCP are
+#: served on every one of them, because a client that gets a truncated answer
+#: over UDP asks again over TCP and expects the same server to be there.
+#:
+#: Port 53 needs privilege that a development run does not have, which is why
+#: the default is 5300. A packaged installation binds 53.
+#:
+#: A wildcard address is refused. Answering from an address the query did not
+#: arrive on makes a client discard the reply, and a machine with more than one
+#: address will do exactly that.
+
+# listen = ["127.0.0.1:5300"]
+
+#: Where to answer DNS over TLS, on TCP for every entry. An address with a port
+#: after it, or without one to use 853. A phone set to use this server as its
+#: Private DNS speaks this, and nothing else.
+#:
+#: The rules of listen apply here too. Port 53 is refused, because that port
+#: carries plain DNS. An address and port that listen also names is refused,
+#: because one TCP port is plain or encrypted, not both.
+#:
+#: Empty by default. An address here needs a certificate, in two settings that
+#: have no default and so are not written below. tls_certificate_file is the
+#: certificate chain as a PEM file, the leaf first, and tls_private_key_file is
+#: the key of that leaf as a PEM file. Both take an absolute path, and one
+#: without the other is refused. For example:
+#:
+#:     tls_certificate_file = "/etc/letsencrypt/live/dns.example.net/fullchain.pem"
+#:     tls_private_key_file = "/etc/letsencrypt/live/dns.example.net/privkey.pem"
+#:
+#: The server reads both files in place. It never copies the key, so a backup of
+#: the server does not hold it.
+
+# tls_listen = []
+
+#: The names on a certificate that the server gets and renews by itself from
+#: an ACME authority, such as Let's Encrypt, in place of the two files above.
+#: A host name per entry, up to 100. An IP address and a name written twice
+#: are refused, and so is a wildcard such as *.example.net, unless
+#: acme_challenge = "dns-01". Empty by default, which turns ACME off.
+#:
+#: A name here cannot go with tls_certificate_file, because one certificate
+#: serves every name. It needs an encrypted listener above or below, and
+#: acme_terms_agreed = true. Try acme_directory = "letsencrypt-staging" first:
+#: its limits are higher, and a phone does not trust what it issues.
+
+# acme_names = []
+
+#: The ACME authority: "letsencrypt", "letsencrypt-staging", or the https://
+#: URL of a directory, such as one of step-ca on your own network.
+
+# acme_directory = "letsencrypt"
+
+#: Whether you read the terms of the authority and agree to them. Only you can
+#: agree, so the server orders nothing until this is true.
+
+# acme_terms_agreed = false
+
+#: Optional mailto: addresses for the account at the authority.
+
+# acme_contact = []
+
+#: How the authority checks that the names are yours. "http-01" asks on port 80
+#: of acme_http_listen. "tls-alpn-01" asks on port 443 over TLS, which
+#: tls_listen or https_listen answers. "dns-01" asks for a TXT record in a zone
+#: of this server, which the server writes and removes.
+
+# acme_challenge = "http-01"
+
+#: Where to answer the http-01 challenge, on TCP for every entry. An address
+#: with a port after it, or without one to use 80. The rules of tls_listen
+#: apply, and an address and port another listener names is refused.
+
+# acme_http_listen = []
+
+#: The addresses that the wait of dns-01 does not ask, up to 16, such as the
+#: public address of a router with no NAT loopback. Before it tells the
+#: authority, the server asks each name server of the zone for the record, and
+#: such a router drops a query from inside to its own public address. IP
+#: addresses with no port, and only with acme_challenge = "dns-01".
+
+# acme_dns01_skip = []
+
+#: Where to answer DNS over HTTPS, on TCP for every entry, with the certificate
+#: above. An address with a port after it, or without one to use 443. Browsers
+#: and the Apple platforms ask for a URL, https://<host><http_path>, rather than
+#: a host name on port 853. The rules of listen apply, and an address and port
+#: that another listener names is refused. Empty by default, and an address here
+#: needs the two certificate files.
+
+# https_listen = []
+
+#: Where to answer plain HTTP from a reverse proxy, such as Caddy or nginx, that
+#: holds the TLS session with the client. An address with a port after it, or
+#: without one to use 8053. It answers only the proxies in http_trust, and 403
+#: to anybody else. Empty by default.
+
+# http_listen = []
+
+#: Whether to answer plain HTTP from a reverse proxy on doh.sock, a Unix socket
+#: in the runtime directory. The file mode of the socket decides who connects,
+#: so add the proxy's user to the group of the server.
+
+# http_socket = false
+
+#: The URL path of every HTTP listener. It starts with / and holds no ?, # or
+#: space.
+
+# http_path = "/dns-query"
+
+#: The reverse proxies whose client header this server believes. An address or
+#: a subnet per entry. Up to 64 entries. Empty by default.
+
+# http_trust = []
+
+#: The header a trusted proxy names the client in. The server reads the last
+#: address of the last such header, which is the one the proxy wrote.
+
+# http_client_header = "X-Forwarded-For"
+
+#: Where to answer DNS over QUIC, on UDP for every entry, with the certificate
+#: above. An address with a port after it, or without one to use 853. QUIC
+#: carries each query on its own stream, so one lost packet delays one answer
+#: alone. The rules of listen apply, and port 53 is refused. An address and port
+#: that listen also names is refused, because listen holds UDP on it. The same
+#: address and port in tls_listen is allowed, because that one is TCP. Empty by
+#: default, and an address here needs the two certificate files.
+
+# quic_listen = []
+
+#: Where to answer DNS over HTTPS on HTTP/3, on UDP for every entry, with the
+#: certificate above. An address with a port after it, or without one to use
+#: 443. An address and port that listen or quic_listen names is refused, and
+#: the same one in https_listen is allowed. Empty by default, and an address
+#: here needs the two certificate files.
+
+# http3_listen = []
+
+#: The idle timeout every QUIC listener announces, in seconds. A connection with
+#: no traffic for this long closes, or sooner where the client asks for less. A
+#: phone that reconnects too often wants a longer one. 5 to 300.
+
+# quic_idle_timeout_seconds = 30
+
+#: How many queries or requests one QUIC connection can have open at once. A
+#: client that wants more waits for one to finish. 1 to 1000.
+
+# quic_max_streams = 100
+
+#: How many connection attempts wait for a QUIC listener to take them. Past it,
+#: a new attempt is dropped with no answer, and the client sends it again. 16
+#: to 4096.
+
+# quic_backlog = 256
+
+#: The host name that a client reaches the encrypted listeners of this node by.
+#: A client that asks plain DNS for _dns.resolver.arpa gets the encrypted
+#: endpoints of this node, with this name, and can move to them.
+#:
+#: A host name of two labels or more, with no final dot, such as
+#: dns.example.net. An IP address, a wildcard, and resolver.arpa or a name under
+#: it are refused. A name here needs an address in tls_listen, https_listen,
+#: quic_listen or http3_listen. None by default, so the setting is not written
+#: below, and the node names no endpoint. For example:
+#:
+#:     tls_server_name = "dns.example.net"
+
+#: Whether this node answers _dns.resolver.arpa with its encrypted endpoints,
+#: where tls_server_name names a host. Turn it off to keep every client on the
+#: transport it chose.
+
+# advertise_encrypted = true
+
+#: Which clients this server resolves for. An address or a subnet per entry, and
+#: a query from anywhere else is answered REFUSED with the RA bit clear.
+#:
+#: The default is loopback and the private ranges, so a box plugged in behind a
+#: router answers the house and nothing beyond it. A resolver that answers the
+#: internet is found and used to amplify an attack within hours.
+#:
+#: A name this server holds a zone for is answered whatever this list says,
+#: because that answer is data on this machine rather than work done for a
+#: stranger. A cached answer is not: it is the same work with the cost already
+#: paid, so it needs the list.
+#:
+#: These ranges are not every address a home network uses. A house with a routed
+#: IPv6 prefix from its provider has global addresses on the inside, and no
+#: default can guess the prefix. Add your own /56 or /64 to this list.
+#:
+#: Up to 64 entries. An empty list resolves for nobody, which is a server that
+#: answers its own zones alone.
+
+# allow_recursion = [
+#   "127.0.0.0/8",
+#   "::1",
+#   "10.0.0.0/8",
+#   "172.16.0.0/12",
+#   "192.168.0.0/16",
+#   "169.254.0.0/16",
+#   "fe80::/10",
+#   "fc00::/7",
+# ]
+
+#: Which clients this server resolves for when a query arrives over TLS. It
+#: replaces allow_recursion for those queries, and it reads the same entries.
+#:
+#: The default is the same as that of allow_recursion. A phone outside the house
+#: arrives from an address nobody knows in advance, so it needs this list to be
+#: ["0.0.0.0/0", "::/0"]. That gives any stranger who connects the resolver, the
+#: blocking and the local zones. The rate limits still apply. A forged source
+#: address cannot reach this list, because TLS needs the TCP handshake first.
+#:
+#: Up to 64 entries.
+
+# encrypted_allow_recursion = [
+#   "127.0.0.0/8",
+#   "::1",
+#   "10.0.0.0/8",
+#   "172.16.0.0/12",
+#   "192.168.0.0/16",
+#   "169.254.0.0/16",
+#   "fe80::/10",
+#   "fc00::/7",
+# ]
+
+#: Clients no rate limit applies to, such as a monitoring box that asks every
+#: name every minute. An address or a subnet per entry.
+#:
+#: Up to 64 entries. Empty by default.
+
+# rate_bypass = []
+
+#: Senders whose EDNS Client Subnet option this server honours, where
+#: ecs_accept in server.toml is "trusted": a resolver in front of this one, whose
+#: own clients the option names. An address or a subnet per entry.
+#:
+#: Up to 64 entries. Empty by default.
+
+# ecs_trust = []
+
+#: Load balancers that put a PROXY protocol header in front of what they relay,
+#: to name the client behind them. A source in the list must send the header on
+#: every DNS listener, and a source outside it never has one read. So a listed
+#: address cannot ask plain DNS. An address or a subnet per entry. Entries that
+#: together hold every address of a family, such as 0.0.0.0/0, are refused.
+#:
+#: Up to 64 entries. Empty by default.
+
+# proxy_protocol_from = []
+
+#: Where the metrics endpoint listens, or empty to turn it off.
+#:
+#: On the loopback address by default: these numbers describe the inside of the
+#: server and belong to whoever runs it.
+
+# metrics_listen = "127.0.0.1:9153"
+
+#: Where to serve the web console and the management API on one origin, over
+#: TLS. An address with a port after it, or without one to use 5343. The rules
+#: of listen apply, and an address and port of another TCP listener is refused.
+#: Empty by default, and an address here needs the two certificate files or
+#: acme_names.
+#:
+#: The socket in the runtime directory is always served, and it is how the
+#: command-line interface reaches this server. A binary built without the
+#: console refuses an address here.
+
+# console_listen = []
+
+#: Where to serve the management API alone, over TLS, for a script on another
+#: host. An address with a port after it, or without one to use 8453. The rules
+#: of console_listen apply. Empty by default.
+#:
+#: This release refuses an address here, and says why: a token or a session
+#: cookie sent over plain HTTP is one any machine on the path can read and reuse.
+#: Phase 10 lifts this with a listener that carries TLS (ADR-018).
+
+# api_listen = []
+
+#: The reverse proxies whose client header console_listen and api_listen
+#: believe. An address or a subnet per entry. Up to 16 entries. Empty by
+#: default, and a list that holds every address is refused.
+
+# api_trust = []
+
+#: The header a proxy of api_trust names the client in.
+
+# api_client_header = "X-Forwarded-For"
+
+#: }}}
+
+#: Workers {{{
+
+#: How many UDP workers to run, each with its own socket. Zero means one per
+#: core, which is what a server should use. An address that starts serving with
+#: this revision gets this count; an address already served keeps its count
+#: until a restart.
+#:
+#: Between 0 and 256.
+
+# udp_workers = 0
+
+#: Source ports no query goes out from, such as a port a VPN on this machine
+#: uses. A number for one port, or a string such as "8000-8100" for a range.
+#: Empty means the operating system picks every port. A list that leaves fewer
+#: than 4096 of the ports from 1024 up is refused.
+
+# exclude_ports = []
+
+#: The addresses of this machine that queries go out from. Each query uses one,
+#: chosen at random among those of the destination's family. A family with no
+#: entry is left to the operating system. Empty means the operating system
+#: picks, which is right on a machine with one address of each family. An
+#: address this machine does not hold is refused where the revision becomes
+#: active.
+
+# outbound_addresses = []
+
+#: How often the answer cache is written to disk, in minutes, so a restart
+#: starts with the names the house already asked for. 0 turns this off and
+#: deletes the file. A longer interval writes less, which matters on an SD card.
+#:
+#: Between 0 and 1440 minutes.
+
+# cache_snapshot_minutes = 15
+
+#: The names a time client on this network asks for, each with every name below
+#: it. They answer without DNSSEC validation while no time client has set the
+#: clock, so a machine with no clock battery can find the time and then validate
+#: everything else. Read the names from the time client's own configuration. An
+#: empty list leaves every signed name failing until the clock is set.
+#:
+#: Up to 64 names.
+
+# clock_grace_names = ["pool.ntp.org", "ntp.ubuntu.com", "time.cloudflare.com", "time.google.com", "time1.google.com", "time2.google.com", "time3.google.com", "time4.google.com", "time.apple.com", "time.windows.com", "time.nist.gov"]
+
+#: How long after a start the clock counts as unconfirmed where no time client
+#: has set it. A signature time that fails inside the window is read as this
+#: machine's clock rather than as a broken zone. 0 trusts the clock at once. A
+#: shorter window applies at once; a longer one waits for the next start.
+#:
+#: Between 0 and 60 minutes.
+
+# clock_grace_minutes = 10
+
+#: The file whose presence says a time client set the clock since this machine
+#: booted. An absolute path, or an empty string where the time client writes
+#: none. systemd-timesyncd writes the file below, and the manual shows a unit
+#: that writes one for chrony. A file that never appears ends the window with
+#: the clock trusted, which an empty string does at once.
+
+# clock_synchronized_file = "/run/systemd/timesync/synchronized"
+
+#: How much the server logs, for every part of it. One of "error", "warn",
+#: "info", "debug" or "trace". The environment variable TADORU_LOG wins where it
+#: is set, and it also takes a level for each part, such as
+#: "info,resolver=debug". A new value takes effect at once.
+
+# log_level = "info"
+
+#: How the server writes a log line. "text" is for a person. "json" is one JSON
+#: object to a line, for a log collector. The environment variable
+#: TADORU_LOG_FORMAT wins where it is set. A new value takes effect at once.
+
+# log_format = "text"
+
+#: }}}
+ listen ["127.0.0.1:53"]

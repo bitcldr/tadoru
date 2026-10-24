@@ -552,6 +552,23 @@ The same code serves the arrays of tables of `blocking.toml` and `clients.toml`,
 `[[source]]` and `[[client]]`. Their rules and their routes are the work of
 `05-blocking-and-clients.md`.
 
+### The edit of one setting, for the fuzz target
+
+`config::edit_text(file, text, &payload)` gives the text of a file after a `Set` or an `Unset`,
+and refuses any other payload. It is all of the edit that `apply_payload` made for the two: the
+blocks of an array of tables, `set_in_text`, and for an `Unset` the refusal of a table, the
+commented line of the default file, `unset_in_text` and `check_known`. So the fuzz target
+`setting_write` runs every path of the text that a `PATCH` can reach. `file` names the file in a
+refusal, and the path of the payload chooses the rules. `apply_payload` keeps the read of the file
+set and the refusal of a file that is not text. Before any edit, `edit_text` refuses a setting
+of more than three dotted parts, the most that a file holds (`update.aging.refresh_interval` of
+`zone.toml`), and names the number of parts with the start of the name alone. The other refusals
+of a setting give the name whole, which the limit of the body bounds. `too_deep` shortens it,
+because a name that a body of 8 MiB makes 100 000 parts long would otherwise come back whole in
+its message. A test holds the bound to the schemas of the raw types. The rules that
+the target holds live in `crates/config/tests/support/setting_write.rs`, which
+`tests/regressions.rs` shares, so a replay under `cargo test` checks what the fuzzer checks.
+
 ### A dry run
 
 `POST /api/server/check` and `POST /api/node/check` check a change the way the write path checks
@@ -709,9 +726,9 @@ the build. It also updates the manual page that names the route or the setting.
       blocks. ADR-092 is in `docs/00-project/02-decisions.md`, and `05-storage-layout.md` gains its
       sentence. `manual/configuration.md` and `manual/api.md` say what a `PATCH` does to the
       comments of an entry. (#330)
-- [ ] A fuzz target, `setting_write`, in a new `crates/config/fuzz/` workspace, with its seeds and
+- [x] A fuzz target, `setting_write`, in a new `crates/config/fuzz/` workspace, with its seeds and
       its `regressions/` folder. Its input is a file text, a setting and a TOML value or none. It
-      calls `config::edit_text(path, text, &payload)`, a public function over `set_in_text` and
+      calls `config::edit_text(file, text, &payload)`, a public function over `set_in_text` and
       `unset_in_text` that `apply_payload` calls too, so the target runs the code of the write path.
       `AGENTS.md` names it in the list of targets, with the crate that owns it.
 - [ ] A fuzz target, `settings_body`, in a new `crates/api/fuzz/` workspace: a JSON body through

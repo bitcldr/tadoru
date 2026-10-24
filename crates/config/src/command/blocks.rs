@@ -193,12 +193,38 @@ fn blocks_in_text(
         ));
     };
     before.remove(setting);
-    if after.remove(setting) != wanted || after != before {
+    let same = match (after.remove(setting), wanted) {
+        (Some(left), Some(right)) => same_toml(&left, &right),
+        (left, right) => left.is_none() && right.is_none(),
+    };
+    if !same || !same_toml_tables(&after, &before) {
         return Err(refused(
             "could not be written as blocks, and the file is left as it is",
         ));
     }
     Ok(changed)
+}
+
+/// Whether two values are the same, where a NaN is the same as a NaN: the text keeps the
+/// spelling of a value, and `nan` in another setting must not refuse the blocks.
+fn same_toml(left: &toml::Value, right: &toml::Value) -> bool {
+    match (left, right) {
+        (toml::Value::Float(left), toml::Value::Float(right)) => {
+            left == right || (left.is_nan() && right.is_nan())
+        }
+        (toml::Value::Array(left), toml::Value::Array(right)) => {
+            left.len() == right.len() && left.iter().zip(right).all(|(l, r)| same_toml(l, r))
+        }
+        (toml::Value::Table(left), toml::Value::Table(right)) => same_toml_tables(left, right),
+        _ => left == right,
+    }
+}
+
+fn same_toml_tables(left: &toml::Table, right: &toml::Table) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .all(|(key, value)| right.get(key).is_some_and(|other| same_toml(value, other)))
 }
 
 /// Whether a header of a table, or of an entry of an array of tables, starts at `at` or after it,
@@ -331,6 +357,17 @@ mod tests {
     fn write(text: &str, value: Option<&str>) -> String {
         let file = Path::new("/c/server.toml");
         replace_blocks(file, text, forward(), value).unwrap()
+    }
+
+    /// A `nan` in another setting is the same `nan` after the write, so the blocks are written
+    /// rather than refused as a change of another value.
+    #[test]
+    fn a_nan_elsewhere_does_not_refuse_the_blocks() {
+        let entry = "[{ suffix = \"lan\", to = [\"192.168.1.1\"] }]";
+        assert_eq!(
+            write("x = nan\n", Some(entry)),
+            "x = nan\n\n[[forward]]\nsuffix = \"lan\"\nto = [\"192.168.1.1\"]\n"
+        );
     }
 
     /// The keys come in the order of the rules, a key at its default is left out, and a key that
