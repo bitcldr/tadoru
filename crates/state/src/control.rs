@@ -356,6 +356,13 @@ const REVISIONS: &str = "SELECT id, revision, origin, actor, summary, state, pro
      FROM commands WHERE revision IS NOT NULL
      ORDER BY revision DESC LIMIT ?1";
 
+/// The query of [`ControlStore::revisions`] for a page below a revision. `revision` is `UNIQUE`,
+/// so SQLite seeks its index, and a page of old rows costs what the first page costs.
+const REVISIONS_BEFORE: &str = "SELECT id, revision, origin, actor, summary, state, problem,
+        generation, received_at, finished_at
+     FROM commands WHERE revision IS NOT NULL AND revision < ?2
+     ORDER BY revision DESC LIMIT ?1";
+
 /// The query of [`ControlStore::audit`]. It names the condition of the index `commands_audit`,
 /// so SQLite reads that index.
 const AUDIT: &str = "SELECT id, revision, origin, actor, summary, state, problem, generation,
@@ -1836,14 +1843,33 @@ impl ControlStore {
     /// `GET /api/revisions` lists. The filter runs before the limit, so a page of changes of
     /// records does not push the revisions off it. Review found the route filtering after the
     /// limit of the audit.
-    pub fn revisions(&self, limit: usize) -> Result<Vec<Recorded>, StoreError> {
+    ///
+    /// One page at a time: `before` keeps the rows with a smaller revision, and the next page
+    /// takes the smallest revision of this one. A row that arrives between two reads is newer than
+    /// both pages, so it moves no row of a later page (`04-revision-history.md`).
+    pub fn revisions(
+        &self,
+        before: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<Recorded>, StoreError> {
         let connection = self.lock();
+        let limit = limit.min(MAX_AUDIT_ROWS) as i64;
+        let (query, before) = match before {
+            // A number past what SQLite holds is above every revision, which is the first page.
+            Some(before) => (
+                REVISIONS_BEFORE,
+                Some(i64::try_from(before).unwrap_or(i64::MAX)),
+            ),
+            None => (REVISIONS, None),
+        };
         let mut statement = connection
-            .prepare(REVISIONS)
+            .prepare(query)
             .map_err(|error| StoreError::failed("preparing the revisions query", &error))?;
-        let rows = statement
-            .query_map(params![limit.min(MAX_AUDIT_ROWS) as i64], row_to_recorded)
-            .map_err(|error| StoreError::failed("reading the revisions", &error))?;
+        let rows = match before {
+            Some(before) => statement.query_map(params![limit, before], row_to_recorded),
+            None => statement.query_map(params![limit], row_to_recorded),
+        }
+        .map_err(|error| StoreError::failed("reading the revisions", &error))?;
         collect(rows)
     }
 
@@ -2846,12 +2872,26 @@ mod tests {
         );
         assert!(store.last_failure().unwrap().is_none());
         let revisions: Vec<CommandId> = store
-            .revisions(2)
+            .revisions(None, 2)
             .unwrap()
             .into_iter()
             .map(|row| row.id)
             .collect();
         assert_eq!(revisions, [id("k1"), id("c2")], "filtered before the limit");
+        let below = |before: u64| -> Vec<CommandId> {
+            store
+                .revisions(Some(before), 10)
+                .unwrap()
+                .into_iter()
+                .map(|row| row.id)
+                .collect()
+        };
+        // The page below a revision holds the smaller ones alone, the row of updates still left
+        // out. Control: the page below a number past every revision is the first page.
+        assert_eq!(below(3), [id("c2"), id("c1")]);
+        assert_eq!(below(2), [id("c1")]);
+        assert_eq!(below(1), Vec::<CommandId>::new());
+        assert_eq!(below(u64::MAX), [id("k1"), id("c2"), id("c1")]);
     }
 
     /// Migration 3 makes the table of commands again. Every row keeps its revision, and every

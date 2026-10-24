@@ -6690,7 +6690,7 @@ pub(super) mod tests {
             "{text}"
         );
         assert!(serves(&live, "a") && serves(&live, "b"));
-        let revisions = manager.control.revisions(10).unwrap().len();
+        let revisions = manager.control.revisions(None, 10).unwrap().len();
         assert_eq!(
             manager
                 .checkpoint(&example_test(), crate::command::tests::by_hand(), 310)
@@ -6699,7 +6699,10 @@ pub(super) mod tests {
                 revision: applied.revision
             }
         );
-        assert_eq!(manager.control.revisions(10).unwrap().len(), revisions);
+        assert_eq!(
+            manager.control.revisions(None, 10).unwrap().len(),
+            revisions
+        );
         // The audit lists the checkpoint, which is a revision.
         let audit = manager.audit(0, 10).unwrap();
         assert!(
@@ -7829,7 +7832,7 @@ pub(super) mod tests {
             assert!(error.to_string().contains(words), "{words}: {error}");
         };
         // No revision is spent where the refusal comes before the row.
-        let spent = |manager: &ConfigManager| manager.control.revisions(10).unwrap().len();
+        let spent = |manager: &ConfigManager| manager.control.revisions(None, 10).unwrap().len();
         let (dir, manager, _live) = serving();
         let before = spent(&manager);
         refusal(&manager, "it has no journal");
@@ -8630,7 +8633,7 @@ pub(super) mod tests {
     fn failed_checkpoints(manager: &ConfigManager) -> usize {
         manager
             .control
-            .revisions(1_000)
+            .revisions(None, 1_000)
             .unwrap()
             .iter()
             .filter(|row| {
@@ -9190,7 +9193,8 @@ pub(super) mod tests {
         // The marks of the journal across a hand edit of a dynamic zone.
         crate::command::hand_edit::uncheck_hand_edits();
         let t0 = std::time::Instant::now();
-        let revisions = |manager: &ConfigManager| manager.control.revisions(1_000).unwrap().len();
+        let revisions =
+            |manager: &ConfigManager| manager.control.revisions(None, 1_000).unwrap().len();
         let entries = |manager: &ConfigManager| {
             let checkpoints = manager.checkpoints.lock().unwrap();
             checkpoints.due.len() + checkpoints.failed.len()

@@ -296,7 +296,7 @@ Each task that adds a route or a field writes `manual/api.md` again in the same 
 `TADORU_WRITE_API_REFERENCE=1 cargo test -p api reference`, or `crates/api/src/reference.rs` fails
 the build. It also updates the manual page that names the route.
 
-- [ ] Paging of `GET /api/revisions`: `before` and `limit`, the query of `ControlStore`, the 400 as
+- [x] Paging of `GET /api/revisions`: `before` and `limit`, the query of `ControlStore`, the 400 as
       a problem, and `running` in `Revision`. `manual/api.md` written again.
 - [ ] `restorable` in `Revision`, with `Generations::try_revisions`, `ConfigManager::kept` and the
       500 on a listing that fails. `manual/api.md` written again. (#334)
