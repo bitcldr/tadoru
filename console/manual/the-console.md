@@ -6,8 +6,8 @@ top bar is above the page. Use the sidebar to open a page, change the theme and 
 ## The sidebar
 
 The top of the sidebar shows "Tadoru" and "DNS server", with the name of the node, such as "DNS
-server dns1". After you change the name on the This node page, the new name shows when you
-open another page. Click it to open the overview.
+server dns1". After you save a new name on the This node page, the new name shows at once.
+Click it to open the overview.
 
 The pages are in four groups:
 
