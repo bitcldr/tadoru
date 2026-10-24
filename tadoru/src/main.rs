@@ -807,12 +807,8 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     //
     // It runs before anything else touches the state root, so the pointer is
     // settled before anything reads it.
-    let manager = config::ConfigManager::open(&roots)?
+    let manager = with_hooks(config::ConfigManager::open(&roots)?, &reload)
         .with_live(Arc::clone(&live))
-        .with_preflight({
-            let reload = Arc::clone(&reload);
-            Box::new(move |snapshot: &config::Snapshot| reload.bind_for(snapshot))
-        })
         .with_commit({
             let reload = Arc::clone(&reload);
             Box::new(move |snapshot: &config::Snapshot| reload.commit(snapshot))
@@ -2103,9 +2099,48 @@ struct Reload {
     serving: Arc<arc_swap::ArcSwap<tadoru_core::Serving>>,
 }
 
+/// What the check half of the preflight built, for the bind half of the same snapshot
+/// (`10-web-console/03-settings-forms.md`).
+struct Checked {
+    /// The certificate of the TLS listeners, built once.
+    certificate: listeners::Built,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread ran [`Reload::check_for`], for the tests that count it.
+    static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// `manager` with the two hooks of `reload`: the preflight of a save, a recovery and a checkpoint,
+/// and the check of a dry run, which binds nothing.
+fn with_hooks(manager: config::ConfigManager, reload: &Arc<Reload>) -> config::ConfigManager {
+    let preflight = Arc::clone(reload);
+    let check = Arc::clone(reload);
+    manager
+        .with_preflight(Box::new(move |snapshot: &config::Snapshot| {
+            preflight.bind_for(snapshot)
+        }))
+        .with_check(Box::new(move |snapshot: &config::Snapshot| {
+            check.check_for(snapshot).map(drop)
+        }))
+}
+
 impl Reload {
-    /// Bind what this generation needs, and refuse it when that fails.
+    /// Bind what this generation needs, and refuse it when that fails: the check half, then the
+    /// bind half, once each.
     fn bind_for(&self, snapshot: &config::Snapshot) -> Result<(), String> {
+        let checked = self.check_for(snapshot)?;
+        self.bind_checked(snapshot, checked)
+    }
+
+    /// Every refusal of this generation that binds nothing, and the certificate it serves.
+    ///
+    /// It holds no port: the trial bind of `outbound_addresses` closes its socket at once. It
+    /// leaves what an earlier preflight bound as it is, so a dry run moves nothing.
+    fn check_for(&self, snapshot: &config::Snapshot) -> Result<Checked, String> {
+        #[cfg(test)]
+        CHECKS.with(|checks| checks.set(checks.get() + 1));
         // Before the sockets, because this one is refused rather than bound.
         // Refusing here rather than at startup alone is deliberate: an operator
         // who sets it gets the message when they apply the change, instead of
@@ -2127,7 +2162,14 @@ impl Reload {
             .map(certificates::load)
             .transpose()
             .map_err(|refused| refused.to_string())?;
-        self.listeners.bind_for(snapshot, certificate)
+        let certificate = self.listeners.certificate_for(snapshot, certificate)?;
+        Ok(Checked { certificate })
+    }
+
+    /// Bind the listeners of this generation with what [`Reload::check_for`] built for it. It
+    /// refuses only a bind.
+    fn bind_checked(&self, snapshot: &config::Snapshot, checked: Checked) -> Result<(), String> {
+        self.listeners.bind_checked(snapshot, checked.certificate)
     }
 
     /// The settings for `snapshot`, with the recursive mode's store kept where its budget and its
@@ -3962,6 +4004,182 @@ mod tests {
         reload
             .bind_for(&snapshot)
             .expect("the same files at 0600 pass");
+    }
+
+    /// The roots of a server under `dir`, made, with `node` as the text of `node.toml`.
+    fn roots_with(dir: &std::path::Path, node: &str) -> Roots {
+        let decided = |name: &str| config::Decided {
+            path: dir.join(name),
+            source: config::Source::Flag,
+        };
+        let roots = Roots {
+            config: decided("config"),
+            state: decided("state"),
+            runtime: decided("run"),
+        };
+        config::prepare(&roots).unwrap();
+        std::fs::write(roots.config.path.join("node.toml"), node).unwrap();
+        roots
+    }
+
+    /// Whether something holds `address` over TCP.
+    fn held(address: SocketAddr) -> bool {
+        std::net::TcpListener::bind(address).is_err()
+    }
+
+    /// The `node.toml` of `address`, with the two files of a certificate.
+    fn node_naming(address: SocketAddr, chain: &std::path::Path, key: &std::path::Path) -> String {
+        format!(
+            "listen = [\"{address}\"]\ntls_certificate_file = {:?}\ntls_private_key_file = {:?}\n",
+            chain.display().to_string(),
+            key.display().to_string(),
+        )
+    }
+
+    /// A save runs the check half of the preflight once, and the bind half after it. A save whose
+    /// check refuses binds nothing and gives back nothing, and a check alone leaves what the last
+    /// save bound.
+    #[test]
+    fn a_save_runs_the_check_half_once_and_binds_after_it() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let first = listeners::tests::free_address();
+        let roots = roots_with(dir.path(), &format!("listen = [\"{first}\"]\n"));
+        let reload = Arc::new(test_reload(&runtime, &roots.config.path));
+        let manager = with_hooks(config::ConfigManager::open(&roots).unwrap(), &reload);
+        manager.adopt(100).unwrap();
+        let checks = || CHECKS.with(std::cell::Cell::get);
+        let node = |id: &str, content: String| config::Command {
+            id: config::CommandId::new(id).unwrap(),
+            origin: config::ChangeOrigin::Filesystem,
+            revision: None,
+            payload: config::Payload::ReplaceFile {
+                path: std::path::PathBuf::from("node.toml"),
+                content,
+            },
+        };
+
+        // The save of an address that nothing held before it, so only its own bind holds it.
+        let saved = listeners::tests::free_address();
+        assert!(!held(saved));
+        let before = checks();
+        manager
+            .submit(node("saved", format!("listen = [\"{saved}\"]\n")), 200)
+            .unwrap();
+        assert_eq!(checks(), before + 1, "the checks of one save");
+        assert!(held(saved), "the save did not bind its listener");
+
+        // A check alone, of a revision that passes it: it binds nothing, and what the save bound
+        // stays bound.
+        let third = listeners::tests::free_address();
+        if let Err(problem) = reload.check_for(&listeners::tests::listening_on(3, &[third])) {
+            panic!("the check refused a revision that passes it: {problem}");
+        }
+        assert_eq!(checks(), before + 2);
+        assert!(!held(third), "a check bound an address");
+        assert!(held(saved), "a check gave back what the save bound");
+
+        // A save that the check refuses never reaches the bind of its new address, which another
+        // socket holds, so a bind before the check would refuse with that bind instead.
+        let second = listeners::tests::free_address();
+        let _holder = std::net::TcpListener::bind(second).unwrap();
+        let missing = dir.path().join("missing.pem");
+        let refused = manager
+            .submit(
+                node("refused", node_naming(second, &missing, &missing)),
+                300,
+            )
+            .expect_err("a certificate file that does not read")
+            .to_string();
+        assert!(refused.contains("tls_certificate_file"), "{refused}");
+        assert!(!refused.contains("cannot listen on"), "{refused}");
+        assert_eq!(checks(), before + 3, "the checks of a refused save");
+        assert!(held(saved), "a refused check gave back what the save bound");
+    }
+
+    /// A revision the last run staged and did not flip, whose `node.toml` names a certificate file
+    /// that does not read, is written off by the recovery with the reason, and the pointer stays
+    /// where it was. The check half runs once. Control: the same revision with files that read is
+    /// activated.
+    #[test]
+    fn the_recovery_writes_off_a_staged_revision_whose_certificate_does_not_read() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        for unreadable in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let address = listeners::tests::free_address();
+            let roots = roots_with(dir.path(), &format!("listen = [\"{address}\"]\n"));
+            let manager = config::ConfigManager::open(&roots).unwrap();
+            manager.adopt(100).unwrap();
+            let fixture = certificates::tests::fixture;
+            let placed = certificates::tests::placed;
+            let chain = match unreadable {
+                true => dir.path().join("missing.pem"),
+                false => placed(dir.path(), "chain.pem", &fixture("p256.crt"), 0o644),
+            };
+            let key = placed(dir.path(), "key.pem", &fixture("p256.key"), 0o600);
+
+            // What a crash between the stage and the flip leaves: the row staged with revision 2.
+            let mut files = manager.files_of(1).unwrap();
+            files.insert(
+                std::path::PathBuf::from("node.toml"),
+                (
+                    node_naming(address, &chain, &key).into_bytes(),
+                    config::Scope::Local,
+                ),
+            );
+            let control = state::ControlStore::open(&roots.state.path).unwrap();
+            let id = config::CommandId::new("staged").unwrap();
+            control
+                .record(&id, &config::ChangeOrigin::Filesystem, "node.toml", 200)
+                .unwrap();
+            let staged = manager
+                .generations()
+                .stage(2, Some(1), &files, Vec::new())
+                .unwrap();
+            control
+                .stage(&id, &staged.generation().to_bytes().unwrap())
+                .unwrap();
+            drop(manager);
+
+            let reload = Arc::new(test_reload(&runtime, &roots.config.path));
+            let manager = with_hooks(config::ConfigManager::open(&roots).unwrap(), &reload);
+            let before = CHECKS.with(std::cell::Cell::get);
+            let recovered = manager.recover(300).unwrap();
+            assert_eq!(CHECKS.with(std::cell::Cell::get), before + 1);
+            let row = control.get(&id).unwrap().unwrap();
+            if !unreadable {
+                assert_eq!(
+                    recovered.finished,
+                    std::slice::from_ref(&id),
+                    "{recovered:?}"
+                );
+                assert_eq!(manager.generations().current().unwrap(), Some(2));
+                assert_eq!(row.state, tadoru_core::CommandState::Activated);
+                continue;
+            }
+            let [(written_off, problem)] = recovered.unfinishable.as_slice() else {
+                panic!("{recovered:?}");
+            };
+            assert_eq!(*written_off, id);
+            assert!(recovered.finished.is_empty(), "{recovered:?}");
+            assert_eq!(
+                *problem,
+                format!(
+                    "node.toml: tls_certificate_file names {}, which does not open: No such file \
+                     or directory (os error 2)",
+                    chain.display()
+                )
+            );
+            assert_eq!(row.state, tadoru_core::CommandState::Failed);
+            assert_eq!(row.problem.as_ref(), Some(problem));
+            assert_eq!(manager.generations().current().unwrap(), Some(1));
+        }
     }
 
     /// In a build without the feature `console`, a generation asking for the console on a network

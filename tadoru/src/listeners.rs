@@ -5,7 +5,7 @@
 //! change the difference.
 //!
 //! The order is what makes it safe, and it is the order in `07-hot-reload.md`.
-//! Binding happens **before** the generation is published, in [`Listeners::bind_for`],
+//! Binding happens **before** the generation is published, in [`Listeners::bind_checked`],
 //! which the configuration write path calls as its preflight. Publishing is a
 //! pointer write. Serving is handing an already-bound socket to a task. Only the
 //! first of the three can fail, and when it does, nothing has changed.
@@ -132,6 +132,10 @@ impl Prepared {
         }
     }
 }
+
+/// The certificate that the check half of the preflight built, for the bind half of the same
+/// snapshot. Opaque outside this module.
+pub(crate) struct Built(Certificate);
 
 /// What the commit does to the certificate the TLS listeners serve.
 enum Certificate {
@@ -487,33 +491,24 @@ impl Listeners {
         )
     }
 
-    /// Bind whatever this snapshot asks for and is not already served, and build the TLS
-    /// configuration of `certificate` where its files changed.
+    /// Bind whatever this snapshot asks for and is not already served, and keep it with
+    /// `certificate`, which [`Listeners::certificate_for`] built for the same snapshot.
     ///
-    /// This is the preflight. It runs on the thread that submits the command,
-    /// with the configuration lock held and no async runtime, which is why the
-    /// binds are synchronous.
-    ///
-    /// `certificate` is what the caller loaded from the files the snapshot names, and `None`
-    /// where it names none. The caller loads it because the judgement of a file belongs to the
-    /// binary, and this set only serves what passed.
+    /// This is the bind half of the preflight. It runs on the thread that submits the command,
+    /// with the configuration lock held and no async runtime, which is why the binds are
+    /// synchronous. It refuses only a bind (`10-web-console/03-settings-forms.md`).
     ///
     /// An address that is already served is not rebound. `SO_REUSEPORT` would
     /// allow it, and binding a second set of sockets for an address that is
     /// already answering would spread that address's traffic across sockets
     /// nobody is going to serve.
-    pub fn bind_for(
-        &self,
-        snapshot: &Snapshot,
-        certificate: Option<certificates::Loaded>,
-    ) -> Result<(), String> {
+    pub fn bind_checked(&self, snapshot: &Snapshot, certificate: Built) -> Result<(), String> {
         // Whatever a previous preflight left belonged to a command that was
         // refused, and its sockets are still bound. They go **before** anything
         // is bound here, or this bind fails against our own leftovers when the
         // new generation asks for the same address. Found by review.
         self.forget_prepared();
-
-        let certificate = self.certificate_for(snapshot, certificate)?;
+        let Built(certificate) = certificate;
 
         let served: Vec<(Kind, SocketAddr)> = match self.running.lock() {
             Ok(running) => running.keys().copied().collect(),
@@ -656,7 +651,20 @@ impl Listeners {
     }
 
     /// What the commit does to the certificate, with the configuration built where it changed.
-    fn certificate_for(
+    ///
+    /// `loaded` is what the caller loaded from the files the snapshot names, and `None` where it
+    /// names none. The caller loads it because the judgement of a file belongs to the binary, and
+    /// this set only serves what passed. Part of the check half of the preflight: it reads what
+    /// serves and binds nothing.
+    pub(crate) fn certificate_for(
+        &self,
+        snapshot: &Snapshot,
+        loaded: Option<certificates::Loaded>,
+    ) -> Result<Built, String> {
+        self.certificate_of(snapshot, loaded).map(Built)
+    }
+
+    fn certificate_of(
         &self,
         snapshot: &Snapshot,
         loaded: Option<certificates::Loaded>,
@@ -1708,11 +1716,24 @@ pub(crate) mod tests {
     use super::*;
     use config::{Node, Server, Snapshot};
 
+    impl Listeners {
+        /// The two parts of the preflight that this set runs, in the order of `Reload::bind_for`:
+        /// the certificate of `loaded`, then the bind.
+        pub(crate) fn bind_for(
+            &self,
+            snapshot: &Snapshot,
+            loaded: Option<certificates::Loaded>,
+        ) -> Result<(), String> {
+            let certificate = self.certificate_for(snapshot, loaded)?;
+            self.bind_checked(snapshot, certificate)
+        }
+    }
+
     /// A snapshot that listens on these addresses and nothing else.
     ///
     /// Built through the validating path, so the addresses go through the same
     /// checks a file's would.
-    fn listening_on(revision: u64, addresses: &[SocketAddr]) -> Snapshot {
+    pub(crate) fn listening_on(revision: u64, addresses: &[SocketAddr]) -> Snapshot {
         listening_with(revision, addresses, 1)
     }
 
