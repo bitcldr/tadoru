@@ -262,3 +262,240 @@ fn the_rows_with_a_place_come_by_zone_journal_and_sequence() {
         ]
     );
 }
+
+/// A row that does not read is its own error, in its place in the list, and the other rows read:
+/// a key id that is not 16 octets, a command with no zone, a command with two, and an `applied`
+/// row whose place another command holds.
+#[test]
+fn a_row_that_does_not_read_is_its_own_error_in_its_place() {
+    let hex = |octet: u8| format!("{:032x}", u128::from_be_bytes([octet; 16]));
+    for (case, wrong, problem) in [
+        (
+            "no zone",
+            "DROP TRIGGER record_change_zone_stays_on_delete;
+             DELETE FROM command_zones WHERE command = (SELECT command FROM record_changes
+                                                         WHERE key_id = zeroblob(16));",
+            "a command, a zone or a witness that its row does not have",
+        ),
+        (
+            "two zones",
+            "DROP TRIGGER record_change_zone_stays_on_insert;
+             INSERT INTO command_zones SELECT command, 'z-test' FROM record_changes
+               WHERE key_id = zeroblob(16);",
+            "a command, a zone or a witness that its row does not have",
+        ),
+        (
+            "another holder",
+            "DROP TRIGGER record_change_place_on_delete;
+             DELETE FROM journal_places WHERE command = (SELECT command FROM record_changes
+                                                          WHERE key_id = zeroblob(16));
+             INSERT INTO commands (id, origin, summary, state, received_at)
+               VALUES ('other', 'dynamic-update', 'an update', 'activated', 1);
+             INSERT INTO journal_places SELECT 'other', journal, sequence FROM record_changes
+               WHERE key_id = zeroblob(16);",
+            "a command, a zone or a witness that its row does not have",
+        ),
+        (
+            "a long key",
+            "DROP TRIGGER record_change_settles_once;
+             PRAGMA ignore_check_constraints = ON;
+             UPDATE record_changes SET key_id = zeroblob(17) WHERE key_id = zeroblob(16);",
+            "a key id that is not 16 octets",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::open(dir.path()).unwrap();
+        settled(&store, 0, "a-test", place(1, 2), applied());
+        pending(&store, 1, "a-test", place(1, 3));
+        settled(&store, 2, "b-test", place(2, 1), failed());
+        damage(&store, wrong);
+        let rows = seen(&store);
+        let [first, second, third] = rows.as_slice() else {
+            panic!("{case}: {rows:?}")
+        };
+        assert!(
+            matches!(second, Ok((1, PlacedResult::Pending, ..))),
+            "{case}: {rows:?}"
+        );
+        assert!(
+            matches!(third, Ok((2, PlacedResult::Failed, ..))),
+            "{case}: {rows:?}"
+        );
+        let id = match case {
+            "a long key" => {
+                let rowid: i64 = store
+                    .lock_for_tests()
+                    .query_row(
+                        "SELECT rowid FROM record_changes WHERE key_id = zeroblob(17)",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                format!("row {rowid}")
+            }
+            _ => hex(0),
+        };
+        assert_eq!(first, &Err((id, problem.to_owned())), "{case}");
+    }
+}
+
+/// Each column of a row is read by the rules of the read of one row, so a damaged column is an
+/// error of its row, named by its key, in its place in the list: the caller, the fingerprint, the
+/// precondition, a column that its result needs or does not hold, the status, the body, the
+/// version, the outcomes and the serial (R8A-001). A row of a quiet result that holds a place is
+/// listed too, as an error (R8A-002).
+#[test]
+fn each_column_that_does_not_read_is_an_error_of_its_row() {
+    let hex = |octet: u8| format!("{:032x}", u128::from_be_bytes([octet; 16]));
+    for (case, set, problem) in [
+        ("caller", "caller = ''", "a caller that a row does not keep"),
+        (
+            "fingerprint",
+            "fingerprint = zeroblob(31)",
+            "a fingerprint that is not 32 octets",
+        ),
+        (
+            "precondition",
+            "precondition = 'a' || char(1)",
+            "a precondition that a row does not keep",
+        ),
+        (
+            "outcomes missing",
+            "outcomes = NULL",
+            "a result without a column that it needs",
+        ),
+        (
+            "rule held",
+            "rule = 'kind'",
+            "a column that its result does not hold",
+        ),
+        (
+            "status",
+            "status = 404",
+            "a status that its result does not have",
+        ),
+        ("body", "body = zeroblob(16385)", "a column past its bound"),
+        (
+            "version",
+            "version = zeroblob(15)",
+            "a version that is not 16 octets",
+        ),
+        (
+            "outcomes",
+            "outcomes = x'ff'",
+            "an outcome that no line has",
+        ),
+        ("serial", "serial = -1", "a serial past its range"),
+        (
+            "quiet with a place",
+            "result = 'unchanged'",
+            "a command, a zone or a witness that its row does not have",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::open(dir.path()).unwrap();
+        settled(&store, 0, "a-test", place(1, 2), applied());
+        pending(&store, 1, "a-test", place(1, 3));
+        damage(
+            &store,
+            &format!(
+                "DROP TRIGGER record_change_settles_once;
+                 PRAGMA ignore_check_constraints = ON;
+                 UPDATE record_changes SET {set} WHERE key_id = zeroblob(16);"
+            ),
+        );
+        let rows = seen(&store);
+        let [first, second] = rows.as_slice() else {
+            panic!("{case}: {rows:?}")
+        };
+        assert_eq!(first, &Err((hex(0), problem.to_owned())), "{case}");
+        assert!(
+            matches!(second, Ok((1, PlacedResult::Pending, ..))),
+            "{case}: {rows:?}"
+        );
+    }
+}
+
+/// A current era that does not read is the error of the whole list.
+#[test]
+fn an_era_that_does_not_read_fails_the_whole_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ControlStore::open(dir.path()).unwrap();
+    pending(&store, 1, "a-test", place(1, 3));
+    assert_eq!(seen(&store).len(), 1);
+    damage(
+        &store,
+        "DROP TRIGGER record_change_era_moves_up;
+         PRAGMA ignore_check_constraints = ON;
+         UPDATE record_change_era SET era = 0;",
+    );
+    let listed = store.placed_record_changes();
+    assert!(
+        matches!(
+            &listed,
+            Err(StoreError::Unreadable {
+                table: "record_change_era",
+                ..
+            })
+        ),
+        "{listed:?}"
+    );
+}
+
+/// The list reads `record_changes` whole and nothing else: every other table is a search by its
+/// key, once per row.
+#[test]
+fn the_list_scans_record_changes_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ControlStore::open(dir.path()).unwrap();
+    let connection = store.lock_for_tests();
+    let mut statement = connection
+        .prepare(&format!("EXPLAIN QUERY PLAN {}", super::statement()))
+        .unwrap();
+    let details: Vec<String> = statement
+        .query_map([1], |row| row.get::<_, String>(3))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let scans: Vec<&String> = details
+        .iter()
+        .filter(|detail| detail.starts_with("SCAN"))
+        .collect();
+    assert_eq!(scans, ["SCAN r"], "{details:?}");
+    // The commands, the zones, the places and the highest sequences, each by its whole key or
+    // by an index of one column, never a range.
+    for alias in ["c", "z", "p", "h"] {
+        assert!(
+            details
+                .iter()
+                .any(|detail| detail.starts_with(&format!("SEARCH {alias} USING"))),
+            "{alias}: {details:?}"
+        );
+    }
+    assert!(
+        details
+            .iter()
+            .filter(|detail| detail.starts_with("SEARCH"))
+            .all(|detail| detail.ends_with("=?)")),
+        "{details:?}"
+    );
+    // The holder of the place, and the witness of `applied`, by the primary key of the places.
+    let by_place =
+        "SEARCH p USING INDEX sqlite_autoindex_journal_places_1 (journal=? AND sequence=?)";
+    assert_eq!(
+        details.iter().filter(|detail| *detail == by_place).count(),
+        2,
+        "{details:?}"
+    );
+}
+
+/// The holder of a place is the command that `journal_places` gives for it, or none.
+#[test]
+fn the_holder_of_a_place_is_its_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ControlStore::open(dir.path()).unwrap();
+    let (_, command) = settled(&store, 1, "a-test", place(1, 2), applied());
+    assert_eq!(store.holder_of(place(1, 2)).unwrap(), Some(command));
+    assert_eq!(store.holder_of(place(1, 3)).unwrap(), None);
+    assert_eq!(store.holder_of(place(2, 2)).unwrap(), None);
+}

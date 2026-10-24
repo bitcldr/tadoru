@@ -3,12 +3,13 @@
 //! `09-authoritative-zones/07-zone-types.md`). The start checks each settled row against the
 //! journal of its zone, and decides each pending row.
 
+use rusqlite::OptionalExtension as _;
 use rusqlite::types::ValueRef;
 use tadoru_core::CommandId;
 
 use super::super::{ControlStore, JournalPlace, hex};
 use super::kinds::{RecordChange, RecordKey, RecordResult, RecordSettled};
-use super::stored::Raw;
+use super::stored::{BOUNDED, RELATED, Raw};
 use crate::error::StoreError;
 
 /// The result of a row that names a place in a journal.
@@ -78,26 +79,36 @@ impl PlacedRecordChange {
     }
 }
 
-/// The one statement of [`ControlStore::placed_record_changes`]. Each row whose result can name a
-/// place comes, and each row that holds a place whatever its result, a damaged one included, in the
-/// order of its zone, its journal, its sequence and its row id. The columns 0 to 17 are those of the
-/// read of one row ([`Raw::of`]). Then come the row id, the key id where it is 16 octets, the state
-/// of the command, the zone and the holder of the place.
-const STATEMENT: &str =
-    "SELECT r.command, r.caller, r.fingerprint, r.precondition, r.revision, r.result,
-        r.settled_at, r.journal, r.sequence, r.outcomes, r.serial, r.version, r.rule,
-        r.list, r.line, r.excerpt, r.status, r.body,
-        r.rowid,
-        CASE WHEN typeof(r.key_id) = 'blob' AND octet_length(r.key_id) = 16
-             THEN r.key_id END,
-        (SELECT c.state FROM commands c WHERE c.id = r.command),
-        (SELECT min(z.zone) FROM command_zones z WHERE z.command = r.command) AS zone,
-        (SELECT p.command FROM journal_places p
-          WHERE p.journal = r.journal AND p.sequence = r.sequence)
- FROM record_changes r
- WHERE coalesce(r.result, '') NOT IN ('unchanged', 'not_held', 'refused')
-    OR r.journal IS NOT NULL OR r.sequence IS NOT NULL
- ORDER BY zone, r.journal, r.sequence, r.rowid";
+/// The one statement of [`ControlStore::placed_record_changes`]. `?1` is the current era. Each row
+/// whose result can name a place comes, and each row that holds a place whatever its result, a
+/// damaged one included, in the order of its zone, its journal, its sequence and its row id. The
+/// columns 0 to 17 are those of the read of one row ([`Raw::of`]). Then come the row id, the key id
+/// where it is 16 octets, whether the row keeps its bounds, its era and its flag, and the rules of
+/// migration 10 beside it (`RELATED`), and then the state of the command, the zone and the holder
+/// of the place.
+fn statement() -> String {
+    format!(
+        "SELECT r.command, r.caller, r.fingerprint, r.precondition, r.revision, r.result,
+                r.settled_at, r.journal, r.sequence, r.outcomes, r.serial, r.version, r.rule,
+                r.list, r.line, r.excerpt, r.status, r.body,
+                r.rowid,
+                CASE WHEN typeof(r.key_id) = 'blob' AND octet_length(r.key_id) = 16
+                     THEN r.key_id END,
+                {BOUNDED},
+                typeof(r.era) = 'integer' AND r.era BETWEEN 1 AND ?1
+                  AND typeof(r.counts_shared_quotas) = 'integer'
+                  AND r.counts_shared_quotas IN (0, 1),
+                {RELATED},
+                (SELECT c.state FROM commands c WHERE c.id = r.command),
+                (SELECT min(z.zone) FROM command_zones z WHERE z.command = r.command) AS zone,
+                (SELECT p.command FROM journal_places p
+                  WHERE p.journal = r.journal AND p.sequence = r.sequence)
+         FROM record_changes r
+         WHERE coalesce(r.result, '') NOT IN ('unchanged', 'not_held', 'refused')
+            OR r.journal IS NOT NULL OR r.sequence IS NOT NULL
+         ORDER BY zone, r.journal, r.sequence, r.rowid"
+    )
+}
 
 impl ControlStore {
     /// Every row of `record_changes` whose result names a place in a journal, pending, `applied`,
@@ -106,8 +117,11 @@ impl ControlStore {
     /// recovery of a start reads it once (ADR-095 Decision 6, ADR-170). Each row is read whole, by
     /// every rule of the read of one row but the window. A row that does not read is its
     /// [`StoreError::Unreadable`] in its place in the list, so it hides no other row: a key id that
-    /// is not 16 octets, a column that its result does not hold, or any other column that does not
-    /// read. An error of SQL is the error of the whole list.
+    /// is not 16 octets, a column past its bound, an era or a flag that a row does not keep, a
+    /// command, a zone or a witness that breaks the rules of migration 10 (a command with no zone
+    /// or two among them), a column that its result does not hold, or any other column that does
+    /// not read. An error of SQL, or a current era that does not read, is the error of the whole
+    /// list.
     pub fn placed_record_changes(
         &self,
     ) -> Result<Vec<Result<PlacedRecordChange, StoreError>>, StoreError> {
@@ -116,13 +130,59 @@ impl ControlStore {
         };
         let mut connection = self.lock();
         let transaction = connection.transaction().map_err(failed)?;
-        let mut statement = transaction.prepare(STATEMENT).map_err(failed)?;
+        let era: Option<i64> = transaction
+            .query_row(
+                "SELECT CASE WHEN typeof(era) = 'integer' AND era >= 1 THEN era END
+                 FROM record_change_era WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(failed)?
+            .flatten();
+        let Some(era) = era else {
+            return Err(StoreError::unreadable(
+                "record_change_era",
+                String::from("1"),
+                "a current era that is not a whole number of 1 or more",
+            ));
+        };
+        let mut statement = transaction.prepare(&statement()).map_err(failed)?;
         let rows = statement
-            .query_map([], |row| Ok(placed(row)))
+            .query_map([era], |row| Ok(placed(row)))
             .map_err(failed)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(failed)?;
         Ok(rows)
+    }
+
+    /// The command that holds `place` in `journal_places`, or `None` where none does. A command id
+    /// that does not read is [`StoreError::Unreadable`].
+    pub fn holder_of(&self, place: JournalPlace) -> Result<Option<CommandId>, StoreError> {
+        let failed = |error: rusqlite::Error| StoreError::failed("reading a place", &error);
+        let (journal, sequence) = place.row()?;
+        let holder: Option<String> = self
+            .lock()
+            .query_row(
+                "SELECT CASE WHEN typeof(command) = 'text' THEN command END
+                 FROM journal_places WHERE journal = ?1 AND sequence = ?2",
+                rusqlite::params![journal.as_slice(), sequence],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(failed)?
+            .map(|holder: Option<String>| holder.unwrap_or_default());
+        holder
+            .map(|holder| {
+                CommandId::new(holder).ok_or_else(|| {
+                    StoreError::unreadable(
+                        "journal_places",
+                        format!("{}:{sequence}", hex(&journal)),
+                        "a command id that does not read",
+                    )
+                })
+            })
+            .transpose()
     }
 }
 
@@ -141,6 +201,20 @@ fn placed(row: &rusqlite::Row<'_>) -> Result<PlacedRecordChange, StoreError> {
         ));
     };
     let broken = |problem: &str| StoreError::unreadable("record_changes", hex(&key), problem);
+    let holds = |index: usize| matches!(row.get_ref(index), Ok(ValueRef::Integer(1)));
+    if !holds(20) {
+        return Err(broken("a column past its bound"));
+    }
+    if !holds(21) {
+        return Err(broken(
+            "an era or a flag of the quotas that a row does not keep",
+        ));
+    }
+    if !holds(22) {
+        return Err(broken(
+            "a command, a zone or a witness that its row does not have",
+        ));
+    }
     let key = RecordKey::new(key);
     let change = Raw::of(row)
         .and_then(|raw| raw.read(&key))
@@ -158,18 +232,18 @@ fn placed(row: &rusqlite::Row<'_>) -> Result<PlacedRecordChange, StoreError> {
         Ok(ValueRef::Text(text)) => std::str::from_utf8(text).ok(),
         _ => None,
     };
-    let received = match text(20) {
+    let received = match text(23) {
         Some(state) => state == "received",
         None => return Err(broken("a command with no state")),
     };
-    let zone = text(21)
+    let zone = text(24)
         .filter(|zone| !zone.is_empty())
         .ok_or_else(|| broken("a zone that does not read"))?
         .to_owned();
-    let holder = match row.get_ref(22) {
+    let holder = match row.get_ref(25) {
         Ok(ValueRef::Null) => None,
         _ => Some(
-            text(22)
+            text(25)
                 .and_then(CommandId::new)
                 .ok_or_else(|| broken("a holder of its place that does not read"))?,
         ),
