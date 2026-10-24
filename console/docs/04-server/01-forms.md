@@ -69,9 +69,9 @@ still_stored? }`. `still_stored` lists `{ column, rows?, clear_with }` for each 
   same body is the same command. A 200 replay has an empty `still_stored`.
 - `setting` of a 422 is the name in the file, such as `max_retries`, `forwarders[2]` or
   `zones.retry`.
-- Three changes apply only after a restart: a move of `metrics_listen`, turning it off, and
-  `udp_workers`. Turning `metrics_listen` on applies at once. The schema does not say which
-  settings wait for a restart (C7), so the console keeps the list.
+- Four changes apply only after a restart: a move of `metrics_listen`, turning it off, a new
+  `udp_workers`, and a longer `clock_grace_minutes`. Turning `metrics_listen` on applies at once.
+  The schema marks these three settings with `x-restart` (ADR-031).
 
 ## Design
 
@@ -149,8 +149,11 @@ time, and `withRules` puts them on the field (ADR-031):
 - `rulesOf(spec, file)` reads the body schema, `ServerPatch` or `NodePatch`, for the limits, the
   closed words and `x-restart`. It reads the read schema, `Server` or `Node`, for the default. A
   setting of `[zones]` takes its default from the schema that `zones` refers to. A document with
-  no rules gives empty rules, and a `choice` with no closed words becomes a `text` field.
-- A test reads `ServerPatch` and `Node` from the fixture. Each name of the schema is in the
+  no rules gives empty rules, and a `choice` with no closed words becomes a `text` field. If the
+  document did not load, the form says "The console cannot read the rules of the server. Limits,
+  defaults and restart marks are missing." above the tabs.
+- A read-only `table` counts its entries too: "Up to 32 entries."
+- A test reads `ServerPatch` and `NodePatch` from the fixture. Each name of the schema is in the
   table, and each key of the table is in the schema. The kind matches the type of the schema:
 
   | Kind             | Type of the schema      |
@@ -162,7 +165,7 @@ time, and `withRules` puts them on the field (ADR-031):
   | `ports`          | An array of `PortEntry` |
   | `table`          | An array of objects     |
 
-- The choices of today, from the descriptions of the server:
+- The choices of today, from the `enum` of each property:
 
   | Setting              | Choices                                   |
   | -------------------- | ----------------------------------------- |
@@ -468,6 +471,7 @@ These are the words of the frame of the form. The words of each page, section an
 | `settings.tabMark.error`          | Has an error                                                                                                       |
 | `settings.tabMark.conflict`       | Has a conflict                                                                                                     |
 | `settings.notSet`                 | Not set                                                                                                            |
+| `settings.noRules`                | The console cannot read the rules of the server. Limits, defaults and restart marks are missing.                   |
 | `settings.changed`                | Changed                                                                                                            |
 | `settings.on`                     | On                                                                                                                 |
 | `settings.off`                    | Off                                                                                                                |

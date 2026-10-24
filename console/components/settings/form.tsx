@@ -45,7 +45,7 @@ export function SettingsForm({ file }: { file: SettingsFile }) {
   const router = useRouter()
   const { leave } = useLeaveGuard()
   const form = useSettingsForm(file)
-  const { panel, reading, readAgain, header, fields, draft, changes, count, edit, discard } = form
+  const { panel, reading, readAgain, header, fields, noRules, draft, changes, count, edit, discard } = form
   const { conflicts, merged, waiting, pick, saving, save, refusal, unknown } = form
   const writer = session !== null && canWrite(session.identity.role)
 
@@ -79,6 +79,9 @@ export function SettingsForm({ file }: { file: SettingsFile }) {
       // is 56rem wide or more (ADR-025).
       <div className="@container flex min-w-0 flex-col gap-6">
         <StaleProblem problem={panel.problem} />
+        {/* Without the rules of the server, no field shows its limits, and
+            no change says that it waits for a restart. */}
+        {noRules ? <p className="text-ochre text-sm font-medium">{t("settings.noRules")}</p> : null}
         {unknown ? (
           <p role="alert" className="text-crimson text-sm font-medium">
             {t("settings.unknown")}

@@ -258,7 +258,7 @@ export function limitsPhrase(field: Field): Phrase[] {
   return parts
 }
 
-const COUNTED: Partial<Record<FieldKind, string>> = { list: "items", ports: "items", text: "chars" }
+const COUNTED: Partial<Record<FieldKind, string>> = { list: "items", ports: "items", table: "items", text: "chars" }
 
 function wholePhrase({ least, most, unit }: Field): Phrase | null {
   const withUnit = unit === undefined ? "" : "Unit"

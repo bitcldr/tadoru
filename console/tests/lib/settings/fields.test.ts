@@ -296,6 +296,10 @@ test("limitsPhrase counts the characters of a text field, then the default", () 
   ])
 })
 
+test("limitsPhrase counts the entries of a read-only table", () => {
+  assert.deepEqual(limitsPhrase(fieldOf("forward")), [{ key: "settings.limits.items.most", values: { count: 32 } }])
+})
+
 test("limitsPhrase leaves out a lower limit of 0 entries", () => {
   const field: Field = { ...fieldOf("rebind_nat64"), least: 0, most: undefined }
   assert.deepEqual(limitsPhrase(field), [])

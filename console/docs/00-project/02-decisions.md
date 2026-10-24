@@ -676,9 +676,11 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
      says.
   5. A server with no rules in its schema gives empty rules. The form then shows no line of
      limits. A choice with no closed words becomes a text field, so the user can still type a
-     value. The server checks every value.
+     value. The server checks every value. If the OpenAPI document did not load, a line above the
+     form says that the limits, the defaults and the restart marks are missing.
 - **Consequences:**
   - A default or a limit that the server changes reaches the form with no change of the console.
-  - The test of the table no longer reads the descriptions of the server. It holds the kinds to
-    the schema, and each choice field to an `enum`.
+  - The test of the table no longer reads the defaults and the limits from the descriptions of
+    the server. It still finds the unit of each number there. It holds the kinds to the schema,
+    and each choice field to an `enum`.
   - Before the OpenAPI document loads, a field has no line of limits.

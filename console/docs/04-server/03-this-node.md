@@ -25,9 +25,10 @@ listener or of the log level needs a shell on the server. The user then edits th
   text such as `8000-8100` for a range.
 - One revision counter covers every settings file. A save on this page makes the `If-Match` of
   the DNS form stale too, and the other way round.
-- Three changes apply only after a restart of the server: a move of `metrics_listen`, turning it
-  off, and `udp_workers`. Turning `metrics_listen` on applies at once. The review list marks both
-  settings, because the schema does not say which settings wait (C7).
+- Four changes apply only after a restart of the server: a move of `metrics_listen`, turning it
+  off, a new `udp_workers`, and a longer `clock_grace_minutes`. Turning `metrics_listen` on
+  applies at once. The schema marks the three settings with `x-restart`, and the review list
+  marks them (ADR-031).
 - `console_listen` and `api_listen` are read-only, because a wrong address there cuts the console
   off. The server refuses every address in `console_listen` until it serves the console. Both,
   `api_trust` and `api_client_header` came with the server in phase 10.
@@ -72,7 +73,8 @@ tabs. Task 16 builds the page, and the page only passes its file to the form.
   is the protocol that gets a TLS certificate with no manual step.
 - `exclude_ports` is a text area with one entry on each line. A line of digits is a number, and
   any other line stays text.
-- `metrics_listen` and `udp_workers` have "Applies after a restart" in the review list.
+- `metrics_listen`, `udp_workers` and `clock_grace_minutes` have "Applies after a restart" in the
+  review list.
 - The privacy settings are not on this page, because `server.toml` holds them. `02-dns.md` names
   the conflict with the page map.
 
@@ -113,7 +115,8 @@ that each field has both keys, and that neither is empty.
 ## Testing
 
 - `tests/lib/settings/fields.test.ts`: each section of the table above holds its keys.
-  `restart` is true only for `metrics_listen` and `udp_workers`. `readOnly` holds `console_listen` and `api_listen`.
+  `readOnly` holds `console_listen` and `api_listen`. `tests/lib/settings/rules.test.ts`: the
+  restart mark is on `metrics_listen`, `udp_workers` and `clock_grace_minutes` only.
 - `tests/lib/settings/words.test.ts`: holds `common.json` to the table above. It checks by key
   that each `node.toml` field has a label and a help that are not empty.
 - By hand: the `ports` field of `exclude_ports`, the restart rows of `metrics_listen` and

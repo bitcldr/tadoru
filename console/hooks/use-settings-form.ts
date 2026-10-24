@@ -63,6 +63,9 @@ export type SettingsForm = {
   // The fields of the file, in the order of the page, each with the rules
   // of the schema of the server.
   fields: Field[]
+  // The OpenAPI document did not load, so the fields have no limits, no
+  // defaults and no restart marks.
+  noRules: boolean
   // The draft of the form, or null before the first read.
   draft: Draft | null
   // The changes and the field errors of the draft.
@@ -242,6 +245,7 @@ export function useSettingsForm(file: SettingsFile): SettingsForm {
     readAgain,
     header,
     fields,
+    noRules: api.kind === "error",
     draft,
     changes,
     count,

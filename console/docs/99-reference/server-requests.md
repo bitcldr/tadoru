@@ -123,12 +123,9 @@ server.toml". So the History page cannot show what a rollback restores. The list
 200 revisions, and `GET /api/accounts/history` holds the newest 200 changes. Neither has paging,
 so an older row cannot be reached.
 
-The schema still gives no default, no limit and no closed choices of a setting (C4). So the
-console keeps a table of each setting, copied by hand from the descriptions of the server
-(ADR-022). A test holds the table to the schema. A default or a limit that the server changes in
-its code and not in its description is not found. The schema also does not say which settings
-wait for a restart (C7), so the table keeps that flag too. Note: the schema gives these rules now,
-and the console reads them at run time (ADR-031).
+The schema then gave no default, no limit and no closed choices of a setting (C4), and did not
+say which settings wait for a restart (C7). So the console copied them by hand (ADR-022). The
+server added them, and the console now reads them from the schema at run time (ADR-031).
 
 An `admin` makes a token only for their own account (E11). So the Accounts page lists and revokes
 the tokens of every account, but offers no new token for another account. This needs no new row
