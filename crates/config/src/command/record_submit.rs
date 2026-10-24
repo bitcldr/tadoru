@@ -20,7 +20,7 @@ pub(in crate::command) use settle::Barrier;
 
 pub(in crate::command) use settle::OwedResult;
 #[cfg(test)]
-pub(in crate::command) use settle::{CRASH_AFTER, LandStep};
+pub(in crate::command) use settle::{CRASH_AFTER, FAULT, Fault, LandStep};
 
 use super::ConfigManager;
 use super::record_answer::{self, Repeat, Stored};
