@@ -291,6 +291,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/info": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What runs, and since when.
+         * @description Role: any role. Not open, because the version and the build tell an attacker which known
+         *     defects apply. The socket proves nobody here, as for `GET /api/session`.
+         */
+        get: operations["read"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/node": {
         parameters: {
             query?: never;
@@ -984,6 +1005,13 @@ export interface components {
              *     (`12-privacy-levels.md`).
              */
             still_stored?: components["schemas"]["StillStored"][];
+            /**
+             * @description The settings of `node.toml` whose change waits for a restart, as they stand when the answer
+             *     is made, in the order of its rules. Absent while none waits. Another change can land
+             *     between this one and the answer, so the list is of the revision that runs then, and not of
+             *     this change alone.
+             */
+            waits_for_restart?: string[];
         };
         /** @description One label below the name, and how many names at or below it hold something. */
         BelowEntry: {
@@ -1514,8 +1542,10 @@ export interface components {
              * @description Whether this suffix is validated: `validate`, which is the default, or `insecure` for a
              *     local zone with no chain to the root. A validating resolver treats unsigned data from a
              *     zone the public tree does not hold as bogus, and answers SERVFAIL for every name in it.
+             * @default validate
+             * @enum {string|null}
              */
-            dnssec?: string | null;
+            dnssec: "validate" | "insecure" | null;
             /**
              * @description Why this suffix is `insecure`, in your own words. It shows in the file, on the API and in
              *     the log, and no client receives it. 255 bytes at most, no control characters, and only on
@@ -1528,8 +1558,9 @@ export interface components {
              *     your own network, which answers private addresses for the names it handed out. It then
              *     applies to the names of this suffix alone, and a name outside the suffix in the same answer
              *     is still refused.
+             * @default true
              */
-            rebind_protection?: boolean | null;
+            rebind_protection: boolean | null;
             /**
              * @description The name this entry is about, and every name under it, such as `home.lan` or
              *     `1.168.192.in-addr.arpa`. The longest matching suffix wins. The root is refused, because
@@ -1668,6 +1699,36 @@ export interface components {
             /** @description The name that account logs in with. */
             user: string;
         };
+        /** @description What runs: the version of the binary and of the API, the build, and since when. */
+        Info: {
+            /** @description The commit of the build, absent where the build did not know it. */
+            build?: string | null;
+            /** @description The version of the API, the same as `info.version` of the OpenAPI document. */
+            contract: string;
+            /**
+             * @description The name of the node: `name` of `node.toml`, or else the host name of the machine. Absent
+             *     with neither.
+             */
+            node?: string | null;
+            /**
+             * Format: int64
+             * @description The wall clock at the start of the process, in seconds since the Unix epoch.
+             */
+            started_at: number;
+            /**
+             * Format: int64
+             * @description The seconds since the start, by the monotonic clock. A move of the wall clock leaves it
+             *     alone.
+             */
+            uptime_seconds: number;
+            /** @description The version of the binary. */
+            version: string;
+            /**
+             * @description The settings of the running revision whose change waits for a restart, in the order of the
+             *     rules of `node.toml`. Absent while none waits.
+             */
+            waits_for_restart?: string[];
+        };
         /** @description What the last pass over one source did. */
         LastAttempt: {
             /**
@@ -1755,8 +1816,9 @@ export interface components {
             /**
              * @description Whether a later release asks the suffix again from time to time, and ends the entry early
              *     once its answers validate. This release reads it and does nothing with it. On by default.
+             * @default true
              */
-            probe?: boolean | null;
+            probe: boolean | null;
             /**
              * @description The name this entry is about, and every name under it, such as `broken.example`. The root
              *     is refused, and so is a name at or below a zone of your own, which answers before any
@@ -1903,8 +1965,373 @@ export interface components {
              *     `acme_http_listen`, and `"tls-alpn-01"` asks on the TLS listeners. `"dns-01"` asks for a TXT
              *     record in a zone of this server, which the server writes and removes. The default is
              *     `"http-01"`.
+             * @default http-01
+             * @enum {string|null}
              */
-            acme_challenge?: string | null;
+            acme_challenge: "http-01" | "tls-alpn-01" | "dns-01" | null;
+            /**
+             * @description The `mailto:` addresses of the account at the authority. Empty by default.
+             * @default []
+             */
+            acme_contact: string[] | null;
+            /**
+             * @description The ACME authority: `"letsencrypt"`, `"letsencrypt-staging"`, or the `https://` URL of a
+             *     directory. The default is `"letsencrypt"`.
+             * @default letsencrypt
+             */
+            acme_directory: string | null;
+            /**
+             * @description The addresses that the wait of dns-01 does not ask, such as the public address of a router
+             *     with no NAT loopback, which drops a query from inside to its own public address. IP
+             *     addresses with no port, up to 16. Empty by default, and a non-empty list needs
+             *     `acme_challenge` to be `"dns-01"`.
+             * @default []
+             */
+            acme_dns01_skip: string[] | null;
+            /**
+             * @description Where to answer the HTTP-01 challenge, on TCP for every entry. An address with a port after
+             *     it, or without one to default to 80. The rules of `tls_listen` apply, and an address and port
+             *     of another TCP listener cannot also be here. Empty by default, and `"http-01"` needs one.
+             * @default []
+             */
+            acme_http_listen: string[] | null;
+            /**
+             * @description The names on the certificate that the server gets and renews from an ACME authority, such
+             *     as Let's Encrypt. A host name per entry, up to 100. An IP address and a name written twice
+             *     are refused. A wildcard, one `*.` label before a host name, needs `acme_challenge` to be
+             *     `"dns-01"`. Empty by default, which turns ACME off. A non-empty list cannot go with
+             *     `tls_certificate_file`, and it needs `acme_terms_agreed` and a TLS listener.
+             * @default []
+             */
+            acme_names: string[] | null;
+            /**
+             * @description Whether you read the terms of the authority and agree to them. `false` by default, and a
+             *     non-empty `acme_names` needs `true`.
+             * @default false
+             */
+            acme_terms_agreed: boolean | null;
+            /**
+             * @description Whether this node answers `_dns.resolver.arpa` with its encrypted endpoints, where
+             *     `tls_server_name` names it. `true` by default.
+             * @default true
+             */
+            advertise_encrypted: boolean | null;
+            /**
+             * @description Which clients this server resolves for. An address or a subnet per entry, and a query
+             *     from anywhere else is answered REFUSED. The default is loopback and the private ranges.
+             *     An empty list resolves for nobody, which is a server that answers its own zones alone.
+             * @default [
+             *       "127.0.0.0/8",
+             *       "::1",
+             *       "10.0.0.0/8",
+             *       "172.16.0.0/12",
+             *       "192.168.0.0/16",
+             *       "169.254.0.0/16",
+             *       "fe80::/10",
+             *       "fc00::/7"
+             *     ]
+             */
+            allow_recursion: string[] | null;
+            /**
+             * @description The header a proxy of `api_trust` names the client in. The default is
+             *     `"X-Forwarded-For"`.
+             * @default X-Forwarded-For
+             */
+            api_client_header: string | null;
+            /**
+             * @description Where to serve the management API alone, over TLS, for a script on another host. An address
+             *     with a port after it, or without one to default to 8453. The rules of `console_listen`
+             *     apply: a non-empty list needs a certificate source, and a wildcard address is refused. Each
+             *     address serves TLS 1.3 alone. A caller there gets none of the trust that the socket gives
+             *     its owner (ADR-018, ADR-087). Empty by default. The file also takes one address as a string,
+             *     and `""` as an empty list.
+             * @default []
+             */
+            api_listen: string[] | null;
+            /**
+             * @description The reverse proxies whose client header `console_listen` and `api_listen` believe. An
+             *     address or a subnet per entry, up to 16, and empty by default. Entries that together hold
+             *     every address of a family, such as `0.0.0.0/0`, are refused.
+             * @default []
+             */
+            api_trust: string[] | null;
+            /**
+             * Format: int32
+             * @description How often the answer cache is written to disk, in minutes, so a restart starts warm.
+             *     0 to 1440, and 15 by default. 0 turns the snapshot off and deletes the file.
+             * @default 15
+             */
+            cache_snapshot_minutes: number | null;
+            /**
+             * Format: int32
+             * @description How long after a start the clock counts as unconfirmed where no time client has set it.
+             *     0 to 60 minutes, and 10 by default. 0 trusts a clock past the build floor from the start.
+             *     A shorter window applies at once; a longer one waits for the next start.
+             * @default 10
+             */
+            clock_grace_minutes: number | null;
+            /**
+             * @description The names a time client on this network asks for, each with every name below it. They
+             *     answer without DNSSEC validation while the clock is not trusted. Up to 64 entries, and the
+             *     default covers the pools of the common Linux distributions and the public time servers.
+             * @default [
+             *       "pool.ntp.org.",
+             *       "ntp.ubuntu.com.",
+             *       "time.cloudflare.com.",
+             *       "time.google.com.",
+             *       "time1.google.com.",
+             *       "time2.google.com.",
+             *       "time3.google.com.",
+             *       "time4.google.com.",
+             *       "time.apple.com.",
+             *       "time.windows.com.",
+             *       "time.nist.gov."
+             *     ]
+             */
+            clock_grace_names: string[] | null;
+            /**
+             * @description The file whose presence says a time client set the clock since this machine booted. An
+             *     absolute path, or an empty string where there is none. The default is
+             *     `/run/systemd/timesync/synchronized`, the file systemd-timesyncd writes, on every platform.
+             * @default /run/systemd/timesync/synchronized
+             */
+            clock_synchronized_file: string | null;
+            /**
+             * @description Where to serve the web console and the management API, over TLS, on one origin. An address
+             *     with a port after it, or without one to default to 5343. The rules of `listen` apply, and
+             *     an address and port of another TCP listener cannot also be here. Empty by default. A
+             *     non-empty list needs `tls_certificate_file` and `tls_private_key_file`, or `acme_names`.
+             *     A binary built without the console refuses a non-empty list.
+             * @default []
+             */
+            console_listen: string[] | null;
+            /**
+             * @description Senders whose EDNS Client Subnet option this server honours, where `ecs_accept` is
+             *     `"trusted"`. A resolver in front of this one, whose own clients the option names. An
+             *     address or a subnet per entry, up to 64, and empty by default.
+             * @default []
+             */
+            ecs_trust: string[] | null;
+            /**
+             * @description Which clients this server resolves for when a query arrives encrypted, over TLS. It
+             *     replaces `allow_recursion` for those queries alone. The same entries and the same default:
+             *     loopback and the private ranges. A phone outside the house needs `["0.0.0.0/0", "::/0"]`,
+             *     which gives any stranger who connects the resolver, the blocking and the local zones.
+             * @default [
+             *       "127.0.0.0/8",
+             *       "::1",
+             *       "10.0.0.0/8",
+             *       "172.16.0.0/12",
+             *       "192.168.0.0/16",
+             *       "169.254.0.0/16",
+             *       "fe80::/10",
+             *       "fc00::/7"
+             *     ]
+             */
+            encrypted_allow_recursion: string[] | null;
+            /**
+             * @description Source ports this server never sends a query from, such as a port a VPN on this machine
+             *     uses. A number for one port, or a string such as `"8000-8100"` for a range. Empty by
+             *     default, and then the operating system picks each port. A list that leaves fewer than
+             *     4096 of the ports from 1024 up is refused, because a resolver with few source ports has
+             *     given up the protection they give against a forged answer.
+             * @default []
+             */
+            exclude_ports: components["schemas"]["PortEntry"][] | null;
+            /**
+             * @description Where to answer DNS over HTTPS on HTTP/3, on UDP for every entry, with the certificate of
+             *     DNS over TLS. An address with a port after it, or without one to default to 443. The rules
+             *     of `listen` apply. An address and port in `listen` or `quic_listen` cannot also be here,
+             *     and one in `https_listen` can, because that one is TCP. Empty by default. A non-empty list
+             *     needs `tls_certificate_file` and `tls_private_key_file`.
+             * @default []
+             */
+            http3_listen: string[] | null;
+            /**
+             * @description The header a trusted proxy names the client in. The server reads the last address of the
+             *     last such header. The default is `"X-Forwarded-For"`.
+             * @default X-Forwarded-For
+             */
+            http_client_header: string | null;
+            /**
+             * @description Where to answer plain HTTP from a reverse proxy that holds the TLS session with the client.
+             *     An address with a port after it, or without one to default to 8053. The rules of `listen`
+             *     apply, and an address and port of another listener cannot also be here. It answers only
+             *     the proxies in `http_trust`, and 403 to anybody else. Empty by default.
+             * @default []
+             */
+            http_listen: string[] | null;
+            /**
+             * @description The URL path of every HTTP listener. It starts with `/` and holds no `?`, `#` or space.
+             *     The default is `"/dns-query"`.
+             * @default /dns-query
+             */
+            http_path: string | null;
+            /**
+             * @description Whether to answer plain HTTP from a reverse proxy on `doh.sock`, a Unix socket in the
+             *     runtime directory. The file mode of the socket, 0660, decides who connects. `false` by
+             *     default.
+             * @default false
+             */
+            http_socket: boolean | null;
+            /**
+             * @description The reverse proxies whose client header this server believes, on `https_listen` and
+             *     `http_listen`. An address or a subnet per entry, up to 64, and empty by default.
+             * @default []
+             */
+            http_trust: string[] | null;
+            /**
+             * @description Where to answer DNS over HTTPS, on TCP for every entry, with the certificate of DNS over
+             *     TLS. An address with a port after it, or without one to default to 443. The rules of
+             *     `listen` apply. An address and port in `listen`, `tls_listen` or `http_listen` cannot also
+             *     be here. Empty by default. A non-empty list needs `tls_certificate_file` and
+             *     `tls_private_key_file`.
+             * @default []
+             */
+            https_listen: string[] | null;
+            /**
+             * @description Where to answer DNS, on UDP and TCP for every entry. An address with a port
+             *     after it, or without one to default to 5300. A name, a wildcard address and
+             *     port zero are all refused. The default is `["127.0.0.1:5300"]`.
+             * @default [
+             *       "127.0.0.1:5300"
+             *     ]
+             */
+            listen: string[] | null;
+            /**
+             * @description How the server writes a log line: `"text"` for a person, or `"json"` for one JSON object
+             *     to a line, for a log collector. The default is `"text"`. The environment variable
+             *     `TADORU_LOG_FORMAT` wins where it is set. A new value takes effect at once.
+             * @default text
+             * @enum {string|null}
+             */
+            log_format: "text" | "json" | null;
+            /**
+             * @description How much the server logs: `"error"`, `"warn"`, `"info"`, `"debug"` or `"trace"`, for every
+             *     part of the server. The default is `"info"`. The environment variable `TADORU_LOG` wins
+             *     where it is set, and it also takes a level for each part. A new value takes effect at once.
+             * @default info
+             * @enum {string|null}
+             */
+            log_level: "error" | "warn" | "info" | "debug" | "trace" | null;
+            /**
+             * @description Where Prometheus reads, as one address, or an empty string to turn it off. The
+             *     default is `127.0.0.1:9153`. Turning it on takes effect at once, and an address
+             *     that cannot be bound is logged rather than refused: the revision still stands.
+             *     Moving it and turning it off take effect at the next start, because the exporter
+             *     installs a process-wide recorder that keeps one address for the life of the
+             *     process.
+             * @default 127.0.0.1:9153
+             */
+            metrics_listen: string | null;
+            /**
+             * @description The name of this node, as a person reads it, such as `dns1`: a label for the console and a
+             *     list of nodes, and not an identity. 1 to 63 characters, of ASCII letters, digits, `-`, `_`
+             *     and `.`. None by default, and then `GET /api/info` names the host name of the machine.
+             */
+            name?: string | null;
+            /**
+             * @description The addresses of this machine that queries go out from, chosen at random for each query
+             *     among those of the destination's family. One address per entry, up to 64. Empty by
+             *     default, and then the operating system picks. A family with no entry is left to the
+             *     operating system. An address this machine does not hold is refused where the revision
+             *     becomes active.
+             * @default []
+             */
+            outbound_addresses: string[] | null;
+            /**
+             * @description Load balancers that put a PROXY protocol header in front of what they relay, to name the
+             *     client behind them. A source in the list must send the header on every DNS listener, and a
+             *     source outside it never has one read. An address or a subnet per entry, up to 64, and empty
+             *     by default. Entries that together hold every address of a family, such as `0.0.0.0/0`, are
+             *     refused.
+             * @default []
+             */
+            proxy_protocol_from: string[] | null;
+            /**
+             * Format: int32
+             * @description How many connection attempts wait for a QUIC listener to take them. Past it, a new attempt
+             *     is dropped with no answer, and the client sends it again. 16 to 4096, and 256 by default.
+             * @default 256
+             */
+            quic_backlog: number | null;
+            /**
+             * Format: int32
+             * @description The idle timeout every QUIC listener announces, in seconds. A connection with no traffic
+             *     for this long closes, or sooner where the client announces less. 5 to 300, and 30 by
+             *     default.
+             * @default 30
+             */
+            quic_idle_timeout_seconds: number | null;
+            /**
+             * @description Where to answer DNS over QUIC, on UDP for every entry, with the certificate of DNS over TLS.
+             *     An address with a port after it, or without one to default to 853. The rules of `listen`
+             *     apply, and port 53 is refused as well. An address and port in `listen` cannot also be here,
+             *     and one in `tls_listen` can, because that one is TCP. Empty by default. A non-empty list
+             *     needs `tls_certificate_file` and `tls_private_key_file`.
+             * @default []
+             */
+            quic_listen: string[] | null;
+            /**
+             * Format: int32
+             * @description How many queries or requests one QUIC connection can have open at once. A client that
+             *     wants more waits for one to finish. 1 to 1000, and 100 by default.
+             * @default 100
+             */
+            quic_max_streams: number | null;
+            /**
+             * @description Clients no rate limit applies to, such as a monitoring box that asks every name every
+             *     minute. An address or a subnet per entry, up to 64, and empty by default.
+             * @default []
+             */
+            rate_bypass: string[] | null;
+            /**
+             * @description The certificate that DNS over TLS presents: a PEM file with the chain, the leaf first. An
+             *     absolute path. None by default. It goes with `tls_private_key_file`, and one without the
+             *     other is refused.
+             */
+            tls_certificate_file?: string | null;
+            /**
+             * @description Where to answer DNS over TLS, on TCP for every entry. An address with a port after it, or
+             *     without one to default to 853. The rules of `listen` apply, and port 53 is refused as well.
+             *     An address and port in `listen` cannot also be here. Empty by default. A non-empty list
+             *     needs `tls_certificate_file` and `tls_private_key_file`.
+             * @default []
+             */
+            tls_listen: string[] | null;
+            /**
+             * @description The private key of the leaf in `tls_certificate_file`, as a PEM file. An absolute path. None
+             *     by default. The server reads the key in place and never copies it, so a backup of the
+             *     server does not carry it.
+             */
+            tls_private_key_file?: string | null;
+            /**
+             * @description The host name that this node names when a client asks for its encrypted endpoints, at
+             *     `_dns.resolver.arpa`. A host name of two labels or more, in any case and with no final dot.
+             *     An IP address, a wildcard, and `resolver.arpa` or a name under it are refused. None by
+             *     default, which answers that question with no endpoint. A name here needs an address in
+             *     `tls_listen`, `https_listen`, `quic_listen` or `http3_listen`.
+             */
+            tls_server_name?: string | null;
+            /**
+             * Format: int32
+             * @description How many UDP workers to run, each with its own socket. 0 to 256, and zero means
+             *     one per core, which is the default. An address that starts serving with this revision gets
+             *     this count; an address already served keeps its count until a restart.
+             * @default 0
+             */
+            udp_workers: number | null;
+        };
+        /** @description The body of `PATCH /api/node`: the settings of `node.toml` to change. A key that the body leaves out stays as it is, and a key sent as `null` goes back to its default. */
+        NodePatch: {
+            /**
+             * @description How the authority checks that the names are yours. `"http-01"` asks on port 80 of
+             *     `acme_http_listen`, and `"tls-alpn-01"` asks on the TLS listeners. `"dns-01"` asks for a TXT
+             *     record in a zone of this server, which the server writes and removes. The default is
+             *     `"http-01"`.
+             * @enum {string|null}
+             */
+            acme_challenge?: "http-01" | "tls-alpn-01" | "dns-01" | null;
             /** @description The `mailto:` addresses of the account at the authority. Empty by default. */
             acme_contact?: string[] | null;
             /**
@@ -1979,6 +2406,7 @@ export interface components {
              * Format: int32
              * @description How long after a start the clock counts as unconfirmed where no time client has set it.
              *     0 to 60 minutes, and 10 by default. 0 trusts a clock past the build floor from the start.
+             *     A shorter window applies at once; a longer one waits for the next start.
              */
             clock_grace_minutes?: number | null;
             /**
@@ -1989,13 +2417,13 @@ export interface components {
             clock_grace_names?: string[] | null;
             /**
              * @description The file whose presence says a time client set the clock since this machine booted. An
-             *     absolute path, or an empty string where there is none. The default is the file
-             *     systemd-timesyncd writes on Linux, and an empty string elsewhere.
+             *     absolute path, or an empty string where there is none. The default is
+             *     `/run/systemd/timesync/synchronized`, the file systemd-timesyncd writes, on every platform.
              */
             clock_synchronized_file?: string | null;
             /**
              * @description Where to serve the web console and the management API, over TLS, on one origin. An address
-             *     with a port after it, or without one to default to 8443. The rules of `listen` apply, and
+             *     with a port after it, or without one to default to 5343. The rules of `listen` apply, and
              *     an address and port of another TCP listener cannot also be here. Empty by default. A
              *     non-empty list needs `tls_certificate_file` and `tls_private_key_file`, or `acme_names`.
              *     A binary built without the console refuses a non-empty list.
@@ -2076,14 +2504,16 @@ export interface components {
              * @description How the server writes a log line: `"text"` for a person, or `"json"` for one JSON object
              *     to a line, for a log collector. The default is `"text"`. The environment variable
              *     `TADORU_LOG_FORMAT` wins where it is set. A new value takes effect at once.
+             * @enum {string|null}
              */
-            log_format?: string | null;
+            log_format?: "text" | "json" | null;
             /**
              * @description How much the server logs: `"error"`, `"warn"`, `"info"`, `"debug"` or `"trace"`, for every
              *     part of the server. The default is `"info"`. The environment variable `TADORU_LOG` wins
              *     where it is set, and it also takes a level for each part. A new value takes effect at once.
+             * @enum {string|null}
              */
-            log_level?: string | null;
+            log_level?: "error" | "warn" | "info" | "debug" | "trace" | null;
             /**
              * @description Where Prometheus reads, as one address, or an empty string to turn it off. The
              *     default is `127.0.0.1:9153`. Turning it on takes effect at once, and an address
@@ -2093,6 +2523,12 @@ export interface components {
              *     process.
              */
             metrics_listen?: string | null;
+            /**
+             * @description The name of this node, as a person reads it, such as `dns1`: a label for the console and a
+             *     list of nodes, and not an identity. 1 to 63 characters, of ASCII letters, digits, `-`, `_`
+             *     and `.`. None by default, and then `GET /api/info` names the host name of the machine.
+             */
+            name?: string | null;
             /**
              * @description The addresses of this machine that queries go out from, chosen at random for each query
              *     among those of the destination's family. One address per entry, up to 64. Empty by
@@ -2171,7 +2607,8 @@ export interface components {
             /**
              * Format: int32
              * @description How many UDP workers to run, each with its own socket. 0 to 256, and zero means
-             *     one per core, which is the default.
+             *     one per core, which is the default. An address that starts serving with this revision gets
+             *     this count; an address already served keeps its count until a restart.
              */
             udp_workers?: number | null;
         };
@@ -2481,74 +2918,87 @@ export interface components {
              *     to stop a checked denial answering the names it was not stored under. In the recursive mode,
              *     a name below a cached NXDOMAIN gets that NXDOMAIN with the setting on or off. A change keeps
              *     the answer cache. Turning it off drops the ranges that the server holds.
+             * @default true
              */
-            aggressive_nsec?: boolean | null;
+            aggressive_nsec: boolean | null;
             /**
              * Format: int64
              * @description How much memory the cache accounts for, in bytes. At least 32768, and 67108864
              *     by default. The cache divides it between shards, so a budget near the floor
              *     leaves each shard very little.
+             * @default 67108864
              */
-            cache_bytes?: number | null;
+            cache_bytes: number | null;
             /**
              * @description Whether each outgoing query writes its name in a random mixture of upper and lower case,
              *     and refuses a reply whose question comes back in another one. Every server treats the
              *     two as one name, so this costs nothing, and each letter is a bit a forged answer has to
              *     guess. On by default. A server that rewrites the case is found and asked in plain case
              *     for an hour. Turn it off to rule it out while debugging a middlebox.
+             * @default true
              */
-            case_randomization?: boolean | null;
+            case_randomization: boolean | null;
             /**
              * Format: int64
              * @description How much memory the recursive mode's store of zone cuts accounts for, in bytes. At least
              *     524288, and 8388608 by default. Nothing in it is served to a client: it is what the walk
              *     learned about which servers hold which zone.
+             * @default 8388608
              */
-            delegation_bytes?: number | null;
+            delegation_bytes: number | null;
             /**
              * @description What a zone signed with SHA-1, DNSSEC algorithms 5 and 7, proves. `insecure`, the default,
              *     treats the two as unsupported, as RFC 9905 says. Such a zone then answers without the AD
              *     bit, as an unsigned zone does, where no other algorithm signs it. `validate` checks them the way the other algorithms are
              *     checked, for a zone that has not moved to a stronger algorithm yet. A change empties the
              *     cache, because an answer stored under one of the two is not an answer under the other.
+             * @default insecure
+             * @enum {string|null}
              */
-            dnssec_sha1?: string | null;
+            dnssec_sha1: "validate" | "insecure" | null;
             /**
              * @description Whether an answer is checked against the DNSSEC signatures of its zone, from the root's
              *     keys down. On by default. A name whose chain is broken then answers SERVFAIL rather than
              *     with data an attacker can write. Turn it off to rule validation out while debugging, and to
              *     get the behavior of a server without it.
+             * @default true
              */
-            dnssec_validation?: boolean | null;
+            dnssec_validation: boolean | null;
             /**
              * @description Whether an EDNS Client Subnet option from a sender in `ecs_trust` is honoured, as `"off"`
              *     or `"trusted"`. Off by default. An option from anybody else is read and not used.
+             * @default off
+             * @enum {string|null}
              */
-            ecs_accept?: string | null;
+            ecs_accept: "off" | "trusted" | null;
             /**
              * @description Zones whose servers never hear part of a client's address, beside the root, every
              *     top-level domain and the common public suffixes such as `co.uk`, which this server already
              *     leaves out. A name per entry, up to 64, and empty by default.
+             * @default []
              */
-            ecs_exclude?: string[] | null;
+            ecs_exclude: string[] | null;
             /**
              * @description Whether queries this server sends carry part of the client's address (RFC 7871), as
              *     `"off"` or a pair of prefix lengths such as `"24/56"`: the bits of an IPv4 client and of an
              *     IPv6 one. Off by default. It gives a server behind one public address nothing, because its
              *     clients are on private addresses, which no option carries.
+             * @default off
              */
-            ecs_send?: string | null;
+            ecs_send: string | null;
             /**
              * Format: int32
              * @description How long a resolution failure is remembered, in seconds (RFC 9520). 1 to 300,
              *     and 60 by default.
+             * @default 60
              */
-            failure_ttl?: number | null;
+            failure_ttl: number | null;
             /**
              * @description The suffixes that go to a resolver of your choosing rather than to `forwarders`. 32 at
              *     most, and none by default. Each is a `[[forward]]` table.
+             * @default []
              */
-            forward?: components["schemas"]["Forward"][] | null;
+            forward: components["schemas"]["Forward"][] | null;
             /**
              * @description Where to send a question this server cannot answer, in the `forward` mode. An address
              *     with a port after it, or without one to default to 53. A name is refused, because resolving one
@@ -2557,35 +3007,41 @@ export interface components {
              *     this machine. An entry that is one of this machine's own listening addresses is
              *     refused as the change is applied. Empty by default, which answers NXDOMAIN for
              *     every name this server does not hold.
+             * @default []
              */
-            forwarders?: string[] | null;
+            forwarders: string[] | null;
             /**
              * @description Whether the recursive mode asks a second name server where the first takes three times
              *     its own average to reply. On by default. The first reply that is of use wins. Off, every
              *     zone gets one query at a time.
+             * @default true
              */
-            hedge?: boolean | null;
+            hedge: boolean | null;
             /**
              * @description Whether the recursive mode reaches a name server over IPv6: `"enabled"`, the default, uses
              *     whichever family answers and races the two for a server it has not measured. `"disabled"`
              *     never uses an IPv6 address, for a network with an IPv6 route and no IPv6 connectivity.
              *     `"preferred"` tries IPv6 first for a server it has not measured.
+             * @default enabled
+             * @enum {string|null}
              */
-            ipv6?: string | null;
+            ipv6: "enabled" | "disabled" | "preferred" | null;
             /**
              * Format: int32
              * @description How long the recursive mode leaves a name server alone after it answered for a zone as
              *     though it did not hold it, in minutes. 30 to 1440, and 30 by default, which is the least
              *     RFC 4697 section 2.2.1 recommends. The server is left alone for that zone only. Where every
              *     server of a zone is marked, the zone is asked anyway.
+             * @default 30
              */
-            lame_interval_minutes?: number | null;
+            lame_interval_minutes: number | null;
             /**
              * Format: int32
              * @description How far one measurement moves an upstream's average round-trip time, in
              *     hundredths. 1 to 100, and 20 by default.
+             * @default 20
              */
-            latency_alpha?: number | null;
+            latency_alpha: number | null;
             /**
              * @description Whether this server answers the 97 reverse zones of RFC 6303 and RFC 7793 itself. They are
              *     the reverse names of the addresses that no name on the public internet answers for: the
@@ -2594,53 +3050,61 @@ export interface components {
              *     queries to the forwarders, which is what a router that knows the names of the addresses it
              *     handed out needs. `localhost`, `test`, `invalid`, `home.arpa`, `local` and `onion` are
              *     answered here whatever this is set to.
+             * @default true
              */
-            local_zones?: boolean | null;
+            local_zones: boolean | null;
             /**
              * Format: int32
              * @description How many resolutions this server runs at once, across every client. A query past it is
              *     answered SERVFAIL. 1 to 1024, and 256 by default: this server holds 1024 query sockets,
              *     and a resolution holds two at its worst, so 256 leave half of them for everything else.
+             * @default 256
              */
-            max_concurrent_resolutions?: number | null;
+            max_concurrent_resolutions: number | null;
             /**
              * Format: int32
              * @description How many attempts after the first failure. 0 to 10, and 2 by default. Every
              *     upstream is tried at least once whatever this says.
+             * @default 2
              */
-            max_retries?: number | null;
+            max_retries: number | null;
             /**
              * Format: int32
              * @description The longest, in seconds, so a week-long answer cannot pin a name that changed.
              *     60 to 604800, and 86400 by default.
+             * @default 86400
              */
-            maximum_ttl?: number | null;
+            maximum_ttl: number | null;
             /**
              * Format: int32
              * @description The shortest time to live an answer is stored with, in seconds. 0 to 86400, and
              *     0 by default. It must not exceed `maximum_ttl`.
+             * @default 0
              */
-            minimum_ttl?: number | null;
+            minimum_ttl: number | null;
             /**
              * @description The suffixes this server does not validate for a while, because their signatures are
              *     broken and their names still have to answer (RFC 7646). 32 at most, and none by default.
              *     Each is a `[[negative_trust_anchor]]` table. An entry acts until its `until`, and the
              *     cached answers under its suffix go when it starts and when it ends. No entry acts while
              *     the server does not trust its clock.
+             * @default []
              */
-            negative_trust_anchor?: components["schemas"]["NegativeTrustAnchor"][] | null;
+            negative_trust_anchor: components["schemas"]["NegativeTrustAnchor"][] | null;
             /**
              * Format: int32
              * @description The shortest time to live an answer needs, in seconds, to be refreshed before it expires.
              *     1 to 86400, and 10 by default. It must not exceed `maximum_ttl`.
+             * @default 10
              */
-            prefetch_minimum_ttl?: number | null;
+            prefetch_minimum_ttl: number | null;
             /**
              * Format: int32
              * @description The share of an answer's time to live left, in percent, where a hit refreshes it before it
              *     expires. 0 to 50, and 10 by default. 0 turns prefetch off.
+             * @default 10
              */
-            prefetch_trigger_percent?: number | null;
+            prefetch_trigger_percent: number | null;
             /**
              * @description How much of a name the recursive mode tells each server on the way down (RFC 9156).
              *     `relaxed` tells each one only the next label, and where a server denies a name in the
@@ -2649,40 +3113,47 @@ export interface components {
              *     stops resolving here while other resolvers still reach it. `off` sends the whole name to
              *     every server. `relaxed` by default. The forwarding mode sends whole names whatever this
              *     says, because the resolver it forwards to sees the whole name anyway.
+             * @default relaxed
+             * @enum {string|null}
              */
-            qname_minimization?: string | null;
+            qname_minimization: "relaxed" | "strict" | "off" | null;
             /**
              * Format: int32
              * @description How many TCP connections one client address can hold open at once. Five times as many
              *     can be opened in a minute. A connection past either is closed before it is read. 0 to 1000,
              *     and 20 by default. Zero turns both limits off.
+             * @default 20
              */
-            rate_connections?: number | null;
+            rate_connections: number | null;
             /**
              * Format: int32
              * @description How many queries one client address can send in a minute before this server drops the
              *     rest until the minute ends. 0 to 1000000, and 1000 by default. Zero turns the limit off.
              *     The subnet around the address, a /24 or a /56, is allowed eight times as many.
+             * @default 1000
              */
-            rate_queries_per_minute?: number | null;
+            rate_queries_per_minute: number | null;
             /**
              * Format: int32
              * @description How many resolutions one client address can have running at once. 0 to 1000, and 100 by
              *     default. Zero turns the limit off.
+             * @default 100
              */
-            rate_resolutions_in_flight?: number | null;
+            rate_resolutions_in_flight: number | null;
             /**
              * Format: int32
              * @description How many resolutions one client address can start in a minute. A resolution is a question
              *     the cache could not answer, which costs this server a forward or a walk. 0 to 100000, and
              *     100 by default. Zero turns the limit off. A client past it still gets cached answers.
+             * @default 100
              */
-            rate_resolutions_per_minute?: number | null;
+            rate_resolutions_per_minute: number | null;
             /**
              * @description Names whose private answers are expected, so the check lets them through. At most 64,
              *     and empty by default. One name per entry, and a name under an entry is not covered by it.
+             * @default []
              */
-            rebind_allow?: string[] | null;
+            rebind_allow: string[] | null;
             /**
              * @description Addresses and prefixes this network calls its own, added to the ranges the check already
              *     holds. At most 16, and empty by default. Write the global IPv6 prefix your provider
@@ -2691,40 +3162,47 @@ export interface components {
              *     entries are refused: a prefix of length zero, which holds every address of its family, a
              *     range inside the part of IPv6 that holds an IPv4 address, which you write in its IPv4 form
              *     instead, and the same entry twice. `0.0.0.0` and `::` stay served whatever you write here.
+             * @default []
              */
-            rebind_inside?: string[] | null;
+            rebind_inside: string[] | null;
             /**
              * @description The NAT64 prefixes this network reaches IPv4 through, such as `64:ff9b::/96`. At most 4, and
              *     empty by default. An address inside one of these carries an IPv4 address (RFC 6052), and that
              *     address is what the check reads: a public one is served, and a private one is refused. This is
              *     a separate setting from `rebind_inside` because it is a separate rule. An entry has to be an
              *     IPv6 prefix of length 32, 40, 48, 56, 64 or 96, which is where RFC 6052 puts the address.
+             * @default []
              */
-            rebind_nat64?: string[] | null;
+            rebind_nat64: string[] | null;
             /**
              * @description Whether an answer from outside that points at a private address is refused. On by
              *     default. It is what stops a name on the internet becoming a way to reach the router.
+             * @default true
              */
-            rebind_protection?: boolean | null;
+            rebind_protection: boolean | null;
             /**
              * @description How a question no zone and no `[[forward]]` covers is answered. `forward` hands it to
              *     `forwarders`, and `recurse` walks from the root down to the servers that hold the name.
              *     `forward` by default, because nobody compared the checks of a walk with those of another
              *     validator yet. `recurse` beside a non-empty `forwarders` is refused, because the file then says
              *     two things.
+             * @default forward
+             * @enum {string|null}
              */
-            resolution?: string | null;
+            resolution: "forward" | "recurse" | null;
             /**
              * Format: int64
              * @description How long one resolution takes at most, across every attempt, in milliseconds.
              *     100 to 10000, and 3000 by default.
+             * @default 3000
              */
-            resolution_deadline_ms?: number | null;
+            resolution_deadline_ms: number | null;
             /**
              * Format: int32
              * @description How long a query log row is kept, in days. 1 to 3650, and 30 by default.
+             * @default 30
              */
-            retention_days?: number | null;
+            retention_days: number | null;
             /**
              * @description The addresses the recursive mode asks for the root's servers when it has none, one IP
              *     address per entry and no port. At most 64. Left out, the server uses the list built into
@@ -2736,115 +3214,52 @@ export interface components {
             /**
              * Format: int32
              * @description The time to live a stale answer goes out with, in seconds. 1 to 300, and 30 by default.
+             * @default 30
              */
-            stale_answer_ttl?: number | null;
+            stale_answer_ttl: number | null;
             /**
              * Format: int32
              * @description How long a query waits for a refresh before it gets the stale answer, in milliseconds.
              *     0 to 1800, and 1800 by default. 0 sends the stale answer at once and refreshes behind it.
+             * @default 1800
              */
-            stale_max_wait_ms?: number | null;
+            stale_max_wait_ms: number | null;
             /**
              * Format: int32
              * @description After a failed refresh, how long stale data answers at once with no new attempt, in
              *     seconds. 1 to 300, and 30 by default.
+             * @default 30
              */
-            stale_reset_ttl?: number | null;
+            stale_reset_ttl: number | null;
             /**
              * Format: int32
              * @description How long past its time to live an answer is kept for serve-stale, in seconds (RFC 8767).
              *     0 to 604800, and 259200, three days, by default. 0 turns serve-stale off.
+             * @default 259200
              */
-            stale_ttl?: number | null;
+            stale_ttl: number | null;
             /**
              * @description Whether the query log stores who asked: the address, and the client that
              *     `clients.toml` names for it. On by default.
+             * @default true
              */
-            store_clients?: boolean | null;
+            store_clients: boolean | null;
             /**
              * @description Whether the query log stores the name that was asked for. On by default, and
              *     turning it off stops new rows carrying it.
+             * @default true
              */
-            store_names?: boolean | null;
+            store_names: boolean | null;
             /**
              * Format: int64
              * @description How long to wait for one upstream before trying elsewhere, in milliseconds. 100
              *     to 10000, and 2000 by default. It must not outlive `resolution_deadline_ms`.
+             * @default 2000
              */
-            upstream_timeout_ms?: number | null;
-            /**
-             * @description The values a zone gets where nobody wrote one: the lifetime of a record that the API adds,
-             *     the SOA of a zone that the API creates, the scheme of the serial, and who may ask a zone.
-             *     A `[zones]` table, after every setting above it. In a PATCH, one key at a time by its dotted
-             *     name, such as `zones.default_ttl`. This release reads and checks it. `serial` acts on each
-             *     dynamic update and `query_from` on each query, and a later release acts on the rest.
-             */
-            zones?: null | {
-                /**
-                 * Format: int32
-                 * @description The lifetime of a record that the API adds without one, in seconds. 0 to 2147483647, and
-                 *     3600 by default.
-                 */
-                default_ttl?: number | null;
-                /**
-                 * Format: int32
-                 * @description How long a secondary serves the zone without a check, in seconds. At least `refresh` plus
-                 *     `retry`, at most 2147483647, and 1209600 (two weeks) by default.
-                 */
-                expire?: number | null;
-                /**
-                 * Format: int32
-                 * @description The lifetime of a negative answer from a created zone, in seconds (RFC 2308 section 4). 0
-                 *     to 2147483647, and 300 by default.
-                 */
-                minimum?: number | null;
-                /**
-                 * @description The primary name server of a zone that the API creates, which its SOA and its NS set name.
-                 *     A host name: labels of letters, digits and hyphens, with no hyphen at either end. An
-                 *     address, a wildcard and the root are refused. No default, because no name is right for
-                 *     every network.
-                 */
-                name_server?: string | null;
-                /**
-                 * @description The networks whose clients get answers from a zone. Every address by default. 64 entries
-                 *     at most.
-                 */
-                query_from?: string[] | null;
-                /**
-                 * Format: int32
-                 * @description How often a secondary checks the serial of a created zone, in seconds. 60 to 2147483647,
-                 *     and 3600 by default.
-                 */
-                refresh?: number | null;
-                /**
-                 * @description The mailbox of the person responsible for a created zone: a local part, which the apex of
-                 *     the zone completes, or a whole address. `hostmaster` by default (RFC 2142 section 7). A
-                 *     local part is letters, digits, dots and the signs of a plain mailbox, 63 bytes at most, and
-                 *     its dots become `\.` in the RNAME: `first.last@example.com` is `first\.last.example.com.`.
-                 *     A quoted local part, a space and a mailbox outside ASCII are refused.
-                 */
-                responsible?: string | null;
-                /**
-                 * Format: int32
-                 * @description How long a secondary waits after a failed check, in seconds. 0 to 2147483647, and 900 by
-                 *     default.
-                 */
-                retry?: number | null;
-                /**
-                 * @description How the server moves the serial of a zone on each change it makes: `increment`, `unixtime`
-                 *     or `date`. `increment` by default, which never runs ahead of a date however many changes a
-                 *     day brings.
-                 */
-                serial?: string | null;
-                /**
-                 * Format: int32
-                 * @description The lifetime of the SOA record of a created zone, in seconds. 0 to 2147483647, and 3600 by
-                 *     default.
-                 */
-                soa_ttl?: number | null;
-            };
+            upstream_timeout_ms: number | null;
+            zones?: null | components["schemas"]["ZoneDefaults"];
         };
-        /** @description `server.toml`: how this server resolves. */
+        /** @description The body of `PATCH /api/server`: the settings of `server.toml` to change, with each key of `[zones]` by its dotted name. A key that the body leaves out stays as it is, and a key sent as `null` goes back to its default. */
         ServerPatch: {
             /**
              * @description Whether a cached, validated NSEC or NSEC3 record answers the other names it proves absent,
@@ -2884,8 +3299,9 @@ export interface components {
              *     bit, as an unsigned zone does, where no other algorithm signs it. `validate` checks them the way the other algorithms are
              *     checked, for a zone that has not moved to a stronger algorithm yet. A change empties the
              *     cache, because an answer stored under one of the two is not an answer under the other.
+             * @enum {string|null}
              */
-            dnssec_sha1?: string | null;
+            dnssec_sha1?: "validate" | "insecure" | null;
             /**
              * @description Whether an answer is checked against the DNSSEC signatures of its zone, from the root's
              *     keys down. On by default. A name whose chain is broken then answers SERVFAIL rather than
@@ -2896,8 +3312,9 @@ export interface components {
             /**
              * @description Whether an EDNS Client Subnet option from a sender in `ecs_trust` is honoured, as `"off"`
              *     or `"trusted"`. Off by default. An option from anybody else is read and not used.
+             * @enum {string|null}
              */
-            ecs_accept?: string | null;
+            ecs_accept?: "off" | "trusted" | null;
             /**
              * @description Zones whose servers never hear part of a client's address, beside the root, every
              *     top-level domain and the common public suffixes such as `co.uk`, which this server already
@@ -2943,8 +3360,9 @@ export interface components {
              *     whichever family answers and races the two for a server it has not measured. `"disabled"`
              *     never uses an IPv6 address, for a network with an IPv6 route and no IPv6 connectivity.
              *     `"preferred"` tries IPv6 first for a server it has not measured.
+             * @enum {string|null}
              */
-            ipv6?: string | null;
+            ipv6?: "enabled" | "disabled" | "preferred" | null;
             /**
              * Format: int32
              * @description How long the recursive mode leaves a name server alone after it answered for a zone as
@@ -3022,8 +3440,9 @@ export interface components {
              *     stops resolving here while other resolvers still reach it. `off` sends the whole name to
              *     every server. `relaxed` by default. The forwarding mode sends whole names whatever this
              *     says, because the resolver it forwards to sees the whole name anyway.
+             * @enum {string|null}
              */
-            qname_minimization?: string | null;
+            qname_minimization?: "relaxed" | "strict" | "off" | null;
             /**
              * Format: int32
              * @description How many TCP connections one client address can hold open at once. Five times as many
@@ -3085,8 +3504,9 @@ export interface components {
              *     `forward` by default, because nobody compared the checks of a walk with those of another
              *     validator yet. `recurse` beside a non-empty `forwarders` is refused, because the file then says
              *     two things.
+             * @enum {string|null}
              */
-            resolution?: string | null;
+            resolution?: "forward" | "recurse" | null;
             /**
              * Format: int64
              * @description How long one resolution takes at most, across every attempt, in milliseconds.
@@ -3199,8 +3619,9 @@ export interface components {
              * @description How the server moves the serial of a zone on each change it makes: `increment`, `unixtime`
              *     or `date`. `increment` by default, which never runs ahead of a date however many changes a
              *     day brings.
+             * @enum {string|null}
              */
-            "zones.serial"?: string | null;
+            "zones.serial"?: "increment" | "unixtime" | "date" | null;
             /**
              * Format: int32
              * @description The lifetime of the SOA record of a created zone, in seconds. 0 to 2147483647, and 3600 by
@@ -3603,6 +4024,84 @@ export interface components {
          * @enum {string}
          */
         ValidationState: "unchecked" | "secure" | "insecure" | "bogus" | "indeterminate";
+        /** @description `[zones]` of `server.toml`: the defaults of a zone (`09-authoritative-zones/08-zone-defaults.md`). */
+        ZoneDefaults: {
+            /**
+             * Format: int32
+             * @description The lifetime of a record that the API adds without one, in seconds. 0 to 2147483647, and
+             *     3600 by default.
+             * @default 3600
+             */
+            default_ttl: number | null;
+            /**
+             * Format: int32
+             * @description How long a secondary serves the zone without a check, in seconds. At least `refresh` plus
+             *     `retry`, at most 2147483647, and 1209600 (two weeks) by default.
+             * @default 1209600
+             */
+            expire: number | null;
+            /**
+             * Format: int32
+             * @description The lifetime of a negative answer from a created zone, in seconds (RFC 2308 section 4). 0
+             *     to 2147483647, and 300 by default.
+             * @default 300
+             */
+            minimum: number | null;
+            /**
+             * @description The primary name server of a zone that the API creates, which its SOA and its NS set name.
+             *     A host name: labels of letters, digits and hyphens, with no hyphen at either end. An
+             *     address, a wildcard and the root are refused. No default, because no name is right for
+             *     every network.
+             */
+            name_server?: string | null;
+            /**
+             * @description The networks whose clients get answers from a zone. Every address by default. 64 entries
+             *     at most.
+             * @default [
+             *       "0.0.0.0/0",
+             *       "::/0"
+             *     ]
+             */
+            query_from: string[] | null;
+            /**
+             * Format: int32
+             * @description How often a secondary checks the serial of a created zone, in seconds. 60 to 2147483647,
+             *     and 3600 by default.
+             * @default 3600
+             */
+            refresh: number | null;
+            /**
+             * @description The mailbox of the person responsible for a created zone: a local part, which the apex of
+             *     the zone completes, or a whole address. `hostmaster` by default (RFC 2142 section 7). A
+             *     local part is letters, digits, dots and the signs of a plain mailbox, 63 bytes at most, and
+             *     its dots become `\.` in the RNAME: `first.last@example.com` is `first\.last.example.com.`.
+             *     A quoted local part, a space and a mailbox outside ASCII are refused.
+             * @default hostmaster
+             */
+            responsible: string | null;
+            /**
+             * Format: int32
+             * @description How long a secondary waits after a failed check, in seconds. 0 to 2147483647, and 900 by
+             *     default.
+             * @default 900
+             */
+            retry: number | null;
+            /**
+             * @description How the server moves the serial of a zone on each change it makes: `increment`, `unixtime`
+             *     or `date`. `increment` by default, which never runs ahead of a date however many changes a
+             *     day brings.
+             * @default increment
+             * @enum {string|null}
+             */
+            serial: "increment" | "unixtime" | "date" | null;
+            /**
+             * Format: int32
+             * @description The lifetime of the SOA record of a created zone, in seconds. 0 to 2147483647, and 3600 by
+             *     default.
+             * @default 3600
+             */
+            soa_ttl: number | null;
+        };
         /**
          * @description How the records of a zone change.
          * @enum {string}
@@ -5320,6 +5819,84 @@ export interface operations {
             };
         };
     };
+    read: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What runs. `build` is absent where the build did not know its commit. `node` is `name` of `node.toml`, or the host name of the machine, and absent with neither. `waits_for_restart` names the settings of `node.toml` whose change waits for a restart, and is absent while none waits */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "build": "c1847881",
+                     *       "contract": "2",
+                     *       "node": "dns1",
+                     *       "started_at": 1789137416,
+                     *       "uptime_seconds": 3600,
+                     *       "version": "0.1.0",
+                     *       "waits_for_restart": [
+                     *         "udp_workers"
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Info"];
+                };
+            };
+            /** @description On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Reading the store failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Nothing handed the API what runs, as in an API mounted without the server behind it */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     read_node: {
         parameters: {
             query?: never;
@@ -5557,7 +6134,7 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        /** @description The settings to change. Anything left out is left alone. A key this server does not know is refused rather than ignored */
+        /** @description The settings to change. Anything left out is left alone. A key sent as `null` is taken out of the file, so its default applies, and its commented line from the default file comes back. A key this server does not know is refused rather than ignored, also as `null` */
         requestBody: {
             content: {
                 /**
@@ -5565,7 +6142,7 @@ export interface operations {
                  *       "udp_workers": 4
                  *     }
                  */
-                "application/json": components["schemas"]["Node"];
+                "application/json": components["schemas"]["NodePatch"];
             };
         };
         responses: {
@@ -6381,7 +6958,7 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        /** @description The settings to change. Anything left out is left alone, and the comments and the layout of the file survive. A key this server does not know is refused rather than ignored. A key of a table, such as `zones`, goes one at a time by its dotted name, such as `zones.default_ttl`: the table sent whole as an object is refused, as `forward` is */
+        /** @description The settings to change. Anything left out is left alone, and the comments and the layout of the file survive. A key sent as `null` is taken out of the file, so its default applies, and its commented line from the default file comes back. A key this server does not know is refused rather than ignored, also as `null`. A key of a table, such as `zones`, goes one at a time by its dotted name, such as `zones.default_ttl`: the table sent whole as an object is refused, as `forward` is */
         requestBody: {
             content: {
                 /**
@@ -6669,7 +7246,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Reading or writing the store failed */
+            /** @description Reading or writing the store failed. The answer names no cause, and the log of the server says why */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -6811,7 +7388,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Reading the store failed */
+            /** @description Reading the store failed. The answer names no cause, and the log of the server says why */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -6930,7 +7507,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Reading or writing the store failed */
+            /** @description Reading or writing the store failed, or hashing the password. The answer names no cause, and the log of the server says why */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -7920,7 +8497,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        /** @description The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name. `name` and `kind`, however the key spells them, are refused: a zone with another apex or kind is another zone, so delete it and make it again */
+        /** @description The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex or kind is another zone, so delete it and make it again */
         requestBody: {
             content: {
                 /**

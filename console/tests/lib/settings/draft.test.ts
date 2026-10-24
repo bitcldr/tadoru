@@ -11,7 +11,8 @@ import {
   restartPhrase,
   revisionOf,
 } from "../../../lib/settings/draft.ts"
-import { serverTag } from "../../helpers.ts"
+import { rulesOf } from "../../../lib/settings/rules.ts"
+import { readFixture, serverTag } from "../../helpers.ts"
 
 const BASE = {
   resolution: "forward",
@@ -68,7 +69,7 @@ test("an empty edits drops the pending save", () => {
   assert.equal(back.pending, null)
 })
 
-test("changesOf keeps the order of the table and marks the restart settings", () => {
+test("changesOf keeps the order of the table and marks the restart settings of the rules", () => {
   let draft = draftWith({ "zones.retry": "600" })
   draft = editDraft(draft, "max_retries", "3")
   draft = editDraft(draft, "resolution", "recurse")
@@ -87,11 +88,12 @@ test("changesOf keeps the order of the table and marks the restart settings", ()
   node = editDraft(node, "metrics_listen", "127.0.0.1:9100")
   node = editDraft(node, "listen", "0.0.0.0:5353")
   node = editDraft(node, "udp_workers", "8")
-  assert.deepEqual(changesOf(node).changes, [
+  assert.deepEqual(changesOf(node, rulesOf(readFixture(), "node")).changes, [
     { key: "listen", old: ["0.0.0.0:53"], new: ["0.0.0.0:5353"], restart: false },
     { key: "udp_workers", old: 4, new: 8, restart: true },
     { key: "metrics_listen", old: null, new: "127.0.0.1:9100", restart: true },
   ])
+  assert.ok(changesOf(node).changes.every((change) => !change.restart))
 })
 
 test("changesOf gives a field error for an input that does not parse, and no change", () => {

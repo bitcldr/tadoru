@@ -1,0 +1,92 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+
+import type { OpenApiDocument } from "../../../lib/api/openapi.ts"
+import { FIELDS, type Field } from "../../../lib/settings/fields.ts"
+import { NO_RULES, rulesOf, withRules } from "../../../lib/settings/rules.ts"
+import { readFixture } from "../../helpers.ts"
+
+const SPEC = readFixture()
+const SERVER = rulesOf(SPEC, "server")
+const NODE = rulesOf(SPEC, "node")
+
+function field(key: string): Field {
+  const entry = FIELDS.find((item) => item.key === key)
+  assert.ok(entry, key)
+  return entry
+}
+
+test("rulesOf takes the limits from the body schema and the default from the read schema", () => {
+  assert.deepEqual(SERVER.get("failure_ttl"), { restart: false, least: 1, most: 300, fallback: 60 })
+  assert.deepEqual(SERVER.get("cache_bytes"), { restart: false, least: 32768, fallback: 67108864 })
+})
+
+test("rulesOf gives the closed words without null, in the order of the server", () => {
+  assert.deepEqual(SERVER.get("dnssec_sha1")?.choices, ["validate", "insecure"])
+  assert.deepEqual(NODE.get("log_format")?.choices, ["text", "json"])
+})
+
+test("rulesOf finds the default of a [zones] setting in the schema that zones refers to", () => {
+  assert.deepEqual(SERVER.get("zones.retry"), { restart: false, least: 0, most: 2147483647, fallback: 900 })
+  assert.equal(SERVER.get("zones.serial")?.fallback, "increment")
+  assert.equal(SERVER.get("zones.name_server")?.fallback, undefined)
+})
+
+test("rulesOf counts the entries of a list and the characters of a text", () => {
+  assert.deepEqual(SERVER.get("rebind_nat64"), { restart: false, most: 4 })
+  assert.deepEqual(NODE.get("name"), { restart: false, least: 1, most: 63 })
+})
+
+test("rulesOf marks x-restart, and keeps no list as a default", () => {
+  const restart = [...NODE].filter(([, rules]) => rules.restart).map(([key]) => key)
+  assert.deepEqual(restart.sort(), ["clock_grace_minutes", "metrics_listen", "udp_workers"])
+  assert.equal(NODE.get("allow_recursion")?.fallback, undefined)
+  assert.deepEqual(
+    [...SERVER].filter(([, rules]) => rules.restart),
+    [],
+  )
+})
+
+test("each choice field of the table has closed words in the schema", () => {
+  for (const entry of FIELDS.filter((item) => item.kind === "choice")) {
+    const book = entry.file === "server" ? SERVER : NODE
+    assert.ok((book.get(entry.key)?.choices?.length ?? 0) > 1, entry.key)
+  }
+})
+
+test("each default of a whole field is a whole number within its limits", () => {
+  for (const entry of FIELDS.filter((item) => item.kind === "whole")) {
+    const rules = (entry.file === "server" ? SERVER : NODE).get(entry.key)
+    assert.ok(rules, entry.key)
+    const { least, most, fallback } = rules
+    assert.ok(Number.isInteger(fallback), entry.key)
+    if (typeof fallback !== "number") continue
+    if (least !== undefined) assert.ok(fallback >= least, entry.key)
+    if (most !== undefined) assert.ok(fallback <= most, entry.key)
+  }
+})
+
+test("rulesOf of a document with no settings schemas gives no rules", () => {
+  assert.equal(rulesOf({}, "server").size, 0)
+  const broken: OpenApiDocument = { components: { schemas: { NodePatch: { properties: { listen: "x" } } } } }
+  assert.equal(rulesOf(broken, "node").size, 0)
+})
+
+test("withRules puts the rules on the field", () => {
+  assert.deepEqual(withRules(field("udp_workers"), NODE), {
+    ...field("udp_workers"),
+    restart: true,
+    least: 0,
+    most: 256,
+    fallback: 0,
+  })
+})
+
+test("withRules keeps a field with no rules as it is", () => {
+  assert.equal(withRules(field("udp_workers"), NO_RULES), field("udp_workers"))
+})
+
+test("withRules makes a choice with no closed words a text field", () => {
+  const book = new Map([["log_format", { restart: false }]])
+  assert.equal(withRules(field("log_format"), book).kind, "text")
+})

@@ -1,12 +1,11 @@
 // The table of the settings that the forms show: one entry for each setting
-// of server.toml and node.toml (ADR-022). The schema of the server gives no
-// default, no limit and no closed choices yet (C4), so the console keeps them
-// here. A test holds the names and the kinds to the schemas ServerPatch and
-// Node of tests/fixtures/openapi.json. The defaults and the limits are copied
-// by hand from the description of each property, and a test finds each of
-// them as text in that description. The label and the help of a field are
-// keys of common.json: settingsFields.<file>.<key>.label and .help. The design
-// is in docs/04-server/01-forms.md.
+// of server.toml and node.toml (ADR-022). An entry gives the place and the
+// kind of a field. The limits, the default, the closed words and the restart
+// mark come from the schema of the server at run time (rules.ts, ADR-031). A
+// test holds the names and the kinds to the schemas ServerPatch and NodePatch
+// of tests/fixtures/openapi.json. The label and the help of a field are keys
+// of common.json: settingsFields.<file>.<key>.label and .help. The design is
+// in docs/04-server/01-forms.md.
 
 import type { Phrase } from "../phrase.ts"
 
@@ -28,22 +27,18 @@ export type Field = {
   section: string
   kind: FieldKind
   unit?: FieldUnit
-  // The smallest and the largest value of a whole field, only where the
-  // description of the server states them. The server checks every range.
+  // The rules of the schema, from withRules in rules.ts. A field before
+  // withRules has none of them, and restart is false.
   least?: number
   most?: number
-  // The default, as the description of the server gives it: a number for a
-  // whole field, and a word for a choice or a text field.
   fallback?: number | string
-  // The closed words of a choice field, in the order of the server.
   choices?: readonly string[]
-  // The change applies only after a restart of the server (C7, ADR-016).
   restart: boolean
   // The form shows the value and never sends it.
   readOnly: boolean
 }
 
-type Entry = Omit<Field, "file" | "section" | "restart" | "readOnly"> & { restart?: true; readOnly?: true }
+type Entry = Pick<Field, "key" | "kind" | "unit"> & { readOnly?: true }
 
 // One tab of a settings page: its id in ?tab=, the key of its label in
 // common.json, and its sections in the order of the page. The maintainer
@@ -64,7 +59,7 @@ export const TABS: Record<SettingsFile, readonly TabGroup[]> = {
     tab("server", "zones", ["zones"]),
   ],
   node: [
-    tab("node", "listening", ["listeners", "whoCanAsk", "proxy"]),
+    tab("node", "listening", ["identity", "listeners", "whoCanAsk", "proxy"]),
     tab("node", "encryption", ["encrypted", "acme"]),
     tab("node", "loggingAndClock", ["logging", "clock"]),
     tab("node", "diskAndApi", ["diskAndApi"]),
@@ -82,7 +77,7 @@ function section(file: SettingsFile, id: string, entries: readonly Entry[]): Fie
     ...entry,
     file,
     section: id,
-    restart: entry.restart ?? false,
+    restart: false,
     readOnly: entry.readOnly ?? false,
   }))
 }
@@ -95,18 +90,16 @@ function flag(key: string): Entry {
   return { key, kind: "switch" }
 }
 
-function text(key: string, fallback?: string): Entry {
-  return fallback === undefined ? { key, kind: "text" } : { key, kind: "text", fallback }
+function text(key: string): Entry {
+  return { key, kind: "text" }
 }
 
-type Limits = Pick<Field, "least" | "most" | "fallback">
-
-function whole(key: string, limits: Limits, unit?: FieldUnit): Entry {
-  return unit === undefined ? { key, kind: "whole", ...limits } : { key, kind: "whole", unit, ...limits }
+function whole(key: string, unit?: FieldUnit): Entry {
+  return unit === undefined ? { key, kind: "whole" } : { key, kind: "whole", unit }
 }
 
-function choice(key: string, choices: readonly string[], fallback: string): Entry {
-  return { key, kind: "choice", choices, fallback }
+function choice(key: string): Entry {
+  return { key, kind: "choice" }
 }
 
 function table(key: string): Entry {
@@ -116,48 +109,44 @@ function table(key: string): Entry {
 // The entries in the order of the page, so the review list keeps that order.
 export const FIELDS: readonly Field[] = [
   ...section("server", "resolution", [
-    choice("resolution", ["forward", "recurse"], "forward"),
+    choice("resolution"),
     list("forwarders"),
     list("root_hints"),
-    choice("qname_minimization", ["relaxed", "strict", "off"], "relaxed"),
-    choice("ipv6", ["enabled", "disabled", "preferred"], "enabled"),
+    choice("qname_minimization"),
+    choice("ipv6"),
     flag("local_zones"),
   ]),
   ...section("server", "upstreams", [
-    whole("max_retries", { least: 0, most: 10, fallback: 2 }),
-    whole("upstream_timeout_ms", { least: 100, most: 10000, fallback: 2000 }, "milliseconds"),
-    whole("resolution_deadline_ms", { least: 100, most: 10000, fallback: 3000 }, "milliseconds"),
-    whole("latency_alpha", { least: 1, most: 100, fallback: 20 }),
+    whole("max_retries"),
+    whole("upstream_timeout_ms", "milliseconds"),
+    whole("resolution_deadline_ms", "milliseconds"),
+    whole("latency_alpha"),
     flag("hedge"),
     flag("case_randomization"),
-    whole("max_concurrent_resolutions", { least: 1, most: 1024, fallback: 256 }),
-    whole("lame_interval_minutes", { least: 30, most: 1440, fallback: 30 }, "minutes"),
+    whole("max_concurrent_resolutions"),
+    whole("lame_interval_minutes", "minutes"),
   ]),
   ...section("server", "forwarding", [table("forward")]),
   ...section("server", "cache", [
-    whole("cache_bytes", { least: 32768, fallback: 67108864 }, "bytes"),
-    whole("delegation_bytes", { least: 524288, fallback: 8388608 }, "bytes"),
-    whole("minimum_ttl", { least: 0, most: 86400, fallback: 0 }, "seconds"),
-    whole("maximum_ttl", { least: 60, most: 604800, fallback: 86400 }, "seconds"),
-    whole("failure_ttl", { least: 1, most: 300, fallback: 60 }, "seconds"),
-    whole("prefetch_minimum_ttl", { least: 1, most: 86400, fallback: 10 }, "seconds"),
-    whole("prefetch_trigger_percent", { least: 0, most: 50, fallback: 10 }, "percent"),
-    whole("stale_ttl", { least: 0, most: 604800, fallback: 259200 }, "seconds"),
-    whole("stale_answer_ttl", { least: 1, most: 300, fallback: 30 }, "seconds"),
-    whole("stale_max_wait_ms", { least: 0, most: 1800, fallback: 1800 }, "milliseconds"),
-    whole("stale_reset_ttl", { least: 1, most: 300, fallback: 30 }, "seconds"),
+    whole("cache_bytes", "bytes"),
+    whole("delegation_bytes", "bytes"),
+    whole("minimum_ttl", "seconds"),
+    whole("maximum_ttl", "seconds"),
+    whole("failure_ttl", "seconds"),
+    whole("prefetch_minimum_ttl", "seconds"),
+    whole("prefetch_trigger_percent", "percent"),
+    whole("stale_ttl", "seconds"),
+    whole("stale_answer_ttl", "seconds"),
+    whole("stale_max_wait_ms", "milliseconds"),
+    whole("stale_reset_ttl", "seconds"),
   ]),
   ...section("server", "dnssec", [
     flag("dnssec_validation"),
-    choice("dnssec_sha1", ["insecure", "validate"], "insecure"),
+    choice("dnssec_sha1"),
     flag("aggressive_nsec"),
     table("negative_trust_anchor"),
   ]),
-  ...section("server", "subnet", [
-    choice("ecs_accept", ["off", "trusted"], "off"),
-    text("ecs_send", "off"),
-    list("ecs_exclude"),
-  ]),
+  ...section("server", "subnet", [choice("ecs_accept"), text("ecs_send"), list("ecs_exclude")]),
   ...section("server", "rebinding", [
     flag("rebind_protection"),
     list("rebind_allow"),
@@ -165,31 +154,28 @@ export const FIELDS: readonly Field[] = [
     list("rebind_nat64"),
   ]),
   ...section("server", "rateLimits", [
-    whole("rate_queries_per_minute", { least: 0, most: 1000000, fallback: 1000 }),
-    whole("rate_resolutions_per_minute", { least: 0, most: 100000, fallback: 100 }),
-    whole("rate_resolutions_in_flight", { least: 0, most: 1000, fallback: 100 }),
-    whole("rate_connections", { least: 0, most: 1000, fallback: 20 }),
+    whole("rate_queries_per_minute"),
+    whole("rate_resolutions_per_minute"),
+    whole("rate_resolutions_in_flight"),
+    whole("rate_connections"),
   ]),
-  ...section("server", "privacy", [
-    flag("store_names"),
-    flag("store_clients"),
-    whole("retention_days", { least: 1, most: 3650, fallback: 30 }, "days"),
-  ]),
+  ...section("server", "privacy", [flag("store_names"), flag("store_clients"), whole("retention_days", "days")]),
   ...section("server", "zones", [
-    whole("zones.default_ttl", { least: 0, most: 2147483647, fallback: 3600 }, "seconds"),
-    whole("zones.expire", { most: 2147483647, fallback: 1209600 }, "seconds"),
-    whole("zones.minimum", { least: 0, most: 2147483647, fallback: 300 }, "seconds"),
+    whole("zones.default_ttl", "seconds"),
+    whole("zones.expire", "seconds"),
+    whole("zones.minimum", "seconds"),
     text("zones.name_server"),
     list("zones.query_from"),
-    whole("zones.refresh", { least: 60, most: 2147483647, fallback: 3600 }, "seconds"),
-    text("zones.responsible", "hostmaster"),
-    whole("zones.retry", { least: 0, most: 2147483647, fallback: 900 }, "seconds"),
-    choice("zones.serial", ["increment", "unixtime", "date"], "increment"),
-    whole("zones.soa_ttl", { least: 0, most: 2147483647, fallback: 3600 }, "seconds"),
+    whole("zones.refresh", "seconds"),
+    text("zones.responsible"),
+    whole("zones.retry", "seconds"),
+    choice("zones.serial"),
+    whole("zones.soa_ttl", "seconds"),
   ]),
+  ...section("node", "identity", [text("name")]),
   ...section("node", "listeners", [
     list("listen"),
-    { ...whole("udp_workers", { least: 0, most: 256, fallback: 0 }), restart: true },
+    whole("udp_workers"),
     list("outbound_addresses"),
     { key: "exclude_ports", kind: "ports" },
   ]),
@@ -204,8 +190,8 @@ export const FIELDS: readonly Field[] = [
     list("http_listen"),
     flag("http_socket"),
     list("http_trust"),
-    text("http_client_header", "X-Forwarded-For"),
-    text("http_path", "/dns-query"),
+    text("http_client_header"),
+    text("http_path"),
   ]),
   ...section("node", "encrypted", [
     list("tls_listen"),
@@ -216,26 +202,22 @@ export const FIELDS: readonly Field[] = [
     text("tls_private_key_file"),
     text("tls_server_name"),
     flag("advertise_encrypted"),
-    whole("quic_backlog", { least: 16, most: 4096, fallback: 256 }),
-    whole("quic_idle_timeout_seconds", { least: 5, most: 300, fallback: 30 }, "seconds"),
-    whole("quic_max_streams", { least: 1, most: 1000, fallback: 100 }),
+    whole("quic_backlog"),
+    whole("quic_idle_timeout_seconds", "seconds"),
+    whole("quic_max_streams"),
   ]),
   ...section("node", "acme", [
     list("acme_names"),
-    choice("acme_challenge", ["http-01", "tls-alpn-01", "dns-01"], "http-01"),
-    text("acme_directory", "letsencrypt"),
+    choice("acme_challenge"),
+    text("acme_directory"),
     list("acme_contact"),
     flag("acme_terms_agreed"),
     list("acme_http_listen"),
     list("acme_dns01_skip"),
   ]),
-  ...section("node", "logging", [
-    choice("log_level", ["error", "warn", "info", "debug", "trace"], "info"),
-    choice("log_format", ["text", "json"], "text"),
-    { ...text("metrics_listen", "127.0.0.1:9153"), restart: true },
-  ]),
+  ...section("node", "logging", [choice("log_level"), choice("log_format"), text("metrics_listen")]),
   ...section("node", "clock", [
-    whole("clock_grace_minutes", { least: 0, most: 60, fallback: 10 }, "minutes"),
+    whole("clock_grace_minutes", "minutes"),
     list("clock_grace_names"),
     text("clock_synchronized_file"),
   ]),
@@ -243,11 +225,11 @@ export const FIELDS: readonly Field[] = [
   // not change them: a wrong address there cuts the console off. The server
   // refuses every address in console_listen until it serves the console.
   ...section("node", "diskAndApi", [
-    whole("cache_snapshot_minutes", { least: 0, most: 1440, fallback: 15 }, "minutes"),
+    whole("cache_snapshot_minutes", "minutes"),
     { ...list("console_listen"), readOnly: true },
     { ...list("api_listen"), readOnly: true },
     list("api_trust"),
-    text("api_client_header", "X-Forwarded-For"),
+    text("api_client_header"),
   ]),
 ]
 
@@ -257,21 +239,44 @@ export function fieldsOf(file: SettingsFile): Field[] {
 }
 
 // The line under the help of a field, as parts: the range or the one limit,
-// then the default. "From 1 to 300 seconds." and "Default: 60." A field with
-// neither gives no part. The value `unit` is the id of the unit, such as
-// `seconds`, and the component puts the words of settings.unit.<unit> there.
+// then the default. "From 1 to 300 seconds." and "Default: 60." A list
+// counts its entries, "Up to 64 entries.", and a text field its characters.
+// A field with no limit and no default gives no part. The value `unit` is
+// the id of the unit, such as `seconds`, and the component puts the words of
+// settings.unit.<unit> there.
 export function limitsPhrase(field: Field): Phrase[] {
   const parts: Phrase[] = []
-  const { least, most, unit } = field
-  const withUnit = unit === undefined ? "" : "Unit"
-  const unitValue: Record<string, string> = unit === undefined ? {} : { unit }
-  if (least !== undefined && most !== undefined) {
-    parts.push({ key: `settings.limits.range${withUnit}`, values: { least, most, ...unitValue } })
-  } else if (least !== undefined) {
-    parts.push({ key: `settings.limits.least${withUnit}`, values: { least, ...unitValue } })
-  } else if (most !== undefined) {
-    parts.push({ key: `settings.limits.most${withUnit}`, values: { most, ...unitValue } })
+  const counted = COUNTED[field.kind]
+  if (counted !== undefined) {
+    const limit = countedPhrase(counted, field)
+    if (limit !== null) parts.push(limit)
+  } else {
+    const limit = wholePhrase(field)
+    if (limit !== null) parts.push(limit)
   }
   if (field.fallback !== undefined) parts.push({ key: "settings.limits.fallback", values: { value: field.fallback } })
   return parts
+}
+
+const COUNTED: Partial<Record<FieldKind, string>> = { list: "items", ports: "items", text: "chars" }
+
+function wholePhrase({ least, most, unit }: Field): Phrase | null {
+  const withUnit = unit === undefined ? "" : "Unit"
+  const unitValue: Record<string, string> = unit === undefined ? {} : { unit }
+  if (least !== undefined && most !== undefined) {
+    return { key: `settings.limits.range${withUnit}`, values: { least, most, ...unitValue } }
+  }
+  if (least !== undefined) return { key: `settings.limits.least${withUnit}`, values: { least, ...unitValue } }
+  if (most !== undefined) return { key: `settings.limits.most${withUnit}`, values: { most, ...unitValue } }
+  return null
+}
+
+// A lower limit of 0 says nothing, so it goes.
+function countedPhrase(counted: string, { least, most }: Field): Phrase | null {
+  const low = least === 0 ? undefined : least
+  const key = `settings.limits.${counted}`
+  if (low !== undefined && most !== undefined) return { key: `${key}.range`, values: { least: low, most } }
+  if (low !== undefined) return { key: `${key}.least`, values: { count: low } }
+  if (most !== undefined) return { key: `${key}.most`, values: { count: most } }
+  return null
 }

@@ -19,7 +19,7 @@ import { problemText } from "@/lib/feedback/problem-message"
 import { canWrite } from "@/lib/session/store"
 import type { Choice, Conflict } from "@/lib/settings/conflicts"
 import type { Changes, Draft } from "@/lib/settings/draft"
-import { fieldsOf, type SettingsFile } from "@/lib/settings/fields"
+import type { Field as SettingField, SettingsFile } from "@/lib/settings/fields"
 import { historyHref, type OtherSetting, otherSettings } from "@/lib/settings/form"
 import type { Refusal } from "@/lib/settings/outcome"
 import { OTHER_TAB, parseTab, type TabMark, tabMarks, tabOf, tabsOf } from "@/lib/settings/tabs"
@@ -45,7 +45,7 @@ export function SettingsForm({ file }: { file: SettingsFile }) {
   const router = useRouter()
   const { leave } = useLeaveGuard()
   const form = useSettingsForm(file)
-  const { panel, reading, readAgain, header, draft, changes, count, edit, discard } = form
+  const { panel, reading, readAgain, header, fields, draft, changes, count, edit, discard } = form
   const { conflicts, merged, waiting, pick, saving, save, refusal, unknown } = form
   const writer = session !== null && canWrite(session.identity.role)
 
@@ -89,6 +89,7 @@ export function SettingsForm({ file }: { file: SettingsFile }) {
         <Suspense fallback={<Loading rows={8} className="h-16 max-w-3xl" />}>
           <FormTabs
             file={file}
+            fields={fields}
             draft={draft}
             changes={changes}
             conflicts={conflicts}
@@ -144,6 +145,7 @@ export function SettingsForm({ file }: { file: SettingsFile }) {
 
 type FormTabsProps = {
   file: SettingsFile
+  fields: readonly SettingField[]
   draft: Draft
   changes: Changes
   conflicts: readonly Conflict[]
@@ -168,7 +170,7 @@ const MARKS: Record<TabMark, { icon: RemixiconComponentType; color: string }> = 
 // is ?tab= in the address. A field that the server refused, or the first
 // setting in conflict after a merge, opens its tab and takes the focus.
 function FormTabs(props: FormTabsProps) {
-  const { file, draft, changes, conflicts, merged, waiting, refusal, writer, onInput, onPick } = props
+  const { file, fields, draft, changes, conflicts, merged, waiting, refusal, writer, onInput, onPick } = props
   const { t } = useTranslation()
   const others = otherSettings(draft.base, file)
   const tabs = tabsOf(file, others.length > 0)
@@ -223,7 +225,7 @@ function FormTabs(props: FormTabsProps) {
           ) : (
             tab.sections.map((section) => (
               <Section key={section} id={section} title={t(`settingsSections.${file}.${section}`)}>
-                {fieldsOf(file)
+                {fields
                   .filter((field) => field.section === section)
                   .map((field) => {
                     const value = draft.base[field.key]

@@ -10,6 +10,8 @@ import {
   SECTIONS,
   type SettingsFile,
 } from "../../../lib/settings/fields.ts"
+import { rulesOf, withRules } from "../../../lib/settings/rules.ts"
+import { readFixture } from "../../helpers.ts"
 
 type Property = {
   type?: string | string[]
@@ -19,13 +21,16 @@ type Property = {
 
 const fixture = JSON.parse(readFileSync(new URL("../../fixtures/openapi.json", import.meta.url), "utf8")) as {
   components: {
-    schemas: { ServerPatch: { properties: Record<string, Property> }; Node: { properties: Record<string, Property> } }
+    schemas: {
+      ServerPatch: { properties: Record<string, Property> }
+      NodePatch: { properties: Record<string, Property> }
+    }
   }
 }
 
 const SCHEMAS: Record<SettingsFile, Record<string, Property>> = {
   server: fixture.components.schemas.ServerPatch.properties,
-  node: fixture.components.schemas.Node.properties,
+  node: fixture.components.schemas.NodePatch.properties,
 }
 
 // The property of a field in the schema. A field with no property fails the
@@ -110,6 +115,7 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
     ],
   },
   node: {
+    identity: ["name"],
     listeners: ["listen", "udp_workers", "outbound_addresses", "exclude_ports"],
     whoCanAsk: ["allow_recursion", "encrypted_allow_recursion", "rate_bypass", "proxy_protocol_from", "ecs_trust"],
     proxy: ["http_listen", "http_socket", "http_trust", "http_client_header", "http_path"],
@@ -139,18 +145,6 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
     clock: ["clock_grace_minutes", "clock_grace_names", "clock_synchronized_file"],
     diskAndApi: ["cache_snapshot_minutes", "console_listen", "api_listen", "api_trust", "api_client_header"],
   },
-}
-
-const CHOICES: Record<string, readonly string[]> = {
-  resolution: ["forward", "recurse"],
-  ipv6: ["enabled", "disabled", "preferred"],
-  qname_minimization: ["relaxed", "strict", "off"],
-  ecs_accept: ["off", "trusted"],
-  dnssec_sha1: ["insecure", "validate"],
-  "zones.serial": ["increment", "unixtime", "date"],
-  acme_challenge: ["http-01", "tls-alpn-01", "dns-01"],
-  log_level: ["error", "warn", "info", "debug", "trace"],
-  log_format: ["text", "json"],
 }
 
 for (const file of FILES) {
@@ -197,11 +191,6 @@ test("fieldsOf gives only the entries of its file", () => {
   assert.equal(fieldsOf("server").length + fieldsOf("node").length, FIELDS.length)
 })
 
-test("restart is true only for metrics_listen and udp_workers", () => {
-  const keys = FIELDS.filter((field) => field.restart).map((field) => field.key)
-  assert.deepEqual(keys.sort(), ["metrics_listen", "udp_workers"])
-})
-
 test("readOnly is true only for forward, negative_trust_anchor, api_listen and console_listen", () => {
   const keys = FIELDS.filter((field) => field.readOnly).map((field) => field.key)
   assert.deepEqual(keys.sort(), ["api_listen", "console_listen", "forward", "negative_trust_anchor"])
@@ -209,19 +198,6 @@ test("readOnly is true only for forward, negative_trust_anchor, api_listen and c
 
 test("each table field is read-only", () => {
   assert.ok(FIELDS.filter((field) => field.kind === "table").every((field) => field.readOnly))
-})
-
-test("each choice field has the choices of the field table", () => {
-  const choiceFields = FIELDS.filter((field) => field.kind === "choice")
-  assert.deepEqual(choiceFields.map((field) => field.key).sort(), Object.keys(CHOICES).sort())
-  for (const field of choiceFields) {
-    assert.deepEqual(field.choices, CHOICES[field.key], field.key)
-  }
-})
-
-test("only a choice field has choices", () => {
-  const others = FIELDS.filter((field) => field.kind !== "choice" && field.choices !== undefined)
-  assert.deepEqual(others, [])
 })
 
 test("only a whole field has a unit, and its description names that unit", () => {
@@ -236,8 +212,6 @@ test("only a whole field has a unit, and its description names that unit", () =>
 // fields that it checked, so a new wording that no pattern finds fails the
 // test, and does not pass with nothing checked.
 const MIN_UNIT = 22
-const MIN_RANGE = 29
-const MIN_DEFAULT = 27
 
 test("each whole field whose description says `in <unit>` has that unit", () => {
   let checked = 0
@@ -250,74 +224,13 @@ test("each whole field whose description says `in <unit>` has that unit", () => 
   assert.ok(checked >= MIN_UNIT, `only ${checked} descriptions name a unit`)
 })
 
-// A value as a whole word of the text, so 1 is not found inside 10 and
-// 30 is not found inside 300.
-function says(description: string, value: number | string): boolean {
-  const escaped = String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-  return new RegExp(`(?<![\\w.])${escaped}(?![\\w])`).test(description)
-}
+const SPEC = readFixture()
 
-test("each fallback, least and most appears as text in the description of its property", () => {
-  for (const field of FIELDS) {
-    const description = propertyOf(field).description ?? ""
-    for (const value of [field.fallback, field.least, field.most]) {
-      if (value === undefined) continue
-      assert.ok(says(description, value), `${field.key}: ${String(value)}`)
-    }
-  }
-})
-
-test("only a whole field has least or most, and a fallback has the type of its kind", () => {
-  for (const field of FIELDS) {
-    if (field.least !== undefined || field.most !== undefined) assert.equal(field.kind, "whole", field.key)
-    if (field.least !== undefined && field.most !== undefined) assert.ok(field.least <= field.most, field.key)
-    if (field.fallback === undefined) continue
-    if (field.kind === "whole") {
-      assert.ok(Number.isInteger(field.fallback), field.key)
-      if (typeof field.fallback === "number" && field.least !== undefined) assert.ok(field.fallback >= field.least)
-      if (typeof field.fallback === "number" && field.most !== undefined) assert.ok(field.fallback <= field.most)
-    } else {
-      assert.ok(field.kind === "choice" || field.kind === "text", field.key)
-      assert.equal(typeof field.fallback, "string", field.key)
-    }
-    if (field.kind === "choice") assert.ok(field.choices?.includes(String(field.fallback)), field.key)
-  }
-})
-
-test("each whole field whose description says `<least> to <most>` has that range", () => {
-  let checked = 0
-  for (const field of FIELDS.filter((entry) => entry.kind === "whole")) {
-    const said = /\b(\d+) to (\d+)\b/.exec(propertyOf(field).description ?? "")
-    if (said === null) continue
-    assert.deepEqual([field.least, field.most], [Number(said[1]), Number(said[2])], field.key)
-    checked += 1
-  }
-  assert.ok(checked >= MIN_RANGE, `only ${checked} descriptions give a range`)
-})
-
-test("each whole field whose description says `<value> by default` has that fallback", () => {
-  let checked = 0
-  for (const field of FIELDS.filter((entry) => entry.kind === "whole")) {
-    const said = /\b(\d+)(?:, [^,]+,)? by default/.exec(propertyOf(field).description ?? "")
-    if (said === null) continue
-    assert.equal(field.fallback, Number(said[1]), field.key)
-    checked += 1
-  }
-  assert.ok(checked >= MIN_DEFAULT, `only ${checked} descriptions give a default`)
-})
-
-test("each choice field has a fallback", () => {
-  const missing = FIELDS.filter((field) => field.kind === "choice" && field.fallback === undefined)
-  assert.deepEqual(
-    missing.map((field) => field.key),
-    [],
-  )
-})
-
+// The field with the rules of the fixture.
 function fieldOf(key: string): Field {
   const field = FIELDS.find((entry) => entry.key === key)
   assert.ok(field, key)
-  return field
+  return withRules(field, rulesOf(SPEC, field.file))
 }
 
 test("limitsPhrase gives a range with its unit, then the default", () => {
@@ -342,7 +255,8 @@ test("limitsPhrase gives a lower limit alone", () => {
 })
 
 test("limitsPhrase gives an upper limit alone", () => {
-  assert.deepEqual(limitsPhrase(fieldOf("zones.expire")), [
+  const field: Field = { ...fieldOf("zones.expire"), least: undefined }
+  assert.deepEqual(limitsPhrase(field), [
     { key: "settings.limits.mostUnit", values: { most: 2147483647, unit: "seconds" } },
     { key: "settings.limits.fallback", values: { value: 1209600 } },
   ])
@@ -357,6 +271,34 @@ test("limitsPhrase gives a default alone", () => {
 test("limitsPhrase gives nothing for a field with no limit and no default", () => {
   assert.deepEqual(limitsPhrase(fieldOf("zones.name_server")), [])
   assert.deepEqual(limitsPhrase(fieldOf("forwarders")), [])
+})
+
+test("limitsPhrase gives nothing for a field before its rules", () => {
+  const field = FIELDS.find((entry) => entry.key === "failure_ttl")
+  assert.ok(field)
+  assert.deepEqual(limitsPhrase(field), [])
+})
+
+test("limitsPhrase counts the entries of a list", () => {
+  assert.deepEqual(limitsPhrase(fieldOf("rebind_nat64")), [{ key: "settings.limits.items.most", values: { count: 4 } }])
+  assert.deepEqual(limitsPhrase(fieldOf("listen")), [{ key: "settings.limits.items.least", values: { count: 1 } }])
+  assert.deepEqual(limitsPhrase(fieldOf("root_hints")), [
+    { key: "settings.limits.items.range", values: { least: 1, most: 64 } },
+  ])
+})
+
+test("limitsPhrase counts the characters of a text field, then the default", () => {
+  assert.deepEqual(limitsPhrase(fieldOf("name")), [
+    { key: "settings.limits.chars.range", values: { least: 1, most: 63 } },
+  ])
+  assert.deepEqual(limitsPhrase(fieldOf("http_path")), [
+    { key: "settings.limits.fallback", values: { value: "/dns-query" } },
+  ])
+})
+
+test("limitsPhrase leaves out a lower limit of 0 entries", () => {
+  const field: Field = { ...fieldOf("rebind_nat64"), least: 0, most: undefined }
+  assert.deepEqual(limitsPhrase(field), [])
 })
 
 test("limitsPhrase gives each part without a unit where the field has none", () => {
