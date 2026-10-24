@@ -4628,6 +4628,9 @@ pub struct Recovered {
     /// the journal of its zone disagree (tasks 8a4d and 8a5a). They answer SERVFAIL until the
     /// process ends.
     pub stopped: Vec<(zone::ZoneId, String)>,
+    /// Why the start stops every zone, where the ledger cannot say which journal a change of
+    /// records can change (task 8a4f). Every zone answers SERVFAIL until the process ends.
+    pub stopped_every: Option<String>,
 }
 
 /// A result of a change of records that the ledger does not hold yet, which holds its zone back
@@ -4915,6 +4918,7 @@ impl Recovered {
         self.owed_records.is_empty()
             && self.repaired.is_empty()
             && self.stopped.is_empty()
+            && self.stopped_every.is_none()
             && self.finished.is_empty()
             && self.discarded.is_empty()
             && self.unfinishable.is_empty()
@@ -5245,6 +5249,7 @@ impl ConfigManager {
         recovered.repaired = rows.repaired;
         recovered.owed_records.extend(rows.held);
         recovered.stopped.extend(rows.stopped);
+        recovered.stopped_every = self.every_zone_stopped().map(|reason| reason.to_string());
 
         // Whatever the last run left, the config root now follows what is
         // running. A projection interrupted by the crash is finished here, and

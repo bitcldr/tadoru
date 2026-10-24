@@ -41,8 +41,6 @@ impl ConfigManager {
 
     /// Stop every zone of an operator for `reason` at a start, the zones that a generation of this
     /// process adds too, until the process ends. The first reason stays.
-    // The recovery of the rows calls it from task 8a4f on.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(in crate::command) fn stop_every_zone_at_start(&self, reason: &str) {
         let mut stops = self
             .start_stops
@@ -86,5 +84,14 @@ impl ConfigManager {
             }
         }
         out
+    }
+
+    /// The reason that every zone stops, where the recovery of the start stopped every zone.
+    pub(in crate::command) fn every_zone_stopped(&self) -> Option<Arc<str>> {
+        self.start_stops
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .every
+            .clone()
     }
 }
