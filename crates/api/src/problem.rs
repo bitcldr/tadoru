@@ -383,7 +383,7 @@ impl From<&axum::extract::rejection::JsonRejection> for Problem {
 /// same type as `application/json`. A structured suffix counts as well, which is how
 /// `application/merge-patch+json` says JSON. Both halves have to be there: `garbage+json`
 /// names no type at all. Found by review of a comparison that was case-sensitive.
-fn says_json(header: &str) -> bool {
+pub(crate) fn says_json(header: &str) -> bool {
     let kind = header.split(';').next().unwrap_or_default().trim();
     let Some((top, sub)) = kind.split_once('/') else {
         return false;
