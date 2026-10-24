@@ -1742,14 +1742,59 @@ mod tests {
     /// numbers rather than a machine-readable copy of them.
     #[test]
     fn the_prose_states_the_range_the_code_enforces() {
+        use crate::rules::{Limit, Rule};
+        use crate::zone_defaults::{LIFETIME, REFRESH};
         use crate::{Node, Server};
 
+        /// The `Range` limits of a table of rules. A key of `[zones]` is found by the part after
+        /// `zones.`, as the prose writes it under `# [zones]`.
+        fn ranges(rules: &[Rule]) -> Vec<(&'static str, i64, i64)> {
+            let mut ranges = Vec::new();
+            for rule in rules {
+                let setting = rule.setting.strip_prefix("zones.").unwrap_or(rule.setting);
+                for limit in rule.limits {
+                    if let Limit::Range { least, most } = *limit {
+                        ranges.push((setting, least, most));
+                    }
+                }
+            }
+            ranges
+        }
+
+        fn documented(ranges: &[(&'static str, u64, u64)]) -> Vec<(&'static str, i64, i64)> {
+            ranges
+                .iter()
+                .map(|&(setting, low, high)| {
+                    (setting, low.try_into().unwrap(), high.try_into().unwrap())
+                })
+                .collect()
+        }
+
+        let mut server = ranges(Server::RULES);
+        // The times of `[zones]`, until `zone_defaults::RULES` holds them (task 2 of
+        // `10-web-console/03-settings-forms.md`). `expire` has a floor that moves with `refresh`
+        // and `retry`, so the prose states it in words rather than as a number.
+        server.extend(
+            [
+                ("default_ttl", LIFETIME),
+                ("soa_ttl", LIFETIME),
+                ("refresh", REFRESH),
+                ("retry", LIFETIME),
+                ("minimum", LIFETIME),
+            ]
+            .map(|(setting, (low, high))| (setting, i64::from(low), i64::from(high))),
+        );
+        assert!(
+            server.iter().any(|(setting, ..)| *setting == "max_retries"),
+            "the rules of server.toml give no range"
+        );
+
         let files = [
-            (ConfigFile::Node, Node::DOCUMENTED_RANGES),
-            (ConfigFile::Server, Server::DOCUMENTED_RANGES),
+            (ConfigFile::Node, documented(Node::DOCUMENTED_RANGES)),
+            (ConfigFile::Server, server),
             (
                 ConfigFile::Blocking,
-                crate::blocking::Blocking::DOCUMENTED_RANGES,
+                documented(crate::blocking::Blocking::DOCUMENTED_RANGES),
             ),
         ];
 

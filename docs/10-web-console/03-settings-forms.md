@@ -123,11 +123,17 @@ pub enum Applies {
 }
 ```
 
+Every row of a table reads `Rule::of(setting, limits)`, which makes a rule that applies at once and
+takes its default from the code. Two builders change the rest: `with_applies(Applies)` and
+`with_default(&'static str)`. So no row spells out the fields of the struct.
+
 Each file has its table, beside the consts that its checks read, so a limit names the const and
 does not copy its number:
 
-- `Server::RULES`, with `Limit::Range { least: Self::RETRIES.0, most: Self::RETRIES.1 }` for
-  `max_retries`, `Limit::MostItems(Self::MAX_ROOT_HINTS)` for `root_hints`, and so on.
+- `Server::RULES`, with `between(Self::RETRIES)` for `max_retries`, which is
+  `Limit::Range { least: 0, most: 10 }`. `between` takes a range of `u32`, and `between_ms` the
+  range of `u64` of the two settings in milliseconds. `root_hints` has `Limit::LeastItems(1)` and
+  `Limit::MostItems(Self::MAX_ROOT_HINTS)`, and so on.
 - `zone_defaults::RULES` for `[zones]`, and `Forward::RULES` and `NegativeTrustAnchor::RULES` for
   the keys of one entry of each array of tables. `note` of both has `Limit::Bytes(MAX_NOTE_BYTES)`.
 - `Node::RULES` for `node.toml`. `listen` has `Limit::LeastItems(1)`, and `name` has `Length`
@@ -140,19 +146,24 @@ A `Pattern` is written only where the check is a pattern, such as `name`. An add
 its rule in its check and its description. A pattern for an IPv6 address with a port is a second
 parser, and it drifts from the first.
 
-`Server::DOCUMENTED_RANGES`, `Node::DOCUMENTED_RANGES` and `Blocking::DOCUMENTED_RANGES` exist today
-for the test of the default files alone, and they hold ranges and nothing else. The test of the
-default files reads the `Range` limits of `Server::RULES`, `zone_defaults::RULES`, `Node::RULES` and
-`Blocking::RULES` instead. It finds a key of `[zones]` by the part after `zones.`, as it finds
-`retry` under `# [zones]` today. It skips every other kind of limit. It also skips the rules of an
-entry of an array of tables, which have no prose line of their own. So there is one list of ranges,
-not two.
+`Node::DOCUMENTED_RANGES` and `Blocking::DOCUMENTED_RANGES` exist for the test of the default
+files alone, and they hold ranges and nothing else. `Server::RULES` has replaced
+`Server::DOCUMENTED_RANGES`. The test of the default files reads the `Range` limits of
+`Server::RULES`, and the two lists of `node.toml` and `blocking.toml`. It holds the five times of
+`[zones]` in a list of its own, built from `zone_defaults::LIFETIME` and `zone_defaults::REFRESH`,
+until `zone_defaults::RULES` exists. It finds a key of `[zones]` by the part after `zones.`, as it
+finds `retry` under `# [zones]`. It skips every other kind of limit. It also skips the rules of an
+entry of an array of tables, which have no prose line of their own. When `zone_defaults::RULES`,
+`Node::RULES` and `Blocking::RULES` exist, the test reads them in place of the lists, so there is
+one list of ranges, not two.
 
 Every setting has a rule, with no limit where no keyword applies. A test compares the keys of each
 table with the properties of the schema of its raw type, both ways. It covers `Server::RULES`,
 `zone_defaults::RULES`, `Forward::RULES`, `NegativeTrustAnchor::RULES` and `Node::RULES`.
 `Blocking::RULES` holds ranges alone until feature 05, so the test leaves it out until then. So a
-new setting without a rule fails the build, and a rule of a removed setting fails it too.
+new setting without a rule fails the build, and a rule of a removed setting fails it too. The
+property `zones` of `raw::Server` has no rule in `Server::RULES`: it is a table, and its keys have
+their rules in `zone_defaults::RULES`, under their dotted names.
 
 The closed choices of today:
 
@@ -521,7 +532,7 @@ Each task that adds a route or a field writes `manual/api.md` again in the same 
 `TADORU_WRITE_API_REFERENCE=1 cargo test -p api reference`, or `crates/api/src/reference.rs` fails
 the build. It also updates the manual page that names the route or the setting.
 
-- [ ] `config::rules`, with `Rule`, `Limit` and `Applies`, and `Server::RULES` for the settings of
+- [x] `config::rules`, with `Rule`, `Limit` and `Applies`, and `Server::RULES` for the settings of
       `server.toml`. `Server::DOCUMENTED_RANGES` goes, and the test of the default files reads the
       rules. The test that holds each rule to `Server::validate`, and the test that each property
       of `raw::Server` has a rule.
@@ -529,6 +540,8 @@ the build. It also updates the manual page that names the route or the setting.
       of the entries, and their tests.
 - [ ] `Node::RULES` and `Blocking::RULES`, with their tests. `Node::DOCUMENTED_RANGES` and
       `Blocking::DOCUMENTED_RANGES` go.
+- [ ] A count limit of `forwarders` in `Server::validate`, `MAX_FORWARDERS`, for the reason of
+      `MAX_DESTINATIONS`, and its rule.
 - [ ] The modifier `SettingRules` and the component `NodePatch` in `crates/api`: the limits on the
       reads and the bodies, `default` on the reads alone, and `x-restart`. The test of the document,
       and `manual/api.md` written again. (#329)
