@@ -5,6 +5,7 @@
 //! it repairs any command, and decides every pending row from the same reading: `failed`,
 //! `unknown`, pending, a candidate or a torn frame for the replay, or a stop of the zone.
 
+mod check;
 mod decide;
 mod reading;
 
