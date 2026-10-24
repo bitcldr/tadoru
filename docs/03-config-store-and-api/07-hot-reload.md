@@ -251,8 +251,10 @@ discovered. The metrics endpoint installs a process-wide recorder that takes one
 address for the life of the process, so moving it **or turning it off** is a
 restart. The UDP worker count is read when an
 address is bound. Changing it for an address that is already served is a restart
-as well. Every other setting in `node.toml` and `server.toml` takes effect on the
-next query.
+as well. The grace window of the clock gate is a third: the gate only shortens it, so
+a longer `clock_grace_minutes` waits for the next start
+(`07-dnssec-validation/05-clock-sanity-gate.md`). Every other setting in `node.toml`
+and `server.toml` takes effect on the next query.
 
 ## Tasks
 

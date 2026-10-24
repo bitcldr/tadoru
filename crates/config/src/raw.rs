@@ -189,7 +189,8 @@ pub struct Node {
     /// `"X-Forwarded-For"`.
     pub api_client_header: Option<String>,
     /// How many UDP workers to run, each with its own socket. 0 to 256, and zero means
-    /// one per core, which is the default.
+    /// one per core, which is the default. An address that starts serving with this revision gets
+    /// this count; an address already served keeps its count until a restart.
     pub udp_workers: Option<u32>,
     /// Source ports this server never sends a query from, such as a port a VPN on this machine
     /// uses. A number for one port, or a string such as `"8000-8100"` for a range. Empty by
@@ -212,6 +213,7 @@ pub struct Node {
     pub clock_grace_names: Option<Vec<String>>,
     /// How long after a start the clock counts as unconfirmed where no time client has set it.
     /// 0 to 60 minutes, and 10 by default. 0 trusts a clock past the build floor from the start.
+    /// A shorter window applies at once; a longer one waits for the next start.
     pub clock_grace_minutes: Option<u32>,
     /// The file whose presence says a time client set the clock since this machine booted. An
     /// absolute path, or an empty string where there is none. The default is the file
