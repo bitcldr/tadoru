@@ -13,6 +13,7 @@ mod era;
 mod era_move;
 mod insert;
 mod kinds;
+mod placed;
 mod prune;
 #[cfg(test)]
 mod quotas;
@@ -24,6 +25,7 @@ pub use insert::{
     RecordAdmission, RecordBound, RecordClass, RecordLimits, RecordOverQuota, RecordQuota,
     RecordRequest, RecordStart, RecordStarted,
 };
+pub use placed::{PlacedRecordChange, PlacedResult};
 pub use prune::MAX_PRUNE_ROWS;
 pub use settle::{RecordSettlement, SettledRecordChange};
 
