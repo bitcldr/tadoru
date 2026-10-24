@@ -1060,9 +1060,10 @@ keeps its fields in one order:
   command of tadoru. A pending row under the key of a request, of the same request or of another,
   that another writer started holds the zone of the row as `Owed::Started`.
 - Deviations until the later tasks: an append that did not settle cannot be decided in this
-  process (7b), and after a restart its pending row is held as a row that a start left; and such a
-  row holds its zone in every later process, which 8a scans and only 8b settles. A start that refuses after `made_journal`, which only a
-  writer outside the lock can cause, leaves that journal empty, which fails safe.
+  process (7b), and after a restart its pending row is held as a row that a start left, until the
+  recovery of a start decides it (8a5a) or its replay settles it (8b1). A start that refuses after
+  `made_journal`, which only a writer outside the lock can cause, leaves that journal empty, which
+  fails safe.
 - The crash points, after a restart, as the tests of 6b5 hold them (`record_submit/crashes.rs`):
   after the journal and before the row, an empty journal, no row, nothing owed, the version as
   before, and the same key lands; after the row and before the append, the zone held as owing
@@ -1833,16 +1834,153 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       until its journal no longer holds it. Until then, an append that did not settle holds its
       zone until 8a and 8b let a start recover it. The plan, the code and the reviews are on the
       branches `lanec-7b` and `lanec-7b-r1fix`.)
-- [ ] The record change of ADR-095, task 8a: `config`: the scan of the recovery in `recover`, of
-      the rows that the start of 6b1 lists, and the check of each settled row with a journal place
-      against the journal. A `failed` or `unknown` row with a frame of its command, and a frame of
-      a command of the prefix `records:` with no row, stop the zone, as a damaged journal stops
-      it. Tests at each crash point, a cut that keeps the frame and one that drops it, and each
-      row that disagrees with its journal. `manual/backup.md` then says that a pending change of
-      an archive settles in the recovery of the next start.
-- [ ] The record change of ADR-095, task 8b: `config`: `applied` after the replay of the start
-      publishes the zone, a restore that lists the zone, and a recovered answer that is the live
-      answer byte for byte.
+- [ ] The record change of ADR-095, task 8a1a: `state`: the rows that a start checks, in one
+      read. `placed_record_changes` gives each row of `record_changes` whose result can name a
+      place, and each row that holds a place whatever its result, by one statement in the order of
+      the zone, the journal and the sequence. Each row is decoded whole, by the decoder of the read
+      of one row, with whether its command is at `received`, its one zone and the command that holds
+      its place. Tests: each result, and the order.
+- [ ] The record change of ADR-095, task 8a1b: `state`: a row that does not read is an error of its
+      own in its place in the list: a key id that is not 16 octets, a column past its bound, an era
+      or a flag that a row does not keep, a rule of migration 10 that it breaks, any column that
+      does not decode, and a result that names no place with a place. An era that does not read
+      fails the list. `holder_of` gives the command of one place. Tests: each row that does not
+      read, a damage of each column, and the plan of the query, which scans `record_changes` alone
+      and finds every other row by an index with equal values.
+- [ ] The record change of ADR-095, task 8a2a: `config`: `Chain::behind` says how the current
+      journal of a chain stands to an intended place, by each link back to it: current, through
+      cuts that keep it, dropped, or not linked. Tests of each case, with a cycle.
+- [ ] The record change of ADR-095, task 8a2b: `config`: the reading of a zone with rows
+      (`record_recovery/reading.rs`): the chain under the running revision, and the whole frames of
+      the current file by sequence and by command, with its end. A zone with no chain keeps its
+      file, and a file that does not read keeps its base. Tests of the reading.
+- [ ] The record change of ADR-095, task 8a2c: `config`: the decision of a pending row against
+      the reading of its zone, by ADR-095 Decision 6 as ADR-170 amends it, with no write
+      (`record_recovery/decide.rs`). The table of the answers gains `500` `not-in-journal` and
+      `500` `unknown`. Tests of each case, and of a chain of two cuts whose first is below the
+      place.
+- [ ] The record change of ADR-095, task 8a2d: `config`: tests of the decision of a pending row:
+      each stop of ADR-170 points 2 and 5, with a place that the ledger gives to the command in the
+      intended journal and in the journal of a cut, and the bytes of the two answers.
+- [ ] The record change of ADR-095, task 8a3: `config`: the check of a settled row against the
+      reading of its zone, with no write (`record_recovery/check.rs`). An `applied` row agrees
+      with its frame at its place alone, where the chain reads the place past the base, and with
+      no frame of it otherwise; a `failed` or `unknown` row agrees with no frame of it, also in the
+      file of a zone with no chain. A file that does not read says nothing, and a chain that does
+      not read stops the zone. Tests of each case.
+- [ ] The record change of ADR-095, task 8a4a: `config`: the order of `recover`. The commands with
+      a revision come first. Then, once, the thaws that the running generation commits go into
+      the journals, and the `updates.jnl.new` of each zone of a row with a place that the running
+      generation holds is finished (`record_recovery/start.rs`). Tests: a recorded `.new` of a
+      zone with a settled row and no command that waits, beside a zone with no row, which keeps
+      it for its next writer.
+- [ ] The record change of ADR-095, task 8a4b: `config`: the stops of a start
+      (`record_recovery/stops.rs`). `stop_at_start` stops one zone and `stop_every_zone_at_start`
+      every zone of an operator, until the process ends. Every generation of the process keeps
+      the stops (`keep_stops`), for a zone deleted and made again under its name too, and the
+      replay of the start adds them to what it publishes. Where the replay stops a zone too, the
+      reason names the reason of the start first, and then its own. Tests: a stop kept by a
+      generation before the replay and by the replay, a zone made again, a zone that both stop,
+      and a stop of every zone with a zone added after.
+- [ ] The record change of ADR-095, task 8a4c: `config`: the start reads the journal of each zone
+      with rows once, synced first, by its rules (`read_zone`): the base, the marks and the floor
+      (`unheld_by_file`), and the lost rule of the replay (R8AA-001). Tests: a zone that serves its
+      journal, a zone that a rollback lists, a missing file, and a file that lost a frame that the
+      ledger knows.
+- [ ] The record change of ADR-095, task 8a4d: `config`: every settled row with a place is checked
+      against the journal of its zone (`record_recovery/rows.rs`), and a row that disagrees stops
+      its zone. Whether a journal is of its zone is read once per journal, and a ledger that cannot
+      say stops that zone. A zone whose new journal does not finish stops where it has a settled
+      row. Each command of a row holds its zone until a later build decides it.
+      `manual/troubleshooting.md`. Tests: a `failed` and an `unknown` row at their frame, a
+      `failed` row whose frame waits in a journal that the running revision does not read, a
+      generation between the recovery and the replay, a finish that fails, and a ledger that
+      cannot say whose journal a row names.
+- [ ] The record change of ADR-095, task 8a4e: `config`: after every row is checked, a command that
+      stayed at `received` is moved on where its row agrees and its zone does not stop. Where the
+      ledger cannot say which commands rows name, nothing is moved on. A row that waits says what
+      decides it (`Owed::Started` with `Until`): the next start once its cause is gone, or a later
+      build. Tests: a repair after a check that agrees, none where the journal does not read, none
+      in a zone that another row stops, and none where the ledger cannot name the commands.
+- [ ] The record change of ADR-095, task 8a4f: `config`: a ledger whose rows do not list, a row
+      that does not read, a row whose zone is no zone id, and a settled row whose journal is not of
+      its zone stop every zone (ADR-170 point 6), and no command is moved on.
+      `Recovered::stopped_every` and the log of the start name it. `manual/troubleshooting.md`,
+      with the cases and the check of the file. Tests: each case, with SERVFAIL for every zone and
+      a zone added after, and no repair while every zone stops.
+- [ ] The record change of ADR-095, task 8a4g: `config`: a benchmark of the start with 20,000 and
+      50,000 settled rows, in one zone and in four, in `docs/99-reference/benchmarks.md`
+      (`the_start_checks_a_full_window`).
+- [ ] The record change of ADR-095, task 8a5a: `config`: `recover` decides each pending row of a
+      zone that no check stops (`record_recovery/pending.rs`). It stores `failed` with
+      `not-in-journal` where no frame of the change is at its place, and `unknown` after a cut below
+      its place or a remake. It keeps the row pending for a later build where the running revision
+      does not read its journal (ADR-170 point 1), and until the next start where the journal does
+      not say. It keeps a candidate and a torn frame for 8b, and it stops the zone by ADR-170
+      points 2 and 5. Where the ledger cannot say which commands rows name, nothing is decided.
+      `manual/troubleshooting.md` and `manual/backup.md`. Tests at each crash point, another frame
+      at the place, its frame, and a revision that lists the zone.
+- [ ] The record change of ADR-095, task 8a5b: `config`: tests of the decisions of a start: a cut
+      that keeps the frame and one that drops it, a remake, another holder of the place, a frame
+      lost after a cut or after its witness, a base past the place before the marks, a file below
+      its recorded base, a zone that a check stops, and a ledger that cannot name the commands.
+- [ ] The record change of ADR-095, task 8a5c: `config`: a settlement of a start tries twice
+      (`record_recovery/settle.rs`). A row gone, a row settled otherwise and a place that another
+      command holds stop the zone, and two failures keep the row pending until the next start.
+      Tests: a row gone before its settlement, and a settlement that fails twice.
+- [ ] The record change of ADR-095, task 8a5d: `config`: two pending rows in one zone stop it, and
+      both stay pending, with a reason that names both commands, unless each settles `unknown`
+      (ADR-170 point 5). `manual/troubleshooting.md`. Tests: two rows with no frame, and two rows
+      where one has its frame.
+- [ ] The record change of ADR-095, task 8a5e: `config`: a command of the prefix `records:` with no
+      row stops every zone whose journal holds its frame in the generic recovery, which no longer
+      activates it, whatever zone the ledger gives it. `manual/troubleshooting.md`. Tests: such a
+      command with a frame, with a frame and another zone in the ledger, and with none, a pending
+      row after a thaw that the start appends first, the waiters of the prune, and the text of
+      `manual/backup.md`.
+- [ ] The record change of ADR-095, task 8a6: `config`: `tadoru zone journal cut` and `tadoru zone
+      journal remake` take a zone that the recovery of the start stops for a change of records
+      (`record_recovery/way_out.rs`, ADR-170 point 7). `manual/troubleshooting.md`. Tests: each
+      stop of the recovery, with a cut below the place and with a remake, and the next start that
+      serves the zone, and a zone that the start serves, which both refuse.
+- [ ] The record change of ADR-095, task 8b1a: `config`: a candidate and a torn frame of 8a wait
+      for the replay of the start as `Owed::Recovering`, which the barrier names. After the replay,
+      `replay_and_publish` settles each torn row `failed` with `not-in-journal`, where the replay
+      cut and synced its short frame right after the transaction before its place
+      (`Replayed::torn`). It gives the zone its replayed head back where the replay serves it, and
+      then the entry goes. A row that does not settle waits for the next start. The zones that the
+      settlement stops join the stops of the replay. `manual/troubleshooting.md`. Tests: a torn
+      frame cut and settled, one whose cut fails, which the next start settles, the torn match, and
+      a torn row of a zone that the start stops.
+- [ ] The record change of ADR-095, task 8b1b: `config`: the rule of the head of a version is one
+      function of `view.rs` (`head_in`, `version_with`), which the view reads, and the file of a
+      reading keeps its header. No change of behavior. Tests: those of the view.
+- [ ] The record change of ADR-095, task 8b1c: `config`: the version of a change that a start
+      settles after its replay comes from the function of Decision 7, with the files of the
+      revision of its row and the history of its own journal up to its place
+      (`record_recovery/version.rs`). A cut at the place keeps the version, from the replacement
+      that the ledger gives. Only a record that is not there or does not decode gives no version,
+      and a store error is an error. Tests: the version of a landing, with and without a cut at
+      its place.
+- [ ] The record change of ADR-095, task 8b1d: `config`: after the replay of the start, each
+      candidate whose zone the replay published at its journal settles `applied` with that version.
+      The zone then takes changes again, where no entry holds every zone, and a command that the
+      start held beside the row keeps it held. Each check reads the revision that the replay
+      published, and its record. `manual/troubleshooting.md`. Tests: each crash point whose frame
+      is whole, and a cut at its frame, with the version that the view names and its ETag.
+- [ ] The record change of ADR-095, task 8b1e: `config`: tests of the settlement after the replay:
+      the proof of a candidate, with a remake that reaches the place again; a zone that the start
+      stops; a generation between the recovery and the replay that lists the zone; the head of a
+      held zone read after the replay sets the heads; a candidate while every zone is held; a
+      settlement that stops its zone; a repair that fails beside a candidate; and a record of the
+      revision that does not read, or whose read fails.
+- [ ] The record change of ADR-095, task 8b2: `config`: the recovered answer is the live answer
+      byte for byte (`record_recovery/tests/twin.rs`). Two copies of one root start one change under
+      one command id (`state::control::testing::draw_record_ids`). In one it lands, and in the
+      other its landing crashes after its frame. The start after the crash stores the version,
+      status, body and ETag of the landing, with and without a cut at the place, where the journal
+      before is the first, a cut, a journal whose prune raised its base, or a remake. A second start
+      keeps it.
 - [x] The record change of ADR-095, task 9a1a: `config`: the rounds of the prunes of a tick,
       `ConfigManager::prune_rounds`, by plan 2 of task 9. One budget of 10 batches and 50 ms for
       every arm, in the order window, audit, ledger, turned from tick to tick so each arm leads in

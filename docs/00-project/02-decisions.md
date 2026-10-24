@@ -5856,3 +5856,125 @@ Decided 2026-10-23 by the maintainer, with `10-web-console/01-console-listener.m
   5343 at the next start. No build serves the console yet: the first pin is open, a build with
   the `console` feature stops without it, and a build without the feature refuses the address.
   So no running node changes.
+
+## ADR-170: A start keeps a pending change of records pending where its journal is not read, and stops its zone where the journal and the ledger disagree (amends ADR-095 Decision 6)
+
+Decided 2026-10-23 by the maintainer, in the chat, with tasks 8a and 8b of the record change in
+`09-authoritative-zones/07-zone-types.md`. The plan pass of the two tasks found the first case,
+and its short check found the second. The review of the build found the stops of points 5 and 6,
+and the maintainer kept them on 2026-10-24 (decisions D1 and D2). The tasks are in
+`07-zone-types.md`.
+
+- **Context:**
+  - ADR-095 Decision 6, "The recovery at a start", step 1, settles a pending row `unknown` where
+    the running revision does not read the intended journal of its zone. The zone is not in the
+    revision, the revision lists it as unmarked, or neither its marks nor its anchor name that
+    journal or a journal that replaces it. A restore lists such a zone, because an archive carries
+    no journal.
+  - The plan pass found that this answer can turn false. A journal that the running revision does
+    not read is not gone. ADR-162 keeps every journal of a listed zone from 0, because a later
+    reading can need it. Such a journal can be bound again later, and its frames can come back
+    into the zone. By then the row can be gone: the window of a key ends 24 hours after its
+    settlement, and a client that sends the key again deletes the row. Nothing then holds
+    `unknown` against a zone that serves the change.
+  - Step 1 also settles `unknown` where the base of the journal moved past the intended place with
+    no frame that survives. The short check found that no writer of this build makes that state.
+    A command at `received` holds back the prune of its journal, and the owed result holds back
+    every checkpoint of its zone. So a base past a pending place is damage, or a file of another
+    build, and `unknown` would hide it.
+  - The two other cases of `unknown` stay. No reading follows a link past a cut below the place, or
+    past a remake (ADR-079, ADR-151), so the frame never comes back.
+  - The review of the build found that step 1 answers some states that no writer of this build
+    makes, and that the answer can then be false for good. Where the ledger gives the place to
+    another command, ADR-095 settles `unknown`. Where a frame of another kind carries the digest
+    of the command, it reads a candidate. A row or a list that does not read leaves the start
+    unable to tell which journal a change can change.
+- **Decision:**
+  1. Where the running revision does not read the intended journal of a pending row, the start
+     leaves the row `pending`. Its zone stays held, as for a row that a start left: every writer of
+     its journal is refused, a repeat of the key answers `503` `unsettled`, and the health report
+     names the command. A later build decides it.
+  2. Where the base of the current journal of the zone is at or past the intended place of a
+     pending row, the start stops the zone and leaves the row `pending`. The reason names the
+     base, the place and the command. This rule comes before any other reason that the file does
+     not read.
+  3. The rows of points 1 and 2 stay pending while the point holds, until a table of the changes
+     that did not land exists: one row for each change whose frame a journal can still hold, kept
+     until no journal that a revision can read holds it. That table is the way back of task 7b,
+     which is parked. A later task decides such a row from that table. Where a later cut below the
+     place, or a remake, replaces the intended journal, no reading reaches the frame again, and the
+     next start settles the row `unknown`, as ADR-095 says.
+  4. Where the intended journal is current, its last whole frame is just before the place, its end
+     is whole, and it holds no frame of the change, the start stores `failed` with the answer `500`
+     `not-in-journal`, "The journal holds no change", detail "The start found no whole frame of
+     this change at its place in the journal". So does a frame of another command at the place.
+     Where the journal ends before the transaction just before the place, or is damaged after it,
+     the row stays `pending` until the next start. A short frame right after the transaction
+     before the place is cut by the replay of the start, and then the row settles `failed`.
+     `append-failed` keeps its meaning for the running server.
+  5. In place of these sentences of ADR-095 Decision 6 step 1, the start stops the zone and leaves
+     the row `pending`. The reason names the command.
+     - "Where the ledger holds that place for another command, the durable state disagrees with
+       itself. The result is then `unknown`, and the log names both commands." The start stops
+       the zone, in the intended journal and in the journal of a cut that kept the place.
+     - "The frame at the intended place has the digest of the command: a candidate." This holds
+       for a frame of kind change alone. A frame of another kind with the digest stops the zone.
+     - Where the row would settle `failed` or `unknown` and the ledger gives its place to the
+       command itself, or the journal holds a frame of the command at another place, the zone
+       stops. A frame of this command never reads `failed`, as ADR-095 says, and never `unknown`
+       either.
+     - A cut that should have kept the frame and lacks it stops the zone.
+     - A settled row stops its zone where its journal disagrees with it. An `applied` row needs its
+       frame at its place alone, where the chain reads the place past the base. A `failed` or
+       `unknown` row needs no frame of its command in the journal, or in the file of a zone that
+       the running revision gives no chain, which a later revision can read again.
+     - A command at `received` with the prefix of a change of records and no row stops every zone
+       whose journal holds its frame, whatever zone the ledger gives it.
+     - Two pending rows in one zone stop it, because a zone owes one result at most. Both rows stay
+       pending, and the reason names both commands. They settle only where each settles
+       `unknown`, after a cut below the first of their places or a remake.
+  6. Where the ledger cannot list the rows, a row does not read, a row names a zone that is no zone
+     id, or a settled row names a journal that is not of its zone, the start cannot tell which
+     journal a change can change. It stops every zone, and the zones that a change of the
+     configuration adds, until the process ends. Each command at `received` that such a row names
+     holds every zone. No command is moved on, and no row is decided. A pending row whose journal
+     is not of its zone stops nothing, and holds every zone.
+  7. With the server stopped, `tadoru zone journal cut` below the place and `tadoru zone journal
+     remake` take a zone that the recovery of the start stops by point 2 or point 5, as they take a
+     zone that the replay stops for its journal. Each is the way out, and the next start then
+     settles each pending row of the zone `unknown`. A base past the place keeps a cut below it
+     from the zone, so its way out is the remake. A journal command still drops no freeze. The way
+     out of point 6 is a repair of `control.sqlite`, or a restore of an archive whose ledger reads.
+  8. Each stop of the start lasts until the process ends, through every generation, for a zone
+     made again under its name too. Where the replay of the start stops the zone as well, the
+     reason names the reason of the start first, and then the reason of the replay. Where the
+     ledger cannot say whether the journal of a row is a journal of its zone, the start stops that
+     zone alone until the next start, whatever the state of its commands, because it checks no row
+     of the zone, and each command at `received` there holds the zone.
+- **Rejected:**
+  - Settling `unknown` at once, as ADR-095 states it: its answer can turn false after the row is
+    gone.
+  - Stopping the zone in the case of point 1: a stop says that the journal and the zone disagree,
+    which is not known here, and the zone would answer SERVFAIL for a fault that is not there.
+  - `unknown` in the case of point 2: it settles a state that no writer makes, and hides it.
+  - `unknown` or a candidate in the cases of point 5, as ADR-095 states them: each answers a state
+    that no writer makes, and the stored answer can be false for good. A stop shows the state, and
+    the journal commands clear it.
+  - Settling one of two pending rows: one entry of the barrier holds one result, so the zone would
+    take changes while the other row waits.
+  - Stopping one zone where a row does not read: nothing says which journal its change can change,
+    so any zone can serve it.
+- **Consequences:**
+  - A restore of an archive taken while a change of records was pending holds its zone after the
+    restore, until the later task. The zone takes no update, no change of records, no checkpoint,
+    no freeze, no thaw and no prune of its journal, and a change of the configuration holds it.
+    The health report names the command. `manual/backup.md` says so.
+  - A zone that a change of the configuration deleted while a row was pending stays held under its
+    name, and so does a zone made again under that name. A zone that the start stopped stays
+    stopped under its name the same way, until the process ends.
+  - A zone that the start stops by point 2 or point 5 answers SERVFAIL after each start, until an
+    operator cuts or remakes its journal with the server stopped. A cut or a remake moves the
+    version of the records of the zone, so an `If-Match` of the version before gets `409`.
+  - The stop of every zone of point 6 answers SERVFAIL for every zone until the ledger reads.
+  - The sentence of ADR-095 Decision 10 that the start reads a zone that a restore lists as
+    `unknown` no longer holds: it stays pending.
