@@ -2168,14 +2168,21 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       whose row the next start settles `applied`; a panic before the row and one after the
       settlement, which hold nothing; and a row that does not read after the panic, which holds
       every zone.
-- [ ] The record change of ADR-095, task 10e: `api`: the reading of a request alone
-      (`zone_records/request.rs`): `Idempotency-Key`, `If-Match`, the JSON body with each list
-      bounded at 1,001 items as it reads, each line through `zone::read_line`, each `set_ttl` item,
-      `aname` and `signer-type`, and the refusals of `zone::Edit::new`. Each refusal is a `400`,
-      `413`, `415` or `422` with its line where one caused it. Tests: each refusal and their order,
-      the excerpt of a long line and of a line with a NUL, a list of 1,001 items, and a property
-      test that no body or header makes the reader panic, and that every refusal is of the closed
-      set of statuses and types.
+- [x] The record change of ADR-095, task 10e1: `api`: the problem of the record route that no row
+      keeps (`RecordProblem`, `zone_records.rs`), with the members of a stored problem, and the
+      reading of the headers and the caller (`zone_records/request.rs`): one `Idempotency-Key` of 1
+      to 255 octets, `If-Match`, the caller id and the quota scope. Each refusal is a `400` that
+      quotes no key. The detail of a problem is cut at a character boundary at 1,024 octets at
+      most (review of task 10, R10BA-006). Tests: each refusal of the key and of `If-Match`, the
+      empty list, the scope of an admin, an operator and the socket, the members of a problem and
+      its `Retry-After`, and the cut of a long detail.
+- [ ] The record change of ADR-095, task 10e2: `api`: the reading of the body alone: the JSON body
+      with each list bounded at 1,001 items as it reads, each line through `zone::read_line`, each
+      `set_ttl` item, `aname` and `signer-type`, and the refusals of `zone::Edit::new`. Each refusal
+      is a `400`, `413`, `415` or `422`, with its line where one caused it. Tests: each refusal and
+      their order, the excerpt of a long line and of a line with a NUL, a list of 1,001 items, and a
+      property test that no body or header makes the reader panic, and that every refusal is of the
+      closed set of statuses and types.
 - [ ] The record change of ADR-095, task 10f: `api`: the answers of a change
       (`zone_records/answer.rs`): each `RecordChangeAnswer` as its status, type, title, body, `ETag`
       and `Retry-After`, and the quota scope of a caller. `OverQuota` is `429` with `Retry-After`,
