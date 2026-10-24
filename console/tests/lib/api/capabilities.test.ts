@@ -26,7 +26,7 @@ test("hasRoute answers false for a route that is not there", () => {
 })
 
 test("hasRoute answers false for a method that the path does not have", () => {
-  assert.equal(hasRoute(fixture, "GET", "/api/session"), false)
+  assert.equal(hasRoute(fixture, "DELETE", "/api/health"), false)
 })
 
 test("hasRoute answers false for a schema without paths", () => {

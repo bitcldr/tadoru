@@ -1836,6 +1836,55 @@
       }
     },
     "/api/session": {
+      "get": {
+        "tags": ["session"],
+        "summary": "The session of the cookie, read back, so a page that reloads keeps its session.",
+        "description": "Role: any role, with a session cookie. The read does not move the end of the session. A bearer\ntoken is refused, because it has no session, and the socket proves nobody here (ADR-091).",
+        "operationId": "read_session",
+        "parameters": [
+          {
+            "name": "cookie",
+            "in": "header",
+            "description": "The session cookie, as `tadoru_session=<id>.<secret>`. This route is for a cookie only",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The session of the cookie, with its forgery token and its end. The answer carries `Cache-Control: no-store` and `Vary: Cookie`",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Identity" },
+                "example": {
+                  "csrf": "3635e66ffa341ec61f379781d219408e302da11d0c9731cbd10b6ba83dd74309",
+                  "expires_at": 1789166216,
+                  "id": "b470dfe3a6d01b92",
+                  "role": "admin",
+                  "user": "alice"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A bearer token was sent, and this route reads a cookie's session. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "401": {
+            "description": "No session: no cookie, a cookie this server does not know, or a session that ended. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "500": {
+            "description": "Reading the store failed",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          }
+        },
+        "security": [{ "session": [] }]
+      },
       "post": {
         "tags": ["session"],
         "summary": "Log in, and get a session cookie.",
@@ -1852,12 +1901,13 @@
         },
         "responses": {
           "200": {
-            "description": "Logged in, with the cookie set",
+            "description": "Logged in, with the cookie set. The answer carries `Cache-Control: no-store` and `Vary: Cookie`",
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/Identity" },
                 "example": {
                   "csrf": "3635e66ffa341ec61f379781d219408e302da11d0c9731cbd10b6ba83dd74309",
+                  "expires_at": 1789166216,
                   "id": "b470dfe3a6d01b92",
                   "role": "admin",
                   "user": "alice"
@@ -1960,6 +2010,38 @@
       }
     },
     "/api/setup": {
+      "get": {
+        "tags": ["session"],
+        "summary": "Whether this server still needs its first administrator, and whether the setup token in the\nstate root still works. A token that expired is not usable, and a restart of the server writes\na new one.",
+        "description": "Open: it needs no credential, and it ignores one that the request carries. The answer names\nno token and no path.",
+        "operationId": "setup_state",
+        "responses": {
+          "200": {
+            "description": "Where setup stands. `token_usable` is there while `needed` is true",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SetupState" },
+                "examples": {
+                  "needed": {
+                    "summary": "Nobody can administer this server yet, and the token in the state root expired",
+                    "value": { "needed": true, "token_usable": false }
+                  },
+                  "set_up": { "summary": "An administrator can log in", "value": { "needed": false } }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          },
+          "500": {
+            "description": "Reading the store failed",
+            "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+          }
+        },
+        "security": []
+      },
       "post": {
         "tags": ["session"],
         "summary": "Create the first administrator, once, with the setup token (ADR-008).",
@@ -2873,7 +2955,7 @@
       "get": {
         "tags": ["zones"],
         "summary": "The zone at its head as a master file.",
-        "description": "The text is the one that BIND and Knot read, with every record turned off as its `;off` line.\nANAME lines are the exception: only this server reads them, and another server refuses them.\n\nRole: any role, or the server's own uid or root on the socket.",
+        "description": "The text is the one that BIND and Knot read, with every record turned off as its `;off` line.\nA record with a refresh time ends its line with its `;refreshed=` mark, which another server\nreads as a comment. ANAME lines are the exception: only this server reads them, and another\nserver refuses them.\n\nRole: any role, or the server's own uid or root on the socket.",
         "operationId": "export",
         "parameters": [
           {
@@ -3547,6 +3629,10 @@
         "description": "One value the cache holds at the name, for one type.",
         "required": ["type", "kind", "ttl", "stale", "validation"],
         "properties": {
+          "forward": {
+            "type": ["string", "null"],
+            "description": "The suffix of the validating `[[forward]]` whose part of the cache holds this value, at the\ntrust epoch of the forward. Absent for every other part, and where `store_names` is off."
+          },
           "kind": { "$ref": "#/components/schemas/EntryKind" },
           "records": {
             "type": ["array", "null"],
@@ -3620,6 +3706,10 @@
             "type": "array",
             "items": { "$ref": "#/components/schemas/CacheEntry" },
             "description": "One per type."
+          },
+          "forward": {
+            "type": ["string", "null"],
+            "description": "The suffix of the validating `[[forward]]` whose part of the cache holds the name, where one\nroutes it, at the trust epoch of the forward. Absent for every other part, and where\n`store_names` is off."
           },
           "more": {
             "type": ["string", "null"],
@@ -4272,6 +4362,11 @@
             "type": ["string", "null"],
             "description": "The value a page echoes in the `x-csrf-token` header, for a session. A\nbearer token needs none, because a browser does not send one by itself."
           },
+          "expires_at": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "When the session ends, in seconds since the Unix epoch: eight hours after the login. A read\nof the session does not move it. Absent where no session started."
+          },
           "id": {
             "type": "string",
             "description": "The account's immutable identifier, which is what a change to this account\nnames."
@@ -4591,7 +4686,7 @@
           "console_listen": {
             "type": ["array", "null"],
             "items": { "type": "string" },
-            "description": "Where to serve the web console and the management API, over TLS, on one origin. An address\nwith a port after it, or without one to default to 8443. The rules of `listen` apply, and\nan address and port of another TCP listener cannot also be here. Empty by default. A\nnon-empty list needs `tls_certificate_file` and `tls_private_key_file`, or `acme_names`.\nRefused today, whatever it says, until this server serves the console."
+            "description": "Where to serve the web console and the management API, over TLS, on one origin. An address\nwith a port after it, or without one to default to 8443. The rules of `listen` apply, and\nan address and port of another TCP listener cannot also be here. Empty by default. A\nnon-empty list needs `tls_certificate_file` and `tls_private_key_file`, or `acme_names`.\nA binary built without the console refuses a non-empty list."
           },
           "ecs_trust": {
             "type": ["array", "null"],
@@ -5659,6 +5754,21 @@
           "user": {
             "type": "string",
             "description": "The name the first administrator will have: lower case letters, digits, and\n`-` `_` `.`, at most 64 characters."
+          }
+        }
+      },
+      "SetupState": {
+        "type": "object",
+        "description": "Whether this server still needs its first administrator, and whether its setup token works.\n\nThe answer of `GET /api/setup`. Only `setup::status` builds one, so `token_usable` is there\nexactly while `needed` is true. It names no token and no path, because a stranger calls this\nroute.",
+        "required": ["needed"],
+        "properties": {
+          "needed": {
+            "type": "boolean",
+            "description": "True while no account with the role `admin` can log in. That is when a start writes a\nsetup token."
+          },
+          "token_usable": {
+            "type": ["boolean", "null"],
+            "description": "Whether a start would keep the setup token in the state root. There while `needed` is\ntrue. False means that the next start writes a new token: the file is missing, does not\nread, or no longer matches its row, its row expired, or, on Unix, its mode is wider than\n0600. Until that start, a token copied before can still redeem."
           }
         }
       },
