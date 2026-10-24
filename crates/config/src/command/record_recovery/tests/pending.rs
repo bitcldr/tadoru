@@ -4,11 +4,13 @@
 use tadoru_core::{CommandId, CommandState};
 
 use super::super::decide::{DROPPED, NO_FRAME, OTHER_FRAME};
-use super::{answer, file_journal, id, two_zones};
+use super::{answer, file_journal, id, state_of, stop_of, two_zones};
 use crate::command::ConfigManager;
 use crate::command::record_submit::tests::submission;
 use crate::command::record_submit::{CRASH_AFTER, LandStep, RecordChangeAnswer};
-use crate::command::updates::tests::{journal, restarted_recovered};
+use crate::command::updates::tests::{
+    add, command as update, journal, restarted_recovered, serving,
+};
 
 /// A change of records of example-test under `key` whose landing crashed right after `step`, with
 /// the key and the command of its pending row.
@@ -262,6 +264,275 @@ fn each_pending_row_is_decided_from_its_journal() {
             }
         }
     }
+}
+
+/// The cases where the journal and the ledger disagree on a pending row, or a writer moved its
+/// base past it: the zone stops with the reason, which names the command, and the row stays
+/// pending with its command at `received` (ADR-170 point 2, R8P-001, R8P-005). A cut whose file
+/// lost its point is lost, by the rule of the replay, so the row is not decided from it: the
+/// replay stops the zone (R8AA-001).
+#[test]
+fn a_pending_row_that_its_journal_contradicts_stops_its_zone() {
+    for (case, step, part) in [
+        (
+            "another holder",
+            LandStep::Append,
+            "gives that place to other",
+        ),
+        (
+            "a cut that lost it",
+            LandStep::Append,
+            "the journal is lost",
+        ),
+        ("a base past it", LandStep::Row, "the base 2 of journal"),
+    ] {
+        let (dir, manager, _live) = two_zones();
+        let (key, command) = crashed(&manager, "k1", step);
+        let journal_id = file_journal(&dir);
+        drop(manager);
+        match case {
+            "another holder" => {
+                let control = state::ControlStore::open(&dir.path().join("state")).unwrap();
+                let connection = control.lock_for_tests();
+                connection
+                    .execute(
+                        "INSERT INTO commands (id, origin, summary, state, received_at)
+                         VALUES ('other', 'dynamic-update', 'an update', 'activated', 1)",
+                        [],
+                    )
+                    .unwrap();
+                connection
+                    .execute(
+                        "INSERT INTO journal_places VALUES ('other', ?1, 2)",
+                        [journal_id.as_slice()],
+                    )
+                    .unwrap();
+            }
+            "a cut that lost it" => {
+                cut_at(&dir, 2);
+                let path = journal(&dir);
+                let bytes = std::fs::read(&path).unwrap();
+                let reading = zone::journal::read(&bytes).unwrap();
+                let mut kept = Vec::new();
+                reading.header.write(&mut kept);
+                reading.transactions[0].0.write(&mut kept).unwrap();
+                std::fs::write(&path, kept).unwrap();
+            }
+            _ => {
+                // The header base raised to the place, file and ledger alike, as a prune would
+                // raise it.
+                let path = journal(&dir);
+                let bytes = std::fs::read(&path).unwrap();
+                let mut header = zone::journal::read(&bytes).unwrap().header;
+                header.base = 2;
+                header.base_checksum = [9; 32];
+                let mut raised = Vec::new();
+                header.write(&mut raised);
+                std::fs::write(&path, raised).unwrap();
+                let control = state::ControlStore::open(&dir.path().join("state")).unwrap();
+                control.record_pruned_base(journal_id, 2, [9; 32]).unwrap();
+            }
+        }
+        let (manager, live, _replayed, recovered) = restarted_recovered(&dir);
+        let reason = match case {
+            "a cut that lost it" => {
+                assert!(recovered.stopped.is_empty(), "{case}");
+                stop_of(&live, &id()).unwrap_or_else(|| panic!("{case}: not stopped"))
+            }
+            _ => recovered
+                .stopped
+                .iter()
+                .find(|(zone, _)| *zone == id())
+                .map(|(_, reason)| reason.clone())
+                .unwrap_or_else(|| panic!("{case}: {:?}", recovered.stopped)),
+        };
+        let named = case == "a cut that lost it" || reason.contains(command.as_str());
+        assert!(reason.contains(part) && named, "{case}: {reason}");
+        assert_eq!(stop_of(&live, &id()), Some(reason), "{case}");
+        assert!(
+            matches!(
+                row(&manager, &key).result(),
+                state::RecordResult::Pending { .. }
+            ),
+            "{case}"
+        );
+        assert_eq!(
+            state_of(&manager, &command),
+            CommandState::Received,
+            "{case}"
+        );
+        assert!(recovered.settled.is_empty(), "{case}");
+    }
+}
+
+/// A frame that the last run appended and witnessed, which the file then lost, as an older copy of
+/// the file put back loses it: the ledger knows its place, so the journal is lost by the rule of
+/// the replay. The start does not settle the row `failed` from that file. The row stays pending,
+/// its command at `received`, and the replay stops the zone as lost (R8AA-001).
+#[test]
+fn a_witnessed_frame_that_the_file_lost_keeps_its_row_pending() {
+    let (dir, manager, _live) = two_zones();
+    let sent = submission("example-test", "k1", None, "op");
+    crate::command::record_submit::FAULT
+        .with(|fault| fault.set(Some(crate::command::record_submit::Fault::BothFail)));
+    CRASH_AFTER.with(|crash| crash.set(Some(LandStep::Witness)));
+    answer(&manager, &sent, 200);
+    let command = row(&manager, &sent.key()).command().clone();
+    drop(manager);
+    let path = journal(&dir);
+    let reading = zone::journal::read(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(reading.transactions.len(), 2, "the frame at 2 is there");
+    let mut older = Vec::new();
+    reading.header.write(&mut older);
+    reading.transactions[0].0.write(&mut older).unwrap();
+    std::fs::write(&path, older).unwrap();
+    let (manager, live, _replayed, recovered) = restarted_recovered(&dir);
+    assert!(recovered.settled.is_empty(), "{:?}", recovered.settled);
+    assert!(matches!(
+        row(&manager, &sent.key()).result(),
+        state::RecordResult::Pending { .. }
+    ));
+    assert_eq!(state_of(&manager, &command), CommandState::Received);
+    let reason = stop_of(&live, &id()).expect("stopped");
+    assert!(reason.contains("the journal is lost"), "{reason}");
+}
+
+/// A base past the place of a pending row, where the marks of the running revision are earlier
+/// than that base: the file does not hold the marks, so it does not read, and the base rule still
+/// stops the zone before that, with a reason that names the base, the place and the command
+/// (ADR-170 point 2, R8A-003). The zone answers SERVFAIL with that reason first. The replay stops
+/// it too, for the marks, and the reason that the zone carries names that after (R8C-002).
+#[test]
+fn a_base_past_a_pending_place_stops_its_zone_before_the_marks() {
+    let (dir, manager, _live) = serving();
+    for (name, label, last) in [("u1", "a", 1), ("u2", "b", 2)] {
+        manager
+            .submit_update(update(name, add(label, last)), 100)
+            .unwrap();
+    }
+    let checkpointed = manager.checkpoint(&id(), crate::command::tests::by_hand(), 150);
+    assert!(
+        matches!(checkpointed, Ok(crate::command::Checkpointed::Made(_))),
+        "{checkpointed:?}"
+    );
+    let (_key, command) = crashed(&manager, "k1", LandStep::Row);
+    let journal_id = file_journal(&dir);
+    drop(manager);
+    let path = journal(&dir);
+    let mut header = zone::journal::read(&std::fs::read(&path).unwrap())
+        .unwrap()
+        .header;
+    header.base = 3;
+    header.base_checksum = [9; 32];
+    let mut raised = Vec::new();
+    header.write(&mut raised);
+    std::fs::write(&path, raised).unwrap();
+    let control = state::ControlStore::open(&dir.path().join("state")).unwrap();
+    control.record_pruned_base(journal_id, 3, [9; 32]).unwrap();
+    drop(control);
+    let probe = super::reopened(&dir);
+    let running = probe.running_record().unwrap();
+    assert!(
+        matches!(
+            probe.read_zone(&id(), &running, None),
+            super::super::reading::Reading::Unread { base: Some(3), .. }
+        ),
+        "the file does not hold the marks"
+    );
+    drop(probe);
+    let (manager, live, _replayed, recovered) = restarted_recovered(&dir);
+    let [(zone, reason)] = &recovered.stopped[..] else {
+        panic!("{:?}", recovered.stopped);
+    };
+    assert_eq!(*zone, id());
+    assert!(
+        reason.contains("the base 3 of journal")
+            && reason.contains("its place 3")
+            && reason.contains(command.as_str()),
+        "{reason}"
+    );
+    let served = stop_of(&live, &id()).expect("SERVFAIL");
+    assert!(
+        served.starts_with(reason.as_str())
+            && served.contains("The replay of the start stops it too: ")
+            && served.contains("marks"),
+        "{served}"
+    );
+    assert!(recovered.settled.is_empty());
+    assert_eq!(state_of(&manager, &command), CommandState::Received);
+}
+
+/// Every settled row of a zone is checked before any pending row of it is decided. Where a check
+/// stops the zone, a pending row of it is not decided from the journal that the start rejected: a
+/// `failed` row with its frame at 2 stops the zone, and a pending row at 3, with no frame there,
+/// stays pending (R8AA-004).
+#[test]
+fn a_zone_that_a_check_stops_decides_no_pending_row() {
+    let (dir, manager, live) = two_zones();
+    let (key, command) = super::crashed_after_its_frame(&manager, "k1");
+    let failed = super::super::decide::not_in_journal(&command, "a test").unwrap();
+    super::settled_by_another(&manager, &key, &command, failed);
+    let (second, waiting) = pending_at(&manager, &dir, &live, "k2", 3);
+    drop((manager, live));
+    let (manager, live, _replayed, recovered) = restarted_recovered(&dir);
+    let reason = stop_of(&live, &id()).expect("stopped");
+    assert!(reason.contains(command.as_str()), "{reason}");
+    assert!(recovered.settled.is_empty(), "{:?}", recovered.settled);
+    assert!(matches!(
+        row(&manager, &second).result(),
+        state::RecordResult::Pending { .. }
+    ));
+    assert_eq!(state_of(&manager, &waiting), CommandState::Received);
+}
+
+/// A base of the file below the base that the ledger records for its journal breaks ADR-151 point
+/// 5, so the file does not read (`unheld_by_file`), and the start decides no pending row from it:
+/// the row stays pending, and the replay stops the zone by the same rule (R8AA-006 e).
+#[test]
+fn a_file_below_its_recorded_base_decides_no_pending_row() {
+    let (dir, manager, _live) = two_zones();
+    let (key, command) = crashed(&manager, "k1", LandStep::Row);
+    manager
+        .control
+        .record_pruned_base(file_journal(&dir), 1, [9; 32])
+        .unwrap();
+    drop(manager);
+    let (manager, live, _replayed, recovered) = restarted_recovered(&dir);
+    assert!(recovered.settled.is_empty(), "{:?}", recovered.settled);
+    assert!(matches!(
+        row(&manager, &key).result(),
+        state::RecordResult::Pending { .. }
+    ));
+    assert_eq!(state_of(&manager, &command), CommandState::Received);
+    assert!(stop_of(&live, &id()).is_some());
+}
+
+/// Where the ledger cannot say which commands rows name, the start decides nothing of any row:
+/// a pending row with no frame at its place stays pending, its command waits, and nothing is
+/// settled or moved on (R8AA-009, R8AA-006 h).
+#[test]
+fn a_ledger_that_cannot_name_the_commands_of_rows_decides_nothing() {
+    let (dir, manager, _live) = two_zones();
+    let (key, command) = crashed(&manager, "k1", LandStep::Row);
+    let sent = submission("example-test", "k2", None, "op");
+    assert!(crate::command::record_submit::tests::landed(&answer(
+        &manager, &sent, 210
+    )));
+    let landed = row(&manager, &sent.key()).command().clone();
+    super::left_received(&manager, &landed);
+    drop(manager);
+    crate::command::FAIL_RECORD_COMMANDS.with(|fail| fail.set(true));
+    let (manager, _live, _replayed, recovered) = restarted_recovered(&dir);
+    assert!(recovered.settled.is_empty(), "{:?}", recovered.settled);
+    assert!(recovered.repaired.is_empty(), "{:?}", recovered.repaired);
+    assert!(matches!(
+        row(&manager, &key).result(),
+        state::RecordResult::Pending { .. }
+    ));
+    assert!(recovered.waiting.contains(&command), "{recovered:?}");
+    assert_eq!(state_of(&manager, &command), CommandState::Received);
+    assert_eq!(state_of(&manager, &landed), CommandState::Received);
+    assert!(manager.owed_barrier(&id()).is_some());
 }
 
 /// A pending row of example-test under `key` at `sequence` of the journal of its file, as a

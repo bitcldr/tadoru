@@ -1920,7 +1920,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       points 2 and 5. Where the ledger cannot say which commands rows name, nothing is decided.
       `manual/troubleshooting.md` and `manual/backup.md`. Tests at each crash point, another frame
       at the place, its frame, and a revision that lists the zone.
-- [ ] The record change of ADR-095, task 8a5b: `config`: tests of the decisions of a start: a cut
+- [x] The record change of ADR-095, task 8a5b: `config`: tests of the decisions of a start: a cut
       that keeps the frame and one that drops it, a remake, another holder of the place, a frame
       lost after a cut or after its witness, a base past the place before the marks, a file below
       its recorded base, a zone that a check stops, and a ledger that cannot name the commands.
