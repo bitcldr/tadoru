@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime};
 use crate::check;
 use crate::error::ConfigError;
 use crate::raw;
-use crate::rules::{Limit, Rule, between};
+use crate::rules::{Limit, Rule, between, between_u64};
 
 /// The name of this file inside the config root.
 pub const FILE: &str = "server.toml";
@@ -607,8 +607,8 @@ impl Server {
             "delegation_bytes",
             &[Limit::AtLeast(Self::LEAST_DELEGATION_BYTES as i64)],
         ),
-        Rule::of("resolution_deadline_ms", &[between_ms(Self::DEADLINE_MS)]),
-        Rule::of("upstream_timeout_ms", &[between_ms(Self::DEADLINE_MS)]),
+        Rule::of("resolution_deadline_ms", &[between_u64(Self::DEADLINE_MS)]),
+        Rule::of("upstream_timeout_ms", &[between_u64(Self::DEADLINE_MS)]),
         Rule::of("max_retries", &[between(Self::RETRIES)]),
         Rule::of("latency_alpha", &[between(Self::ALPHA)]),
         Rule::of(
@@ -1806,18 +1806,6 @@ fn suffix_of(
     }
     Ok(suffix)
 }
-
-/// [`between`] for a range of milliseconds, which the file reads as a 64-bit number. Each end is far
-/// below the top of an `i64`.
-const fn between_ms((least, most): (u64, u64)) -> Limit {
-    Limit::Range {
-        least: least as i64,
-        most: most as i64,
-    }
-}
-
-// The ends of the milliseconds are far below the top of an `i64`, so `between_ms` keeps them.
-const _: () = assert!(Server::DEADLINE_MS.1 <= i64::MAX as u64);
 
 /// A `Duration` back to the milliseconds a file writes.
 ///

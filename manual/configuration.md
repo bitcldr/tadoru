@@ -5,9 +5,9 @@ revision with an audit trail. There are two ways to make a change and they are t
 way underneath. You edit a file, and the watcher turns your edit into a revision. Or you
 call the API, and it writes the file for you.
 
-Most changes take effect with no restart. Three need one, and the log names the change you
-made: moving the metrics endpoint, turning it off, and changing `udp_workers` for an
-address that is already served.
+Most changes take effect with no restart. Four wait for the next start: moving the metrics
+endpoint, turning it off, changing `udp_workers` for an address that is already served, and a
+longer `clock_grace_minutes`.
 
 A hand edit and an API write can race, and one of the two can be lost. A save that lands
 between the API reading the file and replacing it overwrites what the API wrote, or the

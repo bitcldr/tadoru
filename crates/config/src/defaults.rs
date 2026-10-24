@@ -393,7 +393,9 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 #: Workers {{{
 
 #: How many UDP workers to run, each with its own socket. Zero means one per
-#: core, which is what a server should use.
+#: core, which is what a server should use. An address that starts serving with
+#: this revision gets this count; an address already served keeps its count
+#: until a restart.
 #:
 #: Between 0 and 256.
 
@@ -435,7 +437,8 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 
 #: How long after a start the clock counts as unconfirmed where no time client
 #: has set it. A signature time that fails inside the window is read as this
-#: machine's clock rather than as a broken zone. 0 trusts the clock at once.
+#: machine's clock rather than as a broken zone. 0 trusts the clock at once. A
+#: shorter window applies at once; a longer one waits for the next start.
 #:
 #: Between 0 and 60 minutes.
 
@@ -1760,15 +1763,6 @@ mod tests {
             ranges
         }
 
-        fn documented(ranges: &[(&'static str, u64, u64)]) -> Vec<(&'static str, i64, i64)> {
-            ranges
-                .iter()
-                .map(|&(setting, low, high)| {
-                    (setting, low.try_into().unwrap(), high.try_into().unwrap())
-                })
-                .collect()
-        }
-
         let mut server = ranges(Server::RULES);
         // `expire` is at least `refresh` plus `retry`, so its prose states the floor in words
         // rather than as a number. Its top is a number, and stays under test.
@@ -1800,12 +1794,9 @@ mod tests {
         }
 
         let files = [
-            (ConfigFile::Node, documented(Node::DOCUMENTED_RANGES)),
+            (ConfigFile::Node, ranges(Node::RULES)),
             (ConfigFile::Server, server),
-            (
-                ConfigFile::Blocking,
-                documented(crate::blocking::Blocking::DOCUMENTED_RANGES),
-            ),
+            (ConfigFile::Blocking, ranges(crate::Blocking::RULES)),
         ];
 
         for (file, ranges) in files {

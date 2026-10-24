@@ -131,42 +131,50 @@ Each file has its table, beside the consts that its checks read, so a limit name
 does not copy its number:
 
 - `Server::RULES`, with `between(Self::RETRIES)` for `max_retries`, which is
-  `Limit::Range { least: 0, most: 10 }`. `between` takes a range of `u32`, and `between_ms` the
-  range of `u64` of the two settings in milliseconds. `root_hints` has `Limit::LeastItems(1)` and
-  `Limit::MostItems(Self::MAX_ROOT_HINTS)`, and so on.
+  `Limit::Range { least: 0, most: 10 }`. `between` takes a range of `u32`, and `between_u64` a
+  range of `u64`, such as that of the two settings in milliseconds. `between_u64` asserts that the
+  top fits an `i64`, and each table is a const, so a top past it fails the build. `root_hints`
+  has `Limit::LeastItems(1)` and `Limit::MostItems(Self::MAX_ROOT_HINTS)`, and so on.
 - `zone_defaults::RULES` for `[zones]`, with each key by its dotted name, such as `zones.retry`.
   `Forward::RULES` and `NegativeTrustAnchor::RULES` for the keys of one entry of each array of
   tables, such as `to`. The checked types of an entry live in `tadoru_core`, so both tables sit on
   the raw types, as `raw::Forward::RULES` and `raw::NegativeTrustAnchor::RULES`, in `server.rs`
   beside the consts. `note` of both has `Limit::Bytes(Server::MAX_NOTE_BYTES)`, and `to` has
   `Limit::LeastItems(1)` and `Limit::MostItems(Server::MAX_DESTINATIONS)`.
-- `Node::RULES` for `node.toml`. `listen` has `Limit::LeastItems(1)`, and `name` has `Length`
-  and `Pattern` (`02-session-and-node.md`).
-- `Blocking::RULES` for the settings of `blocking.toml` that have a range, and only those for now.
-  The schema of `blocking.toml` is the work of `05-blocking-and-clients.md`. That file gives every
-  other property of `raw::Blocking` its rule, and adds the table to the test of coverage below.
+- `Node::RULES` for `node.toml`. `listen` has `Limit::LeastItems(1)`, and `name` has
+  `Length` of `NODE_NAME_LENGTH`, 1 to 63, and `Pattern(NODE_NAME_PATTERN)`, which is
+  `^[A-Za-z0-9_.-]+$`. `is_node_name` reads the same length, and a test of every byte of ASCII holds
+  it to the alphabet of the pattern (`02-session-and-node.md`).
+  The lists of clients have `Limit::MostItems(MAX_ALLOW_RECURSION)`, `api_trust` has
+  `MAX_API_TRUST`, and `acme_names` and `acme_dns01_skip` have the consts of `certificate.rs`.
+- `Blocking::RULES` for the settings of `blocking.toml` that have a range, and only those for now:
+  the eight that `Blocking::DOCUMENTED_RANGES` held, and `min_refresh_minutes`. The three
+  percentages read one const, `PERCENT`, which the check reads too. The ceiling of
+  `min_refresh_minutes` is what `refresh_hours` says, so its limit is the fixed floor,
+  `Limit::AtLeast(1)`, and its description says the rest. The schema of `blocking.toml` is the
+  work of `05-blocking-and-clients.md`. That file gives every other property of `raw::Blocking` its
+  rule, and holds the table to the test of coverage below both ways.
 
 A `Pattern` is written only where the check is a pattern, such as `name`. An address or a URL keeps
 its rule in its check and its description. A pattern for an IPv6 address with a port is a second
 parser, and it drifts from the first.
 
-`Node::DOCUMENTED_RANGES` and `Blocking::DOCUMENTED_RANGES` exist for the test of the default
-files alone, and they hold ranges and nothing else. `Server::RULES` has replaced
-`Server::DOCUMENTED_RANGES`. The test of the default files reads the `Range` limits of
-`Server::RULES` and `zone_defaults::RULES`, and the two lists of `node.toml` and `blocking.toml`.
-It finds a key of `[zones]` by the part after `zones.`, as it finds `retry` under `# [zones]`. It
-skips `zones.expire`, whose prose states its floor in words, and every other kind of limit. It also
-skips the rules of an entry of an array of tables, which have no prose line of their own. When
-`Node::RULES` and `Blocking::RULES` exist, the test reads them in place of the lists, so there is
-one list of ranges, not two.
+The tables replaced the lists `DOCUMENTED_RANGES` of `Server`, `Node` and `Blocking`, which held
+ranges for the test of the default files and nothing else. That test reads the `Range` limits of
+`Server::RULES`, `zone_defaults::RULES`, `Node::RULES` and `Blocking::RULES`. It finds a key of
+`[zones]` by the part after `zones.`, as it finds `retry` under `# [zones]`. It holds the floor of
+`zones.expire` to the words "refresh plus retry" of its prose, and its top to the number. It skips
+every other kind of limit, and the rules of an entry of an array of tables, which have no prose line
+of their own. So there is one list of ranges, not two.
 
 Every setting has a rule, with no limit where no keyword applies. A test compares the keys of each
 table with the properties of the schema of its raw type, both ways. It covers `Server::RULES`,
 `zone_defaults::RULES`, `Forward::RULES`, `NegativeTrustAnchor::RULES` and `Node::RULES`.
-`Blocking::RULES` holds ranges alone until feature 05, so the test leaves it out until then. So a
-new setting without a rule fails the build, and a rule of a removed setting fails it too. The
-property `zones` of `raw::Server` has no rule in `Server::RULES`: it is a table, and its keys have
-their rules in `zone_defaults::RULES`, under their dotted names.
+`Blocking::RULES` holds ranges alone until feature 05, so the test holds it one way until then:
+each rule names a property of `raw::Blocking`, once. So a new setting without a rule fails the
+build, and a rule of a removed setting fails it too. The property `zones` of `raw::Server` has no
+rule in `Server::RULES`: it is a table, and its keys have their rules in `zone_defaults::RULES`,
+under their dotted names.
 
 The closed choices of today:
 
@@ -194,8 +202,11 @@ Three settings have `Applies::SometimesAfterRestart`:
 - `clock_grace_minutes`: `ClockGate::shorten` only moves the end of the window earlier, so a longer
   window waits for the next start (`07-dnssec-validation/05-clock-sanity-gate.md`).
 
-`console_listen` and `api_listen` join them where `01-console-listener.md` says that a change of
-them waits for a restart.
+`console_listen` and `api_listen` apply at once: each commit binds the doors that the revision adds
+and stops the ones it drops, and `01-console-listener.md` names no restart. Every other setting of
+`node.toml` applies at once too. The commit sets the QUIC settings on each served endpoint, the HTTP
+settings of the listeners, the outbound rules, the level of the log, and the cache snapshot, and it
+binds or drops `http_socket`.
 
 Some settings have a bound that another setting moves. `expire` of `[zones]` is at least `refresh`
 plus `retry`. `minimum_ttl` and `prefetch_minimum_ttl` are at most `maximum_ttl`, and
@@ -547,7 +558,7 @@ the build. It also updates the manual page that names the route or the setting.
       of `raw::Server` has a rule.
 - [x] `zone_defaults::RULES`, `Forward::RULES` and `NegativeTrustAnchor::RULES`, with the defaults
       of the entries, and their tests.
-- [ ] `Node::RULES` and `Blocking::RULES`, with their tests. `Node::DOCUMENTED_RANGES` and
+- [x] `Node::RULES` and `Blocking::RULES`, with their tests. `Node::DOCUMENTED_RANGES` and
       `Blocking::DOCUMENTED_RANGES` go.
 - [ ] A count limit of `forwarders` in `Server::validate`, `MAX_FORWARDERS`, for the reason of
       `MAX_DESTINATIONS`, and its rule.
@@ -559,7 +570,8 @@ the build. It also updates the manual page that names the route or the setting.
 - [ ] The binary writes `Serving` at the start and after each commit, the commit warns for each
       setting that waits, and `waits_for_restart` goes in `Applied` and in `GET /api/info` (needs
       task 3 of `02-session-and-node.md`). `manual/configuration.md` says where a restart is named,
-      which closes item 13 of section H of the gaps file. (#333)
+      and that the log names each of the four changes that wait, which closes item 13 of section H
+      of the gaps file. (#333)
 - [ ] `Payload::Unset` in `config`: the variant, its hash and its summary, every arm of every
       `match`, and the seven `match`es of the table above, with no wildcard arm in `edited_paths`
       and `is_hand_edit`. `unset_in_text` takes the key out and keeps the comment lines above it.
@@ -619,7 +631,13 @@ the build. It also updates the manual page that names the route or the setting.
 - **Each length, byte count and pattern holds.** A string at each end of a `Length` passes, and one
   character more or less is refused. A note of 255 bytes of `é` and `a` passes and one of 256 bytes
   is refused, though it holds fewer than 255 characters. A string that `Pattern` refuses is
-  refused by the check, and the reverse.
+  refused by the check, and the reverse. No crate of `config` reads a regular expression, so the
+  test holds the check to strings written by hand for each pattern, with whether the pattern takes
+  each, and holds the pattern to the one the strings were written for.
+- **A check that needs another setting gets it.** A count of `acme_names` is checked with an order
+  of one, so the text writes the terms, a TLS listener and `acme_http_listen` beside it. A skip of
+  dns-01 needs `acme_challenge = "dns-01"`, and `refresh_hours` at 1 needs a shorter
+  `min_refresh_minutes`.
 - **Each list holds its count.** For each `LeastItems`, `MostItems` and `Tables` limit, the test
   makes that many distinct entries from a sample of its own, and they pass. One past each end is
   refused.

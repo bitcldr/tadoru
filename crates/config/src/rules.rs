@@ -88,6 +88,19 @@ pub(crate) const fn between((least, most): (u32, u32)) -> Limit {
     }
 }
 
+/// The same, for a range of `u64`. Each table is a const, so a top past an `i64` fails the build
+/// here rather than wrapping.
+pub(crate) const fn between_u64((least, most): (u64, u64)) -> Limit {
+    assert!(
+        most <= i64::MAX as u64,
+        "a range of a rule ends past an i64"
+    );
+    Limit::Range {
+        least: least as i64,
+        most: most as i64,
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -96,19 +109,29 @@ mod tests {
 
     use super::*;
     use crate::error::ConfigError;
-    use crate::{Server, raw, zone_defaults};
+    use crate::{Blocking, Node, Server, raw, zone_defaults};
 
-    /// A table of rules, and where its keys sit in `server.toml`.
+    /// A table of rules, and where its keys sit: `server.toml` for the first four, then
+    /// `node.toml` and `blocking.toml`.
     #[derive(Clone, Copy, Debug)]
     enum Table {
         File,
         Zones,
         Forward,
         Anchor,
+        Node,
+        Blocking,
     }
 
     impl Table {
-        const ALL: [Self; 4] = [Self::File, Self::Zones, Self::Forward, Self::Anchor];
+        const ALL: [Self; 6] = [
+            Self::File,
+            Self::Zones,
+            Self::Forward,
+            Self::Anchor,
+            Self::Node,
+            Self::Blocking,
+        ];
 
         fn rules(self) -> &'static [Rule] {
             match self {
@@ -116,6 +139,28 @@ mod tests {
                 Self::Zones => zone_defaults::RULES,
                 Self::Forward => raw::Forward::RULES,
                 Self::Anchor => raw::NegativeTrustAnchor::RULES,
+                Self::Node => Node::RULES,
+                Self::Blocking => Blocking::RULES,
+            }
+        }
+
+        /// Whether a refusal of the text names a setting, or the type refused it, which names
+        /// none.
+        fn refusal(self, text: &str) -> Result<(), Option<ConfigError>> {
+            match self {
+                Self::Node => {
+                    let raw: raw::Node = toml::from_str(text).map_err(|_| None)?;
+                    Node::validate(raw, Path::new("node.toml"))
+                        .map(drop)
+                        .map_err(Some)
+                }
+                Self::Blocking => {
+                    let raw: raw::Blocking = toml::from_str(text).map_err(|_| None)?;
+                    Blocking::validate(raw, Path::new("blocking.toml"))
+                        .map(drop)
+                        .map_err(Some)
+                }
+                Self::File | Self::Zones | Self::Forward | Self::Anchor => outcome(text).map(drop),
             }
         }
 
@@ -124,14 +169,14 @@ mod tests {
         fn key(self, setting: &str) -> &str {
             match self {
                 Self::Zones => setting.strip_prefix("zones.").unwrap_or(setting),
-                Self::File | Self::Forward | Self::Anchor => setting,
+                Self::File | Self::Forward | Self::Anchor | Self::Node | Self::Blocking => setting,
             }
         }
 
         /// The setting that a refusal of `setting` names.
         fn named(self, setting: &str) -> String {
             match self {
-                Self::File | Self::Zones => setting.to_string(),
+                Self::File | Self::Zones | Self::Node | Self::Blocking => setting.to_string(),
                 Self::Forward => format!("forward[0].{setting}"),
                 Self::Anchor => format!("negative_trust_anchor[0].{setting}"),
             }
@@ -146,7 +191,7 @@ mod tests {
         /// An entry names `to` once.
         fn file_with(self, to: Option<&str>, lines: &str) -> String {
             match self {
-                Self::File => lines.to_string(),
+                Self::File | Self::Node | Self::Blocking => lines.to_string(),
                 Self::Zones => format!("[zones]\n{lines}"),
                 Self::Forward => {
                     let to = to.unwrap_or("[\"192.0.2.1\"]");
@@ -169,11 +214,11 @@ mod tests {
 
     /// Asserts that the text passes, and that `refused` is refused with the setting named.
     fn holds(table: Table, setting: &str, text: &str, refused: &str) {
-        if let Err(error) = outcome(text) {
+        if let Err(error) = table.refusal(text) {
             panic!("{setting}: {text:?} is refused with {error:?}, and its rule allows it");
         }
         let key = table.key(setting);
-        match outcome(refused) {
+        match table.refusal(refused) {
             Ok(_) => panic!("{setting}: {refused:?} passes, and its rule refuses it"),
             // The type of the setting refuses a negative number before the check reads it.
             Err(None) if refused.contains(&format!("{key} = -")) => {}
@@ -235,6 +280,27 @@ mod tests {
     /// `zones.expire` by that rule, and not by a range.
     const CUT: &[(&str, End)] = &[("zones.retry", End::Most), ("zones.expire", End::Least)];
 
+    /// The settings that the check reads only beside others, and the lines a text writes before
+    /// each. A name of a certificate is checked with an order of one, which needs the terms, a TLS
+    /// listener and the place of its challenge. A skip of dns-01 needs that challenge. The shortest
+    /// interval of a source is at most `refresh_hours`.
+    const CONTEXT: &[(&str, &str)] = &[
+        (
+            "acme_names",
+            "acme_terms_agreed = true\ntls_listen = [\"127.0.0.1:853\"]\n\
+             acme_http_listen = [\"127.0.0.1:80\"]\n",
+        ),
+        ("acme_dns01_skip", "acme_challenge = \"dns-01\"\n"),
+        ("refresh_hours", "min_refresh_minutes = 1\n"),
+    ];
+
+    fn context(setting: &str) -> &'static str {
+        CONTEXT
+            .iter()
+            .find(|(one, _)| *one == setting)
+            .map_or("", |(_, lines)| lines)
+    }
+
     fn end_of(table: Table, setting: &str, end: End) -> i64 {
         let rule = table.rules().iter().find(|rule| rule.setting == setting);
         match (rule.map(|rule| rule.limits), end) {
@@ -246,7 +312,7 @@ mod tests {
 
     /// The setting at `value`, with the settings beside it where `BESIDE` names them.
     fn number(table: Table, setting: &str, value: i64) -> String {
-        let mut lines = String::new();
+        let mut lines = context(setting).to_string();
         for (_, others) in BESIDE.iter().filter(|(one, _)| *one == setting) {
             for &(other, end) in *others {
                 let key = table.key(other);
@@ -260,7 +326,7 @@ mod tests {
     /// Asserts both ends of a range, or that an end in `CUT` is refused by the rule of `expire`.
     fn holds_end(table: Table, setting: &str, end: End, at: i64, past: i64) {
         if CUT.contains(&(setting, end)) {
-            let Err(Some(error)) = outcome(&number(table, setting, at)) else {
+            let Err(Some(error)) = table.refusal(&number(table, setting, at)) else {
                 panic!("{setting}: {at} passes, and no file reaches that end");
             };
             assert_eq!(error.setting.as_deref(), Some("zones.expire"), "{error}");
@@ -271,7 +337,7 @@ mod tests {
             // One past the end is refused by the range, and not by the rule of `expire`, unless
             // the type refuses it first. So an end that moves inside what that rule refuses fails.
             if past >= 0 {
-                let Err(Some(error)) = outcome(&number(table, setting, past)) else {
+                let Err(Some(error)) = table.refusal(&number(table, setting, past)) else {
                     panic!("{setting}: {past} passes");
                 };
                 assert_eq!(error.setting.as_deref(), Some(setting), "{error}");
@@ -294,9 +360,21 @@ mod tests {
     /// setting that gains a count limit gains its sample here, or the test below names it.
     fn entry(setting: &str, at: usize) -> String {
         match setting {
-            "root_hints" | "to" => format!("\"192.0.2.{}\"", at + 1),
-            "ecs_exclude" | "rebind_allow" => format!("\"n{at}.example\""),
-            "rebind_inside" | "zones.query_from" => format!("\"10.{at}.0.0/16\""),
+            "root_hints" | "to" | "acme_dns01_skip" | "outbound_addresses" => {
+                format!("\"192.0.2.{}\"", at + 1)
+            }
+            "listen" => format!("\"127.0.0.{}:5300\"", at + 1),
+            "ecs_exclude" | "rebind_allow" | "clock_grace_names" => format!("\"n{at}.example\""),
+            "acme_names" => format!("\"n{at}.example.com\""),
+            "rebind_inside"
+            | "zones.query_from"
+            | "http_trust"
+            | "allow_recursion"
+            | "encrypted_allow_recursion"
+            | "rate_bypass"
+            | "ecs_trust"
+            | "proxy_protocol_from"
+            | "api_trust" => format!("\"10.{at}.0.0/16\""),
             "rebind_nat64" => format!("\"64:ff9b:1:{at:x}::/64\""),
             "forward" => format!("[[forward]]\nsuffix = \"s{at}.lan\"\nto = [\"192.0.2.1\"]\n"),
             "negative_trust_anchor" => format!(
@@ -312,7 +390,11 @@ mod tests {
         let entries = format!("[{}]", entries.join(", "));
         match (table, setting) {
             (Table::Forward, "to") => table.file_with(Some(&entries), ""),
-            _ => table.file(&format!("{} = {entries}\n", table.key(setting))),
+            _ => table.file(&format!(
+                "{}{} = {entries}\n",
+                context(setting),
+                table.key(setting)
+            )),
         }
     }
 
@@ -332,8 +414,74 @@ mod tests {
         table.file(&format!("{insecure}{} = \"{text}\"\n", table.key(setting)))
     }
 
-    /// Each limit of each table is the one `Server::validate` enforces: each end passes, and one
-    /// past it is refused with the setting named.
+    /// The setting as the string `value`, beside what `CONTEXT` names.
+    fn text(table: Table, setting: &str, value: &str) -> String {
+        let key = table.key(setting);
+        table.file(&format!("{}{key} = \"{value}\"\n", context(setting)))
+    }
+
+    /// The strings written by hand for each pattern, and whether the pattern takes each. No crate
+    /// here reads a regular expression, so the test holds the check to these, and holds the
+    /// pattern to the one they were written for. A changed pattern needs its strings again.
+    const MATCHES: &[Written] = &[Written {
+        setting: "name",
+        pattern: "^[A-Za-z0-9_.-]+$",
+        cases: &[
+            ("dns1", true),
+            ("Node_2.lan-a", true),
+            ("dns 1", false),
+            ("dns/1", false),
+            ("dns:1", false),
+            ("dnsé", false),
+        ],
+    }];
+
+    /// The strings of one pattern, each with whether the pattern takes it.
+    struct Written {
+        setting: &'static str,
+        pattern: &'static str,
+        cases: &'static [(&'static str, bool)],
+    }
+
+    /// Asserts that the check of `setting` takes each string of `MATCHES` that its pattern takes,
+    /// and refuses the rest with the setting named.
+    fn matches_by_hand(table: Table, setting: &str, pattern: &str) {
+        let Some(written) = MATCHES.iter().find(|written| written.setting == setting) else {
+            panic!("{setting} has a pattern and no strings written for it");
+        };
+        let cases = written.cases;
+        assert_eq!(
+            pattern, written.pattern,
+            "{setting}: the strings are for another pattern"
+        );
+        let refused = cases
+            .iter()
+            .find(|(_, takes)| !*takes)
+            .expect("a refused case");
+        let taken = cases
+            .iter()
+            .find(|(_, takes)| *takes)
+            .expect("a taken case");
+        for (case, takes) in cases {
+            match takes {
+                true => holds(
+                    table,
+                    setting,
+                    &text(table, setting, case),
+                    &text(table, setting, refused.0),
+                ),
+                false => holds(
+                    table,
+                    setting,
+                    &text(table, setting, taken.0),
+                    &text(table, setting, case),
+                ),
+            }
+        }
+    }
+
+    /// Each limit of each table is the one its check enforces: each end passes, and one past it is
+    /// refused with the setting named.
     #[test]
     fn each_rule_is_the_check_of_its_setting() {
         for table in Table::ALL {
@@ -349,10 +497,9 @@ mod tests {
                             holds_end(table, setting, End::Least, least, least - 1);
                         }
                         Limit::Choices(words) => {
-                            let key = table.key(setting);
-                            let refused = table.file(&format!("{key} = \"no-such-word\"\n"));
+                            let refused = text(table, setting, "no-such-word");
                             for word in words {
-                                let text = table.file(&format!("{key} = \"{word}\"\n"));
+                                let text = text(table, setting, word);
                                 holds(table, setting, &text, &refused);
                             }
                         }
@@ -380,9 +527,12 @@ mod tests {
                             &note(table, setting, most),
                             &note(table, setting, most + 1),
                         ),
-                        Limit::Length { .. } | Limit::Pattern(_) => {
-                            panic!("{setting}: server.toml has no such limit to test yet")
+                        Limit::Length { least, most } => {
+                            let of = |count: usize| text(table, setting, &"a".repeat(count));
+                            holds(table, setting, &of(least), &of(least - 1));
+                            holds(table, setting, &of(most), &of(most + 1));
                         }
+                        Limit::Pattern(pattern) => matches_by_hand(table, setting, pattern),
                     }
                 }
             }
@@ -393,7 +543,7 @@ mod tests {
     /// checks to the same entry as one without the key.
     #[test]
     fn each_default_of_an_entry_is_the_default_of_its_check() {
-        for table in [Table::File, Table::Zones] {
+        for table in [Table::File, Table::Zones, Table::Node, Table::Blocking] {
             for rule in table.rules() {
                 assert_eq!(
                     rule.default, None,
@@ -458,17 +608,24 @@ mod tests {
         assert_eq!(properties, ruled, "{table:?}: rules of no setting");
     }
 
-    /// Every property of `raw::Server`, of `[zones]`, of a `[[forward]]` and of a
-    /// `[[negative_trust_anchor]]` has one rule, and every rule a property. `zones` of
-    /// `raw::Server` is a table, and its keys have the rules of `zone_defaults::RULES`.
+    /// Every property of `raw::Server`, of `[zones]`, of a `[[forward]]`, of a
+    /// `[[negative_trust_anchor]]` and of `raw::Node` has one rule, and every rule a property.
+    /// `zones` of `raw::Server` is a table, and its keys have the rules of `zone_defaults::RULES`.
     #[test]
-    fn each_setting_of_server_toml_has_one_rule() {
+    fn each_setting_has_one_rule() {
         let mut file = properties::<raw::Server>();
         assert!(file.remove("zones"), "raw::Server has no [zones]");
         covers(Table::File, file);
         covers(Table::Zones, properties::<raw::ZoneDefaults>());
         covers(Table::Forward, properties::<raw::Forward>());
         covers(Table::Anchor, properties::<raw::NegativeTrustAnchor>());
+        covers(Table::Node, properties::<raw::Node>());
+        // `Blocking::RULES` holds the settings with a range alone until
+        // `05-blocking-and-clients.md` gives the rest, so it is held one way: each rule names a
+        // setting of the file, once.
+        let mut blocking = properties::<raw::Blocking>();
+        blocking.retain(|property| Blocking::RULES.iter().any(|rule| rule.setting == property));
+        covers(Table::Blocking, blocking);
         assert!(
             zone_defaults::RULES
                 .iter()
