@@ -942,6 +942,27 @@
       "answer_one": "{{code}}, {{count}} record, in {{elapsed}}",
       "extendedError": "Extended error {{code}}: {{name}}",
       "extendedErrorUnknown": "Extended error {{code}}"
+    },
+    "clear": {
+      "menu": "Clear",
+      "names": "Clear the names",
+      "devices": "Clear the devices",
+      "namesQuestion": "Clear the name from every row of the query log?",
+      "devicesQuestion": "Clear the device from every row of the query log?",
+      "namesDescription": "Each row keeps its time, type and result. Its name, block rule and chain show \"Hidden by privacy settings\". You cannot undo this. New rows hold names again while Store the names is on, in the DNS settings.",
+      "devicesDescription": "Each row keeps its time, name and result. Its address, device name, relay and group show \"Hidden by privacy settings\". You cannot undo this. New rows hold devices again while Store the clients is on, in the DNS settings.",
+      "namesPurge": "Also clear the top lists of names on the overview",
+      "devicesPurge": "Also clear the top list of devices on the overview",
+      "namesButton": "Clear names",
+      "devicesButton": "Clear devices",
+      "namesDone_one": "Names cleared from {{count, number}} row",
+      "namesDone": "Names cleared from {{count, number}} rows",
+      "devicesDone_one": "Devices cleared from {{count, number}} row",
+      "devicesDone": "Devices cleared from {{count, number}} rows",
+      "namesStill_one": "{{count, number}} newer row still holds a name.",
+      "namesStill": "{{count, number}} newer rows still hold a name.",
+      "devicesStill_one": "{{count, number}} newer row still holds a device.",
+      "devicesStill": "{{count, number}} newer rows still hold a device."
     }
   },
   "cache": {

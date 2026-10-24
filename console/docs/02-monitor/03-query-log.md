@@ -14,10 +14,11 @@ log, the user cannot see what a device asked, what was blocked, or which rule bl
 
 ## Routes
 
-| Route              | Role     | What the page does with the answer                           |
-| ------------------ | -------- | ------------------------------------------------------------ |
-| `GET /api/queries` | Any role | Fills the table, and the line of dropped rows                |
-| `GET /api/clients` | Any role | Names the group of a query that no rule blocked, in the path |
+| Route                      | Role            | What the page does with the answer                           |
+| -------------------------- | --------------- | ------------------------------------------------------------ |
+| `GET /api/queries`         | Any role        | Fills the table, and the line of dropped rows                |
+| `GET /api/clients`         | Any role        | Names the group of a query that no rule blocked, in the path |
+| `POST /api/queries/redact` | Operator, admin | Clears the names or the devices of every row                 |
 
 - `GET /api/queries?from&to&client&limit`: `from` is 0 by default, and `to` is the clock of the
   server. Both ends are inside the range. `client` is one IP address. `limit` is 1,000 at most.
@@ -31,6 +32,13 @@ log, the user cannot see what a device asked, what was blocked, or which rule bl
 - A privacy setting clears `client`, `client_name`, `via` or `name`. The field is then absent.
 - The server does not fill `upstream` today.
 - `GET /api/clients` answers `{ clients: [{ name, group }], groups: [...] }`.
+- `POST /api/queries/redact` takes `{ column, purge }`. `column` is `name` or `client`. The name
+  clears `name`, `block_rule`, `block_name` and `chain`. The client clears `client`,
+  `client_name`, `via` and `block_group`. `purge` also drops the hourly lists that the column
+  feeds: the top names and top blocked names, or the top devices. The answer is
+  `{ column, rows, still_carried }`. `still_carried` counts the rows that the server wrote during
+  the clear and that still hold the value. A clear that takes too long answers 503 of type
+  `still-clearing`, and the clear goes on.
 
 These do not exist yet. Each one has a row in `docs/99-reference/server-requests.md`:
 
@@ -198,10 +206,31 @@ open of the panel reads again, until a read works. `markValues` and
 `splitMarks` in `lib/queries/path.ts` find the names and addresses in a text, for the mono face.
 Focus goes back to the row when the panel closes.
 
+### Clear names or devices
+
+An operator or an admin sees "Clear" at the right of the title. A viewer does not, because the
+server refuses a viewer. The button opens a menu with two items: "Clear the names" and "Clear the
+devices". Both are in the color of an action that removes.
+
+- Each item asks first, with the focus on Cancel. The question names what goes: "Clear the name
+  from every row of the query log?"
+- The description says what each row keeps and what it loses. It says that the clear cannot be
+  undone, and that new rows hold the value again while "Store the names" or "Store the clients"
+  is on, in the DNS settings.
+- A box below adds `purge`: "Also clear the top lists of names on the overview". It starts off
+  each time, as the server does.
+- The button says what it does: "Clear names" or "Clear devices". The dialog closes, and the
+  request runs.
+- After a clear, a toast counts the rows: "Names cleared from 1,204 rows". If `still_carried` is
+  more than 0, a second toast counts the newer rows that still hold the value.
+- After a clear, and after a failure of the server or of the network, the page reads the rows
+  again. The rows on the page are old then, and a 503 can mean that the clear goes on. A refusal
+  (4xx) changed nothing, so the rows stay.
+- The helpers are `clearWords`, `clearedPhrases` and `readsAgain` in `lib/queries/clear.ts`, and
+  `clearColumn` in `lib/api/queries.ts`.
+
 ### Deferred
 
-- Clearing names or addresses from the log (`POST /api/queries/redact`). The page map lists it,
-  but the exit criteria do not. It is a destructive action, and it needs a design of its own.
 - "Allow this name" and "Block this name" in the path panel. They wait for the server to write
   `blocking.toml` (ADR-007).
 
@@ -239,6 +268,20 @@ Focus goes back to the row when the panel closes.
 | `queries.result.failed`             | Failed: {{code}}                                         |
 | `queries.result.stale`              | Stale                                                    |
 | `queries.result.update`             | Update                                                   |
+| `queries.clear.menu`                | Clear                                                    |
+| `queries.clear.names`               | Clear the names                                          |
+| `queries.clear.devices`             | Clear the devices                                        |
+| `queries.clear.namesQuestion`       | Clear the name from every row of the query log?          |
+| `queries.clear.devicesQuestion`     | Clear the device from every row of the query log?        |
+| `queries.clear.*Description`        | What a row keeps and loses, no undo, the setting         |
+| `queries.clear.namesPurge`          | Also clear the top lists of names on the overview        |
+| `queries.clear.devicesPurge`        | Also clear the top list of devices on the overview       |
+| `queries.clear.namesButton`         | Clear names                                              |
+| `queries.clear.devicesButton`       | Clear devices                                            |
+| `queries.clear.namesDone`           | Names cleared from {{count, number}} rows                |
+| `queries.clear.devicesDone`         | Devices cleared from {{count, number}} rows              |
+| `queries.clear.namesStill`          | {{count, number}} newer rows still hold a name.          |
+| `queries.clear.devicesStill`        | {{count, number}} newer rows still hold a device.        |
 | `queries.path.title`                | Path of this answer                                      |
 | `queries.path.byDevice`             | Show queries of this device                              |
 | `queries.path.close`                | Close                                                    |
@@ -290,11 +333,14 @@ Focus goes back to the row when the panel closes.
 - [x] Write the page and its filters. Write `manual/query-log.md`.
 - [x] Write the virtual table, "Load older queries" and the line of new rows.
 - [x] Write the path panel and the layout on a phone.
+- [x] Clear the names or the devices of every row, with a question first.
 
 ## Testing
 
 - `tests/lib/api/queries.test.ts` and `devices.test.ts`: the parameters sent, and the problem of
-  a 400 and of a 503.
+  a 400 and of a 503. The body and the forgery token of `clearColumn`.
+- `tests/lib/queries/clear.test.ts`: the words of each column, the toast with and without newer
+  rows, and when the page reads the rows again.
 - `tests/lib/queries/filters.test.ts`: each probe answers "waiting" for the fixture, and "ready"
   for a copy of the fixture with its parameter added. The filters of the query string, `logSpan`
   and `logHref`.

@@ -84,10 +84,6 @@ The filter by group of D4 has no probe yet. The shapes of these answers are not 
 console cannot draw them yet. A panel or a filter with a ready probe still shows its waiting line
 or its waiting chip. A change of the console follows each server change.
 
-`POST /api/queries/redact` exists in the server. The console does not use it yet, because a
-destructive action needs a design of its own (`02-monitor/03-query-log.md`). This needs no server
-change.
-
 ## What phase 03 learned
 
 The server has no route that refreshes every source of a blocklist in one request. So "Refresh
