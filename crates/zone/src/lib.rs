@@ -69,7 +69,7 @@ pub use learned_stub::{
     LearnedStub, LearnedStubError, MAX_STUB_EXPIRE, MAX_STUB_REFRESH, MAX_STUB_RETRY,
     MIN_STUB_REFRESH, MIN_STUB_RETRY, RefreshField, StubState, StubTimers,
 };
-pub use master::{Files, Problem, made_by_a_signer};
+pub use master::{Files, Line, LineError, Problem, made_by_a_signer, read_line, read_owner};
 pub use policy::{Aging, AgingNow, NamePattern, UpdatePolicy, UpdateRule, UpdateTypes};
 pub use refreshed::Refreshed;
 pub use replay::ReplayError;
