@@ -3049,6 +3049,17 @@ fn unwritten_setup(refusal: Refusal) -> Problem {
     }
 }
 
+/// A 500 of `POST /api/session`, with no cause in it. The same answer whether the name has an
+/// account or not, so it tells a stranger nothing about the names.
+fn failed_login(title: &str) -> Problem {
+    Problem::new(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "storage",
+        title,
+        "the server could not finish the login. The log of the server says why",
+    )
+}
+
 /// A 500 of `POST /api/setup`, with no cause in it.
 fn failed_setup(title: &str) -> Problem {
     Problem::new(
@@ -3120,13 +3131,13 @@ pub const PASSWORD_LENGTH: usize = 12;
 
 /// Why a login could not be decided.
 ///
-/// Two failures that look the same to a caller and are not: a store that cannot be read
-/// is this server's, and a verifier this build cannot read is a damaged row. Neither is
-/// a wrong password. Found by review.
+/// A store that cannot be read is a 500 with the cause in the log. A verifier this build
+/// cannot read is a damaged row: it is logged, and answered as a wrong password, so the
+/// answer does not tell a stranger which names have an account.
 #[derive(Debug)]
 enum Checked {
     Store(state::StoreError),
-    Damaged(String),
+    Damaged { account: String, problem: String },
 }
 
 /// Why the credential could not be written.
@@ -3186,7 +3197,7 @@ pub struct Login {
         (status = 401, body = Problem, content_type = "application/problem+json", description = "Those are not credentials this server knows"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts for that name from this caller. The count is per caller, so one caller cannot lock a name out for another"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time"),
-        (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed. The answer names no cause, and the log of the server says why"),
     ),
 )]
 async fn log_in(
@@ -3247,36 +3258,47 @@ async fn log_in(
             .as_ref()
             .and_then(|account| account.verifier.clone())
             .unwrap_or_else(|| ABSENT_VERIFIER.clone());
-        // A verifier this build cannot read is a damaged row, not a wrong password.
-        // Answering "invalid credentials" for it sends somebody to reset a password
-        // that was never the problem, and leaves the damage unreported. Found by
-        // review.
-        let matched = tadoru_core::verify_password(&password, &verifier)
-            .map_err(|problem| Checked::Damaged(problem.to_string()))?;
+        // A verifier this build cannot read is a damaged row, not a wrong password, and the
+        // operator must learn of it, so the cause goes to the log. The caller gets the answer
+        // of a wrong password, because a different one tells a stranger which names have an
+        // account. The password is then checked against the verifier of our own, so the
+        // damage costs a full hash and the time does not tell either.
+        let matched = match tadoru_core::verify_password(&password, &verifier) {
+            Ok(matched) => matched,
+            Err(problem) => {
+                let _ = tadoru_core::verify_password(&password, &ABSENT_VERIFIER);
+                return Err(Checked::Damaged {
+                    account: account.map(|account| account.name).unwrap_or_default(),
+                    problem: problem.to_string(),
+                });
+            }
+        };
         Ok::<Option<state::Account>, Checked>(account.filter(|_| matched))
     })
     .await;
 
     let account = match checked {
         Ok(Ok(account)) => account,
+        // A stranger reads these answers, so the cause goes to the log. The store reads and
+        // writes here never refuse on the caller's account, so none of them keeps a 409.
         Ok(Err(Checked::Store(error))) => {
-            return Problem::store("The account could not be read", &error).into_response();
+            tracing::error!(%error, "the account of a login could not be read");
+            return failed_login("The account could not be read").into_response();
         }
-        Ok(Err(Checked::Damaged(problem))) => {
+        // Logged here, answered below as a wrong password. The name is the stored row's. The
+        // typed name is left out of this line, and the line of the failed login holds it
+        // escaped and cut.
+        Ok(Err(Checked::Damaged { account, problem })) => {
             tracing::error!(
-                user = %name,
+                %account,
                 %problem,
                 "a stored password verifier is not one this build can read"
             );
-            return Problem::storage(
-                "The stored password could not be read",
-                "this account's password verifier is damaged, so no password can be \
-                 checked against it. Set a password for the account again",
-            )
-            .into_response();
+            None
         }
         Err(error) => {
-            return Problem::storage("The account could not be read", error).into_response();
+            tracing::error!(%error, "the account of a login could not be read");
+            return failed_login("The account could not be read").into_response();
         }
     };
 
@@ -3335,9 +3357,9 @@ async fn log_in(
         let expected = expected.to_string();
         tokio::task::spawn_blocking(move || auth.start_session(&session, &expected)).await
     };
-    match started.unwrap_or(Ok(false)) {
-        Ok(true) => {}
-        Ok(false) => {
+    match started {
+        Ok(Ok(true)) => {}
+        Ok(Ok(false)) => {
             return Problem::new(
                 StatusCode::UNAUTHORIZED,
                 "unauthenticated",
@@ -3346,8 +3368,13 @@ async fn log_in(
             )
             .into_response();
         }
+        Ok(Err(error)) => {
+            tracing::error!(%error, "the session of a login could not be started");
+            return failed_login("The session could not be started").into_response();
+        }
         Err(error) => {
-            return Problem::storage("The session could not be started", error).into_response();
+            tracing::error!(%error, "the task that starts the session of a login did not finish");
+            return failed_login("The session could not be started").into_response();
         }
     }
     // Housekeeping, not enforcement: the read refuses an expired session, and this
@@ -9881,6 +9908,139 @@ mod tests {
         assert_log_holds_no_secret(&kept, &token);
     }
 
+    /// A store that fails while `POST /api/session` reads the account answers a 500 with no
+    /// cause in it, the same for a name with an account and a name without one.
+    #[tokio::test]
+    async fn the_500_of_reading_the_account_of_a_login_names_no_store_error() {
+        let (kept, _guard) = crate::testing::capture();
+        let (dir, state, _manager, token) = crate::testing::fresh();
+        let router = crate::testing::router(state, crate::Door::Socket);
+        let (status, body) = call(&router, redeem_as(&token, "alice")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        state::auth::testing::break_table(&dir.path().join("state"), "accounts").unwrap();
+
+        let mut answers = Vec::new();
+        for user in ["alice", "nobody"] {
+            let (status, body) = call(
+                &router,
+                log_in_through("198.51.100.1", user, "a long enough passphrase"),
+            )
+            .await;
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+            assert_fixed_login_500(
+                &body,
+                &kept,
+                "the account of a login could not be read",
+                "accounts",
+            );
+            let errors = kept
+                .text()
+                .lines()
+                .filter(|line| line.contains("ERROR"))
+                .count();
+            assert_eq!(errors, answers.len() + 1, "one error line per login");
+            answers.push(body);
+        }
+        assert_eq!(answers[0], answers[1], "the name changes the answer");
+        assert_log_holds_no_secret(&kept, &token);
+    }
+
+    /// The same for the write of the session: the account reads and the password is right, and
+    /// the table `sessions` fails.
+    #[tokio::test]
+    async fn the_500_of_starting_a_session_names_no_store_error() {
+        let (kept, _guard) = crate::testing::capture();
+        let (dir, state, _manager, token) = crate::testing::fresh();
+        let router = crate::testing::router(state, crate::Door::Socket);
+        let (status, body) = call(&router, redeem_as(&token, "alice")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        state::auth::testing::break_table(&dir.path().join("state"), "sessions").unwrap();
+
+        let (status, body) = call(
+            &router,
+            log_in_through("198.51.100.1", "alice", "a long enough passphrase"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert_fixed_login_500(
+            &body,
+            &kept,
+            "the session of a login could not be started",
+            "sessions",
+        );
+        assert_log_holds_no_secret(&kept, &token);
+    }
+
+    /// A verifier this build cannot read answers as a wrong password does, for a name with that
+    /// account and a name without one, counts as a failed attempt, and reaches the log as an error.
+    #[tokio::test]
+    async fn a_damaged_verifier_answers_as_a_wrong_password() {
+        let (kept, _guard) = crate::testing::capture();
+        let (_dir, state, _manager, token) = crate::testing::fresh();
+        let router = crate::testing::router(state.clone(), crate::Door::Socket);
+        let (status, body) = call(&router, redeem_as(&token, "alice")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, healthy) = call(
+            &router,
+            log_in_through("198.51.100.1", "alice", "a wrong passphrase"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{healthy}");
+        let alice = state.auth.account_named("alice").unwrap().unwrap();
+        let foreign = "$scrypt$ln=16,r=8,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CmdRSCdEBsjjJxD+iCs5E";
+        state
+            .auth
+            .set_password(
+                &alice.id,
+                foreign,
+                alice.verifier.as_deref(),
+                &state::Actor::nobody("test"),
+                100,
+            )
+            .unwrap();
+
+        let mut answers = Vec::new();
+        for user in ["alice", "nobody"] {
+            let (status, body) = call(
+                &router,
+                log_in_through("198.51.100.1", user, "a long enough passphrase"),
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+            answers.push(body);
+        }
+        assert_eq!(answers[0], answers[1], "the name changes the answer");
+        assert_eq!(answers[0], healthy, "the damage changes the answer");
+        let log = kept.text();
+        let errors: Vec<&str> = log.lines().filter(|line| line.contains("ERROR")).collect();
+        assert_eq!(errors.len(), 1, "only the damaged account logs one: {log}");
+        assert!(
+            errors[0].contains("not one this build can read")
+                && errors[0].contains("account=alice"),
+            "{log}"
+        );
+        assert!(!log.contains("a long enough passphrase"), "{log}");
+        let failed = log.lines().filter(|line| line.contains("a login failed"));
+        assert_eq!(failed.count(), 3, "all count as failed attempts: {log}");
+    }
+
+    fn assert_fixed_login_500(body: &str, kept: &crate::testing::Kept, line: &str, table: &str) {
+        assert!(
+            body.contains("the server could not finish the login. The log of the server says why"),
+            "{body}"
+        );
+        for leaked in ["sqlite", table, "no such table", "database"] {
+            assert!(!body.contains(leaked), "{leaked} in {body}");
+        }
+        let log = kept.text();
+        assert!(
+            log.lines().any(|logged| logged.contains("ERROR")
+                && logged.contains(line)
+                && logged.contains(table)),
+            "the error line names its cause: {log}"
+        );
+    }
+
     fn assert_fixed_setup_500(body: &str, kept: &crate::testing::Kept, line: &str, table: &str) {
         assert!(
             body.contains("the server could not finish the setup. The log of the server says why"),
@@ -10538,38 +10698,6 @@ mod tests {
         assert_ne!(again.id, bob.id);
         assert!(!again.can_log_in(), "the old password came back");
         assert_eq!(call(&router, as_bob()).await.0, StatusCode::UNAUTHORIZED);
-    }
-
-    /// A stored verifier this build cannot read is a damaged row, and the answer says
-    /// so rather than "wrong password". Answering 401 sent somebody to reset a password
-    /// that was never the problem. Found by review.
-    #[tokio::test]
-    async fn a_damaged_verifier_is_not_a_wrong_password() {
-        let (_dir, state, _manager, _) = crate::testing::served();
-        let auth = std::sync::Arc::clone(&state.auth);
-        let tester = auth.account_named("tester").unwrap().expect("the tester");
-        auth.set_password(
-            &tester.id,
-            "not a verifier at all",
-            None,
-            &state::Actor::nobody("test"),
-            now_seconds(),
-        )
-        .unwrap();
-        let router = crate::testing::router(state, crate::Door::Socket);
-
-        let login = Request::builder()
-            .method("POST")
-            .uri("/api/session")
-            .header("content-type", "application/json")
-            .body(Body::from(
-                serde_json::json!({"user": "tester", "password": "any long passphrase"})
-                    .to_string(),
-            ))
-            .unwrap();
-        let (status, body) = call(&router, login).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
-        assert!(body.contains("damaged"), "{body}");
     }
 
     /// A path nobody serves and a method a path does not take answer with a problem
