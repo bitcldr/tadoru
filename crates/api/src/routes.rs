@@ -26,6 +26,7 @@ use tadoru_core::Role;
 
 use crate::guard::TheGuardAnswers;
 use crate::problem::Problem;
+use crate::setting_rules::SettingRules;
 use crate::{ApiState, Blocking, WRITE_TIMEOUT, auth, setup as setup_token};
 
 /// Every route under `/api`.
@@ -2661,7 +2662,7 @@ async fn still_carried(
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
     ),
     request_body(
-        content = config::raw::Node,
+        content = crate::setting_rules::NodePatch,
         description = "The settings to change. Anything left out is left alone. A key this server does not know is refused rather than ignored",
         example = json!({"udp_workers": 4}),
     ),
@@ -4990,6 +4991,11 @@ impl utoipa::PartialSchema for ServerPatch {
         use utoipa::openapi::schema::Schema;
         let mut file = <config::raw::Server as utoipa::PartialSchema>::schema();
         if let RefOr::T(Schema::Object(object)) = &mut file {
+            object.description = Some(String::from(
+                "The body of `PATCH /api/server`: the settings of `server.toml` to change, with \
+                 each key of `[zones]` by its dotted name. A key that the body leaves out stays \
+                 as it is.",
+            ));
             object.properties.remove("zones");
             if let RefOr::T(Schema::Object(zones)) =
                 <config::raw::ZoneDefaults as utoipa::PartialSchema>::schema()
@@ -5696,7 +5702,9 @@ pub(crate) fn now_seconds() -> i64 {
     components(schemas(
         config::raw::Server,
         ServerPatch,
+        config::raw::ZoneDefaults,
         config::raw::Node,
+        crate::setting_rules::NodePatch,
         Health,
         Liveness,
         Failure,
@@ -5767,7 +5775,12 @@ pub(crate) fn now_seconds() -> i64 {
         version = CONTRACT_VERSION,
         description = "The management API. Every change is a command and every read is what the server is running.",
     ),
-    modifiers(&HowToAuthenticate, &TheGuardAnswers, &HealthIsEither),
+    modifiers(
+        &HowToAuthenticate,
+        &TheGuardAnswers,
+        &HealthIsEither,
+        &SettingRules
+    ),
     security(("bearer" = []), ("session" = [])),
 )]
 pub struct ApiDoc;

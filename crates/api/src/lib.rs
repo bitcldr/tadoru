@@ -30,6 +30,7 @@ pub mod info;
 pub mod problem;
 pub mod reference;
 pub mod routes;
+pub mod setting_rules;
 pub mod setup;
 pub mod tcp;
 pub mod telemetry;
