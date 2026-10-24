@@ -52,8 +52,9 @@ pub struct Process {
 
 impl Process {
     /// The answer of `GET /api/info` at `now`, a reading of the monotonic clock, for a running
-    /// snapshot whose `node.toml` names the node `name`.
-    pub fn info(&self, now: Instant, name: Option<&str>) -> Info {
+    /// snapshot whose `node.toml` names the node `name`, and whose settings of
+    /// `waits_for_restart` wait for a restart.
+    pub fn info(&self, now: Instant, name: Option<&str>, waits_for_restart: Vec<String>) -> Info {
         Info {
             version: self.version.to_string(),
             build: self.build.map(str::to_string),
@@ -69,6 +70,7 @@ impl Process {
                 .saturating_duration_since(self.started.monotonic)
                 .as_secs(),
             node: name.or(self.host_name.as_deref()).map(str::to_string),
+            waits_for_restart,
         }
     }
 }
@@ -92,6 +94,10 @@ pub struct Info {
     /// with neither.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub node: Option<String>,
+    /// The settings of the running revision whose change waits for a restart, in the order of the
+    /// rules of `node.toml`. Absent while none waits.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub waits_for_restart: Vec<String>,
 }
 
 /// What runs, and since when.
@@ -103,7 +109,7 @@ pub struct Info {
     path = "/api/info",
     tag = "health",
     responses(
-        (status = 200, body = Info, description = "What runs. `build` is absent where the build did not know its commit. `node` is `name` of `node.toml`, or the host name of the machine, and absent with neither", example = json!({"version": "0.1.0", "build": "c1847881", "contract": "2", "started_at": 1789137416, "uptime_seconds": 3600, "node": "dns1"})),
+        (status = 200, body = Info, description = "What runs. `build` is absent where the build did not know its commit. `node` is `name` of `node.toml`, or the host name of the machine, and absent with neither. `waits_for_restart` names the settings of `node.toml` whose change waits for a restart, and is absent while none waits", example = json!({"version": "0.1.0", "build": "c1847881", "contract": "2", "started_at": 1789137416, "uptime_seconds": 3600, "node": "dns1", "waits_for_restart": ["udp_workers"]})),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or credentials this server does not accept"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the store failed"),
@@ -123,7 +129,8 @@ pub(crate) async fn read(
     };
     // The running snapshot at each read, so a new `name` applies with no restart.
     let snapshot = state.live.snapshot();
-    Json(process.info(Instant::now(), snapshot.node.name())).into_response()
+    let waiting = crate::routes::waits_for_restart(&state, &snapshot.node);
+    Json(process.info(Instant::now(), snapshot.node.name(), waiting)).into_response()
 }
 
 #[cfg(test)]
@@ -246,7 +253,7 @@ mod tests {
             ..an_hour_ago()
         };
         let later = process.started.monotonic + Duration::from_secs(90);
-        let answer = serde_json::to_value(process.info(later, None)).unwrap();
+        let answer = serde_json::to_value(process.info(later, None, Vec::new())).unwrap();
         assert!(answer.get("build").is_none(), "{answer}");
         assert_eq!(answer["uptime_seconds"], 90, "{answer}");
     }

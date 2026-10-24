@@ -144,6 +144,11 @@ pub struct ApiState {
     /// (`10-web-console/02-session-and-node.md`). `None` where the state is built by hand, and then
     /// the route answers 503.
     pub info: Option<Arc<info::Process>>,
+    /// What the process serves that only a restart moves, which the binary writes at the start
+    /// and after each commit (`10-web-console/03-settings-forms.md`). `Applied` and `GET /api/info`
+    /// read it for `waits_for_restart`. `None` where the state is built by hand, and then the list
+    /// is empty.
+    pub serving: Option<Arc<arc_swap::ArcSwap<tadoru_core::Serving>>>,
 }
 
 /// A value that a task beside the API publishes, which a route reads and never writes.
@@ -897,6 +902,7 @@ pub(crate) mod testing {
             stubs_in_force: Published::default(),
             anames: Published::default(),
             info: None,
+            serving: None,
         };
         (dir, state, manager, token)
     }
@@ -1089,6 +1095,7 @@ pub(crate) mod testing {
             stubs_in_force: Published::default(),
             anames: Published::default(),
             info: None,
+            serving: None,
         };
         (dir, state, manager, whole.expose().to_string(), writer)
     }

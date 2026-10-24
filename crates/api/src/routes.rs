@@ -4957,6 +4957,24 @@ pub struct Applied {
     /// (`12-privacy-levels.md`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub still_stored: Vec<StillStored>,
+    /// The settings of `node.toml` whose change waits for a restart, as they stand when the answer
+    /// is made, in the order of its rules. Absent while none waits. Another change can land
+    /// between this one and the answer, so the list is of the revision that runs then, and not of
+    /// this change alone.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub waits_for_restart: Vec<String>,
+}
+
+/// The settings of `node` whose change waits for a restart, against what the process serves.
+/// Empty where nothing handed the API what it serves, as in a state built by hand.
+pub(crate) fn waits_for_restart(state: &ApiState, node: &config::Node) -> Vec<String> {
+    let Some(serving) = &state.serving else {
+        return Vec::new();
+    };
+    node.waits_for_restart(&serving.load())
+        .into_iter()
+        .map(str::to_string)
+        .collect()
 }
 
 /// A value the log still holds after the setting that writes it was turned off.
@@ -5209,7 +5227,7 @@ pub(crate) async fn repeat_answer(
     let config = std::sync::Arc::clone(&state.config);
     let read = tokio::task::spawn_blocking(move || config.repeat_of(&id)).await;
     match read {
-        Ok(Ok(found)) => settled(found).map(|error| refused(&error, no_refinement)),
+        Ok(Ok(found)) => settled(found).map(|error| refused(state, &error, no_refinement)),
         Ok(Err(error)) => Some(Problem::from(&error).into_response()),
         Err(error) => Some(
             Problem::new(
@@ -5339,7 +5357,7 @@ pub(crate) async fn refuse_keyed_as(
     match recorded {
         Ok(Ok(())) => Step::Answer(problem.into_response()),
         Ok(Err(CommandError::Moved { .. })) => Step::Again,
-        Ok(Err(error)) => Step::Answer(refused(&error, no_refinement)),
+        Ok(Err(error)) => Step::Answer(refused(state, &error, no_refinement)),
         Err(error) => Step::Answer(
             Problem::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -5353,8 +5371,8 @@ pub(crate) async fn refuse_keyed_as(
 }
 
 /// The answer of a refusal of the applier. A repeat of a command that was applied is the answer
-/// that the first attempt got.
-fn refused(error: &CommandError, refine: Refinement) -> axum::response::Response {
+/// that the first attempt got, with what waits for a restart now.
+fn refused(state: &ApiState, error: &CommandError, refine: Refinement) -> axum::response::Response {
     match error {
         CommandError::AlreadyApplied(applied) => (
             StatusCode::OK,
@@ -5364,6 +5382,8 @@ fn refused(error: &CommandError, refine: Refinement) -> axum::response::Response
                 // A retry is answered with what the first attempt got, and what the
                 // log still carries is a fact about now rather than about then.
                 still_stored: Vec::new(),
+                // A fact about now too, as the field says of every answer.
+                waits_for_restart: waits_for_restart(state, &state.live.snapshot().node),
             }),
         )
             .into_response(),
@@ -5618,12 +5638,15 @@ pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Cha
                 // After the change, so a row written between the request and the
                 // change is counted.
                 still_stored: still_carried(state, turned_off).await,
+                // The running revision is the one of the change, published before the submit
+                // returned, unless a later change landed in between. Then the list is of that one.
+                waits_for_restart: waits_for_restart(state, &state.live.snapshot().node),
             }),
         )
             .into_response(),
         // Already applied is the answer the first attempt got, which is what a
         // retry is asking for.
-        Ok(Err(error)) => refused(&error, refine),
+        Ok(Err(error)) => refused(state, &error, refine),
         Err(error) => Problem::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",
@@ -7865,6 +7888,74 @@ mod tests {
         let (_, body) = call(&router, get("/api/info")).await;
         let read: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(read["node"], "dns1", "{body}");
+    }
+
+    /// `Applied` and `GET /api/info` name each setting of the running revision that waits for a
+    /// restart, against what the process serves, and leave the list out while none waits. A repeat
+    /// of a keyed change answers the list of now too.
+    #[tokio::test]
+    async fn a_change_names_what_waits_for_a_restart() {
+        let (_dir, mut state, _manager, _) = crate::testing::served();
+        state.info = Some(std::sync::Arc::new(crate::info::Process {
+            version: "0.1.0",
+            build: None,
+            started: crate::info::Started::now(),
+            host_name: None,
+        }));
+        // What a process that started with the running revision serves, with one UDP worker on
+        // each address.
+        let node = state.live.snapshot().node.clone();
+        state.serving = Some(std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(
+            tadoru_core::Serving {
+                metrics: node.metrics_listen(),
+                udp_workers: node.listen().iter().map(|at| (*at, 1)).collect(),
+                clock_grace: node.clock_grace(),
+            },
+        )));
+        let router = crate::testing::router(state, crate::Door::Socket);
+        let change = |body: &str, key: Option<&str>| {
+            let mut request = signed()
+                .method("PATCH")
+                .uri("/api/node")
+                .header("content-type", "application/json");
+            if let Some(key) = key {
+                request = request.header("idempotency-key", key);
+            }
+            request.body(Body::from(body.to_owned())).unwrap()
+        };
+        let waiting = |body: &str| {
+            let read: serde_json::Value = serde_json::from_str(body).unwrap();
+            read.get("waits_for_restart").cloned()
+        };
+
+        // The running revision asks for one worker per core, so the first change asks for the one
+        // worker that runs.
+        let (status, body) = call(&router, change(r#"{"udp_workers": 1}"#, None)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(waiting(&body), None, "the count that runs: {body}");
+
+        let (status, body) = call(&router, change(r#"{"name": "dns1"}"#, None)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            waiting(&body),
+            None,
+            "a change that applies at once: {body}"
+        );
+        let (_, body) = call(&router, get("/api/info")).await;
+        assert_eq!(waiting(&body), None, "{body}");
+
+        let more = r#"{"udp_workers": 2}"#;
+        let named = Some(serde_json::json!(["udp_workers"]));
+        let (status, body) = call(&router, change(more, Some("one"))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(waiting(&body), named, "{body}");
+        let (status, body) = call(&router, change(more, Some("one"))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(waiting(&body), named, "a repeat: {body}");
+        let (_, body) = call(&router, get("/api/info")).await;
+        assert_eq!(waiting(&body), named, "{body}");
+        let (_, body) = call(&router, get("/api/health")).await;
+        assert!(!body.contains("waits_for_restart"), "{body}");
     }
 
     /// The row of the running revision in `/api/revisions` carries the tag that a read of the

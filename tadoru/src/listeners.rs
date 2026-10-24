@@ -63,6 +63,8 @@ enum Sockets {
     Plain {
         udp: server::udp::Bound,
         tcp: server::tcp::Bound,
+        /// How many UDP workers the bind took, which the address keeps while it is served.
+        workers: usize,
     },
     Tls(server::tcp::Bound),
     Https(server::tcp::Bound),
@@ -379,6 +381,9 @@ struct Running {
     /// open connection the bounded graceful shutdown of `api::tcp`, and ends on its own, so the
     /// answer to a request in flight still arrives (`10-web-console/01-console-listener.md`).
     stop: Option<tokio::sync::oneshot::Sender<()>>,
+    /// How many UDP workers a plain listener runs, as its bind took them. `None` for every other
+    /// kind. A revision with another `udp_workers` leaves it, so this is what `Serving` reads.
+    udp_workers: Option<usize>,
 }
 
 /// The certificate parts of `report`, from the leaf that `served` serves, or `None` where none
@@ -532,7 +537,7 @@ impl Listeners {
                 .map_err(|error| format!("cannot listen on {address} over TCP: {error}"))?;
             prepared.push(Prepared {
                 address: *address,
-                sockets: Sockets::Plain { udp, tcp },
+                sockets: Sockets::Plain { udp, tcp, workers },
             });
         }
         // An address that moves between the two lists in one revision is still held by its old
@@ -770,8 +775,10 @@ impl Listeners {
         for prepared in mine {
             let address = prepared.address;
             let kind = prepared.kind();
+            let mut udp_workers = None;
             let tasks = match prepared.sockets {
-                Sockets::Plain { udp, tcp } => {
+                Sockets::Plain { udp, tcp, workers } => {
+                    udp_workers = Some(workers);
                     tracing::info!(%address, transport = "UDP", "listening");
                     tracing::info!(%address, transport = "TCP", "listening");
                     vec![
@@ -831,6 +838,7 @@ impl Listeners {
                             tasks: vec![task],
                             quic: Some((endpoint, protocol)),
                             stop: None,
+                            udp_workers: None,
                         },
                     );
                     continue;
@@ -849,6 +857,7 @@ impl Listeners {
                             tasks: vec![task],
                             quic: None,
                             stop: Some(stop),
+                            udp_workers: None,
                         },
                     );
                     continue;
@@ -860,6 +869,7 @@ impl Listeners {
                     tasks,
                     quic: None,
                     stop: None,
+                    udp_workers,
                 },
             );
         }
@@ -885,7 +895,10 @@ impl Listeners {
             })
             .collect();
         for key in gone {
-            if let Some(Running { tasks, quic, stop }) = running.remove(&key) {
+            if let Some(Running {
+                tasks, quic, stop, ..
+            }) = running.remove(&key)
+            {
                 if let Some((endpoint, protocol)) = quic {
                     self.forget_endpoint(&endpoint);
                     endpoint.close(protocol.no_error(), b"");
@@ -1162,6 +1175,19 @@ impl Listeners {
             Ok(running) => running.len(),
             Err(poisoned) => poisoned.into_inner().len(),
         }
+    }
+
+    /// The worker count of each plain address that is served, as its bind took it, for
+    /// [`tadoru_core::Serving`].
+    pub fn udp_workers(&self) -> std::collections::BTreeMap<SocketAddr, usize> {
+        let running = match self.running.lock() {
+            Ok(running) => running,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        running
+            .iter()
+            .filter_map(|((_, address), served)| Some((*address, served.udp_workers?)))
+            .collect()
     }
 
     /// The addresses being served, for a test that checks which ones.
@@ -1687,13 +1713,18 @@ pub(crate) mod tests {
     /// Built through the validating path, so the addresses go through the same
     /// checks a file's would.
     fn listening_on(revision: u64, addresses: &[SocketAddr]) -> Snapshot {
+        listening_with(revision, addresses, 1)
+    }
+
+    /// The same, with `workers` UDP workers for each address.
+    fn listening_with(revision: u64, addresses: &[SocketAddr], workers: u32) -> Snapshot {
         let listen = addresses
             .iter()
             .map(|address| format!("\"{address}\""))
             .collect::<Vec<_>>()
             .join(", ");
         let raw: config::raw::Node = toml::from_str(&format!(
-            "listen = [{listen}]\nudp_workers = 1\nmetrics_listen = \"\"\n"
+            "listen = [{listen}]\nudp_workers = {workers}\nmetrics_listen = \"\"\n"
         ))
         .unwrap();
         let node = Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
@@ -1823,6 +1854,38 @@ pub(crate) mod tests {
 
         assert_eq!(listeners.addresses(), before);
         assert_eq!(listeners.serving(), 1);
+    }
+
+    /// An address that is served keeps the worker count of its bind, and an address that a
+    /// revision adds takes the count of that revision. So `Serving` reads the binds.
+    #[tokio::test]
+    async fn an_address_keeps_the_workers_of_its_bind() {
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
+        let service = DnsService::new();
+        let (kept, added) = (free_address(), free_address());
+
+        let first = listening_with(1, &[kept], 1);
+        listeners.bind_for(&first, None).unwrap();
+        listeners.commit(&first, &service);
+        assert_eq!(listeners.udp_workers(), [(kept, 1)].into());
+
+        let second = listening_with(2, &[kept, added], 2);
+        listeners.bind_for(&second, None).unwrap();
+        listeners.commit(&second, &service);
+        assert_eq!(listeners.udp_workers(), [(kept, 1), (added, 2)].into());
+
+        let third = listening_with(3, &[added], 2);
+        listeners.bind_for(&third, None).unwrap();
+        listeners.commit(&third, &service);
+        assert_eq!(
+            listeners.udp_workers(),
+            [(added, 2)].into(),
+            "a dropped address"
+        );
     }
 
     /// A port something else holds is refused by the preflight, and nothing is
@@ -3811,6 +3874,7 @@ pub(crate) mod tests {
             stubs_in_force: api::Published::default(),
             anames: api::Published::default(),
             info: None,
+            serving: None,
         };
         (dir, state)
     }
