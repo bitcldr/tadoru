@@ -218,7 +218,8 @@ impl utoipa::PartialSchema for NodePatch {
         if let RefOr::T(Schema::Object(object)) = &mut file {
             object.description = Some(String::from(
                 "The body of `PATCH /api/node`: the settings of `node.toml` to change. A key that \
-                 the body leaves out stays as it is.",
+                 the body leaves out stays as it is, and a key sent as `null` goes back to its \
+                 default.",
             ));
         }
         file

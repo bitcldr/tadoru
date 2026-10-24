@@ -1070,7 +1070,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | header | `if-match` | string | no | The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409 |
 | header | `idempotency-key` | string | no | Names this change, so sending it again answers with the first outcome rather than applying it twice |
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
-| body | `application/json` | object | yes | The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name. `name` and `kind`, however the key spells them, are refused: a zone with another apex or kind is another zone, so delete it and make it again |
+| body | `application/json` | object | yes | The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex or kind is another zone, so delete it and make it again |
 
 | Answer | Body | Means |
 | --- | --- | --- |
@@ -3056,7 +3056,7 @@ One of `primary`, `stub`.
 
 ### NodePatch
 
-The body of `PATCH /api/node`: the settings of `node.toml` to change. A key that the body leaves out stays as it is.
+The body of `PATCH /api/node`: the settings of `node.toml` to change. A key that the body leaves out stays as it is, and a key sent as `null` goes back to its default.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -3319,7 +3319,7 @@ One revision, as the history shows it.
 
 ### ServerPatch
 
-The body of `PATCH /api/server`: the settings of `server.toml` to change, with each key of `[zones]` by its dotted name. A key that the body leaves out stays as it is.
+The body of `PATCH /api/server`: the settings of `server.toml` to change, with each key of `[zones]` by its dotted name. A key that the body leaves out stays as it is, and a key sent as `null` goes back to its default.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |

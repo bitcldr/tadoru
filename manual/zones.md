@@ -45,6 +45,14 @@ Then `dig @127.0.0.1 -p 5300 nas.home.arpa A +short` answers `192.168.1.10`, wit
 [Configuration](configuration.md) has the keys of `zone.toml` with their ranges, and the
 port this server listens on.
 
+`PATCH /api/zones/{id}` changes the keys of `zone.toml` that a JSON object names, such as
+`{"default_ttl": 600}`, and keeps your comments. A key sent as `null`, such as
+`{"default_ttl": null}`, is taken out of the file, so its default applies. A key that the file
+does not hold is no change. `name` and `kind` are refused, also as `null`, because a zone with
+another name or kind is another zone. A key that `zone.toml` cannot hold is refused. A table, such
+as `update`, takes no `null`, and neither does a key deeper than one table yet. A change of a
+frozen zone is refused. A `null` that finds nothing to take out is no change, frozen or not.
+
 ## The kinds of a zone
 
 `kind` in `zone.toml` says where the records of a zone are. A zone without it is a `primary`.

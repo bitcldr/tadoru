@@ -673,7 +673,7 @@ fn unlisted(why: &str) -> axum::response::Response {
     ),
     request_body(
         content = Object,
-        description = "The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name. `name` and `kind`, however the key spells them, are refused: a zone with another apex or kind is another zone, so delete it and make it again",
+        description = "The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex or kind is another zone, so delete it and make it again",
         example = json!({"enabled": false, "default_ttl": 600}),
     ),
     responses(
@@ -764,23 +764,38 @@ pub async fn patch(
     crate::routes::moving().into_response()
 }
 
-/// Refuse each `Set` of `payload` whose key, read as the applier reads it, is `name` or `kind`, or
-/// a table under either, and each key that does not read. The applier reads a key as a TOML key
-/// path, so `"name"`, `'name'` and ` name` are all `name`. Review found the quoted spellings past
-/// a check of the text.
+/// Refuse each `Set` and each `Unset` of `payload` whose key, read as the applier reads it, is
+/// `name` or `kind`, or a table under either, and each key that does not read. The applier reads a
+/// key as a TOML key path, so `"name"`, `'name'` and ` name` are all `name`. Review found the
+/// quoted spellings past a check of the text. Every variant is named, so a new one says here
+/// whether it can reach a key.
 fn keep_name_and_kind(id: &zone::ZoneId, payload: &config::Payload) -> Result<(), Problem> {
-    let settings: Vec<&str> = match payload {
-        config::Payload::Set { setting, .. } => vec![setting.as_str()],
-        config::Payload::Batch(members) => members
-            .iter()
-            .filter_map(|member| match member {
-                config::Payload::Set { setting, .. } => Some(setting.as_str()),
-                _ => None,
-            })
-            .collect(),
-        _ => Vec::new(),
-    };
-    for setting in settings {
+    fn settings<'p>(payload: &'p config::Payload, into: &mut Vec<&'p str>) {
+        match payload {
+            config::Payload::Set { setting, .. } | config::Payload::Unset { setting, .. } => {
+                into.push(setting);
+            }
+            config::Payload::Batch(members) => {
+                for member in members {
+                    settings(member, into);
+                }
+            }
+            // `settings_payload` makes none of them, and none names a key of `zone.toml`.
+            config::Payload::ReplaceFile { .. }
+            | config::Payload::CreateFile { .. }
+            | config::Payload::DeleteFile { .. }
+            | config::Payload::Rollback { .. }
+            | config::Payload::Checkpoint { .. }
+            | config::Payload::Thaw { .. }
+            | config::Payload::Adopt
+            | config::Payload::ZoneUpdate { .. }
+            | config::Payload::AcmeRecord(_)
+            | config::Payload::RecordChange(_) => {}
+        }
+    }
+    let mut named = Vec::new();
+    settings(payload, &mut named);
+    for setting in named {
         let path = toml_edit::Key::parse(setting).map_err(|error| {
             Problem::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -2311,6 +2326,66 @@ mod tests {
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
         assert!(answer.contains("/problems/unreadable-key"), "{answer}");
         assert_eq!(manager.generations().current().unwrap(), before);
+    }
+
+    /// `null` takes a key out of `zone.toml`, so its default applies, and meets the guards of a
+    /// value: `name` and `kind` in any spelling are a 422 `zone-key`, also beside a value, a key
+    /// that `zone.toml` cannot hold is the 422 of an unknown key, and a key of a frozen zone is a
+    /// 409 `zone-frozen`. A refusal changes nothing.
+    #[tokio::test]
+    async fn a_null_of_a_zone_meets_the_guards_of_a_value() {
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        let meta = || {
+            let revision = manager.generations().current().unwrap().unwrap();
+            let files = manager.files_of(revision).unwrap();
+            String::from_utf8_lossy(
+                &files[&std::path::PathBuf::from("zones/static-zone/zone.toml")].0,
+            )
+            .into_owned()
+        };
+        let made = meta();
+        let before = manager.generations().current().unwrap();
+        for body in [
+            r#"{"kind": null}"#,
+            r#"{"name": null}"#,
+            r#"{"'kind'": null}"#,
+            r#"{"default_ttl": 600, "name": null}"#,
+        ] {
+            let (status, _, answer) = call(&router, patch("static-zone", body, &[])).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}: {answer}");
+            assert!(answer.contains("/problems/zone-key"), "{body}: {answer}");
+        }
+        assert_eq!(manager.generations().current().unwrap(), before);
+        let (status, _, answer) = call(
+            &router,
+            patch("static-zone", r#"{"zones.retry": null}"#, &[]),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+        assert!(
+            answer.contains("/problems/invalid-configuration"),
+            "{answer}"
+        );
+        assert!(answer.contains("unknown field"), "{answer}");
+        // The frozen zone holds `name` and `kind` alone. A key it cannot hold meets the freeze
+        // first, as a value of it does, and a key it does not hold changes nothing.
+        let (status, _, answer) = call(
+            &router,
+            patch("frozen-zone", r#"{"nosuch.key": null}"#, &[]),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+        assert!(answer.contains("/problems/zone-frozen"), "{answer}");
+        let (status, _, answer) =
+            call(&router, patch("frozen-zone", r#"{"enabled": null}"#, &[])).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(manager.generations().current().unwrap(), before);
+        assert_eq!(meta(), made);
+        for body in [r#"{"default_ttl": 600}"#, r#"{"default_ttl": null}"#] {
+            let (status, _, answer) = call(&router, patch("static-zone", body, &[])).await;
+            assert_eq!(status, StatusCode::OK, "{body}: {answer}");
+        }
+        assert_eq!(meta(), made);
     }
 
     /// A change of a frozen zone with a key that `zone.toml` cannot hold meets the freeze first: a
