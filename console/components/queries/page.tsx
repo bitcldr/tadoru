@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next"
 
 import { Empty, Failure, Loading } from "@/components/feedback/states"
 import { PollBar } from "@/components/polling/poll-bar"
+import { ClearLog } from "@/components/queries/clear-log"
 import { Filters } from "@/components/queries/filters"
 import { QueryTable, ROW_HEIGHT } from "@/components/queries/table"
 import { Button } from "@/components/ui/button"
@@ -19,16 +20,21 @@ import { type LogFilters, parseFilters } from "@/lib/queries/filters"
 import { applyOlder, applyPoll, firstLog, type LogState, olderQuery, pollPlan } from "@/lib/queries/log"
 import { firstPage, showPending } from "@/lib/queries/paging"
 
-// The query log: the filters, the poll bar, the line of dropped rows and the
-// rows. The design is in docs/02-monitor/03-query-log.md.
+// The query log: the title with Clear, the filters, the poll bar, the line of
+// dropped rows and the rows. The design is in docs/02-monitor/03-query-log.md.
 export function QueryLog() {
   const { t } = useTranslation()
+  // Each clear counts up, so the rows of the page are read again.
+  const [clears, setClears] = useState(0)
   return (
     <div className="flex flex-col gap-6 px-4 py-8 md:px-8">
-      <h1 className="text-2xl font-semibold">{t("nav.queries")}</h1>
+      <div className="flex items-center justify-between gap-4">
+        <h1 className="text-2xl font-semibold">{t("nav.queries")}</h1>
+        <ClearLog onCleared={() => setClears((count) => count + 1)} />
+      </div>
       {/* The static export needs a Suspense boundary around useSearchParams. */}
       <Suspense fallback={<Loading rows={3} className="h-10" />}>
-        <FilteredLog />
+        <FilteredLog clears={clears} />
       </Suspense>
     </div>
   )
@@ -37,14 +43,14 @@ export function QueryLog() {
 // Reads the filters from the query string. A device that is not an address
 // gets no read: the device field names the error. New filters mount a new
 // poll, so the read of the old filters stops, and its answer never fills the
-// new ones.
-function FilteredLog() {
+// new ones. A clear mounts a new poll too, so the page reads the cleared rows.
+function FilteredLog({ clears }: { clears: number }) {
   const filters = parseFilters(useSearchParams())
   const valid = filters.device === null || isAddress(filters.device)
   return (
     <>
       <Filters filters={filters} invalid={!valid} />
-      {valid ? <LogPanel key={`${filters.range} ${filters.device ?? ""}`} filters={filters} /> : null}
+      {valid ? <LogPanel key={`${filters.range} ${filters.device ?? ""} ${clears}`} filters={filters} /> : null}
     </>
   )
 }

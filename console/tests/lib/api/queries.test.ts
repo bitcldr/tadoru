@@ -1,7 +1,8 @@
 import assert from "node:assert/strict"
-import { test } from "node:test"
+import { afterEach, test } from "node:test"
 
-import { readQueries } from "../../../lib/api/queries.ts"
+import { clearColumn, readQueries } from "../../../lib/api/queries.ts"
+import * as session from "../../../lib/session/store.ts"
 import { heldFetch, json, stubFetch } from "../../helpers.ts"
 
 const FROM = 1789134000000
@@ -77,4 +78,20 @@ test("readQueries gives the problem of a 503", async () => {
   assert.ok(!result.ok)
   assert.equal(result.problem.status, 503)
   assert.equal(result.problem.title, "No query log")
+})
+
+afterEach(() => {
+  session.clear()
+})
+
+test("clearColumn sends POST /api/queries/redact with the column, purge and the forgery token", async () => {
+  session.set({ identity: { id: "1", user: "ada", role: "operator" }, csrf: "token-1" })
+  const cleared = { column: "client", rows: 4, still_carried: 0 }
+  const { calls, send } = stubFetch(() => json(cleared))
+  const result = await clearColumn("client", true, send)
+  assert.equal(calls[0]?.url, "/api/queries/redact")
+  assert.equal(calls[0]?.init.method, "POST")
+  assert.equal(new Headers(calls[0]?.init.headers).get("x-csrf-token"), "token-1")
+  assert.deepEqual(JSON.parse(String(calls[0]?.init.body)), { column: "client", purge: true })
+  assert.deepEqual(result, { ok: true, data: cleared, etag: undefined })
 })

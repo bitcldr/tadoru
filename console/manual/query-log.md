@@ -68,6 +68,26 @@ row then says "Hidden by privacy settings" in that column.
 
 If the range has no queries, the page says "No queries in this time range.".
 
+## Clear names or devices
+
+An operator or an administrator can clear the names or the devices from every row of the log.
+If somebody asks for their data to be gone, or you turn off a privacy setting, use it. A viewer
+does not see "Clear".
+
+1. Click "Clear" at the right of the title.
+2. Click "Clear the names" or "Clear the devices".
+3. Read the question. The rows stay, but the names or the devices show "Hidden by privacy
+   settings". You cannot undo this.
+4. To also clear the top lists of the overview, select the box. The overview then has no top
+   names and no top blocked names, or no top devices, from before the clear.
+5. Click "Clear names" or "Clear devices".
+
+A message at the edge of the screen counts the rows that changed, and the page reads the rows
+again. New rows hold the names again while "Store the names" is on in the DNS settings. New rows
+hold the devices again while "Store the clients" is on. To stop it, turn the setting off first.
+If rows came in during the clear, a second message counts the newer rows that still hold the
+value.
+
 ## The result words
 
 Each result has a word, and most words also have a color. The word always tells the result, so
