@@ -10,11 +10,9 @@ maintainer decides where each request goes there. This file only tracks what the
 | `console_listen` with TLS, and the console embedded behind a Cargo feature | A1, A2  | Every page                            |
 | The version, the build, the start time and the node name                   | D6      | The top bar, the overview             |
 | SHA-256 of inline scripts in `script-src`, Sonner's style in `style-src`   | none    | Every page                            |
-| Defaults, limits and closed choices of each setting in the schema          | C4      | The forms of phase 04                 |
 | `PATCH` of an array of tables, such as `[[forward]]`                       | C3      | Forwarders                            |
 | `PATCH` that puts a setting back to its default                            | C6      | The forms of phase 04                 |
 | A dry run of a change                                                      | C5      | The forms of phase 04                 |
-| Which settings apply only after a restart, in the schema                   | C7      | The review list of a save             |
 | The revisions that a rollback can still reach                              | C8      | Roll back on the History page         |
 | The files and the settings that each revision changed                      | C8      | The What column of the History page   |
 | Paging of `GET /api/revisions` and of `GET /api/accounts/history`          | C8, E14 | The History page, the Accounts page   |
@@ -129,7 +127,8 @@ The schema still gives no default, no limit and no closed choices of a setting (
 console keeps a table of each setting, copied by hand from the descriptions of the server
 (ADR-022). A test holds the table to the schema. A default or a limit that the server changes in
 its code and not in its description is not found. The schema also does not say which settings
-wait for a restart (C7), so the table keeps that flag too.
+wait for a restart (C7), so the table keeps that flag too. Note: the schema gives these rules now,
+and the console reads them at run time (ADR-031).
 
 An `admin` makes a token only for their own account (E11). So the Accounts page lists and revokes
 the tokens of every account, but offers no new token for another account. This needs no new row

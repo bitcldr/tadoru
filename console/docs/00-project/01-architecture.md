@@ -168,12 +168,12 @@ The DNS page and the This node page are one form, `SettingsForm` in
 `lib/settings/`, and the hook only wires them.
 
 - The fields come from a table in the console, `FIELDS` in `lib/settings/fields.ts` (ADR-022).
-  Each entry holds the key, the file, the section, the kind and the unit of a setting. It also
-  holds the choices, the default, the limits and the flags `restart` and `readOnly`. `TABS`
-  groups the sections into tabs (ADR-024). The schema gives no default, no limit and no closed
-  choices (C4). So a test holds the names and the kinds of the table to the schema. It also finds
-  each default and limit as text in the description of the server. A setting that the table does
-  not know shows read-only in "Other settings".
+  Each entry holds the key, the file, the section, the kind and the unit of a setting, and the
+  flag `readOnly`. `TABS` groups the sections into tabs (ADR-024). The limits, the default, the
+  closed words and the restart mark come from the OpenAPI document of the server, through
+  `rulesOf` and `withRules` in `lib/settings/rules.ts` (ADR-031). A test holds the names and the
+  kinds of the table to the schema. A setting that the table does not know shows read-only in
+  "Other settings".
 - The draft (`lib/settings/draft.ts`) holds the answer of the read, its `ETag`, its revision, the
   edits and the pending save. After a save, the draft has no tag until the next read, so it
   cannot save (ADR-029). The body of a `PATCH` holds only the changed settings, and never `null`.

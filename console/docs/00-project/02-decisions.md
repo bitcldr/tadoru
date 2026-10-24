@@ -180,7 +180,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
 - **Consequences:** ADR-013 now covers the overview and the filters of the query log. Every other
   page still hides what the server cannot do (ADR-007).
 
-## ADR-016: Every save of the settings goes through a review list
+## ADR-016: Every save of the settings goes through a review list (a consequence superseded by ADR-031)
 
 - **Context:** One wrong DNS setting can stop name lookups for the whole network. Two settings
   apply only after a restart: the address of the metrics endpoint and the UDP worker count. A
@@ -328,7 +328,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - A route of the server that refreshes every source (in `docs/99-reference/server-requests.md`)
     ends this sequence, and then a new ADR supersedes this one.
 
-## ADR-022: The fields of a settings form come from a table in the console
+## ADR-022: The fields of a settings form come from a table in the console (points 1 and 6 superseded in part by ADR-031)
 
 - **Context:** The DNS page and the This node page are forms for `server.toml` and `node.toml`.
   The schemas `ServerPatch` and `Node` give the name and the type of each setting. They give no
@@ -651,3 +651,34 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
     next change, as `03-session.md` says.
   - A user who does not save a form for eight hours still loses the changes. The line in the user
     menu tells the user when that happens.
+
+## ADR-031: The rules of each setting come from the schema of the server (supersedes parts of ADR-022 and ADR-016)
+
+- **Context:** The schema of the server now gives the rules of each setting of `server.toml` and
+  `node.toml` (C4). A property of the body schemas `ServerPatch` and `NodePatch` holds `minimum`,
+  `maximum`, `minLength`, `maxLength`, `minItems`, `maxItems`, `pattern` and `enum`. It holds
+  `x-restart: true` on a setting some changes of which wait for the next start (C7). A property
+  of the read schemas `Server` and `Node` holds `default`. Before, the console copied the
+  defaults, the limits, the closed words and the restart flag by hand (ADR-022, point 6).
+- **Decision:**
+  1. `lib/settings/rules.ts` reads the rules from the OpenAPI document that the console already
+     reads at start (ADR-013). `rulesOf(spec, file)` gives the rules of each setting by its name
+     in the body. A setting of `[zones]` takes its default from the schema that the `zones`
+     property of `Server` refers to.
+  2. The field table keeps the key, the file, the section, the kind, the unit and `readOnly`. It
+     no longer holds `least`, `most`, `fallback`, `choices` or `restart`. `withRules` puts the
+     rules on a field when the form draws it.
+  3. The line under the help gives the limits of a number, the count of entries of a list, and
+     the count of characters of a text field. A lower limit of 0 entries or characters says
+     nothing, so it goes. A default shows for a number or a text. A list default stays in the
+     help, because it can be long.
+  4. A field marked `x-restart` says "Applies after a restart" in the review list, as ADR-016
+     says.
+  5. A server with no rules in its schema gives empty rules. The form then shows no line of
+     limits. A choice with no closed words becomes a text field, so the user can still type a
+     value. The server checks every value.
+- **Consequences:**
+  - A default or a limit that the server changes reaches the form with no change of the console.
+  - The test of the table no longer reads the descriptions of the server. It holds the kinds to
+    the schema, and each choice field to an `enum`.
+  - Before the OpenAPI document loads, a field has no line of limits.

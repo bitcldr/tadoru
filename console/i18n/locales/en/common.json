@@ -140,7 +140,21 @@
       "leastUnit": "At least {{least}} {{unit}}.",
       "most": "At most {{most}}.",
       "mostUnit": "At most {{most}} {{unit}}.",
-      "fallback": "Default: {{value}}."
+      "fallback": "Default: {{value}}.",
+      "items": {
+        "range": "From {{least, number}} to {{most, number}} entries.",
+        "least_one": "At least {{count, number}} entry.",
+        "least": "At least {{count, number}} entries.",
+        "most_one": "Up to {{count, number}} entry.",
+        "most": "Up to {{count, number}} entries."
+      },
+      "chars": {
+        "range": "From {{least, number}} to {{most, number}} characters.",
+        "least_one": "At least {{count, number}} character.",
+        "least": "At least {{count, number}} characters.",
+        "most_one": "Up to {{count, number}} character.",
+        "most": "Up to {{count, number}} characters."
+      }
     },
     "unit": {
       "bytes": "bytes",
@@ -209,6 +223,7 @@
       "zones": "Zone defaults"
     },
     "node": {
+      "identity": "Name",
       "listeners": "Listeners",
       "whoCanAsk": "Who can ask",
       "proxy": "Behind a proxy",
@@ -456,6 +471,10 @@
       }
     },
     "node": {
+      "name": {
+        "label": "Node name",
+        "help": "The name of this node as people read it, such as dns1. Letters, digits, -, _ and . only. With no name, the server uses the host name of the machine."
+      },
       "listen": {
         "label": "DNS addresses",
         "help": "The addresses where the server answers DNS on UDP and TCP, one on each line, such as 192.168.1.2:53. Without a port, the server uses port 5300. A name, a wildcard address and port 0 are not allowed. The default is 127.0.0.1:5300."

@@ -112,9 +112,9 @@ it. The choices below go past the page map, and the maintainer reviews them:
 
 ### The field table
 
-The schema gives no default, no maximum and no closed choices (C4). So `lib/settings/fields.ts`
-describes each setting of `server.toml` and `node.toml` in a table (ADR-022).
-An entry is data:
+`lib/settings/fields.ts` describes each setting of `server.toml` and `node.toml` in a table
+(ADR-022). An entry is data. The rules of a setting come from the schema of the server at run
+time, and `withRules` puts them on the field (ADR-031):
 
 | Part       | Holds                                                                          |
 | ---------- | ------------------------------------------------------------------------------ |
@@ -123,12 +123,12 @@ An entry is data:
 | `section`  | The id of its section on the page                                              |
 | `kind`     | `switch`, `whole`, `text`, `choice`, `list`, `ports` or `table`                |
 | `unit`     | `bytes`, `seconds`, `milliseconds`, `minutes`, `days` or `percent`             |
-| `least`    | The smallest value, only where the description of the server states it         |
-| `most`     | The largest value, only where the description of the server states it          |
-| `fallback` | The default, as the description of the server gives it                         |
-| `choices`  | The closed words of a `choice`, such as `forward` and `recurse`                |
-| `restart`  | True for `metrics_listen` and `udp_workers` (ADR-016)                          |
 | `readOnly` | True for `forward`, `negative_trust_anchor`, `api_listen` and `console_listen` |
+| `least`    | From the rules: the smallest number, count of entries or count of characters   |
+| `most`     | From the rules: the largest number, count of entries or count of characters    |
+| `fallback` | From the rules: the default of a number or a text                              |
+| `choices`  | From the rules: the closed words of a `choice`, such as `forward`              |
+| `restart`  | From the rules: true where the schema says `x-restart`                         |
 
 - `whole` is a whole number. `list` is a list of text, one entry on each line. `ports` is
   `exclude_ports`: a number for one port, or text such as `8000-8100` for a range. `table` is an
@@ -137,17 +137,19 @@ An entry is data:
   `settingsFields.server.cache_bytes.label` and `settingsFields.server.cache_bytes.help`. The
   console writes the help in plain words. It is not the description of the schema.
 - `limitsPhrase(field)` gives the line under the help: "From 1 to 300 seconds. Default: 60." The
-  numbers come from the table, so the words in `common.json` never repeat them. A field with a
-  default and no stated limit gives "Default: 60." alone.
+  numbers come from the rules, so the words in `common.json` never repeat them. A field with a
+  default and no limit gives "Default: 60." alone.
 - `limitsPhrase(field)` gives the line as a list of parts, one `Phrase` for each sentence. A field
   with no limit and no default gives an empty list. The value `unit` is the id of the unit, such
   as `seconds`, and the component puts the words of `settings.unit.seconds` there.
-- `least` and `most` are only on a `whole` field. `fallback` is on a `whole`, a `choice` or a
-  `text` field. A switch or a list gives its default in words, such as "On by default", so it has
-  no `fallback`.
-- The table copies `fallback`, `least` and `most` by hand from the prose of the server. A test
-  finds each of these values as text in the description of its property in the fixture. A value
-  that the description does not state stays out of the table, and the server still checks it.
+- A list counts its entries, "Up to 64 entries.", and a text field counts its characters, "From 1
+  to 63 characters.". A lower limit of 0 says nothing, so it goes.
+- `fallback` is on a `whole`, a `choice` or a `text` field. A switch or a list gives its default
+  in words, such as "On by default", so it has no `fallback`.
+- `rulesOf(spec, file)` reads the body schema, `ServerPatch` or `NodePatch`, for the limits, the
+  closed words and `x-restart`. It reads the read schema, `Server` or `Node`, for the default. A
+  setting of `[zones]` takes its default from the schema that `zones` refers to. A document with
+  no rules gives empty rules, and a `choice` with no closed words becomes a `text` field.
 - A test reads `ServerPatch` and `Node` from the fixture. Each name of the schema is in the
   table, and each key of the table is in the schema. The kind matches the type of the schema:
 
@@ -210,8 +212,9 @@ An entry is data:
   is no change, and its key leaves `edits`.
 - An empty input on a field whose `base` is `null` is no change. The console never sends `null`,
   and no control puts a setting back to its default (C6).
-- `changesOf(draft)` gives one entry for each changed key, in the order of the table:
-  `{ key, old, new, restart }`. An input that does not parse gives a field error and no change.
+- `changesOf(draft, rules)` gives one entry for each changed key, in the order of the table:
+  `{ key, old, new, restart }`. `restart` comes from the rules. An input that does not parse gives
+  a field error and no change.
 - `bodyOf(changes)` gives the body of the `PATCH`: only the changed keys, with their values. The
   form never sends back the whole answer.
 - `restartPhrase(changes)` gives "1 setting applies only after a restart of the server." With no
@@ -480,6 +483,16 @@ These are the words of the frame of the form. The words of each page, section an
 | `settings.limits.most`            | At most {{most}}.                                                                                                  |
 | `settings.limits.mostUnit`        | At most {{most}} {{unit}}.                                                                                         |
 | `settings.limits.fallback`        | Default: {{value}}.                                                                                                |
+| `settings.limits.items.range`     | From {{least, number}} to {{most, number}} entries.                                                                |
+| `settings.limits.items.least_one` | At least {{count, number}} entry.                                                                                  |
+| `settings.limits.items.least`     | At least {{count, number}} entries.                                                                                |
+| `settings.limits.items.most_one`  | Up to {{count, number}} entry.                                                                                     |
+| `settings.limits.items.most`      | Up to {{count, number}} entries.                                                                                   |
+| `settings.limits.chars.range`     | From {{least, number}} to {{most, number}} characters.                                                             |
+| `settings.limits.chars.least_one` | At least {{count, number}} character.                                                                              |
+| `settings.limits.chars.least`     | At least {{count, number}} characters.                                                                             |
+| `settings.limits.chars.most_one`  | Up to {{count, number}} character.                                                                                 |
+| `settings.limits.chars.most`      | Up to {{count, number}} characters.                                                                                |
 | `settings.unit.bytes`             | bytes                                                                                                              |
 | `settings.unit.seconds`           | seconds                                                                                                            |
 | `settings.unit.milliseconds`      | milliseconds                                                                                                       |
@@ -553,6 +566,8 @@ These are the words of the frame of the form. The words of each page, section an
 - [x] Give the header the who and the summary of the running revision (task 18).
 - [x] Check the forms in Chrome against a scratch Tadoru, and write what the check found under
       Testing (task 24).
+- [x] Read the limits, the defaults, the closed words and the restart mark from the schema of the
+      server, with `rulesOf` and `withRules` and their tests. Write ADR-031.
 
 ## Testing
 
@@ -561,11 +576,17 @@ These are the words of the frame of the form. The words of each page, section an
   `Idempotency-Key` and the JSON body, and gives `Applied`. A 409 keeps `current_revision`, a 422
   keeps `setting` and `file`, and a 503 keeps its type. A 400, a 403 and a network failure each
   give their problem.
-- `tests/lib/settings/fields.test.ts`: each property of `ServerPatch` and `Node` has an entry,
-  and each entry names a property. Each kind matches the type of the schema. Each section holds
-  its keys. `restart`, `readOnly` and `choices` match the tables above. Each `fallback`, `least`
-  and `most` appears as text in the description of its property. `limitsPhrase` gives a range
-  with its unit and default, a lower limit alone, a default alone, and nothing.
+- `tests/lib/settings/fields.test.ts`: each property of `ServerPatch` and `NodePatch` has an
+  entry, and each entry names a property. Each kind matches the type of the schema. Each section
+  holds its keys. `readOnly` matches the table above. `limitsPhrase` gives a range with its unit
+  and default, a lower limit alone, a default alone, a count of entries and of characters, and
+  nothing. A field before its rules gives nothing.
+- `tests/lib/settings/rules.test.ts`: `rulesOf` takes the limits from the body schema and the
+  default from the read schema, the closed words without `null`, the default of a `[zones]`
+  setting, and `x-restart` on its three settings. Each choice field has closed words, and each
+  default of a whole field is within its limits. A document with no schemas gives no rules.
+  `withRules` puts the rules on a field, keeps a field with no rules, and makes a choice with no
+  closed words a text field.
 - `tests/lib/settings/values.test.ts`: `flatten` of `zones`. `inputOf` and `valueOf` of each
   kind, both ways, with a `null`. `valueOf` refuses "12a" and "1.5" for a `whole` field, drops
   blank lines, and reads `8000-8100` as text and `53` as a number for `ports`. `sameValue` of

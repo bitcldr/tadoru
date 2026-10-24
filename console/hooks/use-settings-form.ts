@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
+import { useApi } from "@/contexts/api"
 import { useUnsaved } from "@/contexts/unsaved"
 import { useRead } from "@/hooks/use-read"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
@@ -31,9 +32,10 @@ import {
   waiting,
 } from "@/lib/settings/conflicts"
 import { changesOf, type Changes, type Draft, editDraft } from "@/lib/settings/draft"
-import type { SettingsFile } from "@/lib/settings/fields"
+import { type Field, fieldsOf, type SettingsFile } from "@/lib/settings/fields"
 import { afterRead, changeCount } from "@/lib/settings/form"
 import { afterSave, type Refusal, saveRequest } from "@/lib/settings/outcome"
+import { NO_RULES, rulesOf, withRules } from "@/lib/settings/rules"
 import { sendGuarded } from "@/lib/settings/save"
 import type { Answer, Input } from "@/lib/settings/values"
 
@@ -58,6 +60,9 @@ export type SettingsForm = {
   // The line of the running revision: "Running revision 43, by dana: set
   // max_retries to 4 in server.toml". Null before the first read.
   header: Phrase | null
+  // The fields of the file, in the order of the page, each with the rules
+  // of the schema of the server.
+  fields: Field[]
   // The draft of the form, or null before the first read.
   draft: Draft | null
   // The changes and the field errors of the draft.
@@ -155,7 +160,10 @@ export function useSettingsForm(file: SettingsFile): SettingsForm {
   )
   const { panel, reading, readAgain } = useRead(read)
 
-  const changes = useMemo(() => (draft ? changesOf(draft) : NO_CHANGES), [draft])
+  const api = useApi()
+  const rules = useMemo(() => (api.kind === "ready" ? rulesOf(api.spec, file) : NO_RULES), [api, file])
+  const fields = useMemo(() => fieldsOf(file).map((field) => withRules(field, rules)), [file, rules])
+  const changes = useMemo(() => (draft ? changesOf(draft, rules) : NO_CHANGES), [draft, rules])
   const count = draft ? changeCount(draft) : 0
   const revision = draft?.revision ?? null
   const header = useMemo(() => (revision === null ? null : headerPhrase(revision, revisions)), [revision, revisions])
@@ -233,6 +241,7 @@ export function useSettingsForm(file: SettingsFile): SettingsForm {
     reading,
     readAgain,
     header,
+    fields,
     draft,
     changes,
     count,

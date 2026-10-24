@@ -7,6 +7,7 @@ import type { Problem } from "../api/problem.ts"
 import type { SettingsBody, SettingValue } from "../api/settings.ts"
 import type { Phrase } from "../phrase.ts"
 import { FIELDS, type Field, type SettingsFile } from "./fields.ts"
+import { NO_RULES, type RuleBook } from "./rules.ts"
 import { type Input, inputOf, sameValue, valueOf } from "./values.ts"
 
 // The save whose outcome is not known yet. A save of the same body sends the
@@ -63,8 +64,9 @@ export function editDraft(draft: Draft, key: string, input: Input): Draft {
 }
 
 // One change for each edit, in the order of the table. An input that does
-// not parse gives a field error and no change.
-export function changesOf(draft: Draft): Changes {
+// not parse gives a field error and no change. The rules of the schema mark
+// the settings whose change can wait for a restart.
+export function changesOf(draft: Draft, rules: RuleBook = NO_RULES): Changes {
   const changes: Change[] = []
   const errors: Record<string, Phrase> = {}
   for (const field of EDITABLE.values()) {
@@ -77,7 +79,7 @@ export function changesOf(draft: Draft): Changes {
     }
     const old = draft.base[field.key] ?? null
     if (sameValue(parsed.value, old)) continue
-    changes.push({ key: field.key, old, new: parsed.value, restart: field.restart })
+    changes.push({ key: field.key, old, new: parsed.value, restart: rules.get(field.key)?.restart ?? false })
   }
   return { changes, errors }
 }

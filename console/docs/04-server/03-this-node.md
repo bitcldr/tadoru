@@ -41,6 +41,7 @@ The page is the form of `01-forms.md` with the file `node`. The header says "Thi
 
 | Section             | Settings                                                                                                                                                                                                               |
 | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Name                | `name`                                                                                                                                                                                                                 |
 | Listeners           | `listen`, `udp_workers`, `outbound_addresses`, `exclude_ports`                                                                                                                                                         |
 | Who can ask         | `allow_recursion`, `encrypted_allow_recursion`, `rate_bypass`, `proxy_protocol_from`, `ecs_trust`                                                                                                                      |
 | Behind a proxy      | `http_listen`, `http_socket`, `http_trust`, `http_client_header`, `http_path`                                                                                                                                          |
@@ -58,12 +59,12 @@ that each tab holds its sections in that order (ADR-024).
 The maintainer asked for these tabs on 2026-10-18 (ADR-024). `01-forms.md` gives the rules of the
 tabs. Task 16 builds the page, and the page only passes its file to the form.
 
-| Tab               | Sections                               |
-| ----------------- | -------------------------------------- |
-| Listening         | Listeners, Who can ask, Behind a proxy |
-| Encryption        | Encrypted DNS, Certificates (ACME)     |
-| Logging and clock | Logging and metrics, Clock             |
-| Disk and API      | Disk and API                           |
+| Tab               | Sections                                     |
+| ----------------- | -------------------------------------------- |
+| Listening         | Name, Listeners, Who can ask, Behind a proxy |
+| Encryption        | Encrypted DNS, Certificates (ACME)           |
+| Logging and clock | Logging and metrics, Clock                   |
+| Disk and API      | Disk and API                                 |
 
 ### Notes on the settings
 
@@ -85,6 +86,7 @@ that each field has both keys, and that neither is empty.
 | ----------------------------------- | ---------------------- |
 | `settings.node.title`               | This node              |
 | `settings.node.file`                | node.toml of this node |
+| `settingsSections.node.identity`    | Name                   |
 | `settingsSections.node.listeners`   | Listeners              |
 | `settingsSections.node.whoCanAsk`   | Who can ask            |
 | `settingsSections.node.proxy`       | Behind a proxy         |
@@ -105,6 +107,8 @@ that each field has both keys, and that neither is empty.
       `manual/settings.md` (task 16).
 - [x] Check the page in Chrome against a scratch Tadoru, and write what the check found under
       Testing (task 24).
+- [x] Add the section "Name" with the setting `name`, first on the tab "Listening". The server
+      added the setting, and uses the host name of the machine where it is not set.
 
 ## Testing
 

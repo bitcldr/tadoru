@@ -61,7 +61,8 @@ Each setting shows these parts, from top to bottom:
 1. The label, such as "Retries after a failure".
 2. The value, in a field that you can change.
 3. The help: what the setting does.
-4. The limits and the default, such as "From 0 to 10. Default: 2."
+4. The limits and the default, such as "From 0 to 10. Default: 2." A list says how many entries
+   it takes, such as "Up to 64 entries.". A text field says how many characters it takes.
 
 On a wide screen, each setting is a row of two columns. The label, the help, the limits and an
 error are on the left. The field is on the right and fills the rest of the row. A thin line
@@ -80,7 +81,8 @@ The kind of field depends on the setting:
 If a number field holds text that is not a whole number, the field turns red and says "Enter a
 whole number". A number past 9007199254740991 says "This number is too large", because the
 console cannot send it exactly. The form checks only the shape of a value. The server checks the
-limits at the save of the change.
+limits at the save of the change. The limits and the defaults come from the server, so they are
+always the ones of the server that runs.
 
 If the file leaves a setting out and the setting has no default, the field says "Not set". A list
 of words then starts on "Not set" too. The console cannot remove a setting from the file. If you
@@ -129,7 +131,7 @@ To save your changes:
 The console sends all the changes in one request. The server writes them as one new revision.
 
 Some changes apply only after a restart of the server: a new count of UDP workers, a new address
-of the metrics, and the stop of the metrics. The row of such a setting says "Applies after a
+of the metrics, the stop of the metrics, and a longer clock wait after a start. The row of such a setting says "Applies after a
 restart". A line above the list gives the count of these settings, such as "1 setting applies only
 after a restart of the server". The server saves the value at once. It uses the value only after
 the next restart.
@@ -287,13 +289,15 @@ console talks to. The other nodes keep their own `node.toml`.
 
 The page has four tabs. Each tab holds these sections:
 
-- "Listening": "Listeners", "Who can ask" and "Behind a proxy".
+- "Listening": "Name", "Listeners", "Who can ask" and "Behind a proxy".
 - "Encryption": "Encrypted DNS" and "Certificates (ACME)".
 - "Logging and clock": "Logging and metrics" and "Clock".
 - "Disk and API": "Disk and API".
 
 The sections hold these settings:
 
+- "Name": the name of this node as people read it, such as `dns1`. If you set no name, the server
+  uses the host name of the machine.
 - "Listeners": the addresses where the server answers DNS, the count of UDP workers, the addresses
   that queries go out from, and the ports that queries never go out from.
 - "Who can ask": which clients can use the resolver, with and without encryption, which clients
@@ -319,13 +323,14 @@ console off. The server refuses every address in "Console address" until it serv
 
 ### The settings that apply after a restart
 
-Two settings on this page apply only after a restart of the server:
+Three settings on this page can apply only after a restart of the server:
 
 - "UDP workers": a new count of workers.
 - "Metrics address": a new address, or an empty address that turns the metrics off. If the
   metrics were off, a new address turns them on at once.
+- "Clock wait after a start": a longer wait. A shorter wait applies at once.
 
-The review list marks these two settings with "Applies after a restart". The server saves the new
+The review list marks these three settings with "Applies after a restart". The server saves the new
 value at once, but it uses the value only after the next restart.
 
 A save on this page makes a new revision of all the settings files. So after a save here, the DNS
