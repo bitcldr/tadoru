@@ -1971,7 +1971,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       (`record_recovery/way_out.rs`, ADR-170 point 7). `manual/troubleshooting.md`. Tests: each
       stop of the recovery, with a cut below the place and with a remake, and the next start that
       serves the zone, and a zone that the start serves, which both refuse.
-- [ ] The record change of ADR-095, task 8b1a: `config`: a candidate and a torn frame of 8a wait
+- [x] The record change of ADR-095, task 8b1a: `config`: a candidate and a torn frame of 8a wait
       for the replay of the start as `Owed::Recovering`, which the barrier names. After the replay,
       `replay_and_publish` settles each torn row `failed` with `not-in-journal`, where the replay
       cut and synced its short frame right after the transaction before its place

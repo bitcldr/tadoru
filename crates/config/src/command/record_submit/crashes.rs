@@ -3,8 +3,8 @@
 //! after one step ([`settle::CRASH_AFTER`]), or a whole state that the test then damages, and a
 //! manager dropped and opened again, whose one start recovers and replays. Every assertion after
 //! the restart reads that one start, and the disk. The start settles a pending row with no frame
-//! of it at its place (task 8a5a). A pending row with its frame, whole or torn, holds its zone,
-//! until the replay of a later start settles it (task 8b).
+//! of it at its place (task 8a5a), and the replay of the start a row with its frame, whole (task
+//! 8b1d) or torn, once it cuts the torn frame (task 8b1a).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -227,17 +227,92 @@ fn a_crash_after_the_row_settles_it_failed_at_the_next_start() {
 }
 
 /// A crash in the middle of the write of the frame leaves it torn: the start cuts the torn frame,
-/// serves the zone without the change, and holds the zone as owing the row, at sequence 1.
+/// serves the zone without the change, and settles the row `failed` with `not-in-journal` once the
+/// cut is synced (task 8b1a). Where the cut fails, the zone stops for its journal, and the row
+/// stays pending, held at sequence 1, until the next start, which cuts it and settles the row.
 #[test]
-fn a_torn_frame_is_cut_and_the_zone_held() {
-    let (dir, manager, _live) = served();
-    let sent = submission("example-test", "k1", None, "op");
-    CRASH_AFTER.with(|crash| crash.set(Some(LandStep::Append)));
-    answer(&manager, &sent, 200);
-    drop(manager);
-    let bytes = std::fs::read(journal(&dir)).unwrap();
-    std::fs::write(journal(&dir), &bytes[..bytes.len() - 3]).unwrap();
-    held_after_restart(&dir, &sent, 1, false);
+fn a_torn_frame_is_cut_and_its_row_settled() {
+    for cut in [true, false] {
+        let (dir, manager, _live) = served();
+        let sent = submission("example-test", "k1", None, "op");
+        CRASH_AFTER.with(|crash| crash.set(Some(LandStep::Append)));
+        answer(&manager, &sent, 200);
+        drop(manager);
+        let bytes = std::fs::read(journal(&dir)).unwrap();
+        std::fs::write(journal(&dir), &bytes[..bytes.len() - 3]).unwrap();
+        if !cut {
+            crate::command::updates::FAIL_START_CUT.with(|fail| fail.set(true));
+        }
+        let (manager, live, replayed, recovered) = restarted_recovered(&dir);
+        let row = row_of(&manager, &sent).expect("the row stays");
+        let command = row.command().clone();
+        assert_eq!(recovered.owed_records, std::slice::from_ref(&command));
+        assert!(!serves(&live, "h0.example.test."), "{cut}");
+        match cut {
+            true => {
+                assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+                assert!(
+                    matches!(
+                        row.result(),
+                        state::RecordResult::Settled {
+                            settled: state::RecordSettled::Failed { .. },
+                            ..
+                        }
+                    ),
+                    "{:?}",
+                    row.result()
+                );
+                assert_eq!(
+                    manager
+                        .control
+                        .get(&command)
+                        .unwrap()
+                        .unwrap()
+                        .problem
+                        .as_deref(),
+                    Some("the start cut a torn frame at its place in the journal")
+                );
+                let repeat = answer(&manager, &sent, 300);
+                assert!(
+                    matches!(&repeat, RecordChangeAnswer::Stored(stored) if stored.status == 500),
+                    "{repeat:?}"
+                );
+                assert!(manager.owed_barrier(&id()).is_none());
+                let (journal, frames) = on_disk(&dir);
+                assert_eq!(frames, [1]);
+                assert!(matches!(manager.head(&id()), Some(Head::At { place, .. })
+                    if place == state::JournalPlace { journal, sequence: 1 }));
+                manager
+                    .submit_update(update("u9", add("z", 9)), 310)
+                    .unwrap();
+                assert_eq!(on_disk(&dir).1, [1, 2]);
+            }
+            false => {
+                assert!(replayed.stopped.iter().any(|(zone, _)| *zone == id()));
+                assert!(matches!(row.result(), state::RecordResult::Pending { .. }));
+                // A restart of this build clears it, so the wait says so, and the next start
+                // cuts the frame and settles the row (R8BA-002).
+                let (_, reason) = manager.owed_barrier(&id()).expect("held");
+                assert!(reason.contains("which the next start decides"), "{reason}");
+                assert!(!reason.contains("later build"), "{reason}");
+                drop((manager, live));
+                let (manager, _live, _replayed, _recovered) = restarted_recovered(&dir);
+                let row = row_of(&manager, &sent).expect("the row stays");
+                assert!(
+                    matches!(
+                        row.result(),
+                        state::RecordResult::Settled {
+                            settled: state::RecordSettled::Failed { .. },
+                            ..
+                        }
+                    ),
+                    "{:?}",
+                    row.result()
+                );
+                assert!(manager.owed_barrier(&id()).is_none());
+            }
+        }
+    }
 }
 
 /// A crash after a whole frame and before the publish: the start replays the frame, so the zone

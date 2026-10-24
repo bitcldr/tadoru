@@ -4617,10 +4617,11 @@ pub struct Recovered {
     pub thawed: Vec<zone::ZoneId>,
     /// Commands at `received` that a row of a record change names, which the generic recovery
     /// passes over and the recovery of the rows did not settle (ADR-095 Decision 6). Each stays
-    /// at `received` after `recover`, its row as it is, and its zone owes its result. Where the
-    /// ledger cannot say which commands rows name, none is here: every command at `received` with
-    /// no revision goes to `waiting` instead, as [`Owed::Undecided`], and holds every zone until a
-    /// start reads the ledger.
+    /// at `received` after `recover`, its row as it is, and its zone owes its result. The replay
+    /// of the same start can still settle one whose row waits for it: a whole frame of the change
+    /// or a torn frame at its place (task 8b). Where the ledger cannot say which commands rows
+    /// name, none is here: every command at `received` with no revision goes to `waiting`
+    /// instead, as [`Owed::Undecided`], and holds every zone until a start reads the ledger.
     pub owed_records: Vec<CommandId>,
     /// Commands of changes of records whose row settled and which stayed at `received`, now moved
     /// to the state that follows the result, where the journal of the zone agrees with the row
@@ -4653,6 +4654,10 @@ pub(in crate::command) enum Owed {
     /// A result of a change of records of this process, which only the steps of the change make
     /// ([`record_submit::OwedResult`]).
     Result(Box<record_submit::OwedResult>),
+    /// A pending row that the recovery of this start left for its replay: a whole frame of the
+    /// change at its place, or a torn frame there ([`record_recovery::Recovering`], task 8b). The
+    /// replay of the start settles it, or makes it [`Owed::Started`].
+    Recovering(Box<record_recovery::Recovering>),
     /// A row of `record_changes`, named `row` as the store names it, that a lookup under the lock
     /// found and could not read, such as a row whose command has no zone or two: nothing says
     /// which journal it can change, so it holds every zone until a start reads the ledger (task
@@ -4691,6 +4696,7 @@ impl Owed {
         match self {
             Owed::Started { command, .. } | Owed::Undecided { command } => Some(command),
             Owed::Result(result) => Some(result.command()),
+            Owed::Recovering(row) => Some(row.command()),
             Owed::Unread { .. } => None,
         }
     }
@@ -4736,6 +4742,10 @@ impl ConfigManager {
                 "zone {id} owes the result of the change of records {command_text}, which waits for \
                  the recovery of a later build, so the zone takes no change of its journal until \
                  then"
+            ),
+            Owed::Recovering(_) => format!(
+                "zone {id} owes the result of the change of records {command_text}, which the start \
+                 settles after its replay, so the zone takes no change of its journal until then"
             ),
             Owed::Undecided { .. } => format!(
                 "zone {id} waits for command {command_text}, which the start could not tell from a \

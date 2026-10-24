@@ -563,6 +563,8 @@ the zone takes changes again:
 
 - No whole frame of the change is at its place in the journal. The change failed, and a request
   with its key answers 500 `not-in-journal`.
+- A torn frame is at its place, as a crash in the middle of its write leaves it. The start cuts the
+  torn frame, and once the cut is on the disk, the change failed the same way.
 - A cut below the place of the change, or a remake, replaced its journal, so no reading reaches the
   change again. A request with its key answers 500 `unknown`. Read the records of the zone before
   you send the change again.
@@ -579,11 +581,12 @@ In every other case the change stays pending, and its zone is held until a start
 log then says `a change of records waits for the next start, and its zone takes no change of its
 journal until then`, with the command id. A start of this build settles it once the cause is gone:
 
-- The journal does not read. Put the right journal back, and start the server again.
+- The cut of a torn frame at its place fails, or the journal does not read. Free the disk or put
+  the right journal back, and start the server again.
 - `control.sqlite` did not take the outcome of the start twice. Start the server again.
 
-Where the journal holds the whole frame of the change or a torn frame at its place, or where the
-running configuration does not read the journal of the change, as after a restore or a rollback that lists the zone, or after a
+Where the journal holds the whole frame of the change, or where the running configuration does not
+read the journal of the change, as after a restore or a rollback that lists the zone, or after a
 change of the configuration that deleted it, the log says `a change of records waits for the
 recovery of a later build`. A restart of this build does not
 clear it. Until a build that settles the change starts, the zone stays held.
