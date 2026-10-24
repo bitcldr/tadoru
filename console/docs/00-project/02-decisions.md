@@ -630,14 +630,18 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   page after each reload (ADR-003).
 - **Decision:**
   1. When the page loads, the console sends `GET /api/session` once. The store starts in the state
-     `reading`. The dashboard shows nothing and opens no page until the answer comes.
+     `reading`. The dashboard shows its loading state and opens no page until the answer comes.
+     The read waits 10 seconds at most.
   2. An answer with an identity fills the store as a login does. The forgery token stays in memory
      only, as ADR-003 says.
-  3. Any refusal, a 401 included, leaves the store empty with the reason `start`. The 401 handler
+  3. A network failure, a read past its deadline and a server error (5xx) give the state
+     `unreachable`. The session can still be open, so the dashboard shows the problem and "Try
+     again", and does not open the login page.
+  4. Any other refusal, a 401 included, leaves the store empty with the reason `start`. The 401 handler
      is not called. A server of contract 2 that is older than the route also refuses. So the console needs no probe of the OpenAPI document.
-  4. A login or a setup that starts while the read runs wins. The answer of the read then changes
+  5. A login or a setup that starts while the read runs wins. The answer of the read then changes
      nothing.
-  5. The user menu says when the server ends the session, from `expires_at`. The console does not
+  6. The user menu says when the server ends the session, from `expires_at`. The console does not
      end the session itself at that time. The browser clock can differ from the clock of the
      server, and the next answer of the server is the authority.
 - **Consequences:**

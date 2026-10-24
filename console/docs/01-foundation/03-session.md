@@ -42,6 +42,9 @@ The state is a union with a tag:
 
 - `reading`: the page loaded, and the console asks the server for the session of the cookie. The
   store starts here. A `clear` ends it with the reason `start`.
+- `unreachable`: that read did not reach the server, or the server failed. It holds the problem.
+  The session of the cookie can still be open, so the dashboard shows the problem and "Try
+  again", and does not open the login page. `beginRead` goes back to `reading`.
 - `active`: a session.
 - `leaving`: a session that the user asked to end. `beginLogout` sets it, and `cancelLogout`
   sets it back to `active`.
@@ -59,10 +62,12 @@ of an older session does not end a newer session.
 `readSession`, `logIn`, `setUp` and `logOut` are in `lib/api/session.ts`. Each one calls `request`
 of `02-api-client.md`.
 
-- `readSession` sends `GET /api/session`. The session context calls it once on mount. An answer
-  with an identity fills the store as a login does. Any refusal leaves the store empty with the
-  reason `start`, and the dashboard opens the login page. A server older than the route also
-  refuses. The read sends `ignoreUnauthorized`. It keeps the generation of the time it went out,
+- `readSession` sends `GET /api/session`. The session context calls it once on mount, and "Try
+  again" calls it after a failed read. It first sets the state `reading`. An answer with an
+  identity fills the store as a login does. A network failure, a server error (5xx) and a read
+  past its deadline of 10 seconds give the state `unreachable`. Any other refusal leaves the store
+  empty with the reason `start`, and the dashboard opens the login page. A server older than the
+  route also refuses. The read sends `ignoreUnauthorized`. It keeps the generation of the time it went out,
   so a login or setup that starts while it runs wins. A second call while it runs sends no
   request. With a session in the store, it reads nothing.
 - `logIn` and `readSession` keep `expires_at` as `expiresAt` in the store. A value that is not a
@@ -229,7 +234,8 @@ the login page opens, and after the login the same address opens again.
 ## Testing
 
 - `tests/lib/session/store.test.ts`: the store starts in `reading`, and a `clear` ends it with the
-  reason `start`. The store keeps the end of a session. The store keeps the identity and the token after a login,
+  reason `start`. The store keeps the end of a session. `beginRead` and `unreachable` keep a session in the store,
+  and `unreachable` acts only on the generation of its read. The store keeps the identity and the token after a login,
   and clears both. A subscriber hears each change, and stops hearing after it leaves. A
   subscriber that leaves during a change does not stop the others. A new session removes the
   logout mark. `set` and `clear` change the generation, and a `clear` with an older generation
@@ -241,7 +247,8 @@ the login page opens, and after the login the same address opens again.
   with the identity, the token and the end. A 401 leaves the store empty and does not call the
   401 handler. A refusal and an answer without an identity leave the store empty. With a session
   in the store, it sends nothing. Two calls while it runs send one request. A login that starts
-  while it runs wins. `logIn` keeps the end of the session.
+  while it runs wins, also a login that fails. A network failure, a 5xx and the deadline give the
+  state `unreachable`, and a read from there fills the store. `logIn` keeps the end of the session.
 - `tests/lib/api/session.test.ts`: `logIn` and `setUp` call the right method and path. `logIn`
   fills the store, and `setUp` leaves it empty. `setUp` sends `token`, `user` and `password`.
   `logOut` sends the token and clears the store. `logOut` takes a 401 as done. A refusal answers

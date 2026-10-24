@@ -46,8 +46,9 @@ Your account (`/account/`) is in the user menu, not in the sidebar.
 ### The layout
 
 - `app/(dashboard)/layout.tsx` holds the sidebar and the top bar around each page.
-- While the console reads the session back after a load, the layout shows nothing (ADR-030). If
-  the visitor has no session, the layout opens `/login/`.
+- While the console reads the session back after a load, the layout shows the gray bars of the
+  loading state (ADR-030). If
+  the visitor has no session, the layout opens `/login/`. If the read did not reach the server, or the server failed, the layout opens no page. It shows "Tadoru does not answer", the problem and "Try again".
 - When a session ends, the layout opens the login page with `router.replace`. No other place opens
   it. After a 401, `next` holds the current page. After Log out, the login page opens
   with no `next`. `03-session.md` has the details.
@@ -65,6 +66,7 @@ Your account (`/account/`) is in the user menu, not in the sidebar.
   sidebar shows only with a session, so the static HTML never holds it, and there is no flash.
 - The user menu is a shadcn `dropdown-menu` with three items: Your account, the theme, and Log out.
   Above them, a line says when the server ends the session, as "Logged in until 16:32" (ADR-030).
+  An end on another day comes with its date, as "Logged in until 2026-10-24 04:30".
   If the server gives no end, the line is not there.
   Its button shows the first letter of the user name, the name and the role. On a wide screen, the
   theme is a submenu at the side. On a phone, the menu fills the sheet, and a submenu at its side
@@ -137,45 +139,47 @@ shows nothing while it opens `/login/` for a visitor without a session.
 
 ### Words on the screen
 
-| Key                    | Text                                                                                            |
-| ---------------------- | ----------------------------------------------------------------------------------------------- |
-| `app.name`             | Tadoru                                                                                          |
-| `app.description`      | The console of a Tadoru DNS and DHCP server                                                     |
-| `nav.monitor`          | Monitor                                                                                         |
-| `nav.filter`           | Filter                                                                                          |
-| `nav.settings`         | Settings                                                                                        |
-| `nav.overview`         | Overview                                                                                        |
-| `nav.queries`          | Query log                                                                                       |
-| `nav.cache`            | Cache                                                                                           |
-| `nav.blocklists`       | Blocklists                                                                                      |
-| `nav.devices`          | Devices                                                                                         |
-| `nav.dns`              | DNS                                                                                             |
-| `nav.node`             | This node                                                                                       |
-| `nav.accounts`         | Accounts                                                                                        |
-| `nav.history`          | History                                                                                         |
-| `shell.toggleSidebar`  | Show or hide the sidebar                                                                        |
-| `app.tagline`          | DNS server                                                                                      |
-| `role.admin`           | Administrator                                                                                   |
-| `role.operator`        | Operator                                                                                        |
-| `role.viewer`          | Viewer                                                                                          |
-| `userMenu.theme`       | Theme                                                                                           |
-| `userMenu.themeLight`  | Light                                                                                           |
-| `userMenu.themeDark`   | Dark                                                                                            |
-| `userMenu.themeSystem` | System                                                                                          |
-| `userMenu.logOut`      | Log out                                                                                         |
-| `userMenu.until`       | Logged in until {{time}}                                                                        |
-| `contract.mismatch`    | This console supports API contract {{supported}}. The server sends contract {{actual}}.         |
-| `contract.missing`     | This console supports API contract {{supported}}. The server sends no contract number.          |
-| `contract.unreadable`  | The console cannot read the API contract of the server. It reads it again after the next login. |
-| `accounts.adminOnly`   | Only an administrator can see this page                                                         |
-| `page.account`         | Your account                                                                                    |
-| `emptyPage.title`      | This page is not ready yet                                                                      |
-| `emptyPage.<page>`     | "It will show ..." and what the page map names for the page. One key for each page.             |
-| `notFound.title`       | This page does not exist                                                                        |
-| `notFound.description` | The address is not a page of the console.                                                       |
-| `notFound.home`        | Go to the overview                                                                              |
-| `crash.title`          | The console failed                                                                              |
-| `crash.description`    | Something in the console broke. Try again. If it fails again, reload the page.                  |
+| Key                     | Text                                                                                                                     |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `app.name`              | Tadoru                                                                                                                   |
+| `app.description`       | The console of a Tadoru DNS and DHCP server                                                                              |
+| `nav.monitor`           | Monitor                                                                                                                  |
+| `nav.filter`            | Filter                                                                                                                   |
+| `nav.settings`          | Settings                                                                                                                 |
+| `nav.overview`          | Overview                                                                                                                 |
+| `nav.queries`           | Query log                                                                                                                |
+| `nav.cache`             | Cache                                                                                                                    |
+| `nav.blocklists`        | Blocklists                                                                                                               |
+| `nav.devices`           | Devices                                                                                                                  |
+| `nav.dns`               | DNS                                                                                                                      |
+| `nav.node`              | This node                                                                                                                |
+| `nav.accounts`          | Accounts                                                                                                                 |
+| `nav.history`           | History                                                                                                                  |
+| `shell.toggleSidebar`   | Show or hide the sidebar                                                                                                 |
+| `shell.unreachable`     | Tadoru does not answer                                                                                                   |
+| `shell.unreachableHelp` | The console did not get your session from the server. The session can still be open. When the server answers, try again. |
+| `app.tagline`           | DNS server                                                                                                               |
+| `role.admin`            | Administrator                                                                                                            |
+| `role.operator`         | Operator                                                                                                                 |
+| `role.viewer`           | Viewer                                                                                                                   |
+| `userMenu.theme`        | Theme                                                                                                                    |
+| `userMenu.themeLight`   | Light                                                                                                                    |
+| `userMenu.themeDark`    | Dark                                                                                                                     |
+| `userMenu.themeSystem`  | System                                                                                                                   |
+| `userMenu.logOut`       | Log out                                                                                                                  |
+| `userMenu.until`        | Logged in until {{time}}                                                                                                 |
+| `contract.mismatch`     | This console supports API contract {{supported}}. The server sends contract {{actual}}.                                  |
+| `contract.missing`      | This console supports API contract {{supported}}. The server sends no contract number.                                   |
+| `contract.unreadable`   | The console cannot read the API contract of the server. It reads it again after the next login.                          |
+| `accounts.adminOnly`    | Only an administrator can see this page                                                                                  |
+| `page.account`          | Your account                                                                                                             |
+| `emptyPage.title`       | This page is not ready yet                                                                                               |
+| `emptyPage.<page>`      | "It will show ..." and what the page map names for the page. One key for each page.                                      |
+| `notFound.title`        | This page does not exist                                                                                                 |
+| `notFound.description`  | The address is not a page of the console.                                                                                |
+| `notFound.home`         | Go to the overview                                                                                                       |
+| `crash.title`           | The console failed                                                                                                       |
+| `crash.description`     | Something in the console broke. Try again. If it fails again, reload the page.                                           |
 
 `app.name` and `app.description` are the title and the description of each page. The root layout
 is a server component, so `app/layout.tsx` reads them from `i18n/locales/en/common.json` directly.

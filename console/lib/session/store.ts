@@ -2,6 +2,8 @@
 // localStorage, sessionStorage or indexedDB (ADR-003). After a reload, the
 // console reads the session of the cookie back from the server (ADR-030).
 
+import type { Problem } from "../api/problem.ts"
+
 export type Role = "admin" | "operator" | "viewer"
 
 // The server lets an operator and an admin change what it serves, such as
@@ -32,17 +34,24 @@ export type Session = {
 export type EndReason = "start" | "logout" | "expired"
 
 // "reading": the page loaded, and the console asks the server for the
-// session of the cookie. "leaving": a session that the user asked to end. It
+// session of the cookie. "unreachable": that read did not reach the server,
+// or the server failed. The session of the cookie can still be open, so the
+// dashboard offers to read again and does not open the login page. "leaving": a session that the user asked to end. It
 // stays until the server answers the logout.
 export type SessionState =
   | { kind: "reading" }
+  | { kind: "unreachable"; problem: Problem }
   | { kind: "active"; session: Session }
   | { kind: "leaving"; session: Session }
   | { kind: "none"; reason: EndReason }
 
 type Listener = () => void
 
-let current: SessionState = { kind: "reading" }
+// The first state, also the one of the static HTML. One object, so React
+// finds no change between the HTML and the first read of the store.
+export const READING: SessionState = { kind: "reading" }
+
+let current: SessionState = READING
 let currentGeneration = 0
 const listeners = new Set<Listener>()
 
@@ -83,8 +92,21 @@ export function clear(sentUnder?: number, reason?: EndReason): void {
 }
 
 function defaultReason(state: SessionState): EndReason {
-  if (state.kind === "reading") return "start"
+  if (state.kind === "reading" || state.kind === "unreachable") return "start"
   return state.kind === "leaving" ? "logout" : "expired"
+}
+
+// Marks that the console reads the session of the cookie again, after a
+// read that did not reach the server. A session in the store stays.
+export function beginRead(): void {
+  if (current.kind === "none" || current.kind === "unreachable") change(READING)
+}
+
+// The read of the session did not reach the server. Like clear, it acts only
+// on the generation of the read, and keeps a session in the store.
+export function unreachable(sentUnder: number, problem: Problem): void {
+  if (sentUnder !== currentGeneration || get() !== null) return
+  change({ kind: "unreachable", problem })
 }
 
 // Marks that the user asked to log out.

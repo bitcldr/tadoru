@@ -85,6 +85,52 @@ test("a read that answers after a login starts changes nothing", async () => {
   assert.deepEqual(session.state(), { kind: "active", session: { identity: BOB, csrf: "token-2" } })
 })
 
+test("readSession gives the state unreachable on a network failure and on a server error", async () => {
+  const failures = [
+    () => {
+      throw new TypeError("Failed to fetch")
+    },
+    () => problem(503, "Unavailable", "the store is busy"),
+  ]
+  for (const answer of failures) {
+    const { send } = stubFetch(answer)
+    await readSession(send)
+    const state = session.state()
+    assert.equal(state.kind, "unreachable")
+    if (state.kind === "unreachable") assert.ok(state.problem.title)
+  }
+})
+
+test("readSession stops at its deadline and gives the state unreachable", async () => {
+  const send = ((_input: RequestInfo | URL, init: RequestInit = {}) =>
+    new Promise<Response>((_resolve, reject) => {
+      init.signal?.addEventListener("abort", () => reject(new Error("the read took too long")))
+    })) as typeof fetch
+  await readSession(send, 20)
+  assert.equal(session.state().kind, "unreachable")
+})
+
+test("readSession from the state unreachable reads again and fills the store", async () => {
+  await readSession(stubFetch(() => problem(502, "Bad gateway", "no answer")).send)
+  assert.equal(session.state().kind, "unreachable")
+  const held = heldFetch()
+  const read = readSession(held.send)
+  assert.equal(session.state().kind, "reading")
+  held.answer(json({ ...ADMIN, csrf: "token-1" }))
+  await read
+  assert.equal(session.get()?.identity.user, "alice")
+})
+
+test("a read that answers after a login that failed changes nothing", async () => {
+  const held = heldFetch()
+  const read = readSession(held.send)
+  const login = stubFetch(() => problem(401, "Not a login", "those are not credentials this server knows"))
+  await logIn({ user: "alice", password: "wrong password!" }, login.send)
+  held.answer(json({ ...ADMIN, csrf: "token-1" }))
+  await read
+  assert.deepEqual(session.state(), { kind: "none", reason: "start" })
+})
+
 test("logIn keeps the end of the session that the answer gives", async () => {
   const { send } = stubFetch(() => json({ ...ADMIN, csrf: "token-1", expires_at: 1789166216 }))
   await logIn({ user: "alice", password: "a long enough passphrase" }, send)

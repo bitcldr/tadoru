@@ -58,8 +58,10 @@ body that is not a problem document has none.
   forgery token is missing or wrong. The console sends the token of its store, so this answer
   means that a login in another tab replaced the cookie. The session of this tab is over. Any
   other 403 does not run the handler.
-- With `ignoreUnauthorized`, a 401 does not run the handler. The login and setup routes set it,
-  because a 401 to them means a wrong password or token, not an ended session.
+- With `ignoreUnauthorized`, a 401 does not run the handler. The login and setup routes and the
+  change of your own password set it, because a 401 to them means a wrong password or token, not
+  an ended session. The read of the session sets it too, because its 401 means that no session
+  started (ADR-030).
 - `signal` stops the request. If the answer has not come yet, the browser drops it, and also its
   cookie.
 - A network failure answers a problem with a type of its own.
