@@ -422,7 +422,7 @@ fn every_zone_held_unread(manager: &ConfigManager, case: &str) {
 
 /// A row of the key that turns unreadable after the lookup of step 3, as another writer of the
 /// ledger leaves it, holds every zone where the lock meets it, and the answer is `500`
-/// `ledger-unread`: at the admission of a row that writes a journal, at the start of a row that
+/// `row-unread`: at the admission of a row that writes a journal, at the start of a row that
 /// writes none (a refusal of the precondition), and at the start of a pending row (task 6b4d).
 #[test]
 fn a_row_that_turns_unreadable_under_the_lock_holds_every_zone() {
@@ -475,7 +475,7 @@ fn a_row_that_turns_unreadable_under_the_lock_holds_every_zone() {
             matches!(
                 &answered,
                 RecordChangeAnswer::Internal {
-                    rule: "ledger-unread",
+                    rule: "row-unread",
                     ..
                 }
             ),
@@ -489,7 +489,7 @@ fn a_row_that_turns_unreadable_under_the_lock_holds_every_zone() {
 /// decides it (FB-005): where the ledger gives exactly that zone for its command, that zone
 /// alone, so a request of another zone under the key holds the row's zone and not its own. A
 /// journal of another zone, and a zone that is no zone id, hold every zone. A row whose command has
-/// no zone, or two, does not read in `state` at all: the request answers `500` `ledger-unread`, and
+/// no zone, or two, does not read in `state` at all: the request answers `500` `row-unread`, and
 /// as nothing says which journal the row can change, every zone is held (task 6b4d).
 #[test]
 fn the_zone_that_a_pending_row_holds_is_the_one_of_its_journal() {
@@ -556,7 +556,7 @@ fn the_zone_that_a_pending_row_holds_is_the_one_of_its_journal() {
                 matches!(
                     &answered,
                     RecordChangeAnswer::Internal {
-                        rule: "ledger-unread",
+                        rule: "row-unread",
                         ..
                     }
                 ),

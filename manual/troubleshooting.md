@@ -598,7 +598,11 @@ journal until then`, with the command id. A start of this build settles it once 
 Where the running configuration does not read the journal of the change, as after a restore or a
 rollback that lists the zone, or after a change of the configuration that deleted it, the log says
 `a change of records waits for the recovery of a later build`. A restart of this build does not
-clear it. Until a build that settles the change starts, the zone stays held.
+clear it. Until a build that settles the change starts, the zone stays held. A request of that
+zone answers 503 `unsettled`, and its detail says that the change waits for the recovery of a later
+build. After a restore, a request under the key of that change for another zone answers 503
+`recovery-owed`, and its detail says that a restart of this build does not clear it. Send such a
+change under a new key.
 
 The start replays the journal of the zone, so the zone serves every whole frame of it: a change
 that the last run appended and did not publish is served too. The zone is `unsettled`, so `tadoru
@@ -638,7 +642,7 @@ after a rollback, the change settles with an answer that names no version, so a 
 gets no ETag. It settles at the next try, within a minute, and does not wait for a start. A change
 whose append did not settle waits for the next start too. A change of records that another process
 left pending holds its zone the same way once the server meets it. Where the server meets a row of a
-change of records in `control.sqlite` that does not read, the request answers 500 `ledger-unread`.
+change of records in `control.sqlite` that does not read, the request answers 500 `row-unread`.
 Nothing then says which journal that change can change, so every zone is held until the server
 stops, and each refusal says `does not read`. The next start reads the ledger again.
 
