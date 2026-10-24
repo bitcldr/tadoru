@@ -106,6 +106,14 @@ test("the review and the save of a settings form use the form for one with a cou
     [restartPhrase([change(true)]), "1 setting applies only after a restart of the server."],
     [restartPhrase([change(true), change(true)]), "2 settings apply only after a restart of the server."],
     [savedPhrase(42), "Changes saved as revision 42"],
+    [
+      { key: "settings.waitsRestart", values: { count: 1 } },
+      "1 saved setting of This node waits for a restart of the server.",
+    ],
+    [
+      { key: "settings.waitsRestart", values: { count: 2 } },
+      "2 saved settings of This node wait for a restart of the server.",
+    ],
     [pickFirstPhrase(1), "Pick a value for 1 setting first"],
     [pickFirstPhrase(3), "Pick a value for 3 settings first"],
     [stillStoredPhrase({ column: "name", rows: 1, clear_with: clear }), "The query log still holds the names of 1 row"],

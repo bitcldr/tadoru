@@ -92,7 +92,9 @@ The design stays small, so a change after the review is cheap.
   change came first, the server answers 409. The console never builds a tag from a revision
   number (ADR-029).
 - The rollback uses the resend rule and the outcomes of `sendGuarded` in `01-forms.md`. The toast
-  says "Rolled back to revision 38 as revision 44". Then the page reads the list again.
+  says "Rolled back to revision 38 as revision 44". A rollback that leaves settings in
+  `waits_for_restart` also gives the toast of `restartNotices`. Then the page reads the list
+  again.
 - The key follows the rule of the form. After an `unknown` outcome, the page keeps the key for
   that revision. A second "Roll back" of the same revision then sends the same key.
 - A 409 `/problems/stale-revision` reads the list again, with the toast "Another change came

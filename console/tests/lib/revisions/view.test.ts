@@ -284,6 +284,11 @@ test("afterRollBack gives the toasts of each outcome", () => {
     { kind: "saved", phrase: rolledBackPhrase(38, 44), revision: 44 },
     { kind: "info", phrase: { key: "settings.stillStored.client", values: { count: 3 } } },
   ])
+  const waiting = afterRollBack(sent, { kind: "saved", revision: 44, stillStored: [], waits: ["udp_workers"] })
+  assert.deepEqual(waiting.notices, [
+    { kind: "saved", phrase: rolledBackPhrase(38, 44), revision: 44 },
+    { kind: "info", phrase: { key: "settings.waitsRestart", values: { count: 1 } } },
+  ])
   assert.deepEqual(afterRollBack(sent, { kind: "conflict", problem: PROBLEM }).notices, [
     { kind: "info", phrase: stalePhrase() },
   ])

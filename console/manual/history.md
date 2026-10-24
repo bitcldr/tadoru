@@ -89,6 +89,9 @@ The rollback can turn "Store the names" or "Store the clients" off. Then another
 "The query log still holds the names of 4,120 rows". The old rows keep that data until the
 query log removes them.
 
+If the rollback changes a setting of This node that waits for a restart, such as "UDP workers",
+another message says "1 saved setting of This node waits for a restart of the server.".
+
 ## When the rollback fails
 
 - "Another change came first. Look at the list again before you roll back.": somebody saved a
