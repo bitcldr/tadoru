@@ -592,6 +592,63 @@ fn a_settlement_that_does_not_land_holds_or_stops_the_zone() {
     }
 }
 
+/// A command of the prefix `records:` with no row, whose frame the journal holds, has no stored
+/// answer: the generic recovery does not activate it, its zone stops, and it stays at `received`
+/// (R8P-003). The zone that holds the frame stops, where the ledger gives the command another
+/// zone too, and the other zone serves (R8A-005). With no frame, it is discarded, as before.
+#[test]
+fn a_change_of_records_with_no_row_and_a_frame_stops_its_zone() {
+    for (case, step) in [
+        ("a frame", LandStep::Append),
+        ("a frame, the ledger naming another zone", LandStep::Append),
+        ("no frame", LandStep::Row),
+    ] {
+        let (dir, manager, _live) = two_zones();
+        let (key, command) = crashed(&manager, "k1", step);
+        manager
+            .control
+            .lock_for_tests()
+            .execute_batch(&format!(
+                "DROP TRIGGER record_change_pending_stays;
+                 DELETE FROM record_changes WHERE key_id = x'{}';",
+                key.octets()
+                    .iter()
+                    .map(|octet| format!("{octet:02x}"))
+                    .collect::<String>()
+            ))
+            .unwrap();
+        if case == "a frame, the ledger naming another zone" {
+            manager
+                .control
+                .lock_for_tests()
+                .execute(
+                    "UPDATE command_zones SET zone = 'other-test' WHERE command = ?1",
+                    [command.as_str()],
+                )
+                .unwrap();
+        }
+        drop(manager);
+        let (manager, live, _replayed, recovered) = restarted_recovered(&dir);
+        match case {
+            "a frame" | "a frame, the ledger naming another zone" => {
+                assert_eq!(stop_of(&live, &super::other_id()), None, "{case}");
+                let reason = stop_of(&live, &id()).unwrap_or_else(|| panic!("{case}"));
+                assert!(
+                    reason.contains("it has no row") && reason.contains(command.as_str()),
+                    "{reason}"
+                );
+                assert_eq!(state_of(&manager, &command), CommandState::Received);
+                assert!(recovered.waiting.contains(&command));
+            }
+            _ => {
+                assert_eq!(stop_of(&live, &id()), None);
+                assert_eq!(state_of(&manager, &command), CommandState::Failed);
+                assert!(recovered.discarded.contains(&command));
+            }
+        }
+    }
+}
+
 /// A pending row of example-test under `key` at `sequence` of the journal of its file, as a
 /// landing makes it before its append, under the revision that `live` serves. Gives its key and
 /// its command.
@@ -694,4 +751,127 @@ fn two_pending_rows_of_one_zone_stop_it() {
             );
         }
     }
+}
+
+/// The thaws that the running generation commits go into the journal before the rows are read: a
+/// pending row after a thaw that the last run did not append is decided against the journal with
+/// the thaw, which holds the marks of the revision (break P2). Read before the thaw, the journal
+/// lacks the head mark, and the row would stay pending.
+#[test]
+fn a_pending_row_is_decided_after_the_thaw_of_its_zone() {
+    let (dir, frozen) = crate::command::updates::tests::thaw_not_appended();
+    let control = state::ControlStore::open(&dir.path().join("state")).unwrap();
+    let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
+    let revision = manager.generations.current().unwrap().unwrap();
+    let sent = submission("example-test", "k1", None, "op");
+    let state::RecordStart::Pending { outcomes, .. } =
+        crate::command::record_submit::tests::pending()
+    else {
+        unreachable!("pending() is pending");
+    };
+    let place = state::RecordPlace::new(state::JournalPlace {
+        journal: file_journal(&dir),
+        sequence: frozen.sequence + 2,
+    })
+    .unwrap();
+    let request = state::RecordRequest {
+        key: sent.key(),
+        caller: "acct-1",
+        fingerprint: sent.change().fingerprint(),
+        precondition: None,
+        revision,
+        zone: "example-test",
+        user: "op",
+        counts_shared_quotas: true,
+        summary: "a change after the thaw",
+    };
+    control
+        .start_record_change(
+            &request,
+            &crate::command::record_submit::RECORD_LIMITS,
+            &state::JournalBases::new(revision),
+            450,
+            |_| state::RecordStart::Pending { place, outcomes },
+        )
+        .unwrap();
+    drop((control, manager));
+    let (manager, _live, _replayed, recovered) = restarted_recovered(&dir);
+    assert_eq!(recovered.thawed, [id()]);
+    assert_eq!(recovered.settled.len(), 1, "{recovered:?}");
+    assert!(matches!(
+        row(&manager, &sent.key()).result(),
+        state::RecordResult::Settled {
+            settled: state::RecordSettled::Failed { .. },
+            ..
+        }
+    ));
+}
+
+/// A change of records at `received` holds back the prune of its journal by itself, with no entry
+/// of the barrier, so no writer moves the base past its place (ADR-170 point 2, break B1).
+#[test]
+fn a_change_that_waits_holds_back_the_prune_of_its_journal() {
+    let (dir, manager, live, journal_id) = crate::command::updates::tests::due_for_a_prune();
+    assert!(!manager.prune_leaves_for_tests(&id()), "the prune is due");
+    let revision = live.snapshot().revision;
+    let sent = submission("example-test", "k1", None, "op");
+    let state::RecordStart::Pending { outcomes, .. } =
+        crate::command::record_submit::tests::pending()
+    else {
+        unreachable!("pending() is pending");
+    };
+    let last = zone::journal::read(&std::fs::read(journal(&dir)).unwrap())
+        .unwrap()
+        .transactions
+        .last()
+        .map_or(0, |(transaction, _)| transaction.sequence);
+    let place = state::RecordPlace::new(state::JournalPlace {
+        journal: journal_id,
+        sequence: last + 1,
+    })
+    .unwrap();
+    let request = state::RecordRequest {
+        key: sent.key(),
+        caller: "acct-1",
+        fingerprint: sent.change().fingerprint(),
+        precondition: None,
+        revision,
+        zone: "example-test",
+        user: "op",
+        counts_shared_quotas: true,
+        summary: "a change that waits",
+    };
+    manager
+        .control
+        .start_record_change(
+            &request,
+            &crate::command::record_submit::RECORD_LIMITS,
+            &manager.journal_bases(revision).unwrap(),
+            450,
+            |_| state::RecordStart::Pending { place, outcomes },
+        )
+        .unwrap();
+    assert!(manager.owed_barrier(&id()).is_none());
+    assert!(manager.prune_leaves_for_tests(&id()));
+}
+
+/// The manual says what a restore does with a change of the archive that was still pending: it
+/// stays pending and holds its zone, as the start keeps a row whose journal the running revision
+/// does not read (ADR-170, break P3).
+#[test]
+fn the_manual_keeps_a_pending_change_of_an_archive_pending() {
+    let page = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../manual/backup.md"),
+    )
+    .unwrap()
+    .split_whitespace()
+    .collect::<Vec<_>>()
+    .join(" ");
+    assert!(
+        page.contains(
+            "a change of the archive that was still pending stays pending after the restore"
+        ),
+        "manual/backup.md"
+    );
+    assert!(!page.contains("settles in the recovery of the next start"));
 }
