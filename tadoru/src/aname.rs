@@ -690,7 +690,7 @@ fn wait_after_skip(skips: u32) -> Duration {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests {
+pub(crate) mod tests {
     use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
     use dns_proto::{Class, Message, Opcode, Question};
@@ -792,7 +792,7 @@ mod tests {
 
     /// Somewhere to keep what was logged, so the test can read it.
     #[derive(Clone, Default)]
-    struct Kept(Arc<std::sync::Mutex<Vec<u8>>>);
+    pub(crate) struct Kept(Arc<std::sync::Mutex<Vec<u8>>>);
 
     impl std::io::Write for Kept {
         fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
@@ -818,7 +818,7 @@ mod tests {
 
     impl Kept {
         /// What was logged so far.
-        fn text(&self) -> String {
+        pub(crate) fn text(&self) -> String {
             String::from_utf8_lossy(
                 &self
                     .0
@@ -838,7 +838,7 @@ mod tests {
         /// then reads as never wanted, and this test logs nothing. With two dispatchers, the
         /// interest comes from every dispatcher alive, this one included. Found as a test that
         /// logged nothing in about one full run in twelve.
-        fn subscriber(&self, level: tracing::Level) -> impl tracing::Subscriber + use<> {
+        pub(crate) fn subscriber(&self, level: tracing::Level) -> impl tracing::Subscriber + use<> {
             static SECOND: std::sync::LazyLock<tracing::Dispatch> =
                 std::sync::LazyLock::new(|| {
                     tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default())

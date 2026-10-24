@@ -7,7 +7,14 @@ call the API, and it writes the file for you.
 
 Most changes take effect with no restart. Four wait for the next start: moving the metrics
 endpoint, turning it off, changing `udp_workers` for an address that is already served, and a
-longer `clock_grace_minutes`.
+longer `clock_grace_minutes`. A new address in `listen` takes the new `udp_workers` at once. With
+`udp_workers = 0`, a restart starts one worker per core. So once the machine gains or loses cores,
+an address already served waits for a restart too.
+
+The server says when a change waits. The answer of a change through the API names each setting
+that waits in `waits_for_restart`. `GET /api/info` names them for the running revision. The log
+gives one warning for each of the four changes, with the setting named. The commit that makes the
+change gives it, and each later commit gives it again, up to the next start.
 
 A hand edit and an API write can race, and one of the two can be lost. A save that lands
 between the API reading the file and replacing it overwrites what the API wrote, or the
