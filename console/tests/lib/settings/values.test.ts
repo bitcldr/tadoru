@@ -2,7 +2,9 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import { FIELDS, type Field } from "../../../lib/settings/fields.ts"
-import { flatten, inputOf, sameValue, valueOf, valueShape } from "../../../lib/settings/values.ts"
+import { rulesOf, withRules } from "../../../lib/settings/rules.ts"
+import { canReset, flatten, inputOf, sameValue, shownInput, valueOf, valueShape } from "../../../lib/settings/values.ts"
+import { readFixture } from "../../helpers.ts"
 
 function field(key: string): Field {
   const found = FIELDS.find((entry) => entry.key === key)
@@ -159,4 +161,48 @@ test("a value shows no value, an empty list and an empty text as not set", () =>
   assert.deepEqual(valueShape(["1.1.1.1", 53]), { kind: "list", entries: ["1.1.1.1", "53"] })
   assert.deepEqual(valueShape("127.0.0.1:9100"), { kind: "text", text: "127.0.0.1:9100" })
   assert.deepEqual(valueShape(0), { kind: "text", text: "0" })
+})
+
+const RULES = { server: rulesOf(readFixture(), "server"), node: rulesOf(readFixture(), "node") }
+
+function ruled(key: string): Field {
+  const field = FIELDS.find((entry) => entry.key === key)
+  assert.ok(field, key)
+  return withRules(field, RULES[field.file])
+}
+
+test("valueOf of null is null, which puts the setting back to its default", () => {
+  assert.deepEqual(valueOf(ruled("max_retries"), null), { ok: true, value: null })
+  assert.deepEqual(valueOf(ruled("hedge"), null), { ok: true, value: null })
+})
+
+test("canReset offers the default only for a value that differs from it", () => {
+  assert.equal(canReset(ruled("max_retries"), 4), true)
+  assert.equal(canReset(ruled("max_retries"), 2), false)
+  assert.equal(canReset(ruled("hedge"), false), true)
+  assert.equal(canReset(ruled("hedge"), true), false)
+  assert.equal(canReset(ruled("listen"), ["0.0.0.0:53"]), true)
+  assert.equal(canReset(ruled("listen"), ["127.0.0.1:5300"]), false)
+})
+
+test("canReset of a setting with no default needs a value that is not empty", () => {
+  assert.equal(canReset(ruled("name"), "dns1"), true)
+  assert.equal(canReset(ruled("name"), null), false)
+  assert.equal(canReset(ruled("name"), ""), false)
+})
+
+test("canReset gives false with no rules, for a read-only field and for a table", () => {
+  const plain = FIELDS.find((entry) => entry.key === "max_retries")
+  assert.ok(plain)
+  assert.equal(canReset(plain, 4), false)
+  assert.equal(canReset(ruled("api_listen"), ["127.0.0.1:8453"]), false)
+  assert.equal(canReset(ruled("forward"), [{ name: "corp." }]), false)
+})
+
+test("shownInput shows the default for a null input, and the input otherwise", () => {
+  assert.equal(shownInput(ruled("max_retries"), null), "2")
+  assert.equal(shownInput(ruled("hedge"), null), true)
+  assert.equal(shownInput(ruled("listen"), null), "127.0.0.1:5300")
+  assert.equal(shownInput(ruled("name"), null), "")
+  assert.equal(shownInput(ruled("max_retries"), "7"), "7")
 })

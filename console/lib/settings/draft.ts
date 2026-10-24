@@ -47,8 +47,9 @@ export function newDraft(base: Readonly<Record<string, unknown>>, etag: string |
 }
 
 // The draft after one input of the user. An input that gives the value of
-// base again is no change, and an empty input on a null value is no change
-// too, because the console never sends a null (C6). A key with no editable
+// base again is no change. An empty input on a null value is no change too:
+// only "Use the default" sends a null (C6), and a null value has nothing to
+// put back. A key with no editable
 // field takes no edit. When no edit is left, the pending save goes too.
 export function editDraft(draft: Draft, key: string, input: Input): Draft {
   const field = EDITABLE.get(key)
@@ -126,6 +127,7 @@ export function revisionOf(etag: string | undefined): number | null {
 
 function isNoChange(field: Field, old: unknown, input: Input): boolean {
   if (old === null || old === undefined) {
+    if (input === null) return true
     return typeof input === "string" ? input.trim() === "" : input === inputOf(field, old)
   }
   const parsed = valueOf(field, input)

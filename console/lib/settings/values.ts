@@ -13,7 +13,8 @@ import type { Field } from "./fields.ts"
 export type Answer = Readonly<Record<string, unknown>>
 
 // The input of a field: a boolean for a switch, and text for the others.
-export type Input = string | boolean
+// null puts the setting back to its default (C6).
+export type Input = string | boolean | null
 
 export type Parsed = { ok: true; value: SettingValue } | { ok: false; problem: Phrase }
 
@@ -38,7 +39,7 @@ export function flatten(answer: Answer): Record<string, unknown> {
 // The input of a value. A list joins its entries with a line break. A null
 // gives an empty input, or an off switch. A table shows in its own read-only
 // view, so it has no input.
-export function inputOf(field: Field, value: unknown): Input {
+export function inputOf(field: Field, value: unknown): string | boolean {
   if (field.kind === "switch") return value === true
   if (value === null || value === undefined || field.kind === "table") return ""
   if (Array.isArray(value)) return value.map(String).join("\n")
@@ -47,6 +48,7 @@ export function inputOf(field: Field, value: unknown): Input {
 
 // The value of an input, or the problem with its shape.
 export function valueOf(field: Field, input: Input): Parsed {
+  if (input === null) return { ok: true, value: null }
   if (field.kind === "switch") return { ok: true, value: input === true }
   const text = String(input)
   switch (field.kind) {
@@ -68,6 +70,24 @@ export function valueOf(field: Field, input: Input): Parsed {
     default:
       return { ok: true, value: text }
   }
+}
+
+// True when "Use the default" can change the setting: the schema gave its
+// rules, the form can change it, and the value differs from the default. A
+// setting with no default goes back to none, so it needs a value that is not
+// empty. The read fills a key that the file leaves out with its default, so
+// a value equal to the default gives no button.
+export function canReset(field: Field, value: unknown): boolean {
+  if (field.ruled !== true || field.readOnly || field.kind === "table") return false
+  if (value === null || value === undefined) return false
+  if (field.initial === undefined) return value !== "" && !(Array.isArray(value) && value.length === 0)
+  return !sameValue(value, field.initial)
+}
+
+// The input that a field shows: the input of the user, or for "Use the
+// default" the input of the default.
+export function shownInput(field: Field, input: Input): string | boolean {
+  return input === null ? inputOf(field, field.initial ?? null) : input
 }
 
 // Compares two values in depth. A list compares entry by entry, in order, and

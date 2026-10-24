@@ -11,9 +11,12 @@ import { type Input, valueOf, valueShape } from "@/lib/settings/values"
 // of a list on its own line, or the text in the mono face. The view of a
 // viewer, the review list and a field in conflict all use it, so the same
 // value reads the same everywhere. With a field, a whole number shows its
-// unit. Each part is a span, so it fits inside a label too.
-export function ValueView({ value, field }: { value: unknown; field?: Field }) {
+// unit. Each part is a span, so it fits inside a label too. `sent` marks a
+// value that a save sends: there a null puts the setting back to its
+// default (C6), so it says "The default".
+export function ValueView({ value, field, sent = false }: { value: unknown; field?: Field; sent?: boolean }) {
   const { t } = useTranslation()
+  if (sent && value === null) return <span className="text-muted-foreground">{t("settings.defaultValue")}</span>
   const shape = valueShape(value)
   switch (shape.kind) {
     case "switch":

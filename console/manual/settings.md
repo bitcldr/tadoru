@@ -87,8 +87,7 @@ settings says "The console cannot read the rules of the server. Limits, defaults
 marks are missing.". Reload the page to try again.
 
 If the file leaves a setting out and the setting has no default, the field says "Not set". A list
-of words then starts on "Not set" too. The console cannot remove a setting from the file. If you
-empty such a field, the form counts no change.
+of words then starts on "Not set" too. If you empty such a field, the form counts no change.
 
 Some settings show a small table, such as "Forwarding by name". The console cannot change these
 settings yet. The line under the table says "Edit these in server.toml on the server. The
@@ -97,6 +96,18 @@ console cannot change them yet".
 If the server sends a setting that the console does not know, the form shows it in the last
 tab, "Other settings". The tab shows only when there is such a setting. That tab shows the name and the value, and you cannot change them
 there. A newer server can add a setting before the console knows it.
+
+### Use the default
+
+If a setting holds another value than its default, "Use the default" shows under its field.
+
+1. Click "Use the default". The field then shows the default, and a line says "The save puts this
+   setting back to its default.".
+2. Save the changes as usual. The review list shows "The default" as the new value.
+
+To keep the value instead, click "Keep the value". The server takes the setting out of the file,
+so a later release can bring a new default. A setting with no default, such as "Node name", goes
+back to no value.
 
 ### Your changes
 

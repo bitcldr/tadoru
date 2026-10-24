@@ -17,8 +17,13 @@ function field(key: string): Field {
 }
 
 test("rulesOf takes the limits from the body schema and the default from the read schema", () => {
-  assert.deepEqual(SERVER.get("failure_ttl"), { restart: false, least: 1, most: 300, fallback: 60 })
-  assert.deepEqual(SERVER.get("cache_bytes"), { restart: false, least: 32768, fallback: 67108864 })
+  assert.deepEqual(SERVER.get("failure_ttl"), { restart: false, least: 1, most: 300, fallback: 60, initial: 60 })
+  assert.deepEqual(SERVER.get("cache_bytes"), {
+    restart: false,
+    least: 32768,
+    fallback: 67108864,
+    initial: 67108864,
+  })
 })
 
 test("rulesOf gives the closed words without null, in the order of the server", () => {
@@ -27,14 +32,27 @@ test("rulesOf gives the closed words without null, in the order of the server", 
 })
 
 test("rulesOf finds the default of a [zones] setting in the schema that zones refers to", () => {
-  assert.deepEqual(SERVER.get("zones.retry"), { restart: false, least: 0, most: 2147483647, fallback: 900 })
+  assert.deepEqual(SERVER.get("zones.retry"), {
+    restart: false,
+    least: 0,
+    most: 2147483647,
+    fallback: 900,
+    initial: 900,
+  })
   assert.equal(SERVER.get("zones.serial")?.fallback, "increment")
   assert.equal(SERVER.get("zones.name_server")?.fallback, undefined)
 })
 
 test("rulesOf counts the entries of a list and the characters of a text", () => {
-  assert.deepEqual(SERVER.get("rebind_nat64"), { restart: false, most: 4 })
+  assert.deepEqual(SERVER.get("rebind_nat64"), { restart: false, most: 4, initial: [] })
   assert.deepEqual(NODE.get("name"), { restart: false, least: 1, most: 63 })
+})
+
+test("rulesOf keeps the default of any type as initial, and none where there is none", () => {
+  assert.deepEqual(NODE.get("listen")?.initial, ["127.0.0.1:5300"])
+  assert.equal(SERVER.get("hedge")?.initial, true)
+  assert.equal(NODE.get("name")?.initial, undefined)
+  assert.equal(SERVER.get("zones.name_server")?.initial, undefined)
 })
 
 test("rulesOf marks x-restart, and keeps no list as a default", () => {
@@ -79,6 +97,8 @@ test("withRules puts the rules on the field", () => {
     least: 0,
     most: 256,
     fallback: 0,
+    initial: 0,
+    ruled: true,
   })
 })
 

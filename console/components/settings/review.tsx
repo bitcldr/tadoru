@@ -88,7 +88,7 @@ export function Review({ file, changes, blocked, tagged, saving, onSave }: Revie
                       <ValueView value={change.old} />
                     </td>
                     <td className="px-3 py-2">
-                      <ValueView value={change.new} />
+                      <ValueView value={change.new} sent />
                     </td>
                   </tr>
                 ))}

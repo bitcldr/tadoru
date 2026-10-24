@@ -238,7 +238,7 @@ function FormTabs(props: FormTabsProps) {
                         key={field.key}
                         field={field}
                         value={value}
-                        input={edited ?? inputOf(field, value)}
+                        input={edited !== undefined ? edited : inputOf(field, value)}
                         changed={edited !== undefined}
                         error={changes.errors[field.key]}
                         refusal={refusal?.field === field.key ? problemText(refusal.problem, t) : undefined}

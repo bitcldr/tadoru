@@ -33,9 +33,14 @@ export function ConflictChoice({ id, field, conflict, theirs, onPick }: Conflict
   // The value of the user, as the save would send it. An input that does
   // not parse shows as it was typed.
   const parsed = valueOf(field, conflict.mine)
-  const choices: { pick: Choice; label: string; value: unknown }[] = [
-    { pick: "mine", label: t("settings.yourValue"), value: parsed.ok ? parsed.value : conflict.mine },
-    { pick: "theirs", label: t("settings.theirValue", { revision: conflict.revision ?? "" }), value: theirs },
+  const choices: { pick: Choice; label: string; value: unknown; sent: boolean }[] = [
+    { pick: "mine", label: t("settings.yourValue"), value: parsed.ok ? parsed.value : conflict.mine, sent: true },
+    {
+      pick: "theirs",
+      label: t("settings.theirValue", { revision: conflict.revision ?? "" }),
+      value: theirs,
+      sent: false,
+    },
   ]
   return (
     <RadioGroup
@@ -51,7 +56,7 @@ export function ConflictChoice({ id, field, conflict, theirs, onPick }: Conflict
           <RadioGroupItem value={choice.pick} className="mt-0.5" />
           <span className="flex min-w-0 flex-col items-start gap-1">
             <span className="font-medium">{choice.label}</span>
-            <ValueView value={choice.value} field={field} />
+            <ValueView value={choice.value} field={field} sent={choice.sent} />
           </span>
         </Label>
       ))}

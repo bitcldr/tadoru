@@ -214,3 +214,11 @@ test("revisionOf follows a change of one character of a tag of the server", () =
     assert.equal(revisionOf(broken), null, broken)
   }
 })
+
+test("a null input puts a setting back to its default, and is no change on a null value", () => {
+  const draft = newDraft({ max_retries: 4, metrics_listen: null }, serverTag(7))
+  const reset = editDraft(draft, "max_retries", null)
+  assert.deepEqual(changesOf(reset).changes, [{ key: "max_retries", old: 4, new: null, restart: false }])
+  assert.deepEqual(bodyOf(changesOf(reset).changes), { max_retries: null })
+  assert.deepEqual(editDraft(draft, "metrics_listen", null).edits, {})
+})
