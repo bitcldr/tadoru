@@ -425,6 +425,10 @@ pub struct ConfigManager {
     /// lives in the binary. `config` cannot call `server` (the crate map runs the
     /// other way), so the binary hands the check in.
     preflight: Option<Preflight>,
+    /// What a dry run checks of a generation beside the checks of its set: every refusal of the
+    /// preflight that binds nothing (`10-web-console/03-settings-forms.md`). The save never runs
+    /// it, because the preflight runs each of those refusals itself.
+    check: Option<Check>,
     /// What makes the new generation the one being served.
     ///
     /// Called with the lock still held, **before** the publish. That is what makes
@@ -543,6 +547,13 @@ pub struct UpdatesWaiting {
 /// [`Committed`] apply: do not call back into the manager, and do not be slow.
 pub type Preflight = Box<dyn Fn(&Snapshot) -> Result<(), String> + Send + Sync>;
 
+/// The half of a [`Preflight`] that binds nothing, for a dry run, which holds no port.
+///
+/// `Ok` means the change can be served as far as a check that binds nothing can say. `Err`
+/// carries what to tell the operator. Called with the config manager's lock held, under the
+/// rules of [`Preflight`].
+pub type Check = Box<dyn Fn(&Snapshot) -> Result<(), String> + Send + Sync>;
+
 /// Run before the generation is published, to make it the one being served.
 ///
 /// It returns nothing, because there is nothing it can refuse: what could fail
@@ -608,6 +619,7 @@ impl ConfigManager {
             closing: std::sync::atomic::AtomicBool::new(false),
             live: None,
             preflight: None,
+            check: None,
             commit: None,
             zones_commit: None,
             updates_waiting: None,
@@ -640,6 +652,13 @@ impl ConfigManager {
     #[must_use]
     pub fn with_preflight(mut self, preflight: Preflight) -> Self {
         self.preflight = Some(preflight);
+        self
+    }
+
+    /// Check this in a dry run, in place of the preflight, and refuse the change when it fails.
+    #[must_use]
+    pub fn with_check(mut self, check: Check) -> Self {
+        self.check = Some(check);
         self
     }
 
@@ -1611,6 +1630,11 @@ impl ConfigManager {
     /// Everything here is undoable by not having happened: a failure leaves the
     /// pointer where it was. Step 5 is the caller's, because a failure there is
     /// a different thing.
+    ///
+    /// Three steps, in this order (`10-web-console/03-settings-forms.md`): the next set
+    /// ([`ConfigManager::next_set`]), its judgment ([`ConfigManager::judge`]), and then the
+    /// preflight, the stage and the flip here. The first two write nothing. A dry run runs them, then
+    /// [`ConfigManager::check_judged`] in place of the preflight.
     fn stage_and_flip(
         &self,
         command: &Command,
@@ -1618,6 +1642,100 @@ impl ConfigManager {
         now: i64,
     ) -> Result<Flipped, CommandError> {
         let current = self.generations.current().map_err(CommandError::Invalid)?;
+        let next = self.next_set(command, current, now)?;
+        let Judged {
+            snapshot,
+            replay,
+            marks,
+            unmoved,
+        } = self.judge(command, revision, current, &next, now)?;
+        let NextSet {
+            files,
+            deletions,
+            serial_notes,
+            ..
+        } = next;
+
+        // What cannot be published, checked before anything moves, on the set that the generation
+        // serves, as the recovery runs it. A listener that cannot bind is a fact about the
+        // machine, and it fails here rather than after a snapshot has promised it.
+        if let Some(preflight) = &self.preflight
+            && let Err(problem) = preflight(&snapshot)
+        {
+            return Err(self.hook_refusal(problem));
+        }
+        let staged = self
+            .generations
+            .stage_with_marks(revision, current, &files, deletions, marks)?;
+        let generation = staged.generation().clone();
+
+        // 3. Mark it staged, with what was staged, so a restart can finish it.
+        self.control.stage(&command.id, &generation.to_bytes()?)?;
+        #[cfg(test)]
+        crash_point(CrashBefore::Flip);
+
+        // 4. Flip the pointer. This is the point of no return. A crash between
+        //    here and step 5 leaves a generation active and a command reading
+        //    `staged`. The recovery sees that the pointer already names the
+        //    revision, and finishes the command as activated, without the checks.
+        // The warnings of the serials of a rollback come first, because a recovery that finishes
+        // the command after a crash past the flip does not make them again. Review found them lost.
+        for note in &serial_notes {
+            note.log();
+        }
+        self.generations.activate(staged)?;
+        #[cfg(test)]
+        crash_point(CrashBefore::UnmovedWarning);
+        for (zone, before, after) in unmoved {
+            tracing::warn!(
+                zone = %zone,
+                serial = after,
+                before,
+                "the records of the zone changed and its serial did not move forward, so a \
+                 secondary keeps the old records. Raise the serial in the SOA record"
+            );
+        }
+        Ok(Flipped {
+            generation,
+            snapshot,
+            replay,
+        })
+    }
+
+    /// Run the hook of [`ConfigManager::with_check`] on the snapshot of a set that
+    /// [`ConfigManager::judge`] passed, for a dry run. A refusal reads as a refusal of the
+    /// preflight.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the dry run of `03-settings-forms.md` calls it")
+    )]
+    fn check_judged(&self, judged: &Judged) -> Result<(), CommandError> {
+        match &self.check {
+            Some(check) => check(&judged.snapshot).map_err(|problem| self.hook_refusal(problem)),
+            None => Ok(()),
+        }
+    }
+
+    /// The refusal of a change by the problem that a hook of the binary gave, the preflight or the
+    /// check.
+    fn hook_refusal(&self, problem: String) -> CommandError {
+        CommandError::Invalid(ConfigError::invalid(
+            &self.roots.config.path,
+            "configuration",
+            problem,
+        ))
+    }
+
+    /// The first step of a save: the file set that `command` makes from revision `current`, with
+    /// what it deletes. A command written against a revision that is not `current` is refused
+    /// first. It writes nothing. A checkpoint takes the build that
+    /// [`ConfigManager::checkpoint`] prepared under this lock, so a second call builds again.
+    fn next_set(
+        &self,
+        command: &Command,
+        current: Option<u64>,
+        now: i64,
+    ) -> Result<NextSet, CommandError> {
         self.check_not_stale(command, current)?;
 
         // 2. Build the new file set, check that it is a configuration this
@@ -1670,7 +1788,36 @@ impl ConfigManager {
             },
             _ => Vec::new(),
         };
+        let mut deletions = deletions_in(&command.payload);
+        deletions.extend(rolled_back_deletions);
+        Ok(NextSet {
+            files,
+            deletions,
+            checkpoint,
+            serial_notes,
+        })
+    }
 
+    /// The second step of a save: whether the set `next`, made from revision `current`, is one
+    /// that this server can run as revision `revision`, and the snapshot that it serves. It runs
+    /// every refusal of the set: the freeze of a zone, `validate`, the rule of a new negative
+    /// trust anchor, the rule of a hand edit, the replay of the journals and the room of the set.
+    /// It writes nothing, and reads the journals as the next start does.
+    ///
+    /// It keeps what the save keeps in memory: the room check notes each zone due for room where
+    /// it refuses or warns. The preflight is the save's, after this. A dry run runs
+    /// [`ConfigManager::check_judged`] in its place.
+    fn judge(
+        &self,
+        command: &Command,
+        revision: u64,
+        current: Option<u64>,
+        next: &NextSet,
+        now: i64,
+    ) -> Result<Judged, CommandError> {
+        let NextSet {
+            files, checkpoint, ..
+        } = next;
         // Validating **is** building what the server will run. A generation that
         // validated can therefore always be published, because the value was
         // already made here. Building it after activation instead left the
@@ -1679,8 +1826,8 @@ impl ConfigManager {
         // A command that changes a file of a frozen zone, and a rollback over one, are refused
         // before the files are checked, so a broken edit of a frozen zone meets the freeze first
         // (`09-authoritative-zones/06-freeze-thaw.md`).
-        self.check_frozen(&command.payload, current, &files)?;
-        let checked = validate(&files, &self.roots, revision)?;
+        self.check_frozen(&command.payload, current, files)?;
+        let checked = validate(files, &self.roots, revision)?;
         // The refusals that read the clock (`07-dnssec-validation/04-trust-anchors.md`). `Adopt`
         // takes what a start or a restore finds, and a start that refused it takes DNS down. A
         // rollback is the way out of a bad revision. The NTA task publishes no entry while the
@@ -1714,8 +1861,6 @@ impl ConfigManager {
             .map(|zone| zone.id().clone())
             .collect();
 
-        let mut deletions = deletions_in(&command.payload);
-        deletions.extend(rolled_back_deletions);
         // Where the journal of each zone stands, with the base of the parent generation where the
         // journal is the same one (ADR-070).
         // The marks of the parent, read through the guard that the record names its revision.
@@ -1734,7 +1879,7 @@ impl ConfigManager {
             None => None,
         };
         // A hand edit of a dynamic zone is refused (`09-authoritative-zones/06-freeze-thaw.md`).
-        self.check_hand_edit(&command.payload, parent.as_ref(), &files)?;
+        self.check_hand_edit(&command.payload, parent.as_ref(), files)?;
         let zones_dir = self.roots.state.path.join(crate::zones::DIR);
         // A rollback and a restore put back the files of another generation, so neither lets a
         // journal with history be marked, the parent's lists still hold, and a zone whose journal
@@ -1750,7 +1895,7 @@ impl ConfigManager {
         let unchanged_zones = zone_ids
             .iter()
             .map(|zone| {
-                let unchanged = match self.zone_unchanged(parent.as_ref(), &files, zone) {
+                let unchanged = match self.zone_unchanged(parent.as_ref(), files, zone) {
                     Ok(unchanged) => unchanged,
                     Err(UnverifiedParent(error)) if !put_back => return Err(error),
                     Err(UnverifiedParent(error)) => {
@@ -1841,7 +1986,7 @@ impl ConfigManager {
         let mut marks = crate::journal::marks(&zones_dir, &zone_ids, lineage, &behind);
         // The file of a checkpoint holds the zone at its head, so the head is its base too, and
         // the zone is no longer listed (ADR-070, ADR-074).
-        if let Some((zone, head)) = &checkpoint {
+        if let Some((zone, head)) = checkpoint {
             marks.unmarked.retain(|listed| listed != zone.as_str());
             let checkpointed = crate::generation::ZoneMarks {
                 zone: zone.as_str().to_string(),
@@ -1860,7 +2005,7 @@ impl ConfigManager {
         // The thaw makes its own mark the base and the head of its zone, the zone is no longer
         // listed, and the generation commits the thaw (`06-freeze-thaw.md`).
         if let Payload::Thaw { zone, thaw, .. } = &command.payload {
-            self.check_thaw(zone, thaw, &files, (current, &command.id))?;
+            self.check_thaw(zone, thaw, files, (current, &command.id))?;
             let journal = self.journal_reading(zone)?.header.id.octets();
             let mark = thaw.mark(journal).map_err(|error| {
                 CommandError::Invalid(ConfigError::invalid(
@@ -1889,58 +2034,16 @@ impl ConfigManager {
         // zones that this generation serves (ADR-096).
         self.check_generation_room(
             room::Check::Write(&command.payload),
-            (&files, &marks),
+            (files, &marks),
             (&snapshot, &replay),
             (parent.as_ref(), &unchanged),
         )?;
 
-        // What cannot be published, checked before anything moves, on the set that the generation
-        // serves, as the recovery runs it. A listener that cannot bind is a fact about the
-        // machine, and it fails here rather than after a snapshot has promised it.
-        if let Some(preflight) = &self.preflight
-            && let Err(problem) = preflight(&snapshot)
-        {
-            return Err(CommandError::Invalid(ConfigError::invalid(
-                &self.roots.config.path,
-                "configuration",
-                problem,
-            )));
-        }
-        let staged = self
-            .generations
-            .stage_with_marks(revision, current, &files, deletions, marks)?;
-        let generation = staged.generation().clone();
-
-        // 3. Mark it staged, with what was staged, so a restart can finish it.
-        self.control.stage(&command.id, &generation.to_bytes()?)?;
-        #[cfg(test)]
-        crash_point(CrashBefore::Flip);
-
-        // 4. Flip the pointer. This is the point of no return. A crash between
-        //    here and step 5 leaves a generation active and a command reading
-        //    `staged`. The recovery sees that the pointer already names the
-        //    revision, and finishes the command as activated, without the checks.
-        // The warnings of the serials of a rollback come first, because a recovery that finishes
-        // the command after a crash past the flip does not make them again. Review found them lost.
-        for note in &serial_notes {
-            note.log();
-        }
-        self.generations.activate(staged)?;
-        #[cfg(test)]
-        crash_point(CrashBefore::UnmovedWarning);
-        for (zone, before, after) in unmoved {
-            tracing::warn!(
-                zone = %zone,
-                serial = after,
-                before,
-                "the records of the zone changed and its serial did not move forward, so a \
-                 secondary keeps the old records. Raise the serial in the SOA record"
-            );
-        }
-        Ok(Flipped {
-            generation,
+        Ok(Judged {
             snapshot,
             replay,
+            marks,
+            unmoved,
         })
     }
 
@@ -2674,6 +2777,33 @@ struct Flipped {
     snapshot: Snapshot,
     /// What the check replayed, settled once the snapshot is published.
     replay: updates::GenerationReplay,
+}
+
+/// The set that a command makes, from [`ConfigManager::next_set`]: what a revision would hold,
+/// before anything judges it. [`ConfigManager::judge`] takes it by reference, so the judgment is of
+/// this set.
+struct NextSet {
+    files: FileSet,
+    /// Each path the generation deletes: those of the payload, then each file of the running
+    /// revision that a rollback's older revision does not hold.
+    deletions: Vec<PathBuf>,
+    /// The zone of a checkpoint and the head that its file holds.
+    checkpoint: Option<(zone::ZoneId, crate::generation::JournalMark)>,
+    /// What a rollback logs of the serials that it moved or kept, once its generation is active.
+    serial_notes: Vec<rollback::SerialNote>,
+}
+
+/// A set that [`ConfigManager::judge`] passed, and what the server would run on it.
+struct Judged {
+    /// Built while validating, so publishing it cannot fail.
+    snapshot: Snapshot,
+    /// What the check replayed, settled once the snapshot is published.
+    replay: updates::GenerationReplay,
+    /// Where the journal of each zone stands under the generation.
+    marks: crate::generation::Marks,
+    /// Each zone of a hand edit whose records changed and whose serial is not ahead, with the
+    /// serial before and after, warned of once the generation is active.
+    unmoved: Vec<(zone::ZoneId, u32, u32)>,
 }
 
 /// Check that a file set is a configuration this server can run on, and return
@@ -6041,6 +6171,87 @@ mod tests {
             .unwrap();
 
         assert_eq!(*seen.lock().unwrap(), vec![1, 2]);
+    }
+
+    /// The hook of `with_check` sees the snapshot that `judge` gives, and a save never calls it.
+    /// The first two steps of a save write nothing: no row, no revision, no generation, and the
+    /// pointer stays (`10-web-console/03-settings-forms.md`). A refusal of the hook reads as a
+    /// refusal of the preflight.
+    #[test]
+    fn a_check_hook_sees_the_judged_set_and_a_save_never_calls_it() {
+        let (_dir, manager) = manager();
+        let checked: Arc<Mutex<Vec<(u64, usize)>>> = Arc::new(Mutex::new(Vec::new()));
+        let preflights = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let refuse = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (recorder, counter, refusing) = (
+            Arc::clone(&checked),
+            Arc::clone(&preflights),
+            Arc::clone(&refuse),
+        );
+        let manager = manager
+            .with_preflight(Box::new(move |_snapshot| {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            }))
+            .with_check(Box::new(move |snapshot| {
+                if let Ok(mut checked) = recorder.lock() {
+                    checked.push((snapshot.revision, snapshot.server.max_retries()));
+                }
+                if refusing.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err("the certificate does not read".to_string());
+                }
+                Ok(())
+            }));
+        let set = |value: &str| Payload::Set {
+            path: PathBuf::from("server.toml"),
+            setting: "max_retries".into(),
+            value: value.into(),
+        };
+        manager.submit(command("c1", set("4")), 100).unwrap();
+        assert_eq!(
+            preflights.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the save ran no preflight"
+        );
+        assert!(checked.lock().unwrap().is_empty(), "the save ran the check");
+
+        let dry = command("c2", set("5"));
+        let judged = {
+            let _held = manager.hold_applying().unwrap();
+            let current = manager.generations.current().unwrap();
+            assert_eq!(current, Some(1));
+            let next = manager.next_set(&dry, current, 200).unwrap();
+            let judged = manager.judge(&dry, 2, current, &next, 200).unwrap();
+            manager.check_judged(&judged).unwrap();
+            judged
+        };
+        assert_eq!(*checked.lock().unwrap(), vec![(2, 5)]);
+        assert_eq!(judged.snapshot.revision, 2);
+        assert_eq!(judged.snapshot.server.max_retries(), 5);
+        assert_eq!(manager.generations.current().unwrap(), Some(1));
+        assert!(!manager.generations.directory(2).exists(), "it staged");
+        assert!(
+            manager.control.get(&id("c2")).unwrap().is_none(),
+            "it recorded"
+        );
+        assert!(running(&manager, "server.toml").contains("max_retries = 4"));
+        assert_eq!(preflights.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        refuse.store(true, std::sync::atomic::Ordering::SeqCst);
+        let error = manager
+            .check_judged(&judged)
+            .expect_err("the check refused");
+        match error {
+            CommandError::Invalid(error) => {
+                let text = error.to_string();
+                assert!(text.contains("configuration"), "{text}");
+                assert!(text.contains("the certificate does not read"), "{text}");
+            }
+            other => panic!("not a refusal of the configuration: {other:?}"),
+        }
+        // The next revision is still 2: the steps took no number.
+        let applied = manager.submit(command("c3", set("6")), 300).unwrap();
+        assert_eq!(applied.revision, 2);
     }
 
     /// A setting changed through `Set` keeps the comments and the layout around
