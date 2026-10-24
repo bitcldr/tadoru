@@ -16,6 +16,7 @@ use std::time::{Duration, SystemTime};
 use crate::check;
 use crate::error::ConfigError;
 use crate::raw;
+use crate::rules::{Limit, Rule};
 
 /// The name of this file inside the config root.
 pub const FILE: &str = "server.toml";
@@ -462,6 +463,10 @@ impl Server {
     /// else.
     pub const MAX_REBIND_ALLOW: usize = 64;
 
+    /// How many names `ecs_exclude` may hold: the bound of `rebind_allow`, because it is a list of
+    /// exceptions an operator writes by hand as well.
+    pub const MAX_ECS_EXCLUDE: usize = Self::MAX_REBIND_ALLOW;
+
     /// How many prefixes `rebind_inside` may hold.
     ///
     /// Smaller than the name list above, because a house has one delegated prefix and perhaps a
@@ -549,118 +554,98 @@ impl Server {
     /// job. Ten years at the top, which is longer than the disk.
     const RETENTION: (u32, u32) = (1, 3650);
 
-    /// Every setting whose prose in the default file must state a range, and
-    /// the range it must state.
+    /// The rule of each setting of this file, for the schema and for the test of the default file.
     ///
-    /// Read by the test that checks the words against the numbers, and compiled
-    /// only for tests: it exists to be compared, not to be consulted at run
-    /// time. The check itself reads the same consts this is built from. A range
-    /// changed in the code and not in the prose leaves a file that documents a
-    /// value the server refuses, which is worse than documenting nothing.
-    #[cfg(test)]
-    pub(crate) const DOCUMENTED_RANGES: &'static [(&'static str, u64, u64)] = &[
-        (
-            "resolution_deadline_ms",
-            Self::DEADLINE_MS.0,
-            Self::DEADLINE_MS.1,
+    /// Each limit names the const its check reads, so the two cannot hold two numbers. The test in
+    /// `rules.rs` holds each limit to [`Server::validate`]. A bound that another setting moves, such
+    /// as `upstream_timeout_ms` at most `resolution_deadline_ms`, has its fixed part here alone, and
+    /// the description says the rest. `zones` is a table, and its keys have rules of their own.
+    /// Every setting of this file applies at once (`03-config-store-and-api/07-hot-reload.md`).
+    pub const RULES: &'static [Rule] = &[
+        Rule::of("forwarders", &[]),
+        Rule::of("resolution", &[Limit::Choices(&["forward", "recurse"])]),
+        Rule::of(
+            "root_hints",
+            &[Limit::LeastItems(1), Limit::MostItems(Self::MAX_ROOT_HINTS)],
         ),
-        (
-            "upstream_timeout_ms",
-            Self::DEADLINE_MS.0,
-            Self::DEADLINE_MS.1,
+        Rule::of("dnssec_validation", &[]),
+        Rule::of(
+            "dnssec_sha1",
+            &[Limit::Choices(&tadoru_core::Dnssec::WORDS)],
         ),
-        (
-            "max_retries",
-            Self::RETRIES.0 as u64,
-            Self::RETRIES.1 as u64,
-        ),
-        ("latency_alpha", Self::ALPHA.0 as u64, Self::ALPHA.1 as u64),
-        (
-            "minimum_ttl",
-            Self::MINIMUM_TTL.0 as u64,
-            Self::MINIMUM_TTL.1 as u64,
-        ),
-        (
-            "maximum_ttl",
-            Self::MAXIMUM_TTL.0 as u64,
-            Self::MAXIMUM_TTL.1 as u64,
-        ),
-        (
-            "failure_ttl",
-            Self::FAILURE_TTL.0 as u64,
-            Self::FAILURE_TTL.1 as u64,
-        ),
-        (
-            "stale_ttl",
-            Self::STALE_TTL.0 as u64,
-            Self::STALE_TTL.1 as u64,
-        ),
-        (
-            "stale_answer_ttl",
-            Self::STALE_ANSWER_TTL.0 as u64,
-            Self::STALE_ANSWER_TTL.1 as u64,
-        ),
-        (
-            "stale_reset_ttl",
-            Self::STALE_RESET_TTL.0 as u64,
-            Self::STALE_RESET_TTL.1 as u64,
-        ),
-        (
-            "stale_max_wait_ms",
-            Self::STALE_MAX_WAIT.0 as u64,
-            Self::STALE_MAX_WAIT.1 as u64,
-        ),
-        (
-            "prefetch_trigger_percent",
-            Self::PREFETCH_TRIGGER.0 as u64,
-            Self::PREFETCH_TRIGGER.1 as u64,
-        ),
-        (
-            "prefetch_minimum_ttl",
-            Self::PREFETCH_MINIMUM_TTL.0 as u64,
-            Self::PREFETCH_MINIMUM_TTL.1 as u64,
-        ),
-        (
-            "lame_interval_minutes",
-            Self::LAME_INTERVAL.0 as u64,
-            Self::LAME_INTERVAL.1 as u64,
-        ),
-        (
-            "rate_queries_per_minute",
-            Self::RATE_QUERIES.0 as u64,
-            Self::RATE_QUERIES.1 as u64,
-        ),
-        (
+        Rule::of("aggressive_nsec", &[]),
+        Rule::of("case_randomization", &[]),
+        Rule::of("lame_interval_minutes", &[between(Self::LAME_INTERVAL)]),
+        Rule::of("rate_queries_per_minute", &[between(Self::RATE_QUERIES)]),
+        Rule::of(
             "rate_resolutions_per_minute",
-            Self::RATE_RESOLUTIONS.0 as u64,
-            Self::RATE_RESOLUTIONS.1 as u64,
+            &[between(Self::RATE_RESOLUTIONS)],
         ),
-        (
+        Rule::of(
             "rate_resolutions_in_flight",
-            Self::RATE_IN_FLIGHT.0 as u64,
-            Self::RATE_IN_FLIGHT.1 as u64,
+            &[between(Self::RATE_IN_FLIGHT)],
         ),
-        (
-            "rate_connections",
-            Self::RATE_CONNECTIONS.0 as u64,
-            Self::RATE_CONNECTIONS.1 as u64,
-        ),
-        (
+        Rule::of("rate_connections", &[between(Self::RATE_CONNECTIONS)]),
+        // `off` or a pair of prefix lengths, which is open text.
+        Rule::of("ecs_send", &[]),
+        Rule::of("ecs_accept", &[Limit::Choices(&["off", "trusted"])]),
+        Rule::of("ecs_exclude", &[Limit::MostItems(Self::MAX_ECS_EXCLUDE)]),
+        Rule::of(
             "max_concurrent_resolutions",
-            Self::MAX_RESOLUTIONS.0 as u64,
-            Self::MAX_RESOLUTIONS.1 as u64,
+            &[between(Self::MAX_RESOLUTIONS)],
         ),
-        // The times of `[zones]` (`crate::zone_defaults`). `expire` has a floor that moves with
-        // `refresh` and `retry`, so the prose states it in words rather than as a number.
-        ("default_ttl", 0, crate::zone_defaults::MAX_LIFETIME as u64),
-        ("soa_ttl", 0, crate::zone_defaults::MAX_LIFETIME as u64),
-        (
-            "refresh",
-            crate::zone_defaults::REFRESH.0 as u64,
-            crate::zone_defaults::REFRESH.1 as u64,
+        Rule::of(
+            "ipv6",
+            &[Limit::Choices(&["enabled", "disabled", "preferred"])],
         ),
-        ("retry", 0, crate::zone_defaults::MAX_LIFETIME as u64),
-        ("minimum", 0, crate::zone_defaults::MAX_LIFETIME as u64),
+        Rule::of("hedge", &[]),
+        Rule::of(
+            "qname_minimization",
+            &[Limit::Choices(&["relaxed", "strict", "off"])],
+        ),
+        Rule::of(
+            "delegation_bytes",
+            &[Limit::AtLeast(Self::LEAST_DELEGATION_BYTES as i64)],
+        ),
+        Rule::of("resolution_deadline_ms", &[between_ms(Self::DEADLINE_MS)]),
+        Rule::of("upstream_timeout_ms", &[between_ms(Self::DEADLINE_MS)]),
+        Rule::of("max_retries", &[between(Self::RETRIES)]),
+        Rule::of("latency_alpha", &[between(Self::ALPHA)]),
+        Rule::of(
+            "cache_bytes",
+            &[Limit::AtLeast(Self::LEAST_CACHE_BYTES as i64)],
+        ),
+        Rule::of("minimum_ttl", &[between(Self::MINIMUM_TTL)]),
+        Rule::of("maximum_ttl", &[between(Self::MAXIMUM_TTL)]),
+        Rule::of("failure_ttl", &[between(Self::FAILURE_TTL)]),
+        Rule::of("stale_ttl", &[between(Self::STALE_TTL)]),
+        Rule::of("stale_answer_ttl", &[between(Self::STALE_ANSWER_TTL)]),
+        Rule::of("stale_reset_ttl", &[between(Self::STALE_RESET_TTL)]),
+        Rule::of("stale_max_wait_ms", &[between(Self::STALE_MAX_WAIT)]),
+        Rule::of(
+            "prefetch_trigger_percent",
+            &[between(Self::PREFETCH_TRIGGER)],
+        ),
+        Rule::of(
+            "prefetch_minimum_ttl",
+            &[between(Self::PREFETCH_MINIMUM_TTL)],
+        ),
+        Rule::of("rebind_protection", &[]),
+        Rule::of("rebind_allow", &[Limit::MostItems(Self::MAX_REBIND_ALLOW)]),
+        Rule::of(
+            "rebind_inside",
+            &[Limit::MostItems(Self::MAX_REBIND_INSIDE)],
+        ),
+        Rule::of("rebind_nat64", &[Limit::MostItems(Self::MAX_REBIND_NAT64)]),
+        Rule::of("local_zones", &[]),
+        Rule::of("store_names", &[]),
+        Rule::of("store_clients", &[]),
+        Rule::of("retention_days", &[between(Self::RETENTION)]),
+        Rule::of("forward", &[Limit::Tables(Self::MAX_FORWARDS)]),
+        Rule::of(
+            "negative_trust_anchor",
+            &[Limit::Tables(Self::MAX_NEGATIVE_ANCHORS)],
+        ),
     ];
 
     /// Read, parse and validate the file.
@@ -972,14 +957,14 @@ impl Server {
         let ecs_exclude = match raw.ecs_exclude {
             None => Vec::new(),
             Some(entries) => {
-                if entries.len() > Self::MAX_REBIND_ALLOW {
+                if entries.len() > Self::MAX_ECS_EXCLUDE {
                     return Err(ConfigError::invalid(
                         file,
                         "ecs_exclude",
                         format!(
                             "holds {} names, and this file carries {}",
                             entries.len(),
-                            Self::MAX_REBIND_ALLOW
+                            Self::MAX_ECS_EXCLUDE
                         ),
                     ));
                 }
@@ -1821,6 +1806,26 @@ fn suffix_of(
     }
     Ok(suffix)
 }
+
+/// The limit of a range of the checks of this file.
+const fn between((least, most): (u32, u32)) -> Limit {
+    Limit::Range {
+        least: least as i64,
+        most: most as i64,
+    }
+}
+
+/// The same, for a range of milliseconds, which the file reads as a 64-bit number. Each end is far
+/// below the top of an `i64`.
+const fn between_ms((least, most): (u64, u64)) -> Limit {
+    Limit::Range {
+        least: least as i64,
+        most: most as i64,
+    }
+}
+
+// The ends of the milliseconds are far below the top of an `i64`, so `between_ms` keeps them.
+const _: () = assert!(Server::DEADLINE_MS.1 <= i64::MAX as u64);
 
 /// A `Duration` back to the milliseconds a file writes.
 ///

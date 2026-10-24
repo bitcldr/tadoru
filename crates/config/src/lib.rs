@@ -26,6 +26,7 @@ pub mod patterns;
 pub mod projected;
 pub mod raw;
 pub mod roots;
+pub mod rules;
 pub mod server;
 pub mod watcher;
 pub mod zone_defaults;
