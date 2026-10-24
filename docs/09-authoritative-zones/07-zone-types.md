@@ -1882,7 +1882,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       reason names the reason of the start first, and then its own. Tests: a stop kept by a
       generation before the replay and by the replay, a zone made again, a zone that both stop,
       and a stop of every zone with a zone added after.
-- [ ] The record change of ADR-095, task 8a4c: `config`: the start reads the journal of each zone
+- [x] The record change of ADR-095, task 8a4c: `config`: the start reads the journal of each zone
       with rows once, synced first, by its rules (`read_zone`): the base, the marks and the floor
       (`unheld_by_file`), and the lost rule of the replay (R8AA-001). Tests: a zone that serves its
       journal, a zone that a rollback lists, a missing file, and a file that lost a frame that the
