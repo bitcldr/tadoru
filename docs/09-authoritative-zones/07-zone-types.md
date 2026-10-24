@@ -1850,7 +1850,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
 - [x] The record change of ADR-095, task 8a2a: `config`: `Chain::behind` says how the current
       journal of a chain stands to an intended place, by each link back to it: current, through
       cuts that keep it, dropped, or not linked. Tests of each case, with a cycle.
-- [ ] The record change of ADR-095, task 8a2b: `config`: the reading of a zone with rows
+- [x] The record change of ADR-095, task 8a2b: `config`: the reading of a zone with rows
       (`record_recovery/reading.rs`): the chain under the running revision, and the whole frames of
       the current file by sequence and by command, with its end. A zone with no chain keeps its
       file, and a file that does not read keeps its base. Tests of the reading.
