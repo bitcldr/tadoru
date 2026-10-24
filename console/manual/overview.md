@@ -26,6 +26,10 @@ After the login, the page opens with the same range.
 When the server has no problem, the health line says "All systems normal". It then has a green
 check mark.
 
+Under the problems, a small line says which version of Tadoru runs, and since when, for example
+"Tadoru 0.1.0 (build c1847881), running since 2026-10-24 08:11.". An older server does not give
+this, and the line is not there.
+
 When the server has a problem, the line names each problem on its own row. The icon and the edge
 of the line then change:
 
@@ -50,6 +54,7 @@ of the line then change:
 | "Encrypted DNS is not advertised"                          | Devices cannot find the encrypted DNS of the server                                  |
 | "The zone home.example takes no update: the file is wrong" | The server refuses changes to this zone                                              |
 | "A change was refused"                                     | The server refused the last change of its settings                                   |
+| "1 saved setting waits for a restart of the server"        | A change on the This node page applies only after a restart of the server            |
 
 The problems of blocking follow the blocking switch in the top bar at once. For example, click
 "Turn off for 5 minutes" in the top bar. The line then says "Blocking is off until 21:40" at once,

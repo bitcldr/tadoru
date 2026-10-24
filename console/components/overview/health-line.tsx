@@ -8,6 +8,7 @@ import { Failure, Loading, type Retry } from "@/components/feedback/states"
 import { useBlocking } from "@/contexts/blocking"
 import { useNow } from "@/hooks/use-now"
 import { type HealthLevel, healthLevel, type HealthRead, lineProblems, needsClock } from "@/lib/overview/health"
+import { runningPhrase } from "@/lib/overview/info"
 import type { Panel } from "@/lib/polling/panel"
 import { cn } from "@/lib/utils"
 
@@ -29,7 +30,8 @@ type HealthLineProps = {
 // blocking comes from the switch in the top bar, so a change shows at once
 // (ADR-020). While a timed off runs, the line renders again each second, so
 // the problem goes away at its end. Before the first read of the switch, the
-// timed off of the health answer stands in.
+// timed off of the health answer stands in. A small line under the problems
+// says which version runs, and since when.
 export function HealthLine({ panel, retry }: HealthLineProps) {
   const { t } = useTranslation()
   const { current, answeredAt } = useBlocking()
@@ -40,29 +42,33 @@ export function HealthLine({ panel, retry }: HealthLineProps) {
   const problems = lineProblems(panel.data, clock, current)
   const look = LOOK[healthLevel(problems)]
   const Icon = look.icon
+  const running = panel.data.info ? runningPhrase(panel.data.info) : null
 
   return (
     <section className={cn("flex items-start gap-3 rounded-lg border p-4", look.border)}>
       <Icon aria-hidden="true" className={cn("mt-0.5 size-5 shrink-0", look.text)} />
-      {problems.length === 0 ? (
-        <p className="font-medium">{t("overview.health.normal")}</p>
-      ) : (
-        <ul className="flex flex-col gap-1">
-          {problems.map((problem, index) => (
-            <li key={`${problem.key}-${index}`} className="break-words">
-              {problem.href ? (
-                <Link href={problem.href} className="underline underline-offset-4">
-                  {t(problem.key, problem.values)}
-                </Link>
-              ) : (
-                t(problem.key, problem.values)
-              )}
-              {/* The words of the server, such as why a certificate failed. */}
-              {problem.detail ? <span className="text-muted-foreground block text-sm">{problem.detail}</span> : null}
-            </li>
-          ))}
-        </ul>
-      )}
+      <div className="flex min-w-0 flex-col gap-2">
+        {problems.length === 0 ? (
+          <p className="font-medium">{t("overview.health.normal")}</p>
+        ) : (
+          <ul className="flex flex-col gap-1">
+            {problems.map((problem, index) => (
+              <li key={`${problem.key}-${index}`} className="break-words">
+                {problem.href ? (
+                  <Link href={problem.href} className="underline underline-offset-4">
+                    {t(problem.key, problem.values)}
+                  </Link>
+                ) : (
+                  t(problem.key, problem.values)
+                )}
+                {/* The words of the server, such as why a certificate failed. */}
+                {problem.detail ? <span className="text-muted-foreground block text-sm">{problem.detail}</span> : null}
+              </li>
+            ))}
+          </ul>
+        )}
+        {running ? <p className="text-muted-foreground text-sm">{t(running.key, running.values)}</p> : null}
+      </div>
     </section>
   )
 }

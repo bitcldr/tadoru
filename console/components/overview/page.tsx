@@ -18,6 +18,7 @@ import { usePolling } from "@/hooks/use-polling"
 import { readBlocklists } from "@/lib/api/blocklists"
 import { probeView } from "@/lib/api/capabilities"
 import { readHealth } from "@/lib/api/health"
+import { readInfo } from "@/lib/api/info"
 import { type Hour, readHourly, readTop } from "@/lib/api/stats"
 import { rulesCard } from "@/lib/overview/cards"
 import { answeredParts, type DonutPart } from "@/lib/overview/donuts"
@@ -80,8 +81,9 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
     async (signal: AbortSignal) => {
       const now = Date.now()
       const span = rangeOf(range, now)
-      const [healthResult, hoursResult, sourcesResult, namesResult, devicesResult] = await Promise.all([
+      const [healthResult, infoResult, hoursResult, sourcesResult, namesResult, devicesResult] = await Promise.all([
         readHealth(signal),
+        readInfo(signal),
         readHourly(span, signal),
         readBlocklists(signal),
         readTop({ list: "names", ...span, limit: TOP_LIMIT }, signal),
@@ -91,11 +93,13 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
       // moved to another range, so the answer is dropped.
       if (signal.aborted) return
       // The panel keeps the answer, not the problems. The health line builds
-      // them at each render, with the switch of the top bar (ADR-020).
+      // them at each render, with the switch of the top bar (ADR-020). A
+      // failed read of the info leaves the line without it.
+      const info = infoResult.ok ? infoResult.data : null
       setHealth((panel) =>
         nextPanel(
           panel,
-          mapOutcome(healthResult, (health) => ({ health, readAt: now })),
+          mapOutcome(healthResult, (health) => ({ health, readAt: now, info })),
         ),
       )
       setHours((panel) => nextPanel(panel, hoursResult))

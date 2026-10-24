@@ -32,6 +32,7 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar"
 import { useLeaveGuard } from "@/contexts/unsaved"
+import { useNodeName } from "@/hooks/use-node-name"
 import { isCurrentItem, isCurrentPage, type PagePath, visibleNavigation } from "@/lib/navigation"
 import type { Session } from "@/lib/session/store"
 
@@ -54,8 +55,8 @@ const ICONS: Record<PagePath, RemixiconComponentType> = {
   "/settings/history/": RiHistoryLine,
 }
 
-// The sidebar: the name of the console at the top, the groups and pages that
-// the role can see, and the user menu at the bottom. On a wide screen it
+// The sidebar: the name of the console and of the node at the top, the
+// groups and pages that the role can see, and the user menu at the bottom. On a wide screen it
 // folds to a row of icons, and each icon shows its page name on hover. On a
 // narrow screen it opens as a sheet, and a click on a page closes the sheet.
 // Each link asks first while the page holds changes that are not saved.
@@ -63,6 +64,7 @@ export function ShellSidebar({ session }: { session: Session }) {
   const { identity } = session
   const { t } = useTranslation()
   const pathname = usePathname()
+  const node = useNodeName(pathname)
   const { isMobile, setOpenMobile } = useSidebar()
   const { guardLink } = useLeaveGuard()
 
@@ -83,7 +85,9 @@ export function ShellSidebar({ session }: { session: Session }) {
               </span>
               <span className="grid flex-1 text-left leading-tight">
                 <span className="truncate font-semibold">{t("app.name")}</span>
-                <span className="text-muted-foreground truncate text-xs">{t("app.tagline")}</span>
+                <span className="text-muted-foreground truncate text-xs">
+                  {node === null ? t("app.tagline") : t("app.node", { node })}
+                </span>
               </span>
             </SidebarMenuButton>
           </SidebarMenuItem>

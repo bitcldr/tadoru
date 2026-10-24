@@ -2,7 +2,8 @@
   "app": {
     "name": "Tadoru",
     "description": "The console of a Tadoru DNS and DHCP server",
-    "tagline": "DNS server"
+    "tagline": "DNS server",
+    "node": "DNS server {{node}}"
   },
   "login": {
     "title": "Log in to Tadoru",
@@ -814,7 +815,11 @@
       "7d": "7 days",
       "30d": "30 days"
     },
+    "running": "Tadoru {{version}}, running since {{since}}.",
+    "runningBuild": "Tadoru {{version}} (build {{build}}), running since {{since}}.",
     "health": {
+      "restart_one": "{{count, number}} saved setting waits for a restart of the server",
+      "restart": "{{count, number}} saved settings wait for a restart of the server",
       "normal": "All systems normal",
       "blocklists": "{{failing}} of {{total}} blocklists serve no rules",
       "blockingOff": "Blocking is off",
