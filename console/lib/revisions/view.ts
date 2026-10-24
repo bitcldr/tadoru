@@ -103,16 +103,26 @@ export function rollBackTag(revisions: readonly Revision[]): string | null {
   return tag === undefined || tag === null || tag === "" ? null : tag
 }
 
-// "Roll back to this" is for an `operator` or an `admin`, on one of the 10
-// newest `activated` rows below the running revision. The server keeps only
-// those generations. No route names them (C8), so this is a guess from the
-// list, and a 422 of the server stays the fallback (ADR-026). A running row
-// with no tag leaves the rollback nothing to send in If-Match, so no row
-// offers it (ADR-029).
+// Whether the server says which rows a rollback can reach: some row carries
+// `restorable`. The type says that the field is always there, but an older
+// server of contract 2 leaves it out (ADR-035).
+export function marksRestorable(revisions: readonly Revision[]): boolean {
+  return revisions.some((revision) => typeof (revision.restorable as unknown) === "boolean")
+}
+
+// "Roll back to this" is for an `operator` or an `admin`, on a row that the
+// server marks `restorable` (ADR-035). A running row with no tag leaves the
+// rollback nothing to send in If-Match, so no row offers it (ADR-029).
+// An older server sends no `restorable` on any row. Then the offer keeps the
+// guess of ADR-026: one of the 10 newest `activated` rows below the running
+// revision, because the server keeps only those generations. Either way, a
+// 422 of the server stays the fallback.
 export function canRollBack(row: Revision, revisions: readonly Revision[], role: Role): boolean {
-  if (!canWrite(role) || row.state !== "activated") return false
+  if (!canWrite(role) || rollBackTag(revisions) === null) return false
+  if (marksRestorable(revisions)) return row.restorable === true
+  if (row.state !== "activated") return false
   const running = runningRevision(revisions)
-  if (running === null || rollBackTag(revisions) === null || row.revision >= running.revision) return false
+  if (running === null || row.revision >= running.revision) return false
   const newer = revisions.filter(
     (other) => other.state === "activated" && other.revision > row.revision && other.revision < running.revision,
   ).length

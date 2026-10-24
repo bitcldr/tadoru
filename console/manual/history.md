@@ -83,13 +83,18 @@ Only an operator and an administrator see "Roll back to this". A viewer reads th
 
 A row shows "Roll back to this" under it only in this case:
 
-- The state of the row is "Applied".
-- The row is older than the running revision.
-- The row is one of the 10 newest applied revisions under the running revision. The server keeps
-  only those.
+- The server says that a rollback can reach the revision. The server still keeps the settings
+  files of that revision, the revision does not run, and the server did not refuse it.
 - The server sent the tag of the running revision with the list. A rollback sends that tag, so the
   server knows which list you saw. A server of this console always sends it. Without it, no row
   shows "Roll back to this".
+
+This works on every row that the page shows, also on the rows of "Load older revisions". The
+server keeps the 10 revisions before the running one, so an older row usually shows no button.
+
+An older Tadoru server does not say which revisions a rollback can reach. With such a server, the
+page guesses: a row shows "Roll back to this" if its state is "Applied", it is older than the
+running revision, and it is one of the 10 newest applied revisions under the running revision.
 
 To roll back:
 
@@ -129,7 +134,9 @@ another message says "1 saved setting of This node waits for a restart of the se
 
 ## When the list does not load
 
-If the page cannot read the list, it shows the words of the server and "Try again". Click "Try
+If the page cannot read the list, it shows the words of the server and "Try again". For example,
+"The kept configurations could not be listed" means that the server cannot read the store of its
+older settings files. Click "Try
 again" to read the list again. Did the list load before? Then the page keeps it and shows the
 error above it.
 

@@ -15,6 +15,7 @@ function revision(n: number): Revision {
     state: "activated",
     at: 1_792_317_600,
     running: false,
+    restorable: false,
   }
 }
 

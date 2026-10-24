@@ -10,7 +10,6 @@ maintainer decides where each request goes there. This file only tracks what the
 | `console_listen` with TLS, and the console embedded behind a Cargo feature | A1, A2  | Every page                            |
 | SHA-256 of inline scripts in `script-src`, Sonner's style in `style-src`   | none    | Every page                            |
 | A dry run of a change                                                      | C5      | The forms of phase 04                 |
-| The revisions that a rollback can still reach                              | C8      | Roll back on the History page         |
 | The files and the settings that each revision changed                      | C8      | The What column of the History page   |
 | Paging of `GET /api/accounts/history`                                      | E14     | The Accounts page                     |
 | Reads and writes of `blocking.toml` and `clients.toml`                     | C1, C11 | The blocklists and devices pages      |
@@ -108,11 +107,10 @@ The live checks of the phase found these facts about the server. They need no se
 
 ## What phase 04 learned
 
-The server keeps the 10 generations before the one that runs, but no route lists them. So the
-History page guesses from the list which revisions a rollback can reach (ADR-026). It offers "Roll
-back to this" on the 10 newest applied rows below the running revision. A server that keeps a
-different count makes the guess wrong, and its 422 then tells the user. A route that lists the
-revisions that a rollback can reach replaces the guess.
+The server keeps the 10 generations before the one that runs. At first no route listed them, so
+the History page guessed from the list which revisions a rollback can reach (ADR-026). Note: the
+server now marks each row that a rollback can reach with `restorable`, and the page offers "Roll
+back to this" on those rows only (ADR-035). A server without the field keeps the guess.
 
 A row of `GET /api/revisions` holds a summary in the words of the server, but not the files or
 the settings that the revision changed. A `PUT` or an edit by hand says only "replace

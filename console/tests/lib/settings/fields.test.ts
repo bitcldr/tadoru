@@ -272,7 +272,7 @@ test("limitsPhrase gives a default alone", () => {
 
 test("limitsPhrase gives nothing for a field with no limit and no default", () => {
   assert.deepEqual(limitsPhrase(fieldOf("zones.name_server")), [])
-  assert.deepEqual(limitsPhrase(fieldOf("forwarders")), [])
+  assert.deepEqual(limitsPhrase(fieldOf("acme_contact")), [])
 })
 
 test("limitsPhrase gives nothing for a field before its rules", () => {
@@ -283,6 +283,7 @@ test("limitsPhrase gives nothing for a field before its rules", () => {
 
 test("limitsPhrase counts the entries of a list", () => {
   assert.deepEqual(limitsPhrase(fieldOf("rebind_nat64")), [{ key: "settings.limits.items.most", values: { count: 4 } }])
+  assert.deepEqual(limitsPhrase(fieldOf("forwarders")), [{ key: "settings.limits.items.most", values: { count: 8 } }])
   assert.deepEqual(limitsPhrase(fieldOf("listen")), [{ key: "settings.limits.items.least", values: { count: 1 } }])
   assert.deepEqual(limitsPhrase(fieldOf("root_hints")), [
     { key: "settings.limits.items.range", values: { least: 1, most: 64 } },

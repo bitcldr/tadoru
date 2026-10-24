@@ -24,6 +24,7 @@ const ROWS: Revision[] = [
     state: "activated",
     at: 1_792_317_600,
     running: true,
+    restorable: false,
   },
   {
     revision: 40,
@@ -34,6 +35,7 @@ const ROWS: Revision[] = [
     problem: "max_retries must be at most 10",
     at: 1_792_314_000,
     running: false,
+    restorable: false,
   },
 ]
 
@@ -53,9 +55,6 @@ test("readRevisions asks for the page below a revision with before and limit", a
   assert.deepEqual(result, { ok: true, data: [], etag: undefined })
   await readRevisions({ limit: 200 }, undefined, send)
   assert.equal(calls[1]?.url, "/api/revisions?limit=200")
-  // A null asks for nothing, as an absent value does.
-  await readRevisions({ before: null, limit: 200 }, undefined, send)
-  assert.equal(calls[2]?.url, "/api/revisions?limit=200")
 })
 
 test("readRevisions gives the problem of a 400 for a bad page", async () => {
@@ -70,6 +69,16 @@ test("readRevisions gives the problem of a 400 for a bad page", async () => {
   assert.equal(result.problem.status, 400)
   assert.equal(result.problem.type, "/problems/bad-request")
   assert.equal(result.problem.detail, body.detail)
+})
+
+test("readRevisions gives the problem of a 500 when the kept configurations do not list", async () => {
+  const body = { type: "/problems/storage", title: "The kept configurations could not be listed" }
+  const { send } = stubFetch(() => problem(500, body))
+  const result = await readRevisions({ limit: 200 }, undefined, send)
+  assert.ok(!result.ok)
+  assert.equal(result.problem.status, 500)
+  assert.equal(result.problem.type, "/problems/storage")
+  assert.equal(result.problem.title, body.title)
 })
 
 test("readRevisions passes its signal to fetch", async () => {

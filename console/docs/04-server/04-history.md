@@ -29,10 +29,17 @@ signal? }`. The revision goes in the path with `encodeURIComponent`.
   rows with a smaller revision. `limit` is from 1 to 1000, and 200 without it. An empty page is
   the end of the list. A bad `before` or `limit` answers 400 `/problems/bad-request`.
 - A `Revision` is `{ revision, command, summary, origin, actor?, state, problem?, at, tag?,
-running }`. `tag` is the entity tag of the revision, as a read of it carries in `ETag`. A
+running, restorable }`. `tag` is the entity tag of the revision, as a read of it carries in `ETag`. A
   change that made no generation, such as a refused one, has no `tag` (ADR-029). `running` is
   true only on the row of the revision that runs now. A page that does not hold that row has no
   row with `running`.
+- `restorable` is true on a row that a rollback can reach now. The server still keeps the
+  generation of that revision, its record reads and names the revision, the revision does not
+  run, and the row is not `failed`. It is a fact of the moment of the read: a prune can remove
+  the generation before the rollback, which then answers 422.
+- If the server cannot list the generations that it keeps, `GET /api/revisions` answers 500
+  `/problems/storage`, "The kept configurations could not be listed". It never answers a page
+  where every row reads `restorable: false` for that reason.
 - `origin` is `api`, `filesystem` or `cluster`. `state` is `activated`, `failed`, `staged` or
   `received`. `summary` is the words of the server, such as "set max_retries to 4 in
   server.toml".
@@ -43,10 +50,10 @@ running }`. `tag` is the entity tag of the revision, as a read of it carries in 
   and the running one answer 422. The 409 and 503 answers are the ones of a `PATCH`
   (`01-forms.md`).
 
-C8: the server gives the pages of the list and marks the running row, but no file text and no
-difference. No route lists the revisions that a rollback can reach. So the page guesses the 10
-generations from the rows loaded, and a 422 of the server stays the fallback. Task 26 asks the
-server for that list in `docs/99-reference/server-requests.md`.
+C8: the server gives the pages of the list, marks the running row, and marks each row that a
+rollback can reach with `restorable`. It gives no file text and no difference. An older server of
+contract 2 sends no `restorable`. Then the page guesses the 10 generations from the rows loaded,
+as before. A 422 of the server stays the fallback in both cases.
 
 ## Design
 
@@ -108,10 +115,13 @@ The design stays small, so a change after the review is cheap.
 
 ### The rollback
 
-- `canRollBack(row, revisions, role)` is true for an `operator` or an `admin`, on one of the 10
-  newest `activated` rows below the running revision. Another row offers no "Roll back to this".
-  A running row with no `tag` leaves the rollback nothing to send in `If-Match`. Then no row
-  offers it (ADR-029).
+- `canRollBack(row, revisions, role)` is true for an `operator` or an `admin`, on a row with
+  `restorable: true`, on every page loaded (ADR-035). A row with `restorable: false` offers no
+  "Roll back to this", and no disabled stand-in (ADR-007). A running row with no `tag` leaves the
+  rollback nothing to send in `If-Match`. Then no row offers it (ADR-029).
+- If no row carries `restorable` at all, as from an older server of contract 2, `canRollBack`
+  keeps the old guess: one of the 10 newest `activated` rows below the running revision
+  (`marksRestorable`). When any row carries the field, only the field counts.
 - "Roll back to this" asks with `Ask`: "Roll back to revision 38?" The description says "Every
   settings file goes back to its content at revision 38, as a new revision. The changes after it
   are undone. Accounts do not change." The action is "Roll back".
@@ -128,6 +138,8 @@ The design stays small, so a change after the review is cheap.
 - A 409 `/problems/stale-revision` reads the list again, with the toast "Another change came
   first. Look at the list again before you roll back."
 - A 422 shows the words of the server. An example is a revision that the server no longer keeps.
+- A 500 `/problems/storage` of the list shows the words of the server, as every other read error
+  does. The page does not fall back to the guess then.
 
 ### The link from a save
 
@@ -191,6 +203,10 @@ The design stays small, so a change after the review is cheap.
       ADR-034, with the tests of `runningRevision`.
 - [x] Write `pageEnds`, `olderPage`, `afterOlder` and `loaded` in `lib/revisions/paging.ts`, with
       their tests. Add "Load older revisions" to the page, and update `manual/history.md`.
+- [x] Take the API types of `restorable` and of the 500 `/problems/storage` of the list.
+- [x] Offer "Roll back to this" on the rows with `restorable: true`, and keep the guess for a
+      server that sends no `restorable`, with the tests of `canRollBack`. Write ADR-035, remove
+      the C8 rollback row of `server-requests.md`, and update `manual/history.md`.
 
 ## Testing
 
@@ -199,15 +215,18 @@ The design stays small, so a change after the review is cheap.
   `Idempotency-Key`, the forgery token and no body. A 409, a 422 and a 503 each give the problem
   of the server.
 - `tests/lib/api/revisions.test.ts` also: `readRevisions` sends `before` and `limit` in the query
-  string, and a 400 of a bad page gives the problem of the server.
+  string, and a 400 of a bad page and a 500 `/problems/storage` give the problem of the server.
 - `tests/lib/revisions/view.test.ts`: who and the state of each origin and each state, with the word
   of the server for an unknown one. `runningRevision` gives the row that the server marks
   `running`, not a newer `activated` row, and gives `null` when no row loaded runs. Then no row
   offers a rollback. With no `running` field on any row, it gives the newest `activated` row, and
   the rollback works from it. `rollBackTag` gives the `tag` of the
-  running row, and `null` without one. `canRollBack` of each role, the running row, a `failed` row
-  and a running row with no `tag`. The 10th `activated` row below the running one gives true, and
-  the 11th gives false. Each time inside `withZone("America/New_York", ...)`.
+  running row, and `null` without one. With `restorable`, `canRollBack` offers exactly the rows
+  that the server marks, a row of an older page too, and none where every row reads false. The
+  role and the tag of the running row still count. With no `restorable` on any row, it keeps the
+  guess: `canRollBack` of each role, the running row, a `failed` row and a running row with no
+  `tag`. The 10th `activated` row below the running one gives true, and the 11th gives false.
+  Each time inside `withZone("America/New_York", ...)`.
 - `tests/lib/revisions/paging.test.ts`: the first page asks for 200. A short page leaves the list
   open, and an empty page or a page with no new row ends it. `olderPage` asks below the smallest
   revision. An older page goes under the rows loaded, with no row twice. A server that marks no
@@ -228,3 +247,9 @@ The design stays small, so a change after the review is cheap.
   first and marked the row after the older page. "Read again" went back to 200 rows. A rollback
   marked the new revision "Running" from `running`. No sideways scroll at 1280 px and 360 px, in
   both themes.
+- The check of `restorable` moved the generation of revision 228 of a scratch Tadoru away, so
+  the server marked that row `restorable: false`. The old guess offered "Roll back to this" on
+  233 to 223 without 225, 228 included. The new page offered it on the same rows without 228.
+  With the generations unreadable, the list answered 500 `/problems/storage`, and the page showed
+  "The kept configurations could not be listed" with "Try again". No sideways scroll at 1280 px
+  and 360 px, in both themes.

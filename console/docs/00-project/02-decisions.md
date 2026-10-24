@@ -488,7 +488,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
     taller than its input.
   - A form other than the settings forms stays one column.
 
-## ADR-026: The running revision and the revisions that a rollback can reach (point 2 superseded by ADR-029, point 1 by ADR-034)
+## ADR-026: The running revision and the revisions that a rollback can reach (point 2 superseded by ADR-029, point 1 by ADR-034, point 3 superseded in part and point 4 by ADR-035)
 
 - **Context:** The History page rolls the settings back to an older revision. A rollback needs
   the running revision in `If-Match`. `GET /api/revisions` gives the newest 200 rows with no
@@ -722,7 +722,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - A new member of an entry in a later server stays as it was, and has no input until the
     console adds it.
 
-## ADR-034: The server marks the running revision, and the History page reads the list in pages (supersedes ADR-026.1)
+## ADR-034: The server marks the running revision, and the History page reads the list in pages (supersedes ADR-026.1, point 4 superseded by ADR-035)
 
 - **Context:** ADR-026.1 guessed the running revision: the newest `activated` row of the list.
   `GET /api/revisions` gave only the newest 200 rows, so an older row could not be reached (C8).
@@ -745,4 +745,27 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - `runningRevision` in `lib/revisions/view.ts` reads `running`. The rules of the pages are in
     `lib/revisions/paging.ts`.
   - The server added `running` without a new contract number, so the fallback keeps an older
+    server of contract 2 working.
+
+## ADR-035: The server marks the revisions that a rollback can reach (supersedes in part ADR-026.3, supersedes ADR-026.4 and ADR-034.4)
+
+- **Context:** ADR-026.3 and ADR-026.4 guessed the revisions that a rollback can reach: the 10
+  newest `activated` rows below the running one. ADR-034.4 kept that guess. The server now marks
+  each row that a rollback can reach with `restorable`. If it cannot list the generations that it
+  keeps, `GET /api/revisions` answers 500 `/problems/storage`, never a page where every row reads
+  false.
+- **Decision:**
+  1. Only an `operator` or an `admin` sees "Roll back to this", and only on a row with
+     `restorable: true`, on every page loaded. A row with `restorable: false` offers nothing, and
+     no disabled stand-in (ADR-007).
+  2. If no row carries the field at all, as from an older server of contract 2, the console keeps
+     the guess of ADR-026.3.
+  3. A 422 of the server stays the fallback in both cases, because a prune can remove a generation
+     between the read and the rollback.
+  4. A 500 `/problems/storage` of the list shows the words of the server, as every read error
+     does. The page does not fall back to the guess then.
+- **Consequences:**
+  - `canRollBack` in `lib/revisions/view.ts` reads `restorable`, and `marksRestorable` tells an
+    older server apart.
+  - The server added `restorable` without a new contract number, so the fallback keeps an older
     server of contract 2 working.

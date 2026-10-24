@@ -73,6 +73,7 @@ function revision(parts: Partial<Revision>): Revision {
     state: "activated",
     at: 1,
     running: false,
+    restorable: false,
     ...parts,
   }
 }
