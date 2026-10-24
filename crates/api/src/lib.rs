@@ -40,6 +40,7 @@ pub mod zone_changes;
 pub mod zone_checkpoint;
 pub mod zone_freeze;
 pub mod zone_import;
+pub mod zone_records;
 pub mod zones;
 
 use std::sync::Arc;
