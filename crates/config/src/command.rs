@@ -388,6 +388,7 @@ mod prune_rounds;
 pub mod record_answer;
 pub mod record_change;
 mod record_prune;
+mod record_recovery;
 pub mod record_submit;
 mod remake;
 mod rollback;
