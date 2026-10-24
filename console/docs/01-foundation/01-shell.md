@@ -159,6 +159,7 @@ shows nothing while it opens `/login/` for a visitor without a session.
 | `shell.unreachable`     | Tadoru does not answer                                                                                                   |
 | `shell.unreachableHelp` | The console did not get your session from the server. The session can still be open. When the server answers, try again. |
 | `app.tagline`           | DNS server                                                                                                               |
+| `app.node`              | DNS server {{node}}                                                                                                      |
 | `role.admin`            | Administrator                                                                                                            |
 | `role.operator`         | Operator                                                                                                                 |
 | `role.viewer`           | Viewer                                                                                                                   |

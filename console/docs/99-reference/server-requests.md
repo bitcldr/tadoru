@@ -8,7 +8,6 @@ maintainer decides where each request goes there. This file only tracks what the
 | Request                                                                    | Gap     | Needed by                             |
 | -------------------------------------------------------------------------- | ------- | ------------------------------------- |
 | `console_listen` with TLS, and the console embedded behind a Cargo feature | A1, A2  | Every page                            |
-| The version, the build, the start time and the node name                   | D6      | The top bar, the overview             |
 | SHA-256 of inline scripts in `script-src`, Sonner's style in `style-src`   | none    | Every page                            |
 | `PATCH` of an array of tables, such as `[[forward]]`                       | C3      | Forwarders                            |
 | `PATCH` that puts a setting back to its default                            | C6      | The forms of phase 04                 |

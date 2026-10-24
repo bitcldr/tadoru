@@ -15,7 +15,7 @@ must read each settings page to find a problem, and cannot see how busy the serv
 
 ## Routes
 
-One poll cycle reads these five routes in parallel. Each panel keeps its own `Result`.
+One poll cycle reads these six routes in parallel. Each panel keeps its own `Result`.
 
 | Route                       | Role     | What the page does with the answer                                    |
 | --------------------------- | -------- | --------------------------------------------------------------------- |
@@ -23,6 +23,7 @@ One poll cycle reads these five routes in parallel. Each panel keeps its own `Re
 | `GET /api/stats/hourly`     | Any role | Gives the cards and the chart. `from` and `to` are epoch milliseconds |
 | `GET /api/stats/top`        | Any role | Gives the top names (`kind=domains`) and devices (`kind=clients`)     |
 | `GET /api/blocking/sources` | Any role | Gives the card "Rules on lists", the sum of `serving.rules`           |
+| `GET /api/info`             | Any role | Gives the version line and the settings that wait for a restart       |
 
 - `GET /api/health` answers `live`, `revision`, `listen` and `upstreams`, and the optional parts
   `last_failure`, `blocking`, `blocking_disabled`, `dnssec`, `clock`, `certificates`,
@@ -130,6 +131,21 @@ the browser. It gives the end time of a timed disable, and the days left of a ce
   `docs/03-filter/01-blocking-switch.md`.
 - The line takes the color of the worst level: `crimson` for failing, `ochre` for degraded,
   `pine` for normal. It always has an icon and words too.
+
+### What runs
+
+`GET /api/info` gives the version, the build, the start time and the node name (D6). The
+overview reads it with the health answer, and keeps it in `HealthRead` as `info`. A failed read,
+such as on an older server, gives `null`, and the line shows no more than before.
+
+- `runningPhrase(info)` in `lib/overview/info.ts` gives the small line under the problems:
+  "Tadoru 0.1.0 (build c1847881), running since 2026-10-24 08:11.". The build is the first 8
+  characters of the commit. A server that did not know its commit gives no build.
+- `restartProblem(info)` gives one degraded problem when `waits_for_restart` is not empty: "1
+  saved setting waits for a restart of the server", with a link to `/settings/node/`.
+  `lineProblems` puts it last.
+- The sidebar reads `GET /api/info` at each move to another page, and shows "DNS server dns1"
+  under "Tadoru". With no node name, it shows "DNS server".
 
 ### The cards
 
@@ -251,6 +267,10 @@ its field is not known. The first panel that draws content adds it to `WaitingPa
 | `overview.health.clock`                        | The clock of the server is wrong                                          |
 | `overview.health.discovery`                    | Encrypted DNS is not advertised                                           |
 | `overview.health.refused`                      | A change was refused                                                      |
+| `overview.health.restart_one`                  | {{count, number}} saved setting waits for a restart of the server         |
+| `overview.health.restart`                      | {{count, number}} saved settings wait for a restart of the server         |
+| `overview.running`                             | Tadoru {{version}}, running since {{since}}.                              |
+| `overview.runningBuild`                        | Tadoru {{version}} (build {{build}}), running since {{since}}.            |
 | `overview.health.certificate.expired`          | The certificate {{file}} has expired                                      |
 | `overview.health.certificate.expires_soon`     | The certificate {{file}} expires in {{count}} days                        |
 | `overview.health.certificate.expires_soon_one` | The certificate {{file}} expires in {{count}} day                         |
@@ -302,6 +322,8 @@ its field is not known. The first panel that draws content adds it to `WaitingPa
 - [x] Write the chart and the waiting panel. Append the ADR for the colors of the series.
 - [x] Write the top lists and the donut.
 - [x] Put the range control and the poll bar on one row, at the request of the maintainer.
+- [x] Read `GET /api/info` with the health answer. Write `runningPhrase` and `restartProblem`,
+      with their tests, and the node name in the sidebar.
 
 ## Testing
 

@@ -1,0 +1,50 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+
+import type { Health } from "../../../lib/api/health.ts"
+import type { Info } from "../../../lib/api/info.ts"
+import { lineProblems } from "../../../lib/overview/health.ts"
+import { restartProblem, runningPhrase } from "../../../lib/overview/info.ts"
+
+// 2026-10-24 08:11:00 UTC. The tests run with TZ=UTC.
+const STARTED = 1792829460
+
+const INFO: Info = { version: "0.1.0", contract: "2", started_at: STARTED, uptime_seconds: 60 }
+
+test("runningPhrase gives the version and the start, with no build", () => {
+  assert.deepEqual(runningPhrase(INFO), {
+    key: "overview.running",
+    values: { version: "0.1.0", since: "2026-10-24 08:11" },
+  })
+})
+
+test("runningPhrase gives the first 8 characters of the build", () => {
+  const info = { ...INFO, build: "c1847881d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7" }
+  assert.deepEqual(runningPhrase(info), {
+    key: "overview.runningBuild",
+    values: { version: "0.1.0", build: "c1847881", since: "2026-10-24 08:11" },
+  })
+})
+
+test("restartProblem counts the settings that wait, and links to This node", () => {
+  assert.deepEqual(restartProblem({ ...INFO, waits_for_restart: ["udp_workers", "metrics_listen"] }), {
+    key: "overview.health.restart",
+    level: "degraded",
+    values: { count: 2 },
+    href: "/settings/node/",
+  })
+})
+
+test("restartProblem gives nothing with no setting that waits, and with no info", () => {
+  assert.equal(restartProblem(INFO), null)
+  assert.equal(restartProblem({ ...INFO, waits_for_restart: [] }), null)
+  assert.equal(restartProblem(null), null)
+  assert.equal(restartProblem(undefined), null)
+})
+
+test("lineProblems puts the restart problem last", () => {
+  const health: Health = { live: true, revision: 7, listen: [], upstreams: 2, dnssec: { ok: false } }
+  const read = { health, readAt: 0, info: { ...INFO, waits_for_restart: ["udp_workers"] } }
+  const keys = lineProblems(read, 0, null).map((problem) => problem.key)
+  assert.deepEqual(keys, ["overview.health.dnssec", "overview.health.restart"])
+})

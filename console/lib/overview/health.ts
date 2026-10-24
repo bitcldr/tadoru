@@ -5,10 +5,12 @@
 import { isSameDay } from "date-fns"
 
 import type { Health } from "../api/health.ts"
+import type { Info } from "../api/info.ts"
 import { type Switch, switchAt, switchOf } from "../blocking/switch.ts"
 import { formatHour, formatHourOfDate } from "../format.ts"
 import { DAY_MS } from "../hours.ts"
 import type { Phrase } from "../phrase.ts"
+import { restartProblem } from "./info.ts"
 
 export type HealthLevel = "failing" | "degraded" | "normal"
 
@@ -74,7 +76,9 @@ export function healthProblems(health: Health, now: number, current: Switch | nu
 
 // A health answer with the time of its read, in epoch milliseconds. The
 // overview keeps it, and builds the problems at each render.
-export type HealthRead = { health: Health; readAt: number }
+// `info` is the answer of GET /api/info, absent or null where it failed: a
+// server that waits for a restart gives one more problem.
+export type HealthRead = { health: Health; readAt: number; info?: Info | null }
 
 // The problems of the health line at a render. `clock` is the time of the
 // browser at the render. The later of the clock and the read is the time of
@@ -84,7 +88,9 @@ export type HealthRead = { health: Health; readAt: number }
 // With no Switch, the end of a timed off in `blocking_disabled` counts from
 // the time of the read, so the problem goes at its end.
 export function lineProblems(read: HealthRead, clock: number, current: Switch | null): HealthProblem[] {
-  return healthProblems(read.health, Math.max(clock, read.readAt), knownSwitch(read, current))
+  const problems = healthProblems(read.health, Math.max(clock, read.readAt), knownSwitch(read, current))
+  const restart = restartProblem(read.info)
+  return restart ? [...problems, restart] : problems
 }
 
 // True while the line shows a timed off, so the clock has to tick for the
