@@ -1,5 +1,5 @@
 use super::*;
-use crate::Zone;
+use crate::{Zone, ZoneId};
 
 fn record(text: &str) -> (Name<'static>, Option<Ttl>, RData<'static>) {
     match read_line(text) {
@@ -290,5 +290,117 @@ fn an_owner_is_one_absolute_name() {
         ("a.example.\n", LineError::LineEnd),
     ] {
         assert_eq!(read_owner(text), Err(refused), "{text:?}");
+    }
+}
+
+/// A zone of every held type, a type that only the generic form holds, a record turned off, and
+/// labels that need escapes, each held as the reader of a zone file read it.
+const EVERY: &str = r#"$TTL 300
+@        IN SOA   ns admin ( 7 3600 600 604800 300 )
+@        IN NS    ns
+@        IN MX    10 mail
+@     60 IN TXT   "v=spf1 -all" "say \"hi\"; \200"
+@        IN CAA   0 issue "letsencrypt.org"
+@        IN HTTPS 1 . alpn="h3,h2" ipv4hint=192.0.2.1
+ns       IN A     192.168.1.1
+ns       IN AAAA  2001:db8::1
+mail     IN A     192.168.1.2
+files    IN CNAME ns
+_sip._udp IN SRV  0 5 5060 sip
+sip      IN A     192.168.1.5
+host     IN HINFO "ARM" "Linux"
+host     IN RP    admin.home.arpa. info.home.arpa.
+host     IN SSHFP 4 2 9D3E11F6A1B2C3D4E5F60718293A4B5C6D7E8F90A1B2C3D4E5F60718293AB2E1
+_443._tcp IN TLSA 3 1 1 2BB183AF0718293A4B5C6D7E8F90A1B2C3D4E5F60718293A4B5C6D7E8F904A3C
+nap      IN NAPTR 100 10 "S" "SIP+D2U" "" _sip._udp.home.arpa.
+nets     IN APL   1:192.168.0.0/16 !1:192.168.1.0/24
+svc      IN SVCB  1 svc.example.com. alpn=h2 port=8443
+ftp      IN URI   10 1 "ftp://ftp1.example.com/public"
+dh       IN DHCID AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA=
+10.1     IN PTR   a\;b\(c\)\@d\$e
+old      IN DNAME example.net.
+lab      IN NS    ns.lab
+lab      IN DS    12345 13 2 3E8A8FB6A1E2D9F8C9A0B1C2D3E4F5061728394A5B6C7D8E9F00112233445566
+ns.lab   IN A     192.168.5.2
+unknown  IN TYPE65000 \# 3 ABCDEF
+a\;b\(c\)\@d\$e IN A 192.168.1.30
+MiXeD    IN A     192.168.1.33
+;off gone IN A 192.168.1.34
+"#;
+
+/// The line of `Zone::master_line` of each record of a zone, served or turned off, reads back to
+/// its record: the owner in its case, the lifetime and the data. The zone holds every type that a
+/// zone file reads in text form, so no type of the list is left out.
+#[test]
+fn every_record_of_a_zone_reads_back_from_its_master_line() {
+    let apex = Name::from_text("home.arpa.").unwrap();
+    let zone = Zone::read(ZoneId::new("home-arpa").unwrap(), apex, EVERY).unwrap();
+    let mut types: Vec<RecordType> = Vec::new();
+    for held in zone.holds().chain(zone.turned_off().iter()) {
+        let text = Zone::master_line(held);
+        let (owner, lifetime, rdata) = record(&text);
+        assert!(owner.eq_exact(&held.name), "{text}");
+        assert_eq!(lifetime, Some(held.ttl), "{text}");
+        assert_eq!(rdata, held.rdata, "{text}");
+        types.push(held.record_type());
+    }
+    for held in super::super::HELD {
+        assert!(types.contains(&held), "{held} is in no line");
+    }
+    assert!(types.contains(&RecordType::new(65000)));
+    assert_eq!(zone.turned_off().len(), 1);
+}
+
+/// The seeds of the fuzz target `edit_line`: the master line of each record of [`EVERY`], a line
+/// of each refusal and a long line of quoted `;`, written by `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds` and held
+/// to the reader here.
+#[test]
+fn seeds_for_the_edit_line_target() {
+    let apex = Name::from_text("home.arpa.").unwrap();
+    let zone = Zone::read(ZoneId::new("home-arpa").unwrap(), apex, EVERY).unwrap();
+    // The zone holds its records in no fixed order, so the lines are sorted before they are named.
+    let mut lines: Vec<String> = zone
+        .holds()
+        .chain(zone.turned_off().iter())
+        .map(Zone::master_line)
+        .collect();
+    lines.sort();
+    let mut seeds: Vec<(String, String)> = lines
+        .into_iter()
+        .enumerate()
+        .map(|(at, line)| (format!("line-{at:02}"), line))
+        .collect();
+    for (label, text) in [
+        ("relative", "www 300 IN A 192.0.2.1"),
+        ("comment", "www.example.com. A 192.0.2.1 ; a note"),
+        ("parenthesis", "www.example.com. ( A 192.0.2.1 )"),
+        (
+            "escapes",
+            r"a\;b\(c\)\@d\$e.example. 300 IN MX 10 m\;x\$.example.",
+        ),
+        ("aname", "x.example. ANAME lb.example.net."),
+        ("signed", "x.example. TYPE46 \\# 0"),
+        ("directive", "$TTL 300"),
+        ("dangling", "x.example. A 192.0.2.1\\"),
+    ] {
+        seeds.push((label.to_owned(), text.to_owned()));
+    }
+    // A long line of quoted `;`, which made the check of the bytes outside words quadratic, so a
+    // campaign takes inputs of its length (review of task 10, R10A-1).
+    seeds.push((
+        String::from("long-semicolons"),
+        format!("x.example. TXT {}", vec!["\";;;;;;;;;;\""; 8_192].join(" ")),
+    ));
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/edit_line");
+    for (label, text) in seeds {
+        if std::env::var_os("TADORU_WRITE_FUZZ_SEEDS").is_some() {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(&label), &text).unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(dir.join(&label)).unwrap(),
+            text,
+            "{label} is stale: TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds"
+        );
     }
 }
