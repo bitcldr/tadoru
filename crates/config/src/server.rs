@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime};
 use crate::check;
 use crate::error::ConfigError;
 use crate::raw;
-use crate::rules::{Limit, Rule};
+use crate::rules::{Limit, Rule, between};
 
 /// The name of this file inside the config root.
 pub const FILE: &str = "server.toml";
@@ -1807,15 +1807,7 @@ fn suffix_of(
     Ok(suffix)
 }
 
-/// The limit of a range of the checks of this file.
-const fn between((least, most): (u32, u32)) -> Limit {
-    Limit::Range {
-        least: least as i64,
-        most: most as i64,
-    }
-}
-
-/// The same, for a range of milliseconds, which the file reads as a 64-bit number. Each end is far
+/// [`between`] for a range of milliseconds, which the file reads as a 64-bit number. Each end is far
 /// below the top of an `i64`.
 const fn between_ms((least, most): (u64, u64)) -> Limit {
     Limit::Range {
@@ -2299,6 +2291,36 @@ impl From<&Server> for raw::Server {
             zones: Some(raw::ZoneDefaults::from(&server.zone_defaults)),
         }
     }
+}
+
+impl raw::Forward {
+    /// The rule of each key of one `[[forward]]`, with the default that the check gives a key the
+    /// entry leaves out. `suffix` and `to` are required, so they have none.
+    pub const RULES: &'static [Rule] = &[
+        Rule::of("suffix", &[]),
+        Rule::of(
+            "to",
+            &[
+                Limit::LeastItems(1),
+                Limit::MostItems(Server::MAX_DESTINATIONS),
+            ],
+        ),
+        Rule::of("dnssec", &[Limit::Choices(&tadoru_core::Dnssec::WORDS)])
+            .with_default("\"validate\""),
+        Rule::of("note", &[Limit::Bytes(Server::MAX_NOTE_BYTES)]),
+        Rule::of("rebind_protection", &[]).with_default("true"),
+    ];
+}
+
+impl raw::NegativeTrustAnchor {
+    /// The rule of each key of one `[[negative_trust_anchor]]`, with the default that the check
+    /// gives a key the entry leaves out. `suffix` and `until` are required, so they have none.
+    pub const RULES: &'static [Rule] = &[
+        Rule::of("suffix", &[]),
+        Rule::of("until", &[]),
+        Rule::of("note", &[Limit::Bytes(Server::MAX_NOTE_BYTES)]),
+        Rule::of("probe", &[]).with_default("true"),
+    ];
 }
 
 /// One forward back in the shape of the file.

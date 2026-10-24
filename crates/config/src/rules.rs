@@ -80,6 +80,14 @@ impl Rule {
     }
 }
 
+/// The limit of a range of `u32` of the checks of a file.
+pub(crate) const fn between((least, most): (u32, u32)) -> Limit {
+    Limit::Range {
+        least: least as i64,
+        most: most as i64,
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -87,35 +95,98 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::{Server, raw};
+    use crate::error::ConfigError;
+    use crate::{Server, raw, zone_defaults};
 
-    /// What a file text comes to: the checked file, or the setting the refusal names. A refusal of
-    /// the TOML type, such as `-1` for an unsigned number, names no setting.
-    fn outcome(text: &str) -> Result<Server, Option<String>> {
-        let raw: raw::Server = toml::from_str(text).map_err(|_| None)?;
-        Server::validate(raw, Path::new("server.toml")).map_err(|error| error.setting)
+    /// A table of rules, and where its keys sit in `server.toml`.
+    #[derive(Clone, Copy, Debug)]
+    enum Table {
+        File,
+        Zones,
+        Forward,
+        Anchor,
     }
 
-    /// Asserts that the text passes, and that the same setting at `refused` is refused with the
-    /// setting named.
-    fn holds(setting: &str, text: &str, refused: &str) {
-        if let Err(named) = outcome(text) {
-            panic!("{setting}: {text:?} is refused with {named:?}, and its rule allows it");
+    impl Table {
+        const ALL: [Self; 4] = [Self::File, Self::Zones, Self::Forward, Self::Anchor];
+
+        fn rules(self) -> &'static [Rule] {
+            match self {
+                Self::File => Server::RULES,
+                Self::Zones => zone_defaults::RULES,
+                Self::Forward => raw::Forward::RULES,
+                Self::Anchor => raw::NegativeTrustAnchor::RULES,
+            }
         }
+
+        /// The key of `setting` as the text writes it inside its table. A key of `[zones]` goes by
+        /// its dotted name in the rules, and by the part after `zones.` in the table.
+        fn key(self, setting: &str) -> &str {
+            match self {
+                Self::Zones => setting.strip_prefix("zones.").unwrap_or(setting),
+                Self::File | Self::Forward | Self::Anchor => setting,
+            }
+        }
+
+        /// The setting that a refusal of `setting` names.
+        fn named(self, setting: &str) -> String {
+            match self {
+                Self::File | Self::Zones => setting.to_string(),
+                Self::Forward => format!("forward[0].{setting}"),
+                Self::Anchor => format!("negative_trust_anchor[0].{setting}"),
+            }
+        }
+
+        /// A file with `lines` in the table, after the keys that an entry needs.
+        fn file(self, lines: &str) -> String {
+            self.file_with(None, lines)
+        }
+
+        /// The same, with `to` as the list of destinations of a forward, in place of one address.
+        /// An entry names `to` once.
+        fn file_with(self, to: Option<&str>, lines: &str) -> String {
+            match self {
+                Self::File => lines.to_string(),
+                Self::Zones => format!("[zones]\n{lines}"),
+                Self::Forward => {
+                    let to = to.unwrap_or("[\"192.0.2.1\"]");
+                    format!("[[forward]]\nsuffix = \"home.lan\"\nto = {to}\n{lines}")
+                }
+                Self::Anchor => format!(
+                    "[[negative_trust_anchor]]\nsuffix = \"broken.example\"\n\
+                     until = 2026-10-01T18:00:00Z\n{lines}"
+                ),
+            }
+        }
+    }
+
+    /// What a file text comes to. A refusal of the TOML type, such as `-1` for an unsigned
+    /// number, or a second `to` in one entry, has no `ConfigError`.
+    fn outcome(text: &str) -> Result<Server, Option<ConfigError>> {
+        let raw: raw::Server = toml::from_str(text).map_err(|_| None)?;
+        Server::validate(raw, Path::new("server.toml")).map_err(Some)
+    }
+
+    /// Asserts that the text passes, and that `refused` is refused with the setting named.
+    fn holds(table: Table, setting: &str, text: &str, refused: &str) {
+        if let Err(error) = outcome(text) {
+            panic!("{setting}: {text:?} is refused with {error:?}, and its rule allows it");
+        }
+        let key = table.key(setting);
         match outcome(refused) {
             Ok(_) => panic!("{setting}: {refused:?} passes, and its rule refuses it"),
             // The type of the setting refuses a negative number before the check reads it.
-            Err(None) if refused.contains(&format!("{setting} = -")) => {}
-            Err(named) => assert_eq!(
-                named.as_deref(),
-                Some(setting),
+            Err(None) if refused.contains(&format!("{key} = -")) => {}
+            Err(error) => assert_eq!(
+                error.and_then(|error| error.setting),
+                Some(table.named(setting)),
                 "{setting}: {refused:?} is refused for another setting"
             ),
         }
     }
 
     /// The end of a range that a setting beside another is written at.
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     enum End {
         Least,
         Most,
@@ -123,8 +194,9 @@ mod tests {
 
     /// The settings whose ends meet a rule between two settings, and the others that the text
     /// writes with each, at the end of their own range that lets every end of the first pass. So the
-    /// test reads no default: `upstream_timeout_ms` is at most `resolution_deadline_ms`, and
-    /// `minimum_ttl` and `prefetch_minimum_ttl` are at most `maximum_ttl`.
+    /// test reads no default: `upstream_timeout_ms` is at most `resolution_deadline_ms`,
+    /// `minimum_ttl` and `prefetch_minimum_ttl` are at most `maximum_ttl`, and `zones.expire` is at
+    /// least `zones.refresh` plus `zones.retry`.
     const BESIDE: &[(&str, &[(&str, End)])] = &[
         (
             "upstream_timeout_ms",
@@ -143,10 +215,28 @@ mod tests {
                 ("prefetch_minimum_ttl", End::Least),
             ],
         ),
+        (
+            "zones.refresh",
+            &[("zones.retry", End::Least), ("zones.expire", End::Most)],
+        ),
+        (
+            "zones.retry",
+            &[("zones.refresh", End::Least), ("zones.expire", End::Most)],
+        ),
+        (
+            "zones.expire",
+            &[("zones.refresh", End::Least), ("zones.retry", End::Least)],
+        ),
     ];
 
-    fn end_of(setting: &str, end: End) -> i64 {
-        let rule = Server::RULES.iter().find(|rule| rule.setting == setting);
+    /// The ends that the rule of `zones.expire` takes from every file, with the companions above
+    /// at their friendliest: a `retry` of the top plus a `refresh` of 60 passes the top of
+    /// `expire`, and an `expire` of 0 is below a `refresh` of 60. Such an end is refused for
+    /// `zones.expire` by that rule, and not by a range.
+    const CUT: &[(&str, End)] = &[("zones.retry", End::Most), ("zones.expire", End::Least)];
+
+    fn end_of(table: Table, setting: &str, end: End) -> i64 {
+        let rule = table.rules().iter().find(|rule| rule.setting == setting);
         match (rule.map(|rule| rule.limits), end) {
             (Some([Limit::Range { least, .. }]), End::Least) => *least,
             (Some([Limit::Range { most, .. }]), End::Most) => *most,
@@ -155,24 +245,58 @@ mod tests {
     }
 
     /// The setting at `value`, with the settings beside it where `BESIDE` names them.
-    fn number(setting: &str, value: i64) -> String {
-        let mut text = String::new();
+    fn number(table: Table, setting: &str, value: i64) -> String {
+        let mut lines = String::new();
         for (_, others) in BESIDE.iter().filter(|(one, _)| *one == setting) {
             for &(other, end) in *others {
-                text.push_str(&format!("{other} = {}\n", end_of(other, end)));
+                let key = table.key(other);
+                lines.push_str(&format!("{key} = {}\n", end_of(table, other, end)));
             }
         }
-        text.push_str(&format!("{setting} = {value}\n"));
-        text
+        lines.push_str(&format!("{} = {value}\n", table.key(setting)));
+        table.file(&lines)
+    }
+
+    /// Asserts both ends of a range, or that an end in `CUT` is refused by the rule of `expire`.
+    fn holds_end(table: Table, setting: &str, end: End, at: i64, past: i64) {
+        if CUT.contains(&(setting, end)) {
+            let Err(Some(error)) = outcome(&number(table, setting, at)) else {
+                panic!("{setting}: {at} passes, and no file reaches that end");
+            };
+            assert_eq!(error.setting.as_deref(), Some("zones.expire"), "{error}");
+            assert!(
+                error.to_string().contains("below refresh plus retry"),
+                "{error}"
+            );
+            // One past the end is refused by the range, and not by the rule of `expire`, unless
+            // the type refuses it first. So an end that moves inside what that rule refuses fails.
+            if past >= 0 {
+                let Err(Some(error)) = outcome(&number(table, setting, past)) else {
+                    panic!("{setting}: {past} passes");
+                };
+                assert_eq!(error.setting.as_deref(), Some(setting), "{error}");
+                assert!(
+                    !error.to_string().contains("below refresh plus retry"),
+                    "{setting}: {past} is refused by the rule of expire, not by its range: {error}"
+                );
+            }
+            return;
+        }
+        holds(
+            table,
+            setting,
+            &number(table, setting, at),
+            &number(table, setting, past),
+        );
     }
 
     /// The `at`-th of a run of distinct entries that the check of `setting` takes, as TOML. A
     /// setting that gains a count limit gains its sample here, or the test below names it.
     fn entry(setting: &str, at: usize) -> String {
         match setting {
-            "root_hints" => format!("\"192.0.2.{}\"", at + 1),
+            "root_hints" | "to" => format!("\"192.0.2.{}\"", at + 1),
             "ecs_exclude" | "rebind_allow" => format!("\"n{at}.example\""),
-            "rebind_inside" => format!("\"10.{at}.0.0/16\""),
+            "rebind_inside" | "zones.query_from" => format!("\"10.{at}.0.0/16\""),
             "rebind_nat64" => format!("\"64:ff9b:1:{at:x}::/64\""),
             "forward" => format!("[[forward]]\nsuffix = \"s{at}.lan\"\nto = [\"192.0.2.1\"]\n"),
             "negative_trust_anchor" => format!(
@@ -183,63 +307,123 @@ mod tests {
         }
     }
 
-    fn list(setting: &str, count: usize) -> String {
+    fn list(table: Table, setting: &str, count: usize) -> String {
         let entries: Vec<String> = (0..count).map(|at| entry(setting, at)).collect();
-        format!("{setting} = [{}]\n", entries.join(", "))
+        let entries = format!("[{}]", entries.join(", "));
+        match (table, setting) {
+            (Table::Forward, "to") => table.file_with(Some(&entries), ""),
+            _ => table.file(&format!("{} = {entries}\n", table.key(setting))),
+        }
     }
 
     fn tables(setting: &str, count: usize) -> String {
         (0..count).map(|at| entry(setting, at)).collect()
     }
 
-    /// Each limit of `Server::RULES` is the one `Server::validate` enforces: each end passes, and
-    /// one past it is refused with the setting named.
+    /// A string of `bytes` bytes, in fewer characters: two-byte letters and an `a` for an odd
+    /// count. So a check that counts characters lets one too long through.
+    fn note(table: Table, setting: &str, bytes: usize) -> String {
+        let text = format!("{}{}", "é".repeat(bytes / 2), "a".repeat(bytes % 2));
+        // A note of a forward says why it does not validate, so the entry is `insecure`.
+        let insecure = match table {
+            Table::Forward => "dnssec = \"insecure\"\n",
+            _ => "",
+        };
+        table.file(&format!("{insecure}{} = \"{text}\"\n", table.key(setting)))
+    }
+
+    /// Each limit of each table is the one `Server::validate` enforces: each end passes, and one
+    /// past it is refused with the setting named.
     #[test]
-    fn each_rule_of_server_toml_is_the_check_of_server_toml() {
-        for rule in Server::RULES {
-            let setting = rule.setting;
-            assert_eq!(
-                rule.default, None,
-                "{setting} takes its default from the code"
-            );
-            for limit in rule.limits {
-                match *limit {
-                    Limit::Range { least, most } => {
-                        holds(
-                            setting,
-                            &number(setting, least),
-                            &number(setting, least - 1),
-                        );
-                        holds(setting, &number(setting, most), &number(setting, most + 1));
-                    }
-                    Limit::AtLeast(least) => {
-                        holds(
-                            setting,
-                            &number(setting, least),
-                            &number(setting, least - 1),
-                        );
-                    }
-                    Limit::Choices(words) => {
-                        let refused = format!("{setting} = \"no-such-word\"\n");
-                        for word in words {
-                            holds(setting, &format!("{setting} = \"{word}\"\n"), &refused);
+    fn each_rule_is_the_check_of_its_setting() {
+        for table in Table::ALL {
+            for rule in table.rules() {
+                let setting = rule.setting;
+                for limit in rule.limits {
+                    match *limit {
+                        Limit::Range { least, most } => {
+                            holds_end(table, setting, End::Least, least, least - 1);
+                            holds_end(table, setting, End::Most, most, most + 1);
                         }
-                    }
-                    Limit::LeastItems(least) => {
-                        holds(setting, &list(setting, least), &list(setting, least - 1));
-                    }
-                    Limit::MostItems(most) => {
-                        holds(setting, &list(setting, most), &list(setting, most + 1));
-                    }
-                    Limit::Tables(most) => {
-                        holds(setting, &tables(setting, most), &tables(setting, most + 1));
-                    }
-                    Limit::Length { .. } | Limit::Bytes(_) | Limit::Pattern(_) => {
-                        panic!("{setting}: server.toml has no string limit to test yet")
+                        Limit::AtLeast(least) => {
+                            holds_end(table, setting, End::Least, least, least - 1);
+                        }
+                        Limit::Choices(words) => {
+                            let key = table.key(setting);
+                            let refused = table.file(&format!("{key} = \"no-such-word\"\n"));
+                            for word in words {
+                                let text = table.file(&format!("{key} = \"{word}\"\n"));
+                                holds(table, setting, &text, &refused);
+                            }
+                        }
+                        Limit::LeastItems(least) => holds(
+                            table,
+                            setting,
+                            &list(table, setting, least),
+                            &list(table, setting, least - 1),
+                        ),
+                        Limit::MostItems(most) => holds(
+                            table,
+                            setting,
+                            &list(table, setting, most),
+                            &list(table, setting, most + 1),
+                        ),
+                        Limit::Tables(most) => holds(
+                            table,
+                            setting,
+                            &tables(setting, most),
+                            &tables(setting, most + 1),
+                        ),
+                        Limit::Bytes(most) => holds(
+                            table,
+                            setting,
+                            &note(table, setting, most),
+                            &note(table, setting, most + 1),
+                        ),
+                        Limit::Length { .. } | Limit::Pattern(_) => {
+                            panic!("{setting}: server.toml has no such limit to test yet")
+                        }
                     }
                 }
             }
         }
+    }
+
+    /// A setting of the file takes its default from the code. A key of an entry with a `default`
+    /// checks to the same entry as one without the key.
+    #[test]
+    fn each_default_of_an_entry_is_the_default_of_its_check() {
+        for table in [Table::File, Table::Zones] {
+            for rule in table.rules() {
+                assert_eq!(
+                    rule.default, None,
+                    "{} takes its default from the code",
+                    rule.setting
+                );
+            }
+        }
+        let mut defaults = 0;
+        for table in [Table::Forward, Table::Anchor] {
+            let without = outcome(&table.file("")).expect("the entry needs no more keys");
+            for rule in table.rules() {
+                let Some(default) = rule.default else {
+                    continue;
+                };
+                let text = table.file(&format!("{} = {default}\n", rule.setting));
+                let with = outcome(&text)
+                    .unwrap_or_else(|error| panic!("{}: {text:?}: {error:?}", rule.setting));
+                assert_eq!(
+                    with, without,
+                    "{}: the default is not {default}",
+                    rule.setting
+                );
+                defaults += 1;
+            }
+        }
+        assert_eq!(
+            defaults, 3,
+            "dnssec, rebind_protection and probe have defaults"
+        );
     }
 
     /// The property names of the schema of a raw type.
@@ -251,32 +435,45 @@ mod tests {
         properties.keys().cloned().collect()
     }
 
-    /// Every property of `raw::Server` has a rule, and every rule a property. `zones` is a table
-    /// whose keys have rules of their own, under their dotted names.
-    #[test]
-    fn each_setting_of_server_toml_has_one_rule() {
-        let mut settings: Vec<&str> = Server::RULES.iter().map(|rule| rule.setting).collect();
+    /// Asserts that `rules` give one rule to each of `properties`, and none to anything else.
+    fn covers(table: Table, mut properties: BTreeSet<String>) {
+        let mut settings: Vec<&str> = table
+            .rules()
+            .iter()
+            .map(|rule| table.key(rule.setting))
+            .collect();
         settings.sort_unstable();
         let before = settings.len();
         settings.dedup();
-        assert_eq!(
-            settings.len(),
-            before,
-            "a setting of server.toml has two rules"
-        );
+        assert_eq!(settings.len(), before, "{table:?}: a setting has two rules");
 
-        let mut properties = properties::<raw::Server>();
-        assert!(properties.remove("zones"), "raw::Server has no [zones]");
         let ruled: BTreeSet<String> = settings.iter().map(|s| (*s).to_string()).collect();
+        let unruled: Vec<String> = properties.difference(&ruled).cloned().collect();
         assert_eq!(
-            properties.difference(&ruled).collect::<Vec<_>>(),
-            Vec::<&String>::new(),
-            "these settings of server.toml have no rule"
+            unruled,
+            Vec::<String>::new(),
+            "{table:?}: settings with no rule"
         );
-        assert_eq!(
-            ruled.difference(&properties).collect::<Vec<_>>(),
-            Vec::<&String>::new(),
-            "these rules name no setting of server.toml"
+        properties.retain(|property| ruled.contains(property));
+        assert_eq!(properties, ruled, "{table:?}: rules of no setting");
+    }
+
+    /// Every property of `raw::Server`, of `[zones]`, of a `[[forward]]` and of a
+    /// `[[negative_trust_anchor]]` has one rule, and every rule a property. `zones` of
+    /// `raw::Server` is a table, and its keys have the rules of `zone_defaults::RULES`.
+    #[test]
+    fn each_setting_of_server_toml_has_one_rule() {
+        let mut file = properties::<raw::Server>();
+        assert!(file.remove("zones"), "raw::Server has no [zones]");
+        covers(Table::File, file);
+        covers(Table::Zones, properties::<raw::ZoneDefaults>());
+        covers(Table::Forward, properties::<raw::Forward>());
+        covers(Table::Anchor, properties::<raw::NegativeTrustAnchor>());
+        assert!(
+            zone_defaults::RULES
+                .iter()
+                .all(|rule| rule.setting.starts_with("zones.")),
+            "a key of [zones] goes by its dotted name"
         );
     }
 }

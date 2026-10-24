@@ -10,6 +10,7 @@ use std::path::Path;
 use crate::check;
 use crate::error::ConfigError;
 use crate::raw;
+use crate::rules::{Limit, Rule, between};
 
 /// The largest lifetime a record can carry: RFC 2181 section 8 reads a TTL as an unsigned number
 /// of 31 bits. The timers of a SOA, `refresh`, `retry` and `expire`, are fields of 32 bits in RFC
@@ -26,6 +27,27 @@ pub const REFRESH: (u32, u32) = (60, MAX_LIFETIME);
 
 /// The words of `serial`, in the order the file and the manual name them.
 pub const SERIAL_WORDS: [&str; 3] = ["increment", "unixtime", "date"];
+
+/// The rule of each key of `[zones]`, by its dotted name.
+///
+/// `expire` is at least `refresh` plus `retry`, which no keyword says, so its limit is the fixed
+/// part alone and its description says the rest. That rule also makes the top of `retry` and the
+/// bottom of `expire` ends that no file reaches.
+pub const RULES: &[Rule] = &[
+    Rule::of("zones.default_ttl", &[between(LIFETIME)]),
+    Rule::of("zones.serial", &[Limit::Choices(&SERIAL_WORDS)]),
+    Rule::of("zones.name_server", &[]),
+    Rule::of("zones.responsible", &[]),
+    Rule::of("zones.soa_ttl", &[between(LIFETIME)]),
+    Rule::of("zones.refresh", &[between(REFRESH)]),
+    Rule::of("zones.retry", &[between(LIFETIME)]),
+    Rule::of("zones.expire", &[between(LIFETIME)]),
+    Rule::of("zones.minimum", &[between(LIFETIME)]),
+    Rule::of(
+        "zones.query_from",
+        &[Limit::MostItems(crate::node::MAX_ALLOW_RECURSION)],
+    ),
+];
 
 /// The most addresses that a request gives for the name server of a new zone
 /// ([`ZoneDefaults::new_zone_text`]). One host needs one or two, and a few more for a host with an
