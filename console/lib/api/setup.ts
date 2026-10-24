@@ -7,10 +7,21 @@ import type { components } from "./schema.d.ts"
 
 export type SetupState = components["schemas"]["SetupState"]
 
+// How long the read waits. A server that never answers then gives a
+// network problem, and the pages show what they showed before the route,
+// so setup stays in reach.
+const READ_DEADLINE_MS = 10_000
+
 // A body without a boolean needed gives a problem. A token_usable that is
 // not a boolean counts as absent.
-export async function readSetup(signal?: AbortSignal, send?: typeof fetch): Promise<Result<SetupState>> {
-  const answer = await request<unknown>("GET", "/api/setup", { ignoreUnauthorized: true, signal }, send)
+export async function readSetup(
+  signal?: AbortSignal,
+  send?: typeof fetch,
+  deadline = READ_DEADLINE_MS,
+): Promise<Result<SetupState>> {
+  const timeout = AbortSignal.timeout(deadline)
+  const options = { ignoreUnauthorized: true, signal: signal ? AbortSignal.any([signal, timeout]) : timeout }
+  const answer = await request<unknown>("GET", "/api/setup", options, send)
   if (!answer.ok) return answer
   const { needed, token_usable: tokenUsable } = (answer.data ?? {}) as Record<string, unknown>
   if (typeof needed !== "boolean") {

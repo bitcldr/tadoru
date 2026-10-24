@@ -179,7 +179,8 @@ the login page opens, and after the login the same address opens again.
   boundary, because the static export needs it.
 - Setup (`/setup/`): the setup token, the user name and the password of the first administrator.
   A refusal shows the `title` and the `detail` of the problem of the server. The page reads
-  `GET /api/setup` once, and shows gray bars until the answer comes. When an administrator
+  `GET /api/setup` once, and shows gray bars until the answer comes. The read waits 10 seconds at
+  most. When an administrator
   exists, the page says so in place of the form. When the next start writes a new token, an ochre
   note above the form says to restart the server. A token that the user copied before can still
   work, so the form stays. If the read fails, the page shows the form.

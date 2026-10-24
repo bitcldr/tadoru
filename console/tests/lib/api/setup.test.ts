@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
+import { NETWORK_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
 import { readSetup } from "../../../lib/api/setup.ts"
 import { json, stubFetch } from "../../helpers.ts"
 
@@ -23,4 +24,14 @@ test("readSetup refuses a body without a boolean needed", async () => {
     const result = await readSetup(undefined, send)
     assert.equal(result.ok, false)
   }
+})
+
+test("readSetup stops at its deadline with a network problem", async () => {
+  const send = ((_input: RequestInfo | URL, init: RequestInit = {}) =>
+    new Promise<Response>((_resolve, reject) => {
+      init.signal?.addEventListener("abort", () => reject(new Error("the read took too long")))
+    })) as typeof fetch
+  const result = await readSetup(undefined, send, 20)
+  assert.equal(result.ok, false)
+  if (!result.ok) assert.equal(result.problem.type, NETWORK_PROBLEM_TYPE)
 })

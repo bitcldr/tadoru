@@ -31,7 +31,9 @@ export default function LoginPage() {
       <h1 className="text-2xl font-semibold">{t("login.title")}</h1>
       {view === "needed" || view === "new-token" ? (
         <div className="flex flex-col items-start gap-3 rounded-lg border p-4">
-          <p className="text-sm">{t("login.noAdmin")}</p>
+          <p role="status" className="text-sm">
+            {t("login.noAdmin")}
+          </p>
           <Link href={SETUP_PATH} className={cn(buttonVariants({ variant: "outline" }))}>
             {t("login.setUpNow")}
           </Link>
