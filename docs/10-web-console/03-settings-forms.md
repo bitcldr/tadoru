@@ -569,6 +569,18 @@ its message. A test holds the bound to the schemas of the raw types. The rules t
 the target holds live in `crates/config/tests/support/setting_write.rs`, which
 `tests/regressions.rs` shares, so a replay under `cargo test` checks what the fuzzer checks.
 
+### The read of a body, for the fuzz target
+
+`api::routes::settings_payload(headers, file, body)` turns the JSON body of a `PATCH` into its
+payload, or into the problem that the route answers. It reads no state, so it took no new
+signature: it became `pub`, and the fuzz target `settings_body` calls it from a workspace of its
+own in `crates/api/fuzz/`, since `config` cannot depend on `api`. The target holds each member to
+one `Set` or `Unset` at the name sent, each value to TOML that reads back as the value sent, and a
+problem to 415 or 400 with a detail at most 512 bytes longer than the body. It does not hold
+the name to a TOML key: the body passes the name on as sent, and `config::edit_text` refuses a
+name that is no key, which `setting_write` covers. The rules live in
+`crates/api/tests/support/settings_body.rs`, which `tests/regressions.rs` shares.
+
 ### A dry run
 
 `POST /api/server/check` and `POST /api/node/check` check a change the way the write path checks
@@ -731,7 +743,7 @@ the build. It also updates the manual page that names the route or the setting.
       calls `config::edit_text(file, text, &payload)`, a public function over `set_in_text` and
       `unset_in_text` that `apply_payload` calls too, so the target runs the code of the write path.
       `AGENTS.md` names it in the list of targets, with the crate that owns it.
-- [ ] A fuzz target, `settings_body`, in a new `crates/api/fuzz/` workspace: a JSON body through
+- [x] A fuzz target, `settings_body`, in a new `crates/api/fuzz/` workspace: a JSON body through
       `settings_payload`, which becomes `pub`. It is a pure function from the headers, the file and
       the body to a payload or a problem. `config` cannot depend on `api` to reach it.
       `AGENTS.md` names it.
@@ -863,7 +875,8 @@ the build. It also updates the manual page that names the route or the setting.
   the same key gets the same answer in both cases.
 - **The fuzz targets never panic** in a bounded smoke run of 60 seconds each. For `setting_write`,
   an answer that is `Ok` reads as TOML, with the setting at the value sent or gone after an
-  `Unset`.
+  `Unset`. For `settings_body`, each member of a body is one change, at the name sent, with a
+  value that reads back as the value sent.
 
 ## References
 

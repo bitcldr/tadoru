@@ -1,0 +1,33 @@
+[package]
+name = "api-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+# Its own workspace root: the fuzz crate needs nightly and a different profile
+# from the rest of the tree, so it stays out of the main workspace.
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+# The headers of a request, the JSON of the body and the TOML of each value, as `api` reads them.
+axum = { version = "0.8", default-features = false }
+serde_json = "1"
+toml_edit = "0.23"
+
+[dependencies.api]
+path = ".."
+
+# The payload that the body becomes, and the lists of tables of each file.
+[dependencies.config]
+path = "../../config"
+
+[[bin]]
+name = "settings_body"
+path = "fuzz_targets/settings_body.rs"
+test = false
+doc = false
+bench = false
