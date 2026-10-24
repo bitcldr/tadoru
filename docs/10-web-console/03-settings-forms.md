@@ -623,13 +623,14 @@ hooks. It splits inside the binary:
 - `check_for(&Snapshot) -> Result<Checked, String>` runs every refusal that binds nothing.
   These are `node_refusals`, with the refusal of `console_listen` and the other refusals of
   `node.toml`, and `trust.refusal` for the encrypted forwarders. Then `certificates::load`, and the
-  build of the `Certificate` in `Listeners::certificate_for`. It gives `Checked`, which holds that
-  `Certificate`. The check of `outbound_addresses` binds a socket on port 0 and closes it at once,
+  build of the `Certificate` in `Listeners::certificate_for`, which gives it as a `Built`, an
+  opaque wrapper of the `Certificate`. It gives `Checked`, which holds that `Built`. The check of `outbound_addresses` binds a socket on port 0 and closes it at once,
   so it holds no port, and it goes here too.
 - `bind_checked(&Snapshot, Checked) -> Result<(), String>` binds the new listeners with the
-  `Certificate` of `Checked`, and refuses nothing else. `Listeners::bind_for` takes that
-  `Certificate` in place of the loaded files that it takes today, so the build of the certificate
-  runs once.
+  `Built` of `Checked`, and refuses nothing else. `Listeners::bind_checked` takes that `Built` in
+  place of the loaded files that `Listeners::bind_for` took, so the build of the certificate runs
+  once. The tests of the listeners keep a `bind_for` of their own, which runs
+  `certificate_for` and then `bind_checked`.
 - `bind_for` stays the hook of `with_preflight`, and becomes `check_for` and then `bind_checked`.
   So the save, the recovery and the start keep every check, and each runs it once.
 - A new `with_check` hands the manager `check_for` with its `Checked` dropped. Only
@@ -759,7 +760,7 @@ the build. It also updates the manual page that names the route or the setting.
 - [x] The three steps of the save in `config`: `next_set` and `judge` out of `stage_and_flip`,
       and the hook of `with_check`, which nothing calls yet but a test. No answer of a save changes:
       the tests of the write path pass as they are.
-- [ ] The check half of the preflight in the binary: `check_for`, `Checked` and `bind_checked`,
+- [x] The check half of the preflight in the binary: `check_for`, `Checked` and `bind_checked`,
       `bind_for` as the two in order, and `with_check` handed in. Tests: a start with `console_listen`
       set refuses as today, and so does a start with a certificate file that does not read. The
       recovery of a staged command with that file gives the same unservable state as today. A save
