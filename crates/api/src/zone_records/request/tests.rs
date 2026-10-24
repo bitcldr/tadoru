@@ -155,3 +155,120 @@ fn a_problem_goes_out_with_its_members() {
             "status": 400, "detail": "no"})
     );
 }
+
+fn operator() -> auth::Caller {
+    auth::Caller {
+        id: String::from("acct-7"),
+        name: String::from("alice"),
+        role: Role::Operator,
+        how: auth::How::Token,
+    }
+}
+
+/// The headers of a JSON request with the key `k1`.
+fn json() -> HeaderMap {
+    headers(&[
+        ("idempotency-key", b"k1"),
+        ("content-type", b"application/json"),
+    ])
+}
+
+fn sent(body: &str) -> Result<RecordSubmission, RecordProblem> {
+    read(
+        zone::ZoneId::new("example-test").unwrap(),
+        &json(),
+        body.as_bytes(),
+        &operator(),
+    )
+}
+
+fn refused(body: &str) -> RecordProblem {
+    sent(body).expect_err(body)
+}
+
+/// A request of each list reads into its submission: the zone, the lines in the order sent with
+/// their text, the lifetime of an add where it states one, the audit name and the scope.
+#[test]
+fn a_request_reads_into_its_submission() {
+    let submission = sent(
+        r#"{"add": ["www.example.test. 300 IN A 192.0.2.10", "api.example.test. A 192.0.2.11"],
+            "remove": ["old.example.test. IN A 192.0.2.9"], "turn_off": [],
+            "turn_on": ["t.example.test. A 192.0.2.7"],
+            "set_ttl": [{"owner": "api.example.test.", "type": "a", "ttl": 600}]}"#,
+    )
+    .unwrap();
+    let lists = submission.change().edit().lists();
+    assert_eq!(submission.change().zone().as_str(), "example-test");
+    assert_eq!(
+        lists
+            .add
+            .iter()
+            .map(|sent| sent.item.lifetime)
+            .collect::<Vec<_>>(),
+        [Ttl::new(300), None]
+    );
+    assert_eq!(lists.add[1].text, "api.example.test. A 192.0.2.11");
+    assert_eq!(
+        (
+            lists.remove.len(),
+            lists.turn_off.len(),
+            lists.turn_on.len()
+        ),
+        (1, 0, 1)
+    );
+    assert_eq!(lists.set_ttl[0].rtype, RecordType::A);
+    assert_eq!(lists.set_ttl[0].ttl, Ttl::new(600).unwrap());
+    assert_eq!(submission.user(), "alice");
+    assert_eq!(submission.scope(), QuotaScope::Shared);
+}
+
+/// A body of another form is refused before its lines: a type that is not JSON is a `415`, and
+/// JSON that does not read, an unknown field, `null` for a list and no line at all are each a
+/// `400`. So is a `set_ttl` item with no lifetime or one past its bound.
+#[test]
+fn each_body_of_another_form_is_refused() {
+    let typed = |kind: Option<&[u8]>| {
+        let mut lines: Vec<(&str, &[u8])> = vec![("idempotency-key", b"k1")];
+        if let Some(kind) = kind {
+            lines.push(("content-type", kind));
+        }
+        read(
+            zone::ZoneId::new("example-test").unwrap(),
+            &headers(&lines),
+            br#"{"add": ["a.example.test. A 192.0.2.1"]}"#,
+            &operator(),
+        )
+        .unwrap_err()
+    };
+    for kind in [None, Some(&b"text/plain"[..])] {
+        assert_eq!(typed(kind).status, 415);
+    }
+    for (body, words) in [
+        ("not json", "expected"),
+        (r#"{"other": []}"#, "unknown field"),
+        (r#"{"add": null}"#, "invalid type"),
+        (r#"{"add": "a.example.test. A 192.0.2.1"}"#, "invalid type"),
+        ("{}", "names no line"),
+        (
+            r#"{"set_ttl": [{"owner": "a.example.test.", "type": "A"}]}"#,
+            "missing field",
+        ),
+        (
+            r#"{"set_ttl": [{"owner": "a.", "type": "A", "ttl": 1.5}]}"#,
+            "invalid type",
+        ),
+        (
+            r#"{"set_ttl": [{"owner": "a.", "type": "A", "ttl": -1}]}"#,
+            "invalid value",
+        ),
+    ] {
+        let problem = refused(body);
+        assert_eq!(
+            (problem.status, problem.kind.as_str()),
+            (400, "/problems/unreadable-body"),
+            "{body}"
+        );
+        assert!(problem.detail.contains(words), "{body}: {}", problem.detail);
+        assert_eq!(problem.list, None, "{body}");
+    }
+}

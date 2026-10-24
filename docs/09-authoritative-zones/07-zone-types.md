@@ -740,6 +740,22 @@ dangling backslash and of the count of the steps of the check are task 10a1b. Th
 10a2), and the fuzz target `edit_line` holds the reader to the master line of each record that it
 reads, on any text.
 
+As built (tasks 10e1 and 10e2), the route reads a request alone in `api::zone_records::request`,
+in this order: one `Idempotency-Key` of 1 to 255 octets of visible ASCII, taken as sent as the
+other routes take it; `If-Match`; a body of the type `application/json` (`415` otherwise); the
+JSON, with `deny_unknown_fields`, where `null` for a list is a `400`; the count of the lines and
+items; each line and item in the order of the lists; then `aname` and `signer-type`; then the
+rules of `zone::Edit::new`. Each list keeps one item past 1,000 as it reads and passes over the
+rest with no copy, so a body of many short items holds no more than that, and is a `413`
+`too-many-lines`. A line or an item of another form is a `400` `unreadable-body` with its list,
+its index and its text cut at 200 octets. An ANAME line, an ANAME `set_ttl` item and a line of a
+type that a signer makes are a `422` with their rule, named in the order of the lists and not by
+rank, because an ANAME has no octets of a record to rank by; the first in the order of the lists
+answers, and only after every line reads. A refusal that no row keeps has the members of a stored
+problem (`RecordProblem`). The main agent chose the tokens `bad-request`, `unreadable-body`,
+`wrong-content-type` and `too-many-lines` on 2026-10-24 (plan of task 10, Q14), for the
+maintainer to confirm.
+
 The working sets of an update give a record change four things more: the record that a set holds
 as the zone wrote it, whether an add would replace a record of its set, the lifetime of a whole
 set, and a serial that moves for a change of the records turned off alone, where the caller says so.
@@ -2176,13 +2192,17 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       most (review of task 10, R10BA-006). Tests: each refusal of the key and of `If-Match`, the
       empty list, the scope of an admin, an operator and the socket, the members of a problem and
       its `Retry-After`, and the cut of a long detail.
-- [ ] The record change of ADR-095, task 10e2: `api`: the reading of the body alone: the JSON body
+- [x] The record change of ADR-095, task 10e2: `api`: the reading of the body alone: the JSON body
       with each list bounded at 1,001 items as it reads, each line through `zone::read_line`, each
       `set_ttl` item, `aname` and `signer-type`, and the refusals of `zone::Edit::new`. Each refusal
-      is a `400`, `413`, `415` or `422`, with its line where one caused it. Tests: each refusal and
-      their order, the excerpt of a long line and of a line with a NUL, a list of 1,001 items, and a
-      property test that no body or header makes the reader panic, and that every refusal is of the
-      closed set of statuses and types.
+      is a `400`, `413`, `415` or `422`, with its line where one caused it. Tests: a request that
+      reads into its submission, and each body of another form.
+- [ ] The record change of ADR-095, task 10e3: `api`: tests of the reading of the body: a line or an
+      item of another form names its list, its index and its text; the excerpt of a long line and of
+      a line with a NUL; more than 1,000 lines in one list, across lists and in a list of 50,000
+      items; `aname`, `signer-type` and the rules of `zone::Edit::new` with their line, after every
+      line reads; and a property test that no body or header makes the reader panic,
+      and that every refusal is of the closed set of statuses and types.
 - [ ] The record change of ADR-095, task 10f: `api`: the answers of a change
       (`zone_records/answer.rs`): each `RecordChangeAnswer` as its status, type, title, body, `ETag`
       and `Retry-After`, and the quota scope of a caller. `OverQuota` is `429` with `Retry-After`,

@@ -260,6 +260,17 @@ pub struct RequestRefusal {
     pub excerpt: Option<String>,
 }
 
+/// `text` as the excerpt of a refusal of its line that no row keeps: cut at the last character
+/// boundary at or before [`state::MAX_EXCERPT`] octets, as [`RequestRefusal`] cuts its excerpt, so
+/// the route quotes every line by one rule (ADR-095 Decision 2).
+pub fn excerpt(text: &str) -> String {
+    let end = (0..=text.len().min(state::MAX_EXCERPT))
+        .rev()
+        .find(|end| text.is_char_boundary(*end))
+        .unwrap_or(0);
+    text.get(..end).unwrap_or_default().to_owned()
+}
+
 /// `text` cut at the last character boundary at or before `limit` octets.
 fn cut(mut text: String, limit: usize) -> String {
     if text.len() > limit {
