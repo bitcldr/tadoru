@@ -246,7 +246,8 @@ pub struct Server {
     /// needs the resolver this list configures. A wildcard address and a port of zero
     /// are refused as well: neither is somewhere to send a query, and a wildcard means
     /// this machine. An entry that is one of this machine's own listening addresses is
-    /// refused as the change is applied. Empty by default, which answers NXDOMAIN for
+    /// refused as the change is applied. 8 addresses at most, counting each address in the
+    /// parentheses of an encrypted entry. Empty by default, which answers NXDOMAIN for
     /// every name this server does not hold.
     pub forwarders: Option<Vec<String>>,
     /// How a question no zone and no `[[forward]]` covers is answered. `forward` hands it to

@@ -495,7 +495,7 @@ it is about one machine.
 
 | Setting                       | Default            | Range                                    | What it does                                                                                                                    |
 | ----------------------------- | ------------------ | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `forwarders`                  | `[]`               | Addresses, or encrypted entries          | Where to send a question this server cannot answer                                                                              |
+| `forwarders`                  | `[]`               | Up to 8 addresses in all                 | Where to send a question this server cannot answer                                                                              |
 | `resolution`                  | `"forward"`        | `forward` or `recurse`                   | Hand a question to `forwarders`, or walk from the root to the zone that holds it                                                |
 | `root_hints`                  | The published list | Up to 64 addresses                       | The addresses the recursive mode asks for the root's servers                                                                    |
 | `case_randomization`          | `true`             | On or off                                | Whether each outgoing query writes its name in a random mixture of case                                                         |
@@ -547,7 +547,9 @@ forwarders = ["1.1.1.1", "9.9.9.9"]
 An entry is an address, with a port after it or left to default to 53. A name is refused,
 because a name needs a resolver to become an address, and this list is what configures
 that resolver. With more than one upstream the fastest is preferred, and the others keep
-receiving a small share, so an upstream that recovers is noticed.
+receiving a small share, so an upstream that recovers is noticed. The list holds 8
+addresses at most, counting each address in the parentheses of an encrypted entry. A longer
+list is refused with the count it holds.
 
 Two more entries are refused. `0.0.0.0` and `::` mean every address, and as a destination
 they mean this machine, so a query sent there comes back here. A port of zero is nowhere

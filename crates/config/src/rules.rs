@@ -416,7 +416,7 @@ mod tests {
     /// setting that gains a count limit gains its sample here, or the test below names it.
     fn entry(setting: &str, at: usize) -> String {
         match setting {
-            "root_hints" | "to" | "acme_dns01_skip" | "outbound_addresses" => {
+            "root_hints" | "forwarders" | "to" | "acme_dns01_skip" | "outbound_addresses" => {
                 format!("\"192.0.2.{}\"", at + 1)
             }
             "listen" => format!("\"127.0.0.{}:5300\"", at + 1),

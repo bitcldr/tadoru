@@ -484,6 +484,9 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #: small share, so an upstream that recovers is noticed. Empty means this server
 #: forwards nothing and answers only from its own data.
 #:
+#: The list holds 8 addresses at most, counting each address in the parentheses
+#: of an encrypted entry.
+#:
 #: A wildcard address and a port of zero are refused. Neither is somewhere to
 #: send a query, and a wildcard means this machine. An address this machine
 #: listens on is refused as the change is applied: every name no zone holds

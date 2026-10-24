@@ -3205,22 +3205,22 @@ mod tests {
     }
 
     /// Each encrypted entry becomes one upstream per address, of its protocol, with its name, its
-    /// port and, for HTTPS, its path. Eight addresses make eight upstreams, so the retry floor of
-    /// one attempt per upstream reaches the eighth.
+    /// port and, for HTTPS, its path. Eight addresses in all, the most that `forwarders` holds, make
+    /// eight upstreams, so the retry floor of one attempt per upstream reaches the eighth.
     #[test]
     fn each_address_of_an_encrypted_entry_is_an_upstream() {
-        let eight: Vec<String> = (1..=8).map(|n| format!("192.0.2.{n}")).collect();
+        let six: Vec<String> = (1..=6).map(|n| format!("192.0.2.{n}")).collect();
         let forwarding = forwarding_of(
             &format!(
                 "[\"tls://dns.example.net ({})\", \"https://dns.example.net/q (198.51.100.1)\", \
                  \"quic://dns.example.net:8853 (198.51.100.2)\"]",
-                eight.join(", ")
+                six.join(", ")
             ),
             &Walking::default(),
         );
         let upstreams = &forwarding.upstreams;
-        assert_eq!(upstreams.len(), 10);
-        for (n, upstream) in upstreams.iter().take(8).enumerate() {
+        assert_eq!(upstreams.len(), 8);
+        for (n, upstream) in upstreams.iter().take(6).enumerate() {
             assert_eq!(upstream.protocol(), resolver::UpstreamProtocol::Tls);
             let address = &upstream.addresses()[0];
             assert_eq!(
@@ -3232,11 +3232,11 @@ mod tests {
                 Some(String::from("dns.example.net"))
             );
         }
-        assert_eq!(upstreams[8].protocol(), resolver::UpstreamProtocol::Https);
-        assert_eq!(upstreams[8].addresses()[0].path(), Some("/q"));
-        assert_eq!(upstreams[8].addresses()[0].socket().port(), 443);
-        assert_eq!(upstreams[9].protocol(), resolver::UpstreamProtocol::Quic);
-        assert_eq!(upstreams[9].addresses()[0].socket().port(), 8853);
+        assert_eq!(upstreams[6].protocol(), resolver::UpstreamProtocol::Https);
+        assert_eq!(upstreams[6].addresses()[0].path(), Some("/q"));
+        assert_eq!(upstreams[6].addresses()[0].socket().port(), 443);
+        assert_eq!(upstreams[7].protocol(), resolver::UpstreamProtocol::Quic);
+        assert_eq!(upstreams[7].addresses()[0].socket().port(), 8853);
     }
 
     /// The forwarding of each revision sends on the connections of the run, so a revision that
