@@ -9,6 +9,9 @@ mod check;
 mod decide;
 mod reading;
 mod start;
+mod stops;
+
+pub(in crate::command) use stops::StartStops;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]

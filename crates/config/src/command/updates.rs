@@ -2394,10 +2394,17 @@ impl ConfigManager {
     /// zone made again answers in this process. The next start reads the journal that it finds
     /// for the zone made again, and can stop that zone.
     pub(super) fn keep_stops(&self, snapshot: &mut crate::live::Snapshot) {
-        let stopped = self
+        // The stops of the recovery of the start, which last until the process ends: each zone
+        // that it stopped, a zone deleted and made again under its name too (R8A-006), and every
+        // zone, the zones that this generation adds too, where it stopped every zone (R8Q-001).
+        let from_start = self.start_stops_of(&snapshot.zones);
+        let mut stopped = self
             .stopped
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (id, reason) in from_start {
+            stopped.entry(id).or_insert(reason);
+        }
         if !stopped.is_empty() {
             let stops: Vec<(zone::ZoneId, Arc<str>)> = stopped
                 .iter()
@@ -2736,7 +2743,19 @@ impl ConfigManager {
         let _applying = self.hold_applying().map_err(super::CommandError::from)?;
         self.remove_prune_copies();
         let revision = unserved.revision;
-        let (mut snapshot, replayed) = self.replay_journals(unserved)?;
+        let (mut snapshot, mut replayed) = self.replay_journals(unserved)?;
+        // The stops of the recovery of this start go with those of the replay: a zone whose row of
+        // a change of records and journal disagree, and every zone where the recovery could not
+        // tell which zone a row can change (task 8a4b). Where the replay stops a zone too, its
+        // reason names the reason of the start first, and then the replay's (ADR-170, R8C-002).
+        for (id, reason) in self.start_stops_of(&snapshot.zones) {
+            match replayed.stopped.iter_mut().find(|(zone, _)| *zone == id) {
+                Some((_, replay)) => {
+                    *replay = format!("{reason}. The replay of the start stops it too: {replay}");
+                }
+                None => replayed.stopped.push((id, reason.to_string())),
+            }
+        }
         // Each zone of `Replayed::stopped` is stopped: its files are known to be behind its
         // journal, which can hold an answered update that they lack, or take away a record that
         // they hold, so the zone answers SERVFAIL rather than either.
