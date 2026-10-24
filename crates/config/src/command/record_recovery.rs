@@ -14,6 +14,7 @@ mod settle;
 mod start;
 mod stops;
 
+pub(in crate::command) use reading::stop_reason;
 pub(in crate::command) use rows::RecordsRecovered;
 #[cfg(test)]
 pub(in crate::command) use start::FAIL_FINISH;

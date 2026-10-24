@@ -1932,7 +1932,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       both stay pending, with a reason that names both commands, unless each settles `unknown`
       (ADR-170 point 5). `manual/troubleshooting.md`. Tests: two rows with no frame, and two rows
       where one has its frame.
-- [ ] The record change of ADR-095, task 8a5e: `config`: a command of the prefix `records:` with no
+- [x] The record change of ADR-095, task 8a5e: `config`: a command of the prefix `records:` with no
       row stops every zone whose journal holds its frame in the generic recovery, which no longer
       activates it, whatever zone the ledger gives it. `manual/troubleshooting.md`. Tests: such a
       command with a frame, with a frame and another zone in the ledger, and with none, a pending

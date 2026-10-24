@@ -137,7 +137,7 @@ pub(super) enum Reading {
 
 /// The reason of the stop of a zone at a start, where the ledger and the journal disagree on the
 /// change of records `command`, as `what` says.
-pub(super) fn stop_reason(command: &CommandId, what: &str) -> String {
+pub(in crate::command) fn stop_reason(command: &CommandId, what: &str) -> String {
     format!(
         "the ledger and the journal disagree on the change of records {command}: {what}. The zone \
          answers SERVFAIL and takes no change until the server stops, and the next start checks \
