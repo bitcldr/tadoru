@@ -691,6 +691,21 @@ impl Scan {
         !self.unlisted && !self.marks_unknown && !unread
     }
 
+    /// The zones, by the name of their directory, whose journal holds a place of the command with
+    /// `digest`, of `zones`, or of every zone where `zones` is empty, once each.
+    pub fn zones_in(&self, digest: &[u8; 16], zones: &[String]) -> Vec<String> {
+        let mut found: Vec<String> = self
+            .places
+            .get(digest)
+            .into_iter()
+            .flatten()
+            .filter(|(zone, _)| zones.is_empty() || zones.contains(zone))
+            .map(|(zone, _)| zone.clone())
+            .collect();
+        found.dedup();
+        found
+    }
+
     /// The places of the command with `digest` in the journals of `zones`, or of every zone where
     /// `zones` is empty. An update writes the journal of its own zone alone, so a transaction of it
     /// in the journal of another zone is a copy made by hand, and no place of it.
@@ -27863,7 +27878,8 @@ pub(super) mod tests {
         (dir, manager, live, journal)
     }
 
-    fn due_for_a_prune() -> (tempfile::TempDir, ConfigManager, Arc<Live>, [u8; 16]) {
+    pub(in crate::command) fn due_for_a_prune()
+    -> (tempfile::TempDir, ConfigManager, Arc<Live>, [u8; 16]) {
         checkpointed_then(11)
     }
 

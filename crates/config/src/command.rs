@@ -4607,7 +4607,9 @@ pub struct Recovered {
     /// ledger cannot give their zones. A command that names no zone waits for every zone. The zones
     /// not listed whole, or marks that are not known, keep every such command. They stay at
     /// `received`, because a discard would deny a change that can be on disk, and a later start
-    /// whose scan is complete decides them.
+    /// whose scan is complete decides them. A command of a change of records with no row whose
+    /// frame a journal holds waits too, with its zones stopped, because no answer of it is stored
+    /// (task 8a5e).
     pub waiting: Vec<CommandId>,
     /// Zones whose thaw the running generation commits and whose journal did not hold it, now
     /// appended: the last run activated the generation of the thaw and stopped before its append
@@ -4625,8 +4627,8 @@ pub struct Recovered {
     /// (ADR-095 Decision 6, task 8a4e).
     pub repaired: Vec<CommandId>,
     /// Zones that the start stops, each with the reason, where a row of a change of records and
-    /// the journal of its zone disagree (tasks 8a4d and 8a5a). They answer SERVFAIL until the
-    /// process ends.
+    /// the journal of its zone disagree (task 8a4d), or a change of records with no row has a frame
+    /// in the journal (task 8a5e). They answer SERVFAIL until the process ends.
     pub stopped: Vec<(zone::ZoneId, String)>,
     /// Commands of pending changes of records that the start settled from the journal of their
     /// zone: `failed` where no frame of the change is at its place, and `unknown` where a cut below
@@ -5143,8 +5145,12 @@ impl ConfigManager {
                             None
                         }
                     };
+                    // A change of records with no row can have its frame in any journal, so it waits
+                    // for the scan of every zone (R8A-005).
+                    let records = command.id.as_str().starts_with("records:");
                     let zones = match zones {
-                        Some(zones) if scan.complete_for(&zones) => Ok(zones),
+                        Some(zones) if records && scan.complete_for(&[]) => Ok(zones),
+                        Some(zones) if !records && scan.complete_for(&zones) => Ok(zones),
                         zones => Err(zones),
                     };
                     let Ok(zones) = zones else {
@@ -5160,6 +5166,23 @@ impl ConfigManager {
                         recovered.waiting.push(command.id);
                         continue;
                     };
+                    // A change of records with no row has no stored answer, so its frame in a
+                    // journal would serve a change that no repeat of its key can answer. Every zone
+                    // whose journal holds it stops, whatever zone the ledger gives the command, and
+                    // it stays at `received` (R8P-003, R8A-005).
+                    let found = scan.zones_in(&digest, &[]);
+                    if records && !found.is_empty() {
+                        for zone in found.iter().filter_map(|zone| zone::ZoneId::new(zone).ok()) {
+                            let reason = record_recovery::stop_reason(
+                                &command.id,
+                                "it has no row, and the journal holds its frame",
+                            );
+                            self.stop_at_start(&zone, &reason);
+                            recovered.stopped.push((zone, reason));
+                        }
+                        recovered.waiting.push(command.id);
+                        continue;
+                    }
                     if let places @ [_, ..] = &scan.places_in(&digest, &zones)[..] {
                         match self.control.finish_in_journals(
                             &command.id,
@@ -5204,12 +5227,12 @@ impl ConfigManager {
                         let reason = "the last run stopped before this finished, and no journal \
                                       holds its transaction";
                         // Only a change of records takes the prefix, and its row went: the ledger
-                        // is out of step with itself.
+                        // is out of step with itself. No journal holds it, so it wrote nothing.
                         if command.id.as_str().starts_with("records:") {
                             tracing::error!(
                                 command = %command.id,
                                 "a command of a change of records has no row of a record change, \
-                                 so the generic recovery decides it"
+                                 and no journal holds it, so it is discarded"
                             );
                         }
                         // It wrote nothing, so the add of a challenge lets itself go (ADR-082).
