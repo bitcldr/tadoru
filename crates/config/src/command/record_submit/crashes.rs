@@ -12,9 +12,9 @@ use std::sync::Arc;
 
 use tadoru_core::CommandState;
 
-use super::settle::{CRASH_AFTER, FAULT, Fault, LandStep};
+use super::settle::{CRASH_AFTER, FAULT, Fault, LandStep, PANIC_AFTER};
 use super::tests::submission;
-use super::{ConfigManager, RecordChangeAnswer, RecordChangeOutcome};
+use super::{ConfigManager, PANICKED, RecordChangeAnswer, RecordChangeOutcome};
 use crate::command::record_change::RecordSubmission;
 use crate::command::updates::tests::{
     add, add_room_zone, command as update, journal, other_command, restarted_recovered, serving,
@@ -209,6 +209,174 @@ fn a_crash_after_the_row_settles_it_failed_at_the_next_start() {
         .submit_update(update("u9", add("z", 9)), 310)
         .unwrap();
     assert_eq!(on_disk(&dir).1, [1, 2], "the next update takes the place");
+}
+
+/// A panic right after the pending row holds its zone before the `500` answers (review of the plan
+/// of task 10, T10P-001): another key makes no row and appends no frame, and an update of the zone
+/// is refused, while the other zone takes changes. The next start settles the row `failed`, and
+/// the other key then lands. A panic before the row holds nothing, and the next key lands.
+#[test]
+fn a_panic_after_the_pending_row_holds_its_zone_until_the_next_start() {
+    let internal = |answer: &RecordChangeAnswer| {
+        matches!(answer, RecordChangeAnswer::Internal { rule: "internal", detail }
+            if detail == PANICKED)
+    };
+    let (dir, manager, _live) = served();
+    let early = submission("example-test", "k0", None, "op");
+    PANIC_AFTER.with(|panic| panic.set(Some(LandStep::Journal)));
+    assert!(internal(&answer(&manager, &early, 190)));
+    assert!(row_of(&manager, &early).is_none());
+    assert!(
+        manager.owed_barrier(&id()).is_none(),
+        "no row holds nothing"
+    );
+    let sent = submission("example-test", "k1", None, "op");
+    PANIC_AFTER.with(|panic| panic.set(Some(LandStep::Row)));
+    let answered = answer(&manager, &sent, 200);
+    assert!(internal(&answered), "{answered:?}");
+    let row = row_of(&manager, &sent).expect("the pending row");
+    assert!(matches!(row.result(), state::RecordResult::Pending { .. }));
+    let before = on_disk(&dir);
+    let other = submission("example-test", "k2", None, "op");
+    let refused = answer(&manager, &other, 210);
+    assert!(
+        matches!(
+            &refused,
+            RecordChangeAnswer::Again {
+                status: 503,
+                rule: Some("unsettled"),
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
+    assert!(row_of(&manager, &other).is_none(), "no row of another key");
+    assert_eq!(on_disk(&dir), before, "no frame");
+    manager
+        .submit_update(update("u2", add("b", 2)), 220)
+        .expect_err("the zone is held");
+    manager.submit_update(other_command("o1", 3), 230).unwrap();
+    drop(manager);
+    let (manager, _live, _replayed, _recovered) = restarted_recovered(&dir);
+    let row = row_of(&manager, &sent).expect("the row stays");
+    assert!(
+        matches!(
+            row.result(),
+            state::RecordResult::Settled {
+                settled: state::RecordSettled::Failed { .. },
+                ..
+            }
+        ),
+        "{:?}",
+        row.result()
+    );
+    assert!(
+        matches!(answer(&manager, &other, 300), RecordChangeAnswer::Stored(stored)
+        if stored.status == 200)
+    );
+}
+
+/// A panic right after the append, with the frame of the change synced and the zone not published,
+/// holds the zone as well, though its journal holds the frame: another key makes no row, and an
+/// update of the zone is refused. The next start replays the frame and settles the row `applied`,
+/// and a repeat of the key gets its `200` (review of task 10, R10AA-008).
+#[test]
+fn a_panic_after_the_append_holds_its_zone_until_the_start_settles_it() {
+    let (dir, manager, _live) = served();
+    let sent = submission("example-test", "k1", None, "op");
+    PANIC_AFTER.with(|panic| panic.set(Some(LandStep::Append)));
+    let answered = answer(&manager, &sent, 200);
+    assert!(
+        matches!(&answered, RecordChangeAnswer::Internal { rule: "internal", detail }
+            if detail == PANICKED),
+        "{answered:?}"
+    );
+    assert!(matches!(
+        row_of(&manager, &sent).unwrap().result(),
+        state::RecordResult::Pending { .. }
+    ));
+    let frames = on_disk(&dir).1;
+    assert_eq!(frames, [1, 2], "the frame of the change is in the journal");
+    let other = submission("example-test", "k2", None, "op");
+    assert!(matches!(
+        answer(&manager, &other, 210),
+        RecordChangeAnswer::Again {
+            status: 503,
+            rule: Some("unsettled"),
+            ..
+        }
+    ));
+    assert!(row_of(&manager, &other).is_none(), "no row of another key");
+    manager
+        .submit_update(update("u2", add("b", 2)), 220)
+        .expect_err("the zone is held");
+    assert_eq!(on_disk(&dir).1, frames, "no frame more");
+    drop(manager);
+    applied_after_restart(&dir, &sent, 2);
+}
+
+/// A panic after the settlement holds nothing: the change landed and the ledger has its answer,
+/// which a repeat of the key gets, and the zone takes the next change (R10AA-008).
+#[test]
+fn a_panic_after_the_settlement_holds_nothing() {
+    let (dir, manager, _live) = served();
+    let sent = submission("example-test", "k1", None, "op");
+    PANIC_AFTER.with(|panic| panic.set(Some(LandStep::Settled)));
+    let answered = answer(&manager, &sent, 200);
+    assert!(matches!(
+        &answered,
+        RecordChangeAnswer::Internal {
+            rule: "internal",
+            ..
+        }
+    ));
+    assert!(manager.owed_barrier(&id()).is_none(), "nothing held");
+    let repeat = answer(&manager, &sent, 210);
+    assert!(
+        matches!(&repeat, RecordChangeAnswer::Stored(stored) if stored.status == 200),
+        "{repeat:?}"
+    );
+    let more = super::tests::submission_of("example-test", "k2", None, "op", super::tests::adds(2));
+    let next = answer(&manager, &more, 220);
+    assert!(
+        matches!(&next, RecordChangeAnswer::Stored(stored) if stored.status == 200),
+        "{next:?}"
+    );
+    assert_eq!(on_disk(&dir).1, [1, 2, 3]);
+}
+
+/// After a panic, a row of the key that does not read holds every zone, because nothing says which
+/// journal its change can change (T10P-001).
+#[test]
+fn a_row_that_does_not_read_after_a_panic_holds_every_zone() {
+    let (_dir, manager, _live) = served();
+    let sent = submission("example-test", "k1", None, "op");
+    assert!(matches!(
+        answer(&manager, &sent, 200),
+        RecordChangeAnswer::Stored(_)
+    ));
+    let command = row_of(&manager, &sent).unwrap().command().clone();
+    manager
+        .control
+        .lock_for_tests()
+        .execute_batch(&format!(
+            "DROP TRIGGER record_change_zone_stays_on_delete;
+             DELETE FROM command_zones WHERE command = '{command}';"
+        ))
+        .unwrap();
+    assert!(manager.owed_barrier(&id()).is_none());
+    let answered = manager.quarantine(&sent);
+    assert!(matches!(
+        &answered,
+        RecordChangeAnswer::Internal {
+            rule: "internal",
+            ..
+        }
+    ));
+    let other = zone::ZoneId::new("other-test").unwrap();
+    for zone in [id(), other] {
+        assert!(manager.owed_barrier(&zone).is_some(), "{zone} is held");
+    }
 }
 
 /// A crash in the middle of the write of the frame leaves it torn: the start cuts the torn frame,

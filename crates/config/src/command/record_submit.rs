@@ -303,6 +303,11 @@ pub const RECOVERY_LATER_BUILD: &str = "An earlier change with this key waits fo
                                         health names the change, and manual/troubleshooting.md \
                                         says what to do.";
 
+/// The detail of the `500` of a change of records that stopped inside the server: it can have
+/// landed, so the client sends the same key again, which answers what it did.
+pub const PANICKED: &str = "the change stopped inside the server, and it can have landed. Send it \
+                            again with the same Idempotency-Key, or read the records of the zone";
+
 /// What the repeat lookup before the lock gives a route that asks it alone, as where every place
 /// among the writers is taken (ADR-095 Decision 5, "Before the lock").
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -531,7 +536,61 @@ impl ConfigManager {
     }
 
     /// [`ConfigManager::submit_record_change`] under the quotas `limits`, so a test reaches one.
+    /// A panic inside the change is caught here, and its zone held before the answer
+    /// ([`ConfigManager::quarantine`]).
     fn submit_record_change_within(
+        &self,
+        submission: &RecordSubmission,
+        clocks: (&dyn Fn() -> i64, &dyn Fn() -> i64),
+        wanted: &dyn Fn() -> bool,
+        limits: &state::RecordLimits,
+    ) -> RecordChangeOutcome {
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.submit_record_change_once(submission, clocks, wanted, limits)
+        }));
+        ran.unwrap_or_else(|_| RecordChangeOutcome::Answered(self.quarantine(submission)))
+    }
+
+    /// Hold what a change of records that panicked can have left, and give its answer (review of
+    /// the plan of task 10, T10P-001). A panic after its pending row leaves the row with no entry
+    /// in this process, so the zone would take a second change before a start decides the first,
+    /// and ADR-095 Decision 6 lets a zone owe one result at most. So the lock of the applier is
+    /// taken again, whatever its poison, and the row of the key read whatever its window: a
+    /// pending row holds its zone until the next start, and a row or a ledger that does not read
+    /// holds every zone. A settled row, or no row, holds nothing. Then the answer is `500`
+    /// `internal`, which stores nothing.
+    fn quarantine(&self, submission: &RecordSubmission) -> RecordChangeAnswer {
+        let applying = self.hold_applying();
+        let key = submission.key();
+        let held = match self.control.record_change_of(&key) {
+            Ok(Some(row)) => match row.result() {
+                state::RecordResult::Pending { place, .. } => {
+                    self.hold_pending(row.command(), place.place().journal);
+                    "the zone of its pending row"
+                }
+                state::RecordResult::Settled { .. } => "nothing, because its row settled",
+            },
+            Ok(None) => "nothing, because it wrote no row",
+            Err(_) => {
+                let named: String = key
+                    .octets()
+                    .iter()
+                    .map(|octet| format!("{octet:02x}"))
+                    .collect();
+                self.hold_unread(&named);
+                "every zone, because the row of its key does not read"
+            }
+        };
+        tracing::error!(zone = %submission.change().zone(), held, "a change of records stopped inside the server, which holds what it can have left until the next start");
+        drop(applying);
+        RecordChangeAnswer::Internal {
+            rule: "internal",
+            detail: String::from(PANICKED),
+        }
+    }
+
+    /// The steps of [`ConfigManager::submit_record_change`], under the quotas `limits`.
+    fn submit_record_change_once(
         &self,
         submission: &RecordSubmission,
         (clock, serial_now): (&dyn Fn() -> i64, &dyn Fn() -> i64),

@@ -1102,6 +1102,13 @@ keeps its fields in one order:
   settled otherwise, a key with no row and a place held stop the zone, whose reason names no
   command of tadoru. A pending row under the key of a request, of the same request or of another,
   that another writer started holds the zone of the row as `Owed::Started`.
+- A panic inside a change of records is caught by `submit_record_change` (task 10d, review of the
+  plan of task 10, T10P-001). It takes the lock of the applier again, whatever its poison, reads
+  the row of its key whatever its window, and holds the zone of a pending row as a row that a start
+  left (`Owed::Started`, the next start), or every zone where the row or the ledger does not read.
+  A settled row, or no row, holds nothing. Then it answers `500` `internal`, which stores nothing.
+  Before, a panic after the pending row left the row with no entry in this process, so the zone
+  took a second change before a start decided the first.
 - Deviations until the later tasks: an append that did not settle cannot be decided in this
   process (7b), and after a restart its pending row is held as a row that a start left, until the
   recovery of a start decides it (8a5a) or its replay settles it (8b1). A start that refuses after
@@ -2151,14 +2158,16 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       lookup of a settled row, a reused key, a pending row of the same lines and of other lines, a
       row that does not read and none; each `StoreError` through `store_answer`; and both details,
       for a request of the zone of the row and of another zone.
-- [ ] The record change of ADR-095, task 10d: `config`: a panic inside a change of records holds
+- [x] The record change of ADR-095, task 10d: `config`: a panic inside a change of records holds
       its zone before the answer (review of the plan, T10P-001). The change runs inside
       `catch_unwind`. After a panic it takes the lock again, reads the row of its key, and holds the
       zone of a pending row until the next start, or every zone where the row does not read, and
       then answers `500` `internal`. Tests: a panic right after the pending row, after which
       another key makes no row and appends no frame, and the next start settles the row `failed`;
-      a panic before the row, which holds nothing; and a row that does not read after the panic,
-      which holds every zone.
+      a panic right after the append, which holds the zone though the journal holds the frame, and
+      whose row the next start settles `applied`; a panic before the row and one after the
+      settlement, which hold nothing; and a row that does not read after the panic, which holds
+      every zone.
 - [ ] The record change of ADR-095, task 10e: `api`: the reading of a request alone
       (`zone_records/request.rs`): `Idempotency-Key`, `If-Match`, the JSON body with each list
       bounded at 1,001 items as it reads, each line through `zone::read_line`, each `set_ttl` item,
