@@ -53,6 +53,27 @@ impl ConfigManager {
         }
     }
 
+    /// The reason that the decision of the pending rows `rows` of zone `id` from `reading` stops
+    /// the zone for, where it does, with no write ([`ConfigManager::decide_pending`]).
+    pub(super) fn pending_stop(
+        &self,
+        id: &zone::ZoneId,
+        rows: &[&PlacedRecordChange],
+        reading: &Reading,
+    ) -> Option<String> {
+        match rows {
+            [] => None,
+            [row] => match self.decision_of(row, reading) {
+                Decision::Stop(reason) => Some(reason),
+                _ => None,
+            },
+            _ => (!rows
+                .iter()
+                .all(|row| matches!(self.decision_of(row, reading), Decision::Unknown(_))))
+            .then(|| two_pending(id, rows)),
+        }
+    }
+
     /// What the journal of the zone, as `reading` holds it, decides of the pending row `row`.
     pub(super) fn decision_of(&self, row: &PlacedRecordChange, reading: &Reading) -> Decision {
         let holder_of = |place| {

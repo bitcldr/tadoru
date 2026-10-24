@@ -118,7 +118,8 @@ impl ConfigManager {
     /// journal that the ledger records with no zone takes the zone of the header of its file. Where
     /// that zone is another, the cut is refused, and the file of the zone must be put back.
     ///
-    /// It refuses a zone that the start does not stop for its journal, as the remake does. The cut
+    /// It refuses a zone that the start does not stop for its journal or for a change of records
+    /// ([`ConfigManager::records_stop_of`]), as the remake does. The cut
     /// takes a damaged journal or one that ends short (ADR-079). So it drops no answered
     /// transaction of a journal that replays. That refusal does not name the remake, because the
     /// remake refuses the zone too.
@@ -193,6 +194,9 @@ impl ConfigManager {
             Err(super::updates::Stop::Failed(reason)) => {
                 return Err(JournalCommandError::Unreadable(reason));
             }
+            // The recovery of the start stops the zone for a change of records, and a cut below
+            // its place is the way out (ADR-170, R8AA-002).
+            Ok(_) if self.records_stop_of(id, &read.unfinished).is_some() => {}
             Ok(one) => {
                 let reason = one.at_files.map_or_else(String::new, |reason| {
                     format!(". The start serves its files: {reason}")

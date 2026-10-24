@@ -21,6 +21,7 @@ use crate::journal::{Journal, new_id};
 use crate::live::Live;
 
 mod pending;
+mod way_out;
 
 pub(super) fn id() -> zone::ZoneId {
     zone::ZoneId::new("example-test").unwrap()

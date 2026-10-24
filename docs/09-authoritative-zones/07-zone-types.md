@@ -1072,6 +1072,34 @@ keeps its fields in one order:
   a whole frame not published, served by the replay, and the zone held; a whole frame with its
   highest witness, likewise; and an `applied` row whose frame is gone, which the lost reading
   stops.
+- The recovery of a start, as built (tasks 8a1a to 8a6, `record_recovery/`). After the commands
+  with a revision, `recover` runs one set of steps (`between_passes`): the thaws of the running
+  generation, the finish of the new journal of each zone of a row with a place, and the recovery of
+  the rows (`rows.rs`). The rows come in one read (`placed_record_changes`), each decoded whole. The
+  journal of each zone with rows is read once by the rule of the start, synced first, with the lost
+  rule of the replay (`read_zone`). Whether a journal is of its zone is read once per journal, and
+  a ledger that cannot say stops that zone until the next start.
+  Every settled row of a zone is checked against it (`check.rs`) before any pending row of the zone
+  is decided (`decide.rs`, `pending.rs`), and every row of every zone before any command is
+  repaired. A row that disagrees stops its zone, and a ledger that cannot say which journal a row
+  can change stops every zone (`stops.rs`, ADR-170 point 6). Every generation of the process and
+  the replay of the start keep those stops, for a zone made again under its name too. Where the
+  replay stops a zone as well, its reason names the reason of the start first. The pending
+  rows of a zone that a check stops wait for the next start. Two pending rows stop their zone. A
+  pending row whose settlement meets no row of its key stops its zone, and its command stays at
+  `received`. A command of the prefix `records:` with no row whose frame a journal holds stops
+  every zone whose journal holds it, in the generic recovery, which no longer activates it. Where
+  the ledger cannot say which commands rows name, the start decides and repairs nothing. A row
+  that waits holds its zone as `Owed::Started`, with what decides it (`Until`): the next start
+  once its cause is gone, or a later build where the running revision does not read its journal.
+  The cut and the remake take a zone that the recovery of a start stops (`way_out.rs`), by the same
+  rules with no write, so the way out of ADR-170 point 7 works.
+  The plan put the stops of a start in the replay alone; the build keeps them in every generation
+  too, because the reconcile of the start publishes before the replay. A frame that a checkpoint
+  folded into the files carries no digest, so a settled `failed` or `unknown` row whose frame was
+  folded is not seen; no path of this build writes one. A journal that ends in a freeze with the
+  digest of a change of records keeps its stop, because no journal command drops a freeze; only a
+  frame made by hand gives that state.
 - The try of an owed result, as built (tasks 7a1a to 7a4, `record_submit/settle/owed.rs`).
   `try_owed` tries what a zone owes: a settlement `applied` or of a refused append is written again,
   and a change with no version known gets its version from the files of the revision of its row, at
@@ -1938,7 +1966,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       command with a frame, with a frame and another zone in the ledger, and with none, a pending
       row after a thaw that the start appends first, the waiters of the prune, and the text of
       `manual/backup.md`.
-- [ ] The record change of ADR-095, task 8a6: `config`: `tadoru zone journal cut` and `tadoru zone
+- [x] The record change of ADR-095, task 8a6: `config`: `tadoru zone journal cut` and `tadoru zone
       journal remake` take a zone that the recovery of the start stops for a change of records
       (`record_recovery/way_out.rs`, ADR-170 point 7). `manual/troubleshooting.md`. Tests: each
       stop of the recovery, with a cut below the place and with a remake, and the next start that
