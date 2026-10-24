@@ -615,6 +615,44 @@ reason of the journal. Where the new journal of a zone, which a cut or a remake 
 the start, the reason says `the new journal of the zone does not finish`, and the next start tries
 it again.
 
+The start stops every zone where nothing says which journal a change of records can change. The
+reason says `cannot tell which journal`, with the cause:
+
+- `the ledger cannot list the changes of records`: `control.sqlite` does not answer the read of
+  them.
+- `the row ... of a change of records does not read`: a row of `record_changes` breaks a rule of
+  the ledger, and the reason names the key of the row in hex.
+- `which is no zone id`: the row of a change of records gives its command a zone whose name is no
+  zone id.
+- `is not of its zone`: a change of records that settled names a journal of another zone.
+
+Every name of every zone answers SERVFAIL, and a zone that a change of the configuration adds stops
+too, until the server stops. No command is moved on. A cut or a remake does not clear it. A
+`control.sqlite` that the server wrote never holds such a row, so the file is damaged, or a person
+or another program changed it. To find the cause, stop the server and copy `control.sqlite` aside.
+Then check the file:
+
+```bash
+sqlite3 /path/to/state/control.sqlite "PRAGMA integrity_check"
+```
+
+Where the check prints anything but `ok`, the file is damaged. Restore the server from a backup
+whose `control.sqlite` reads, as [Backup and restore](backup.md) says. Where the check prints `ok`,
+this lists each change of records with its zone and its journal, and the row of a key that the
+reason names, where `<key>` is the hex of the reason:
+
+```bash
+sqlite3 /path/to/state/control.sqlite \
+  "SELECT r.command, z.zone, hex(r.journal), r.sequence, r.result FROM record_changes r
+     LEFT JOIN command_zones z ON z.command = r.command WHERE r.journal IS NOT NULL"
+sqlite3 /path/to/state/control.sqlite \
+  "SELECT command, result, hex(journal), sequence FROM record_changes WHERE key_id = x'<key>'"
+```
+
+Each change has one zone, a zone id, and a journal that the table `journals` gives to that zone.
+Put the copy that you made back where you changed `control.sqlite` by hand, or restore the server
+from a backup, and start the server.
+
 Where `control.sqlite` and the server disagree on a change of records, for example where the row
 of the change says it settled another way, the server stops that zone. It answers SERVFAIL and
 takes no change until the server stops, and the other zones go on. The health report names the

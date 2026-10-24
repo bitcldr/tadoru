@@ -3870,8 +3870,9 @@ pub(super) mod tests {
         held(&manager, &live);
     }
 
-    /// A pending command whose zone the ledger does not give is a row that does not read, which
-    /// holds every zone (task 8a4d): a client update of its zone is refused with no row.
+    /// A pending command whose zone the ledger does not give is a row that does not read: the
+    /// start holds every zone and stops every zone (task 8a4f), so a client update of its zone is
+    /// refused with no row.
     #[test]
     fn a_pending_command_with_no_zone_holds_every_zone() {
         use crate::command::updates::tests::{add, command as update};
@@ -3889,12 +3890,20 @@ pub(super) mod tests {
             ))
             .unwrap();
         drop(manager);
-        let (manager, _live, recovered) = started(&dir);
+        let (manager, live, recovered) = started(&dir);
         assert_eq!(recovered.owed_records, std::slice::from_ref(&command));
         let refused = manager
             .submit_update(update("u1", add("a", 1)), 300)
             .expect_err("every zone is held");
         assert!(refused.to_string().contains("does not read"), "{refused}");
+        assert!(
+            live.load()
+                .zones
+                .iter()
+                .filter(|zone| zone.origin() == zone::Origin::Operator)
+                .all(|zone| zone.stopped().is_some()),
+            "every zone stops"
+        );
         let u1 = tadoru_core::CommandId::new("u1").unwrap();
         assert!(manager.control.get(&u1).unwrap().is_none(), "no row");
     }

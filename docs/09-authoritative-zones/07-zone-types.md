@@ -1902,7 +1902,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       decides it (`Owed::Started` with `Until`): the next start once its cause is gone, or a later
       build. Tests: a repair after a check that agrees, none where the journal does not read, none
       in a zone that another row stops, and none where the ledger cannot name the commands.
-- [ ] The record change of ADR-095, task 8a4f: `config`: a ledger whose rows do not list, a row
+- [x] The record change of ADR-095, task 8a4f: `config`: a ledger whose rows do not list, a row
       that does not read, a row whose zone is no zone id, and a settled row whose journal is not of
       its zone stop every zone (ADR-170 point 6), and no command is moved on.
       `Recovered::stopped_every` and the log of the start name it. `manual/troubleshooting.md`,

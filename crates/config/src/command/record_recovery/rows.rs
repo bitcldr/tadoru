@@ -38,13 +38,15 @@ struct Repair {
 impl ConfigManager {
     /// The recovery of every row of a change of records with a place, at `now`, read once
     /// (`placed_record_changes`), by the zones of the rows (R8P-001, R8P-012, R8Q-001):
-    /// - The list does not read: the commands that rows name are held, by `recover`, as before.
-    /// - A row does not read, names no zone id, or names a journal of another zone: nothing says
-    ///   which journal it can change, so every zone is held.
+    /// - The list does not read: every zone stops, and the commands that rows name are held, by
+    ///   `recover`, as before.
+    /// - A row does not read, names no zone id, or is a settled row whose journal is of another
+    ///   zone: nothing says which journal it can change, so every zone stops and every zone is
+    ///   held.
     /// - Every settled row is checked against the journal of its zone. A row that disagrees stops
     ///   its zone. Only after every row is checked, a command of a row that agrees and stayed at
-    ///   `received` is repaired, where its zone does not stop and `decides` holds. A row whose
-    ///   check does not run, or whose repair fails, holds its zone.
+    ///   `received` is repaired, where its zone does not stop, `decides` holds, and no zone stops
+    ///   for every zone. A row whose check does not run, or whose repair fails, holds its zone.
     /// - Each pending row holds its zone until a later build decides it.
     ///
     /// `decides` is false where the start could not tell which commands rows name: every command
@@ -59,7 +61,10 @@ impl ConfigManager {
         let rows = match self.control.placed_record_changes() {
             Ok(rows) => rows,
             Err(error) => {
-                tracing::error!(%error, "the ledger cannot list the changes of records, so their commands wait");
+                self.stop_every_zone_at_start(&format!(
+                    "the ledger cannot list the changes of records, so the start cannot tell \
+                     which journal a change can change: {error}"
+                ));
                 return recovered;
             }
         };
@@ -72,7 +77,10 @@ impl ConfigManager {
                         state::StoreError::Unreadable { id, .. } => id.clone(),
                         other => other.to_string(),
                     };
-                    tracing::error!(row = %named, %error, "a row of a change of records does not read, so every zone waits");
+                    self.stop_every_zone_at_start(&format!(
+                        "the row {named} of a change of records does not read, so the start cannot \
+                         tell which journal it can change: {error}"
+                    ));
                     self.owed
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -93,10 +101,11 @@ impl ConfigManager {
             self.recover_zone(&at, &mut recovered, &mut repair);
         }
         let stopped = |id: &zone::ZoneId| recovered.stopped.iter().any(|(zone, _)| zone == id);
+        let every = self.every_zone_stopped().is_some();
         let mut held = Vec::new();
         let mut repaired = Vec::new();
         for Repair { zone, key, command } in repair {
-            if !decides || stopped(&zone) {
+            if !decides || every || stopped(&zone) {
                 held.push((Some(zone), command));
                 continue;
             }
@@ -129,10 +138,11 @@ impl ConfigManager {
     ) {
         let rows = zone.rows;
         let Ok(id) = zone::ZoneId::new(zone.name) else {
-            tracing::error!(
-                zone = zone.name,
-                "the ledger gives a change of records a zone that is no zone id, so every zone waits"
-            );
+            self.stop_every_zone_at_start(&format!(
+                "the ledger gives a change of records the zone {}, which is no zone id, so the \
+                 start cannot tell which journal it can change",
+                zone.name
+            ));
             self.hold_rows(None, rows.iter(), recovered);
             return;
         };
@@ -156,10 +166,20 @@ impl ConfigManager {
             }
         };
         // A row whose journal the ledger does not give as of its zone can change another journal,
-        // which no row names, so it holds every zone, as before.
+        // which no row names, so it holds every zone, as before. A settled one stops every zone
+        // too: its frame can be in a journal that no check reads (R8Q-001).
         let (rows, stray): (Vec<&PlacedRecordChange>, Vec<&PlacedRecordChange>) = rows
             .iter()
             .partition(|row| of_zone.get(&row.place().journal) == Some(&true));
+        for row in &stray {
+            if Settled::of(row.result()).is_some() {
+                self.stop_every_zone_at_start(&format!(
+                    "the journal of the change of records {} is not of its zone {id}, so the \
+                     start cannot tell which journal it can change",
+                    row.command()
+                ));
+            }
+        }
         self.hold_rows(None, stray, recovered);
         // No running record: the replay of the start refuses to run, so nothing is checked,
         // stopped or repaired, and each row whose command waits holds its zone.
