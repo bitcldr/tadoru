@@ -1118,7 +1118,8 @@ keeps its fields in one order:
   back where the replay serves it and no entry holds every zone, and then the entry goes. Where the
   start held another command of the zone beside the row, that command holds the zone. A row that
   does not settle waits for the next start. The zones that the settlement stops join the stops of
-  the replay, so `record_raised` keeps their base.
+  the replay, so `record_raised` keeps their base. The tests of 8b2 hold the recovered answer to
+  the answer of a landing in a copy of the same root under the same command id.
 - The try of an owed result, as built (tasks 7a1a to 7a4, `record_submit/settle/owed.rs`).
   `try_owed` tries what a zone owes: a settlement `applied` or of a refused append is written again,
   and a change with no version known gets its version from the files of the revision of its row, at
@@ -2021,7 +2022,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       held zone read after the replay sets the heads; a candidate while every zone is held; a
       settlement that stops its zone; a repair that fails beside a candidate; and a record of the
       revision that does not read, or whose read fails.
-- [ ] The record change of ADR-095, task 8b2: `config`: the recovered answer is the live answer
+- [x] The record change of ADR-095, task 8b2: `config`: the recovered answer is the live answer
       byte for byte (`record_recovery/tests/twin.rs`). Two copies of one root start one change under
       one command id (`state::control::testing::draw_record_ids`). In one it lands, and in the
       other its landing crashes after its frame. The start after the crash stores the version,

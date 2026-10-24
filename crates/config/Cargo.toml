@@ -59,6 +59,9 @@ rustix.workspace = true
 test-support = []
 
 [dev-dependencies]
+# The tests that hold the answer that a start recovers to the answer of a landing start one change
+# under one command id in two copies of a root.
+state = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
 # The test that holds a zone warning to the log captures the log.

@@ -2432,12 +2432,30 @@ fn uri_path(path: &Path) -> String {
 }
 
 /// What the tests of another crate need of the ledger. Only the feature `test-support` builds it,
-/// and only the tests of `tadoru` and `api` turn that on.
+/// and only the tests of `tadoru`, `api` and `config` turn that on.
 #[cfg(feature = "test-support")]
 pub mod testing {
+    use std::cell::Cell;
     use std::path::Path;
 
     use crate::error::StoreError;
+
+    thread_local! {
+        static DRAWN: Cell<Option<[u8; 16]>> = const { Cell::new(None) };
+    }
+
+    /// Draw `octets` as the random part of the id of each change of records that this thread
+    /// starts, or draw at random again with `None`. Two copies of a root then start one change
+    /// under one command id, so a test can hold the answer that a start recovers to the answer of
+    /// a landing (R8B-004).
+    pub fn draw_record_ids(octets: Option<[u8; 16]>) {
+        DRAWN.with(|drawn| drawn.set(octets));
+    }
+
+    /// The octets that [`draw_record_ids`] set, where it set them.
+    pub(crate) fn drawn() -> Option<[u8; 16]> {
+        DRAWN.with(Cell::get)
+    }
 
     /// Make the ledger of `state_root` with its first `migrations` migrations alone, as an older
     /// build left it, and give its connection back. A count past the last takes them all.
