@@ -55,8 +55,9 @@ Your account (`/account/`) is in the user menu, not in the sidebar.
   with no `next`. `03-session.md` has the details.
 - The sidebar is the shadcn `sidebar` primitive, in the style of the shadcn example. At the top, it
   shows the Tadoru mark, the name of the console, and the node name, such as "DNS server dns1".
-  `useNodeName` reads `GET /api/info` at each move to another page. A failed read keeps the last
-  name, and with no name the line says "DNS server". The mark and the browser icons come from
+  `useNodeName` reads `GET /api/info` at each move to another page, and after each save of
+  `node.toml` (`nodeSaved`). A failed read keeps the last name, and with no name the line says
+  "DNS server". The mark and the browser icons come from
   `site/assets/` of the server repository. Each page has an icon, and the sidebar marks the
   current page. At the bottom, it holds the user menu.
 - On a wide screen, the sidebar folds to a row of icons. Each icon shows its page name on hover.

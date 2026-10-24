@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next"
 
 import { useApi } from "@/contexts/api"
 import { useUnsaved } from "@/contexts/unsaved"
+import { nodeSaved } from "@/hooks/use-node-name"
 import { useRead } from "@/hooks/use-read"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { Result } from "@/lib/api/client"
@@ -240,6 +241,8 @@ export function useSettingsForm(file: SettingsFile): SettingsForm {
       putUnknown(after.unknown)
       setRefusal(after.refusal)
       notify(after.notices, say, show)
+      // The sidebar shows the name of the node, which node.toml holds.
+      if (file === "node" && outcome.kind === "saved") nodeSaved()
       if (after.readAgain) readAgain()
     },
     [file, life, put, putConflicts, putUnknown, readAgain, rules],

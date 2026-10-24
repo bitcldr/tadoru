@@ -148,7 +148,8 @@ older server with no route, `info` stays `null`, and the line shows no more than
 - `restartProblem(info)` gives one degraded problem when `waits_for_restart` is not empty: "1
   saved setting waits for a restart of the server", with a link to `/settings/node/`.
   `lineProblems` puts it last.
-- The sidebar reads `GET /api/info` at each move to another page, and shows "DNS server dns1"
+- The sidebar reads `GET /api/info` at each move to another page and after each save of
+  `node.toml`, and shows "DNS server dns1"
   under "Tadoru". With no node name, it shows "DNS server".
 
 ### The cards
