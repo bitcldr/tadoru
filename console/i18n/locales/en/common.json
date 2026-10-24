@@ -794,7 +794,7 @@
   },
   "revisions": {
     "title": "History",
-    "intro": "Every change of the settings files, newest first. The newest 200.",
+    "intro": "Every change of the settings files, newest first.",
     "readAgain": "Read again",
     "empty": "No revisions yet.",
     "revision": "Revision",
@@ -820,7 +820,9 @@
     "askAction": "Roll back",
     "rolledBack": "Rolled back to revision {{revision}} as revision {{created}}",
     "stale": "Another change came first. Look at the list again before you roll back.",
-    "notInList": "Revision {{revision}} is not in the newest 200"
+    "notInList": "Revision {{revision}} is not in the revisions shown",
+    "older": "Load older revisions",
+    "oldest": "No older revisions."
   },
   "emptyPage": {
     "title": "This page is not ready yet"

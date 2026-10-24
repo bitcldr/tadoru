@@ -415,7 +415,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * The generation history, newest first.
+         * The generation history, newest first, one page at a time.
          * @description Role: any role.
          */
         get: operations["revisions"];
@@ -2894,6 +2894,12 @@ export interface components {
              *     rollback and for a change that was refused.
              */
             revision: number;
+            /**
+             * @description `true` on the row of the revision that runs, and `false` on every other row. A rollback
+             *     sends the `tag` of this row in `If-Match`. Where the running row is not on the page, no
+             *     row of the page says `true`.
+             */
+            running: boolean;
             /**
              * @description Where it got to: `activated` for a change that is running, `failed` for one
              *     that was refused, and `staged` or `received` for one a crash interrupted.
@@ -6513,14 +6519,26 @@ export interface operations {
     };
     revisions: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description List the rows with a smaller revision than this one. The next page takes the smallest
+                 *     `revision` of the page before. Absent, the page starts at the newest row.
+                 * @example 38
+                 */
+                before?: number | null;
+                /**
+                 * @description The most rows the page holds, from 1 to 1000, and 200 by default.
+                 * @example 200
+                 */
+                limit?: number | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description What was asked for, newest first, and at most 200 of them. A refused change is here too, with the reason */
+            /** @description One page of the history, newest first. A refused change is here too, with the reason. An empty array is the end of the history */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -6534,6 +6552,7 @@ export interface operations {
                      *         "command": "api:2644e6b680cedf4d73fba923",
                      *         "origin": "api",
                      *         "revision": 2,
+                     *         "running": true,
                      *         "state": "activated",
                      *         "summary": "set max_retries to 4 in server.toml",
                      *         "tag": "\"2.4f1c09a2be57d3e8106fa9c4d2b0e771\""
@@ -6543,7 +6562,7 @@ export interface operations {
                     "application/json": components["schemas"]["Revision"][];
                 };
             };
-            /** @description On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            /** @description `before` is not a revision, or `limit` is not a number from 1 to 1000. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
             400: {
                 headers: {
                     [name: string]: unknown;

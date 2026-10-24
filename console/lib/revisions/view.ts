@@ -72,10 +72,13 @@ function whoOf(revision: Revision): Phrase | string {
   return { key: "revisions.origin.other", values: { origin: revision.origin } }
 }
 
-// The revision that runs is the newest `activated` row (ADR-026). A newer
-// row can be refused or interrupted, and then the older one still runs.
-// With no `activated` row, nothing is known to run.
+// The revision that runs is the row that the server marks `running`
+// (ADR-034). With no such row in the rows loaded, nothing is known to run.
+// An older server of contract 2 sends no `running` on any row. Then the
+// newest `activated` row runs, as ADR-026 guessed: a newer row can be
+// refused or interrupted, and then the older one still runs.
 export function runningRevision(revisions: readonly Revision[]): Revision | null {
+  if (marksRunning(revisions)) return revisions.find((revision) => revision.running) ?? null
   let running: Revision | null = null
   for (const revision of revisions) {
     if (revision.state === "activated" && (running === null || revision.revision > running.revision)) {
@@ -85,8 +88,15 @@ export function runningRevision(revisions: readonly Revision[]): Revision | null
   return running
 }
 
+// Whether the server marks the running row: some row carries `running`.
+// The type says that the field is always there, but an older server of
+// contract 2 leaves it out. That server has no pages either (ADR-034).
+export function marksRunning(revisions: readonly Revision[]): boolean {
+  return revisions.some((revision) => typeof (revision.running as unknown) === "boolean")
+}
+
 // The tag that a rollback sends in If-Match: the `tag` of the running row,
-// as the server gave it (ADR-026, ADR-029). With no running row, or a
+// as the server gave it (ADR-029, ADR-034). With no running row, or a
 // running row with no tag, it is null, and no row offers a rollback.
 export function rollBackTag(revisions: readonly Revision[]): string | null {
   const tag = runningRevision(revisions)?.tag

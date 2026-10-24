@@ -146,7 +146,7 @@ export function useSettingsForm(file: SettingsFile): SettingsForm {
     async (signal: AbortSignal) => {
       // The revisions come on their own, so a slow list never holds up the
       // form.
-      void readRevisions(signal).then((history) => {
+      void readRevisions({}, signal).then((history) => {
         if (history.ok && !signal.aborted) setRevisions(history.data)
       })
       const result = await READS[file](signal)

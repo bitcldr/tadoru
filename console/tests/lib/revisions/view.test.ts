@@ -21,10 +21,12 @@ import { serverTag, withZone } from "../../helpers.ts"
 // 2026-10-19 01:40:12 UTC, which is 10-18 21:40:12 in New York.
 const AT = Date.UTC(2026, 9, 19, 1, 40, 12) / 1000
 
-// A row carries the tag of its revision unless parts say otherwise.
+// A row carries the tag of its revision unless parts say otherwise. It does
+// not run unless parts say so.
 function revision(parts: Partial<Revision> = {}): Revision {
   return {
     tag: serverTag(parts.revision ?? 42),
+    running: false,
     revision: 42,
     command: "c-42",
     summary: "set max_retries to 4 in server.toml",
@@ -42,10 +44,11 @@ function onlyRow(parts: Partial<Revision>) {
   return row
 }
 
-// Revisions from `newest` down to `oldest`, each one activated.
+// Revisions from `newest` down to `oldest`, each one activated. The newest
+// runs.
 function activated(newest: number, oldest: number): Revision[] {
   const rows: Revision[] = []
-  for (let n = newest; n >= oldest; n--) rows.push(revision({ revision: n, command: `c-${n}` }))
+  for (let n = newest; n >= oldest; n--) rows.push(revision({ revision: n, command: `c-${n}`, running: n === newest }))
   return rows
 }
 
@@ -89,7 +92,7 @@ test("revisionRows gives the word and the color of each state", () => {
     revision({ revision: 46, state: "received" }),
     revision({ revision: 45, state: "staged" }),
     revision({ revision: 44, state: "failed", problem: "The configuration would not be valid" }),
-    revision({ revision: 43, state: "activated" }),
+    revision({ revision: 43, state: "activated", running: true }),
     revision({ revision: 42, state: "activated" }),
     revision({ revision: 41, state: "settling" }),
   ])
@@ -122,18 +125,42 @@ test("revisionRows gives the time in the zone of the browser", () => {
   })
 })
 
-test("runningRevision picks the newest activated row over a newer failed row", () => {
+test("runningRevision gives the row that the server marks running, not the newest activated row", () => {
+  const rows = [
+    revision({ revision: 44, state: "failed" }),
+    revision({ revision: 43, state: "activated" }),
+    revision({ revision: 42, state: "activated", running: true }),
+  ]
+  assert.equal(runningRevision(rows)?.revision, 42)
+  assert.equal(revisionRows(rows)[1]?.state.key, "revisions.stateWord.applied")
+  assert.equal(revisionRows(rows)[2]?.state.key, "revisions.stateWord.running")
+})
+
+// A row as an older server of contract 2 sends it, with no `running`.
+function withoutRunning(row: Revision): Revision {
+  const copy: Partial<Revision> = { ...row }
+  delete copy.running
+  return copy as Revision
+}
+
+test("runningRevision of an older server with no running field gives the newest activated row", () => {
   const rows = [
     revision({ revision: 44, state: "failed" }),
     revision({ revision: 43, state: "activated" }),
     revision({ revision: 42, state: "activated" }),
-  ]
+  ].map(withoutRunning)
   assert.equal(runningRevision(rows)?.revision, 43)
+  assert.equal(revisionRows(rows)[1]?.state.key, "revisions.stateWord.running")
+  assert.equal(rollBackTag(rows), serverTag(43))
+  const older = rows[2]
+  assert.ok(older)
+  assert.equal(canRollBack(older, rows, "admin"), true)
+  assert.equal(runningRevision(rows.filter((row) => row.state !== "activated")), null)
 })
 
-test("runningRevision gives null with no activated row", () => {
+test("runningRevision gives null when no row loaded runs", () => {
   assert.equal(runningRevision([]), null)
-  assert.equal(runningRevision([revision({ state: "failed" }), revision({ revision: 41, state: "staged" })]), null)
+  assert.equal(runningRevision(activated(43, 41).map((row) => ({ ...row, running: false }))), null)
 })
 
 test("canRollBack is false for a viewer and true for an operator and an admin", () => {
@@ -155,16 +182,21 @@ test("canRollBack is false on the running row", () => {
 test("canRollBack is false on a failed row and on an interrupted row", () => {
   const failed = revision({ revision: 42, state: "failed" })
   const staged = revision({ revision: 41, state: "staged" })
-  const rows = [revision({ revision: 43 }), failed, staged, revision({ revision: 40 })]
+  const rows = [revision({ revision: 43, running: true }), failed, staged, revision({ revision: 40 })]
   assert.equal(canRollBack(failed, rows, "admin"), false)
   assert.equal(canRollBack(staged, rows, "admin"), false)
 })
 
 test("canRollBack is false on a row above the running one and with no running row", () => {
   const newer = revision({ revision: 44, state: "failed" })
-  assert.equal(canRollBack(newer, [newer, revision({ revision: 43 })], "admin"), false)
+  assert.equal(canRollBack(newer, [newer, revision({ revision: 43, running: true })], "admin"), false)
   const lone = revision({ revision: 41, state: "failed" })
   assert.equal(canRollBack(lone, [lone], "admin"), false)
+})
+
+test("canRollBack is false on every row when the running row is not loaded", () => {
+  const rows = activated(43, 40).map((row) => ({ ...row, running: false }))
+  for (const row of rows) assert.equal(canRollBack(row, rows, "admin"), false, String(row.revision))
 })
 
 test("canRollBack is true on the 10th activated row below the running one and false on the 11th", () => {
@@ -187,7 +219,7 @@ test("rollBackTag gives the tag of the running row as the server sent it", () =>
 
 test("with no tag on the running row, rollBackTag gives null and no row offers a rollback", () => {
   for (const tag of [null, undefined, ""]) {
-    const rows = [revision({ revision: 43, tag }), revision({ revision: 42 })]
+    const rows = [revision({ revision: 43, tag, running: true }), revision({ revision: 42 })]
     const older = rows[1]
     assert.ok(older)
     assert.equal(rollBackTag(rows), null)
@@ -195,7 +227,7 @@ test("with no tag on the running row, rollBackTag gives null and no row offers a
   }
   // A missing tag on an older row does not matter: the rollback sends the
   // tag of the running row.
-  const rows = [revision({ revision: 43 }), revision({ revision: 42, tag: null })]
+  const rows = [revision({ revision: 43, running: true }), revision({ revision: 42, tag: null })]
   const older = rows[1]
   assert.ok(older)
   assert.equal(canRollBack(older, rows, "admin"), true)

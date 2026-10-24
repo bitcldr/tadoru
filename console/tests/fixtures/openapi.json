@@ -2634,12 +2634,38 @@
     "/api/revisions": {
       "get": {
         "tags": ["revisions"],
-        "summary": "The generation history, newest first.",
+        "summary": "The generation history, newest first, one page at a time.",
         "description": "Role: any role.",
         "operationId": "revisions",
+        "parameters": [
+          {
+            "name": "before",
+            "in": "query",
+            "description": "List the rows with a smaller revision than this one. The next page takes the smallest\n`revision` of the page before. Absent, the page starts at the newest row.",
+            "required": false,
+            "schema": {
+              "type": ["integer", "null"],
+              "format": "int64",
+              "minimum": 0
+            },
+            "example": 38
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "The most rows the page holds, from 1 to 1000, and 200 by default.",
+            "required": false,
+            "schema": {
+              "type": ["integer", "null"],
+              "format": "int32",
+              "minimum": 0
+            },
+            "example": 200
+          }
+        ],
         "responses": {
           "200": {
-            "description": "What was asked for, newest first, and at most 200 of them. A refused change is here too, with the reason",
+            "description": "One page of the history, newest first. A refused change is here too, with the reason. An empty array is the end of the history",
             "content": {
               "application/json": {
                 "schema": {
@@ -2655,6 +2681,7 @@
                     "command": "api:2644e6b680cedf4d73fba923",
                     "origin": "api",
                     "revision": 2,
+                    "running": true,
                     "state": "activated",
                     "summary": "set max_retries to 4 in server.toml",
                     "tag": "\"2.4f1c09a2be57d3e8106fa9c4d2b0e771\""
@@ -2664,7 +2691,7 @@
             }
           },
           "400": {
-            "description": "On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "description": "`before` is not a revision, or `limit` is not a number from 1 to 1000. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8582,7 +8609,7 @@
       "Revision": {
         "type": "object",
         "description": "One revision, as the history shows it.",
-        "required": ["revision", "command", "summary", "origin", "state", "at"],
+        "required": ["revision", "command", "summary", "origin", "state", "at", "running"],
         "properties": {
           "actor": {
             "type": ["string", "null"],
@@ -8610,6 +8637,10 @@
             "format": "int64",
             "description": "The number this change became. Numbers only ever go up, including for a\nrollback and for a change that was refused.",
             "minimum": 0
+          },
+          "running": {
+            "type": "boolean",
+            "description": "`true` on the row of the revision that runs, and `false` on every other row. A rollback\nsends the `tag` of this row in `If-Match`. Where the running row is not on the page, no\nrow of the page says `true`."
           },
           "state": {
             "type": "string",

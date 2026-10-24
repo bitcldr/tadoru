@@ -23,6 +23,7 @@ const ROWS: Revision[] = [
     actor: "1",
     state: "activated",
     at: 1_792_317_600,
+    running: true,
   },
   {
     revision: 40,
@@ -32,22 +33,49 @@ const ROWS: Revision[] = [
     state: "failed",
     problem: "max_retries must be at most 10",
     at: 1_792_314_000,
+    running: false,
   },
 ]
 
 test("readRevisions sends GET /api/revisions and gives the rows", async () => {
   const { calls, send } = stubFetch(() => json(ROWS))
-  const result = await readRevisions(undefined, send)
+  const result = await readRevisions({}, undefined, send)
   assert.equal(calls[0]?.url, "/api/revisions")
   assert.equal(calls[0]?.init.method, "GET")
   assert.equal(headersOf(calls[0]).get("accept"), "application/json")
   assert.deepEqual(result, { ok: true, data: ROWS, etag: undefined })
 })
 
+test("readRevisions asks for the page below a revision with before and limit", async () => {
+  const { calls, send } = stubFetch(() => json([]))
+  const result = await readRevisions({ before: 38, limit: 200 }, undefined, send)
+  assert.equal(calls[0]?.url, "/api/revisions?before=38&limit=200")
+  assert.deepEqual(result, { ok: true, data: [], etag: undefined })
+  await readRevisions({ limit: 200 }, undefined, send)
+  assert.equal(calls[1]?.url, "/api/revisions?limit=200")
+  // A null asks for nothing, as an absent value does.
+  await readRevisions({ before: null, limit: 200 }, undefined, send)
+  assert.equal(calls[2]?.url, "/api/revisions?limit=200")
+})
+
+test("readRevisions gives the problem of a 400 for a bad page", async () => {
+  const body = {
+    type: "/problems/bad-request",
+    title: "The request cannot be read",
+    detail: "limit: 0 is outside 1 to 1000",
+  }
+  const { send } = stubFetch(() => problem(400, body))
+  const result = await readRevisions({ limit: 0 }, undefined, send)
+  assert.ok(!result.ok)
+  assert.equal(result.problem.status, 400)
+  assert.equal(result.problem.type, "/problems/bad-request")
+  assert.equal(result.problem.detail, body.detail)
+})
+
 test("readRevisions passes its signal to fetch", async () => {
   const { calls, send } = heldFetch()
   const controller = new AbortController()
-  void readRevisions(controller.signal, send)
+  void readRevisions({}, controller.signal, send)
   await Promise.resolve()
   assert.equal(calls[0]?.init.signal, controller.signal)
 })
@@ -56,7 +84,7 @@ test("readRevisions gives a network problem when fetch fails", async () => {
   const send = (async () => {
     throw new TypeError("Failed to fetch")
   }) as typeof fetch
-  const result = await readRevisions(undefined, send)
+  const result = await readRevisions({}, undefined, send)
   assert.ok(!result.ok)
   assert.equal(result.problem.type, NETWORK_PROBLEM_TYPE)
 })
