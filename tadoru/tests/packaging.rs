@@ -437,15 +437,12 @@ fn the_chrony_unit_writes_its_file_after_the_clock_is_set() {
     }
 }
 
-/// The image build takes the commit time, so the clock floor of an image is that of its commit.
+/// The image build takes the commit time and the hash, so the clock floor of an image is that of
+/// its commit, and the image names its commit.
 #[test]
-fn the_image_build_takes_the_commit_time() {
+fn the_image_build_takes_the_commit() {
     let file = packaged("Dockerfile");
     let lines = live(&file);
-    let argument = lines
-        .iter()
-        .position(|line| *line == "ARG SOURCE_DATE_EPOCH")
-        .expect("the build stage declares SOURCE_DATE_EPOCH, or the argument never reaches cargo");
     let build = lines
         .iter()
         .position(|line| line.starts_with("RUN cargo build"))
@@ -456,10 +453,18 @@ fn the_image_build_takes_the_commit_time() {
         .iter()
         .rposition(|line| line.starts_with("FROM "))
         .expect("the build is inside a stage");
-    assert!(
-        stage < argument && argument < build,
-        "the argument is declared outside the stage that builds the binary"
-    );
+    for name in ["SOURCE_DATE_EPOCH", "TADORU_COMMIT"] {
+        let argument = lines
+            .iter()
+            .position(|line| *line == format!("ARG {name}"))
+            .unwrap_or_else(|| {
+                panic!("the build stage declares {name}, or the argument never reaches cargo")
+            });
+        assert!(
+            stage < argument && argument < build,
+            "{name} is declared outside the stage that builds the binary"
+        );
+    }
 }
 
 /// The installer stops before starting the service, and says where the token is.

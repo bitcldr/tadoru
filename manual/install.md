@@ -44,14 +44,19 @@ TADORU_COMMIT=$(git rev-parse --short HEAD) cargo build --release
 Build the image from a checkout, make the directory it writes to, and start it:
 
 ```bash
-docker build -f packaging/Dockerfile -t tadoru:local .
+docker build -f packaging/Dockerfile -t tadoru:local \
+  --build-arg TADORU_COMMIT=$(git rev-parse --short HEAD) \
+  --build-arg SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) .
 mkdir -p data
 sudo chown -R 65532:65532 data
 docker run -d --name tadoru --restart unless-stopped \
   --network host -v ./data:/data tadoru:local
 ```
 
-Four things in that command need the reason said.
+The two build arguments give the image its commit and the time of the commit.
+[Build and test from source](building.md) says what each one does.
+
+Four things in the `docker run` command need the reason said.
 
 The image runs as user 65532, which is why you own the directory to that number first. A bind
 mount keeps the host directory's owner. A directory the container cannot write stops the first

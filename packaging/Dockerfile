@@ -13,6 +13,11 @@ COPY . .
 # --format=%ct)`. Without it the floor comes from the clock of this build alone. Both are safe. The
 # commit time gives every build of one commit the same floor.
 ARG SOURCE_DATE_EPOCH
+# The commit this image builds, which `tadoru --version` and `GET /api/info` show. The workflow
+# passes it the same way: `--build-arg TADORU_COMMIT=$(git rev-parse --short HEAD)`. Without it the
+# binary names no commit. The build script refuses any text but 7 to 40 lower-case hexadecimal
+# digits.
+ARG TADORU_COMMIT
 # `--locked` so the image builds the dependency versions this repository tested, rather than
 # whatever is newest on the day somebody builds it.
 RUN cargo build --release --locked --bin tadoru
