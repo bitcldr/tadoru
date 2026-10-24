@@ -2870,7 +2870,7 @@ pub struct Identity {
         (status = 401, body = Problem, content_type = "application/problem+json", description = "Not the setup token, or it is spent"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A name this server will not carry, or a password too short to be one"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time"),
-        (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed, or hashing the password. The answer names no cause, and the log of the server says why"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "An account with that name already exists"),
     ),
@@ -2935,11 +2935,14 @@ async fn setup(
             attempt.failed();
             return refuse_setup().into_response();
         }
+        // A stranger who holds no token reads these answers, so the cause goes to the log.
         Ok(Err(error)) => {
-            return Problem::storage("The setup token could not be read", error).into_response();
+            tracing::error!(%error, "the setup token could not be read");
+            return failed_setup("The setup token could not be read").into_response();
         }
         Err(error) => {
-            return Problem::storage("The setup token could not be read", error).into_response();
+            tracing::error!(%error, "the setup token could not be read");
+            return failed_setup("The setup token could not be read").into_response();
         }
     }
 
@@ -3016,11 +3019,44 @@ async fn setup(
             attempt.failed();
             refuse_setup().into_response()
         }
-        Ok(Err(refusal)) => refusal.into_problem().into_response(),
+        Ok(Err(refusal)) => unwritten_setup(refusal).into_response(),
         Err(error) => {
-            Problem::storage("The credential could not be written", error).into_response()
+            tracing::error!(%error, "the credential of the first administrator could not be written");
+            failed_setup("The credential could not be written").into_response()
         }
     }
+}
+
+/// The answer to a refusal of `POST /api/setup`. A refusal the caller caused, such as a name
+/// another account has, keeps its answer. Any other is a 500 with no cause in it.
+fn unwritten_setup(refusal: Refusal) -> Problem {
+    match refusal {
+        Refusal::Store(error @ state::StoreError::Refused { .. }) => {
+            Problem::store("The credential could not be written", &error)
+        }
+        Refusal::Store(error) => {
+            tracing::error!(%error, "the credential of the first administrator could not be written");
+            failed_setup("The credential could not be written")
+        }
+        Refusal::Hashing(problem) => {
+            tracing::error!(%problem, "the password of the first administrator could not be hashed");
+            failed_setup("The password could not be hashed")
+        }
+        Refusal::Damaged(problem) => {
+            tracing::error!(%problem, "a stored password verifier could not be read");
+            failed_setup("The stored password could not be read")
+        }
+    }
+}
+
+/// A 500 of `POST /api/setup`, with no cause in it.
+fn failed_setup(title: &str) -> Problem {
+    Problem::new(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "storage",
+        title,
+        "the server could not finish the setup. The log of the server says why",
+    )
 }
 
 /// Whether this server still needs its first administrator, and whether the setup token in the
@@ -3039,7 +3075,7 @@ async fn setup(
             ("needed" = (summary = "Nobody can administer this server yet, and the token in the state root expired", value = json!({"needed": true, "token_usable": false}))),
             ("set_up" = (summary = "An administrator can log in", value = json!({"needed": false}))),
         )),
-        (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the store failed"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the store failed. The answer names no cause, and the log of the server says why"),
     ),
 )]
 async fn setup_state(State(state): State<ApiState>) -> axum::response::Response {
@@ -9807,6 +9843,105 @@ mod tests {
                 .to_string(),
             ))
             .unwrap()
+    }
+
+    /// A store that fails while `POST /api/setup` reads the token answers a 500 with no cause in
+    /// it, because a stranger reads it. The cause, the table `tokens` here, is in the log, and
+    /// the token and the password are not.
+    #[tokio::test]
+    async fn the_500_of_reading_the_setup_token_names_no_store_error() {
+        let (kept, _guard) = crate::testing::capture();
+        let (dir, state, _manager, token) = crate::testing::fresh();
+        let router = crate::testing::router(state, crate::Door::Socket);
+        state::auth::testing::break_table(&dir.path().join("state"), "tokens").unwrap();
+
+        let (status, body) = call(&router, redeem_as(&token, "alice")).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert_fixed_setup_500(&body, &kept, "the setup token could not be read", "tokens");
+        assert_log_holds_no_secret(&kept, &token);
+    }
+
+    /// The same for the write of the account: the token reads, and the table `accounts` fails
+    /// inside the step that spends it.
+    #[tokio::test]
+    async fn the_500_of_writing_the_credential_names_no_store_error() {
+        let (kept, _guard) = crate::testing::capture();
+        let (dir, state, _manager, token) = crate::testing::fresh();
+        let router = crate::testing::router(state, crate::Door::Socket);
+        state::auth::testing::break_table(&dir.path().join("state"), "accounts").unwrap();
+
+        let (status, body) = call(&router, redeem_as(&token, "alice")).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert_fixed_setup_500(
+            &body,
+            &kept,
+            "the credential of the first administrator could not be written",
+            "accounts",
+        );
+        assert_log_holds_no_secret(&kept, &token);
+    }
+
+    fn assert_fixed_setup_500(body: &str, kept: &crate::testing::Kept, line: &str, table: &str) {
+        assert!(
+            body.contains("the server could not finish the setup. The log of the server says why"),
+            "{body}"
+        );
+        for leaked in ["sqlite", table, "no such table", "database"] {
+            assert!(!body.contains(leaked), "{leaked} in {body}");
+        }
+        let log = kept.text();
+        assert!(
+            log.lines()
+                .any(|logged| logged.contains(line) && logged.contains(table)),
+            "the line of the error names its cause: {log}"
+        );
+    }
+
+    fn assert_log_holds_no_secret(kept: &crate::testing::Kept, token: &tadoru_core::Secret) {
+        let log = kept.text();
+        assert!(!log.contains(token.expose()), "the token is in the log");
+        assert!(
+            !log.contains("a long enough passphrase"),
+            "the password is in the log"
+        );
+    }
+
+    /// Each refusal that is a 500 answers the fixed detail with no cause, and a refusal the
+    /// caller caused, a name another account has, keeps its 409.
+    #[test]
+    fn a_refusal_of_setup_that_is_a_500_names_no_cause() {
+        for (refusal, title) in [
+            (
+                Refusal::Store(state::StoreError::Failed {
+                    operation: "redeeming a setup token",
+                    problem: String::from("disk I/O at /var/lib/tadoru/auth.sqlite"),
+                }),
+                "The credential could not be written",
+            ),
+            (
+                Refusal::Hashing(String::from("out of memory in argon2")),
+                "The password could not be hashed",
+            ),
+            (
+                Refusal::Damaged(String::from("bad verifier $argon2id")),
+                "The stored password could not be read",
+            ),
+        ] {
+            let problem = unwritten_setup(refusal);
+            assert_eq!(problem.status, 500, "{problem:?}");
+            assert_eq!(problem.kind, "/problems/storage");
+            assert_eq!(problem.title, title);
+            assert_eq!(
+                problem.detail,
+                "the server could not finish the setup. The log of the server says why"
+            );
+        }
+        let taken = unwritten_setup(Refusal::Store(state::StoreError::Refused {
+            problem: String::from("name taken"),
+        }));
+        assert_eq!(taken.status, 409, "{taken:?}");
+        assert_eq!(taken.kind, "/problems/refused");
+        assert_eq!(taken.detail, "name taken");
     }
 
     /// A name this server will not carry is refused before the token is spent, so

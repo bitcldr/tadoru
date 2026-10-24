@@ -64,6 +64,8 @@ tokio = { workspace = true, features = ["full", "test-util"] }
 config = { workspace = true, features = ["test-support"] }
 # To read a count of a door that a test makes.
 metrics-exporter-prometheus.workspace = true
+# A broken table under a running store, for the tests of the 500s of setup.
+state = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true
