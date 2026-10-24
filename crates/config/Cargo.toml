@@ -10,7 +10,7 @@ description = "Where the configuration lives and what it says, and the one write
 [dependencies]
 serde = { workspace = true, features = ["derive"] }
 # A stored answer of a change of records reads only where it is one JSON object, so a damaged row
-# answers `ledger-unread` and never a body that is not JSON (ADR-095 Decision 6). The test that
+# answers `row-unread` and never a body that is not JSON (ADR-095 Decision 6). The test that
 # holds `manual/configuration.md` to the settings these types carry serializes a default with it,
 # which is the way to enumerate the fields without a macro of our own.
 serde_json.workspace = true

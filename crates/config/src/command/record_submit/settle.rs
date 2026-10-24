@@ -444,10 +444,11 @@ pub(super) fn settled_answer(
 ) -> RecordChangeAnswer {
     let change = submission.change();
     match settled {
-        Settled::Done(row) => answer_of(
-            repeat_of(Some(&*row), change.caller().as_str(), change.fingerprint()),
-            false,
-        )
+        Settled::Done(row) => answer_of(repeat_of(
+            Some(&*row),
+            change.caller().as_str(),
+            change.fingerprint(),
+        ))
         .unwrap_or_else(|| RecordChangeAnswer::Internal {
             rule: "internal",
             detail: String::from("the settled row answers nothing"),

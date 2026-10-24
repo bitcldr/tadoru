@@ -1030,16 +1030,30 @@ keeps its fields in one order:
   answer, or `"pending"`.
 - One table gives the title of each rule, and a test writes the table out. `version-moved` takes
   the title "The records moved", as the route of the records gives it.
-- A stored body reads only where it is one JSON object, so a damaged row answers `ledger-unread`,
+- A stored body reads only where it is one JSON object, so a damaged row answers `row-unread`,
   a `500` that stores nothing, and never a body that is not JSON.
 - An answer that stores nothing carries a rule token where the route answers it by name: `503`
   `unsettled` for a pending row of the key, `503` `recovery-owed` for a row that waits for the
   recovery, with a detail that follows what decides the change, the next start or a later build
   (task 10c), and `503` `ids-taken` where each id drawn names
-  a command already. A `500` is `ledger-unread`, `key-collision` for a row of another caller,
-  `start-refused` for a start that the store refuses, or `internal`. The tokens `ledger-unread`,
-  `key-collision`, `internal`, `ids-taken` and `start-refused` wait for the maintainer to accept
-  them before task 10 answers them.
+  a command already. A `429` is `over-quota`, and the closed applier is `503` `stopping`. A `500`
+  is `row-unread` for a row that does not read, `key-collision` for a row of another caller,
+  `start-refused` for a start that the store refuses, or `internal`. The as-built text asked the
+  maintainer to accept these tokens before task 10 answers them. None is stored in a row, so a
+  rename later changes no data. The main agent chose them on 2026-10-24 while the maintainer is
+  away, for the maintainer to confirm (plan of task 10, Q5). `row-unread` was `ledger-unread`
+  until task 10c: the other keyed routes give `ledger-unread` to a `503` whose way on is to send
+  the same key again, and a client that does that for a damaged row loops (Q6).
+- `record_repeat` is the lookup before the lock alone, for the route before its place among the
+  writers and where every place is taken (task 10c): a settled row of the same request answers,
+  other lines under a settled row of the key are `key-reused`, and anything else goes on to the
+  lock, so it holds nothing. A pending row goes on whatever its lines, so the lookup under the lock
+  holds its zone; the lookup before the lock of each request shares this one rule
+  (`before_the_lock`, review of task 10, R10A-3). `store_answer` is the answer of a `StoreError` of
+  a start. The detail of `recovery-owed` follows the entry of the change in this process: the text
+  of the task line where the next start decides it, and, where only a later build does (ADR-170
+  point 1), that a restart of this build does not clear it. The entry is found by the key id that
+  its command id carries.
 - A stub of either kind is held, and is a stored `422` `kind`, whose detail names its kind. Only a
   name that no zone of an operator and no stub has is `not-held`.
 - Every start passes the `JournalBases` of the running revision, taken under the lock by one
@@ -2120,8 +2134,10 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       fields, `, ,`, a tag before an empty field, the bound on the kept form, the stored `409` whose
       row reads back `,`, and a view whose states do not read, where a tag answers `503` and the
       empty list the stored `409` that a repeat gets again.
-- [ ] The record change of ADR-095, task 10c: `config`: the answers that the route takes.
-      `record_repeat` gives a settled answer of the key or `Continue`, and holds nothing.
+- [x] The record change of ADR-095, task 10c: `config`: the answers that the route takes.
+      `record_repeat` gives a settled answer of the key or `Continue`, and holds nothing: a pending
+      row goes on to the lock whatever its lines, as the lookup before the lock of every request
+      does, by one rule.
       `store_answer` gives the answer of a `StoreError` of a start: `IdsTaken` is `503`
       `ids-taken` by name, and `Refused` is `500` `start-refused`, because the route checks the
       request first. The closed applier answers `stopping`, a quota `over-quota`, and a row that
@@ -2132,8 +2148,9 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       Where only a later build decides it (ADR-170 point 1), the detail says that a restart of
       this build does not clear it, and names `tadoru health` and `manual/troubleshooting.md`.
       `manual/troubleshooting.md` names `row-unread` and the case of a later build. Tests: the
-      lookup of a settled row, a reused key, a pending row, a row that does not read and none; each
-      `StoreError` through `store_answer`; and both details.
+      lookup of a settled row, a reused key, a pending row of the same lines and of other lines, a
+      row that does not read and none; each `StoreError` through `store_answer`; and both details,
+      for a request of the zone of the row and of another zone.
 - [ ] The record change of ADR-095, task 10d: `config`: a panic inside a change of records holds
       its zone before the answer (review of the plan, T10P-001). The change runs inside
       `catch_unwind`. After a panic it takes the lock again, reads the row of its key, and holds the

@@ -142,12 +142,12 @@ fn request_of<'a>(
     }
 }
 
-/// The answer of a start past a quota: `429`, with the time until its oldest row leaves the
-/// window, which stores nothing.
+/// The answer of a start past a quota: `429` `over-quota`, with the time until its oldest row
+/// leaves the window, which stores nothing.
 fn over_quota(over: state::RecordOverQuota) -> RecordChangeAnswer {
     RecordChangeAnswer::Again {
         status: 429,
-        rule: None,
+        rule: Some("over-quota"),
         detail: format!(
             "the quota of {} is full in the window of 24 hours",
             quota_words(over.quota)
@@ -223,7 +223,7 @@ pub enum RecordChangeAnswer {
         retry_after: Option<u64>,
         command: Option<CommandId>,
     },
-    /// `500`, which stores nothing and names no row: `ledger-unread`, `key-collision`, or a step
+    /// `500`, which stores nothing and names no row: `row-unread`, `key-collision`, or a step
     /// that this build does not hold yet.
     Internal { rule: &'static str, detail: String },
 }
@@ -240,14 +240,11 @@ impl RecordChangeAnswer {
     }
 }
 
-/// The answer that a repeat gives, or `None` for a request that goes on.
-fn answer_of(repeat: Repeat, pending_waits: bool) -> Option<RecordChangeAnswer> {
+/// The answer that a repeat gives under the lock, or `None` for a request that goes on.
+fn answer_of(repeat: Repeat) -> Option<RecordChangeAnswer> {
     match repeat {
         Repeat::New => None,
         Repeat::Settled(stored) => Some(RecordChangeAnswer::Stored(stored)),
-        // Before the lock, a pending row waits for the lookup under it, so a retry while the
-        // first request still runs waits for it.
-        Repeat::Pending(_) if pending_waits => None,
         Repeat::Pending(command) => Some(RecordChangeAnswer::Again {
             status: 503,
             rule: Some("unsettled"),
@@ -264,24 +261,68 @@ fn answer_of(repeat: Repeat, pending_waits: bool) -> Option<RecordChangeAnswer> 
             detail: String::from("the key id names a row of another caller"),
         }),
         Repeat::Unread(detail) => Some(RecordChangeAnswer::Internal {
-            rule: "ledger-unread",
+            rule: "row-unread",
             detail,
         }),
     }
 }
 
-/// The detail of `recovery-owed`, which names the way out.
+/// The answer that the row `row` of the key gives before the lock, where it gives one: a settled
+/// row of the same caller answers its stored answer, and `key-reused` for other lines. A pending
+/// row, whatever its lines, goes on to the lookup under the lock, which holds its zone, so a retry
+/// while the first request runs waits for it (ADR-095 Decision 5). So do no row, a row of another
+/// caller and a row whose answer does not read. The lookup before the lock of each request and
+/// [`ConfigManager::record_repeat`] share this one rule (review of task 10, R10A-3).
+fn before_the_lock(
+    row: Option<&state::RecordChange>,
+    caller: &str,
+    fingerprint: [u8; 32],
+) -> Option<RecordChangeAnswer> {
+    let row = row.filter(|row| !matches!(row.result(), state::RecordResult::Pending { .. }))?;
+    match repeat_of(Some(row), caller, fingerprint) {
+        Repeat::Settled(stored) => Some(RecordChangeAnswer::Stored(stored)),
+        Repeat::Reused { command, first } => {
+            let body = record_answer::key_reused_body(&command, &first);
+            Some(RecordChangeAnswer::KeyReused { command, body })
+        }
+        Repeat::New | Repeat::Pending(_) | Repeat::OtherCaller | Repeat::Unread(_) => None,
+    }
+}
+
+/// The detail of `recovery-owed` where the next start decides the change, which names the way out.
 pub const RECOVERY_OWED: &str = "An earlier change with this key waits for the server to start \
                                  again. Restart the server, then send the change again with the \
                                  same key.";
 
-/// The answer of a failure of the ledger, by its kind, so the route answers each by name:
-/// unreadable is `ledger-unread`, a `500` that the command line reads as uncertain; a start that
-/// the store refuses is `start-refused`, a `500`, because the route checks the request first; a
-/// key whose row waits for the recovery is `503` `recovery-owed`, which no retry passes before a
-/// restart; ids that a draw did not find free are `503` `ids-taken`; and the rest say "send it
-/// again".
-fn ledger(error: &state::StoreError) -> RecordChangeAnswer {
+/// The detail of `recovery-owed` where only a later build decides the change, because the running
+/// revision does not read its journal (ADR-170 point 1): a restart of this build does not clear
+/// it (review of the plan of task 10, T10P-004).
+pub const RECOVERY_LATER_BUILD: &str = "An earlier change with this key waits for a build of the \
+                                        server that reads its journal, and a restart of this \
+                                        build does not clear it. The reason of its zone in tadoru \
+                                        health names the change, and manual/troubleshooting.md \
+                                        says what to do.";
+
+/// What the repeat lookup before the lock gives a route that asks it alone, as where every place
+/// among the writers is taken (ADR-095 Decision 5, "Before the lock").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecordRepeat {
+    /// A settled row of the same caller answers: its stored answer, or `key-reused`.
+    Settled(RecordChangeAnswer),
+    /// The request goes on to the lock: no row of the key, a pending one whatever its lines, one
+    /// that does not read, one of another caller, or a ledger that failed. The lookup under the lock holds a zone for a
+    /// pending row and every zone for a row that does not read, so this holds nothing.
+    Continue,
+}
+
+/// The answer of a failure of the ledger in a start of a change of records, by its kind, so the
+/// route answers each by name: unreadable is `row-unread`, a `500` that the command line reads as
+/// uncertain; a start that the store refuses is `start-refused`, a `500`, because the route checks
+/// the request first; a key whose row waits for the recovery is `503` `recovery-owed`, which no
+/// retry passes before a restart; ids that a draw did not find free are `503` `ids-taken`; and the
+/// rest say "send it again". A row that waits for a later build gets its own detail under the
+/// lock ([`ConfigManager::locked_ledger`]).
+pub fn store_answer(error: &state::StoreError) -> RecordChangeAnswer {
     let again = |rule: &'static str, detail: String| RecordChangeAnswer::Again {
         status: 503,
         rule: Some(rule),
@@ -291,7 +332,7 @@ fn ledger(error: &state::StoreError) -> RecordChangeAnswer {
     };
     match error {
         state::StoreError::Unreadable { .. } => RecordChangeAnswer::Internal {
-            rule: "ledger-unread",
+            rule: "row-unread",
             detail: error.to_string(),
         },
         state::StoreError::Refused { .. } => RecordChangeAnswer::Internal {
@@ -510,21 +551,24 @@ impl ConfigManager {
                 table: "record_changes",
                 ..
             }) => {}
-            Err(error) => return answered(ledger(&error)),
+            Err(error) => return answered(store_answer(&error)),
             Ok(row) => {
-                let pending = row
-                    .as_ref()
-                    .is_some_and(|row| matches!(row.result(), state::RecordResult::Pending { .. }));
-                if !pending
-                    && let Some(answer) =
-                        answer_of(repeat_of(row.as_ref(), caller, fingerprint), true)
-                {
+                if let Some(answer) = before_the_lock(row.as_ref(), caller, fingerprint) {
                     return answered(answer);
                 }
             }
         }
         let Ok(applying) = self.hold_applying() else {
-            return answered(RecordChangeAnswer::again("the applier is closed"));
+            return answered(RecordChangeAnswer::Again {
+                status: 503,
+                rule: Some("stopping"),
+                detail: String::from(
+                    "the server is stopping and took no change. Send it again once the server is \
+                     back",
+                ),
+                retry_after: None,
+                command: None,
+            });
         };
         // Step 1, first under the lock: a zone that owes the result of a change of records tries
         // it, at the clock of the request (task 7a3), and takes no change where it stays owed. A
@@ -1082,17 +1126,60 @@ impl ConfigManager {
     /// The answer of a failure of the ledger under the lock. A row of `record_changes` that does
     /// not read can be a pending change that another writer left, and nothing says which journal
     /// it can change, so every zone is held for it (`Owed::Unread`, task 6b4d), and the answer
-    /// stays `500` `ledger-unread`.
+    /// stays `500` `row-unread`. A key whose row waits for the recovery of a later build says so
+    /// (`Until::LaterBuild`), because a restart of this build does not clear it.
     fn locked_ledger(&self, error: &state::StoreError) -> RecordChangeAnswer {
-        if let state::StoreError::Unreadable {
-            table: "record_changes",
-            id,
-            ..
-        } = error
-        {
-            self.hold_unread(id);
+        match error {
+            state::StoreError::Unreadable {
+                table: "record_changes",
+                id,
+                ..
+            } => self.hold_unread(id),
+            state::StoreError::RecoveryOwed { key } if self.waits_for_a_later_build(key) => {
+                return RecordChangeAnswer::Again {
+                    status: 503,
+                    rule: Some("recovery-owed"),
+                    detail: String::from(RECOVERY_LATER_BUILD),
+                    retry_after: None,
+                    command: None,
+                };
+            }
+            _ => {}
         }
-        ledger(error)
+        store_answer(error)
+    }
+
+    /// Whether the change of the key id `key`, in hex, is owed as a row that only a later build
+    /// decides. Its command id carries the key id (`records:<key id>:<random>`, ADR-095 Decision
+    /// 4), so the entry is found with no read of the ledger. No such entry is the next start.
+    fn waits_for_a_later_build(&self, key: &str) -> bool {
+        let prefix = format!("records:{key}:");
+        self.owed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .any(|owed| {
+                matches!(owed, super::Owed::Started {
+                    command,
+                    until: super::Until::LaterBuild,
+                } if command.as_str().starts_with(&prefix))
+            })
+    }
+
+    /// The repeat lookup before the lock, alone, for a route that asks it before it takes a place
+    /// among the writers, and again where every place is taken (ADR-095 Decision 5): a settled row
+    /// of the same caller and request answers, and another request under the key is `key-reused`.
+    /// Anything else goes on to the lock, where [`ConfigManager::submit_record_change`] looks
+    /// again, so this writes nothing and holds nothing (review of the plan of task 10, T10P-007).
+    pub fn record_repeat(&self, submission: &RecordSubmission, now: i64) -> RecordRepeat {
+        let change = submission.change();
+        let Ok(row) = self.control.stored_record_change(&submission.key(), now) else {
+            return RecordRepeat::Continue;
+        };
+        match before_the_lock(row.as_ref(), change.caller().as_str(), change.fingerprint()) {
+            Some(answer) => RecordRepeat::Settled(answer),
+            None => RecordRepeat::Continue,
+        }
     }
 
     /// The answer of a repeat of `row` under the lock, for the change of `submission`, where the
@@ -1111,10 +1198,11 @@ impl ConfigManager {
         {
             self.hold_pending(row.command(), place.place().journal);
         }
-        answer_of(
-            repeat_of(row, change.caller().as_str(), change.fingerprint()),
-            false,
-        )
+        answer_of(repeat_of(
+            row,
+            change.caller().as_str(),
+            change.fingerprint(),
+        ))
     }
 
     /// The answer of a start of `submission` that made no new row: a row of the key that answers
@@ -2470,7 +2558,7 @@ pub(super) mod tests {
     }
 
     /// A stored body that is not one JSON object makes its row unreadable: an exact repeat and a
-    /// request of other lines under the key each answer `ledger-unread`, which stores nothing,
+    /// request of other lines under the key each answer `row-unread`, which stores nothing,
     /// and never the bytes of the row.
     #[test]
     fn a_stored_body_that_is_not_one_object_does_not_read() {
@@ -2488,7 +2576,7 @@ pub(super) mod tests {
                     matches!(
                         &answered,
                         RecordChangeAnswer::Internal {
-                            rule: "ledger-unread",
+                            rule: "row-unread",
                             ..
                         }
                     ),
@@ -2515,32 +2603,34 @@ pub(super) mod tests {
         };
         let key = String::from("ab");
         assert_eq!(
-            again(ledger(&state::StoreError::RecoveryOwed { key })),
+            again(store_answer(&state::StoreError::RecoveryOwed { key })),
             Some("recovery-owed")
         );
         assert_eq!(
-            again(ledger(&state::StoreError::IdsTaken { draws: 4 })),
+            again(store_answer(&state::StoreError::IdsTaken { draws: 4 })),
             Some("ids-taken")
         );
         let refused = state::StoreError::Refused {
             problem: String::from("no"),
         };
-        assert_eq!(internal(ledger(&refused)), "start-refused");
+        assert_eq!(internal(store_answer(&refused)), "start-refused");
         let unreadable = state::StoreError::Unreadable {
             table: "record_changes",
             id: String::from("ab"),
             problem: String::from("a body"),
         };
-        assert_eq!(internal(ledger(&unreadable)), "ledger-unread");
+        assert_eq!(internal(store_answer(&unreadable)), "row-unread");
         let failed = state::StoreError::Failed {
             operation: "reading",
             problem: String::from("busy"),
         };
-        assert_eq!(again(ledger(&failed)), None);
+        assert_eq!(again(store_answer(&failed)), None);
 
         let (_dir, manager, _live) = serving();
         let sent = submission("no-zone", "owed", None, "op");
-        start(&manager, &sent, 100, |_| pending());
+        let state::RecordStarted::New(command) = start(&manager, &sent, 100, |_| pending()) else {
+            panic!("a new row");
+        };
         let rows = |manager: &ConfigManager| -> i64 {
             manager
                 .control
@@ -2569,6 +2659,160 @@ pub(super) mod tests {
             }
         );
         assert_eq!(rows(&manager), before, "nothing written");
+        // The entry of the change holds the zone of its row. A request of that zone under the key
+        // meets the barrier first, which answers `unsettled` with what decides the change. A
+        // request of another zone under the key passes that barrier and meets the start, which
+        // answers `recovery-owed` with the detail of what decides it: a restart of this build does
+        // not clear a row that only a later build decides (review of task 10, R10A-4, and of its
+        // plan, T10P-004).
+        let own = Some(zone::ZoneId::new("no-zone").unwrap());
+        let elsewhere = submission("example-test", "owed", None, "op");
+        for (until, detail, reason) in [
+            (
+                super::super::Until::LaterBuild,
+                RECOVERY_LATER_BUILD,
+                "the recovery of a later build",
+            ),
+            (
+                super::super::Until::NextStart,
+                RECOVERY_OWED,
+                "which the next start decides",
+            ),
+        ] {
+            manager.owed.lock().unwrap().insert(
+                own.clone(),
+                super::super::Owed::started(command.clone(), until),
+            );
+            let held = answer(&manager, &sent, 120);
+            assert!(
+                matches!(&held, RecordChangeAnswer::Again {
+                    status: 503,
+                    rule: Some("unsettled"),
+                    detail: said,
+                    ..
+                } if said.contains(reason)),
+                "{until:?}: {held:?}"
+            );
+            let other = answer(&manager, &elsewhere, 130);
+            assert!(
+                matches!(&other, RecordChangeAnswer::Again {
+                    status: 503,
+                    rule: Some("recovery-owed"),
+                    detail: said,
+                    retry_after: None,
+                    ..
+                } if said == detail),
+                "{until:?}: {other:?}"
+            );
+        }
+        assert!(RECOVERY_LATER_BUILD.contains("a restart of this build does not clear it"));
+        assert_eq!(rows(&manager), before, "nothing written");
+    }
+
+    /// A pending row goes on to the lock whatever its lines: the lookup alone gives `Continue` for
+    /// a request with other lines under its key, and holds nothing. The lookup under the lock then
+    /// answers `key-reused` with the first answer `pending`, and holds the zones of the row, so no
+    /// other change passes it before a start decides it (review of task 10, R10A-3).
+    #[test]
+    fn a_pending_row_with_other_lines_goes_on_to_the_lock() {
+        let (_dir, manager, _live) = serving();
+        let id = zone::ZoneId::new("example-test").unwrap();
+        let waits = submission("example-test", "k1", None, "op");
+        start(&manager, &waits, 100, |_| pending());
+        let others = submission_of("example-test", "k1", None, "op", adds(2));
+        assert_eq!(manager.record_repeat(&others, 110), RecordRepeat::Continue);
+        assert_eq!(
+            manager.owed_barrier(&id),
+            None,
+            "the lookup alone holds nothing"
+        );
+        let reused = answer(&manager, &others, 120);
+        assert!(
+            matches!(&reused, RecordChangeAnswer::KeyReused { body, .. }
+                if String::from_utf8_lossy(body).contains("\"first\":\"pending\"")),
+            "{reused:?}"
+        );
+        assert!(
+            manager.owed_barrier(&id).is_some(),
+            "the lock holds the zone of the row"
+        );
+        let next = answer(&manager, &submission("example-test", "k2", None, "op"), 130);
+        assert!(
+            matches!(
+                &next,
+                RecordChangeAnswer::Again {
+                    status: 503,
+                    rule: Some("unsettled"),
+                    ..
+                }
+            ),
+            "{next:?}"
+        );
+    }
+
+    /// The repeat lookup alone answers a settled row of the same request, and `key-reused` for
+    /// other lines under the key. No row, a pending row and a row that does not read go on to the
+    /// lock and hold nothing, where the locked path holds every zone for the row that does not read
+    /// (review of the plan of task 10, T10P-007).
+    #[test]
+    fn the_lookup_alone_answers_a_settled_row_and_holds_nothing() {
+        let (_dir, manager, _live) = serving();
+        let id = zone::ZoneId::new("example-test").unwrap();
+        let sent = submission("example-test", "k1", None, "op");
+        let first = answer(&manager, &sent, 100);
+        let RecordChangeAnswer::Stored(kept) = &first else {
+            panic!("{first:?}");
+        };
+        assert_eq!(kept.status, 200);
+        assert_eq!(
+            manager.record_repeat(&sent, 110),
+            RecordRepeat::Settled(first.clone())
+        );
+        let reused = submission_of("example-test", "k1", None, "op", adds(2));
+        assert!(matches!(manager.record_repeat(&reused, 110),
+                RecordRepeat::Settled(RecordChangeAnswer::KeyReused { body, .. })
+                    if String::from_utf8_lossy(&body).contains("key-reused")),);
+        let new = submission("example-test", "k2", None, "op");
+        assert_eq!(manager.record_repeat(&new, 110), RecordRepeat::Continue);
+        let waits = submission("other-test", "k3", None, "op");
+        start(&manager, &waits, 120, |_| pending());
+        assert_eq!(manager.record_repeat(&waits, 130), RecordRepeat::Continue);
+        assert_eq!(
+            manager.owed_barrier(&id),
+            None,
+            "the lookup alone holds nothing"
+        );
+        let row = manager
+            .control
+            .stored_record_change(&sent.key(), 140)
+            .unwrap()
+            .unwrap();
+        manager
+            .control
+            .lock_for_tests()
+            .execute_batch(&format!(
+                "DROP TRIGGER record_change_zone_stays_on_delete;
+                 DELETE FROM command_zones WHERE command = '{}';",
+                row.command()
+            ))
+            .unwrap();
+        assert_eq!(manager.record_repeat(&sent, 150), RecordRepeat::Continue);
+        assert_eq!(
+            manager.owed_barrier(&id),
+            None,
+            "nothing held before the lock"
+        );
+        assert!(matches!(
+            answer(&manager, &sent, 160),
+            RecordChangeAnswer::Internal {
+                rule: "row-unread",
+                ..
+            }
+        ));
+        assert!(
+            manager.owed_barrier(&id).is_some(),
+            "the lock holds every zone"
+        );
     }
 
     /// An update moves the head, and the change of records reads the gates on the zone that the
@@ -4293,7 +4537,10 @@ pub(super) mod tests {
             caller_journal: quota(1),
             ..RECORD_LIMITS
         };
-        assert_eq!(rule_status(&refused("k4", caller)), (429, None));
+        assert_eq!(
+            rule_status(&refused("k4", caller)),
+            (429, Some("over-quota"))
+        );
         // Within every bound, the change lands.
         let goes = answer(&manager, &submission("example-test", "k5", None, "op"), 210);
         assert!(landed(&goes), "{goes:?}");
@@ -4806,6 +5053,7 @@ pub(super) mod tests {
             assert!(
                 matches!(&answered, RecordChangeAnswer::Again {
                     status: 429,
+                    rule: Some("over-quota"),
                     retry_after: Some(5),
                     detail,
                     ..
