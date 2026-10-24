@@ -235,8 +235,10 @@ holds each of them to the check.
 
 ### The schema
 
-`crates/api` adds a modifier of the document, `SettingRules`, beside `HowToAuthenticate`. It fills
-each property of a component from its rule:
+`crates/api` adds a modifier of the document, `SettingRules`, which `ApiDoc` names beside
+`HowToAuthenticate`. It lives in a module of its own, `crates/api/src/setting_rules.rs`, with
+`NodePatch` and the tests of the document, because `routes.rs` is long already. It fills each
+property of a component from its rule:
 
 - `Range` gives `minimum` and `maximum`. `AtLeast` gives `minimum`, and replaces the 0 of an
   unsigned type.
@@ -245,8 +247,8 @@ each property of a component from its rule:
 - `Length` gives `minLength` and `maxLength`, `Pattern` gives `pattern`, and `Bytes` gives
   `x-max-bytes`.
 - `LeastItems` gives `minItems`. `MostItems` and `Tables` give `maxItems`.
-- `SometimesAfterRestart` gives `"x-restart": true`. A setting that always applies at once has no
-  `x-restart`.
+- `SometimesAfterRestart` gives `"x-restart": true`, on the read and on the body alike. A setting
+  that always applies at once has no `x-restart`.
 
 It fills two sets of components differently:
 
@@ -259,7 +261,23 @@ It fills two sets of components differently:
 their dotted names. `NodePatch` is new and built the same way from `raw::Node`, and the body of
 `PATCH /api/node` refers to it instead of to `Node`. So `default` sits only where a key that is
 left out means "the default applies". `Server.zones` refers to the component `ZoneDefaults`, so
-`GET /api/server` gets the limits and the defaults of `[zones]` through it.
+`GET /api/server` gets the limits and the defaults of `[zones]` through it. For that, `zones` of
+`raw::Server` drops `#[schema(inline)]`, and `ApiDoc` names `ZoneDefaults` and `NodePatch` among
+its components. `ServerPatch` and `NodePatch` each get a description of their own, which says that
+a key the body leaves out stays as it is.
+
+A default of a read is the value of its key in the JSON of `raw::Server::from(&Server::default())`
+or `raw::Node::from(&Node::default())`, so it is what the build runs with. A default of an entry
+is the TOML text of its rule, read as a string, a boolean or a number.
+
+`blocking.toml` has no component in the document yet, so `Blocking::RULES` reaches no schema. Its
+routes and their components are the work of `05-blocking-and-clients.md`, which adds them to the
+modifier.
+
+The reference page reads the description of a property that is a `oneOf` of `null` and a
+reference from the branch of the reference, where the derive writes it. So `zones` of `Server`
+keeps its description as a link to `ZoneDefaults`, and the other such properties of the page gain
+theirs.
 
 The modifier changes the document, not the types. The description of each setting stays its doc
 comment, which already states the range in words.
@@ -273,8 +291,10 @@ An example of what the document gives, for one property of `Server`:
 ```
 
 The utoipa derive gives an `Option<Vec<T>>` and an `Option<u32>` either a type list with `null` or
-a `oneOf`. The modifier finds the node that holds the type of the value in either shape. The test
-of the schema below fails where it writes a keyword to the wrong node.
+a `oneOf`. The modifier finds the node that holds the type of the value in either shape. In a
+type list, `enum` holds `null` too. In a `oneOf`, the branch of `null` takes `null`, so `enum` on
+the other branch does not. The test of the schema below compares each keyword on the node that it
+reads, and asserts that the branch of `null` of a `oneOf` carries none.
 
 The answer of a read still fills in each default, and it does not say which values the file
 writes. A form finds a value at its default by comparing it with `default`. It cannot tell a
@@ -562,7 +582,7 @@ the build. It also updates the manual page that names the route or the setting.
       `Blocking::DOCUMENTED_RANGES` go.
 - [ ] A count limit of `forwarders` in `Server::validate`, `MAX_FORWARDERS`, for the reason of
       `MAX_DESTINATIONS`, and its rule.
-- [ ] The modifier `SettingRules` and the component `NodePatch` in `crates/api`: the limits on the
+- [x] The modifier `SettingRules` and the component `NodePatch` in `crates/api`: the limits on the
       reads and the bodies, `default` on the reads alone, and `x-restart`. The test of the document,
       and `manual/api.md` written again. (#329)
 - [ ] `tadoru_core::Serving` and `Node::waits_for_restart`, with the test that holds it to the
@@ -648,18 +668,18 @@ the build. It also updates the manual page that names the route or the setting.
 - **The schema says what the rule says.** The test reads `/api/openapi.json` and compares it with
   values written by hand:
 
-  | Property                             | Holds                                                  |
-  | ------------------------------------ | ------------------------------------------------------ |
-  | `max_retries` of `Server`            | `minimum` 0, `maximum` 10, `default` 2                 |
-  | `max_retries` of `ServerPatch`       | `minimum` 0, `maximum` 10, and no `default`            |
-  | `lame_interval_minutes` of `Server`  | `minimum` 30, `maximum` 1440                           |
-  | `resolution` of `Server`             | `enum` of `forward` and `recurse`, `default` `forward` |
-  | `retry` of `ZoneDefaults`            | `minimum` 0, `maximum` 2147483647, `default` 900       |
-  | `udp_workers` of `Node`              | `x-restart` true                                       |
-  | `listen` of `Node`                   | `minItems` 1, and no `x-restart`                       |
-  | `forward` of `Server`                | `maxItems` 32                                          |
-  | `note` of `Forward`                  | `x-max-bytes` 255                                      |
-  | `root_hints` of `Server`             | No `default`                                           |
+  | Property                            | Holds                                                    |
+  | ----------------------------------- | -------------------------------------------------------- |
+  | `max_retries` of `Server`           | `minimum` 0, `maximum` 10, `default` 2                   |
+  | `max_retries` of `ServerPatch`      | `maximum` 10, and no `default`                           |
+  | `lame_interval_minutes` of `Server` | `minimum` 30, `maximum` 1440                             |
+  | `resolution` of `Server`            | `enum` `forward`, `recurse`, `null`, `default` `forward` |
+  | `retry` of `ZoneDefaults`           | `minimum` 0, `maximum` 2147483647, `default` 900         |
+  | `udp_workers` of `Node`             | `x-restart` true                                         |
+  | `listen` of `Node`                  | `minItems` 1, and no `x-restart`                         |
+  | `forward` of `Server`               | `maxItems` 32                                            |
+  | `note` of `Forward`                 | `x-max-bytes` 255                                        |
+  | `root_hints` of `Server`            | No `default`                                             |
 
 - **A restart is named where it is due.** Against a `Serving` with a recorder on
   `127.0.0.1:9153`: a revision with `metrics_listen = ""` names `metrics_listen`, and one with the

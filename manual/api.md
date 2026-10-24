@@ -87,6 +87,13 @@ in the state root, and the block above reads it. Every other example runs as it 
 A field a schema marks as not required is a field the answer leaves out rather than
 sends as null.
 
+The schema of a setting in `/api/openapi.json` also carries the checks of the server:
+`minimum`, `maximum`, `enum`, `minLength`, `maxLength`, `pattern`, `minItems` and `maxItems`.
+A value outside them is refused. On a read, `default` is the value the server uses for a key
+the file leaves out. A body has no `default`, because a key that a body leaves out stays as it
+is. `x-restart: true` marks a setting some changes of which wait for the next start, and its
+description says which. `x-max-bytes` counts bytes, where `maxLength` counts characters.
+
 ## Health
 
 ### GET /api/health
@@ -491,7 +498,7 @@ Role: `operator` or `admin`.
 | body | `cache_snapshot_minutes` | integer | no | How often the answer cache is written to disk, in minutes, so a restart starts warm. 0 to 1440, and 15 by default. 0 turns the snapshot off and deletes the file. |
 | body | `clock_grace_minutes` | integer | no | How long after a start the clock counts as unconfirmed where no time client has set it. 0 to 60 minutes, and 10 by default. 0 trusts a clock past the build floor from the start. A shorter window applies at once; a longer one waits for the next start. |
 | body | `clock_grace_names` | array of string | no | The names a time client on this network asks for, each with every name below it. They answer without DNSSEC validation while the clock is not trusted. Up to 64 entries, and the default covers the pools of the common Linux distributions and the public time servers. |
-| body | `clock_synchronized_file` | string | no | The file whose presence says a time client set the clock since this machine booted. An absolute path, or an empty string where there is none. The default is the file systemd-timesyncd writes on Linux, and an empty string elsewhere. |
+| body | `clock_synchronized_file` | string | no | The file whose presence says a time client set the clock since this machine booted. An absolute path, or an empty string where there is none. The default is `/run/systemd/timesync/synchronized`, the file systemd-timesyncd writes, on every platform. |
 | body | `console_listen` | array of string | no | Where to serve the web console and the management API, over TLS, on one origin. An address with a port after it, or without one to default to 5343. The rules of `listen` apply, and an address and port of another TCP listener cannot also be here. Empty by default. A non-empty list needs `tls_certificate_file` and `tls_private_key_file`, or `acme_names`. A binary built without the console refuses a non-empty list. |
 | body | `ecs_trust` | array of string | no | Senders whose EDNS Client Subnet option this server honours, where `ecs_accept` is `"trusted"`. A resolver in front of this one, whose own clients the option names. An address or a subnet per entry, up to 64, and empty by default. |
 | body | `encrypted_allow_recursion` | array of string | no | Which clients this server resolves for when a query arrives encrypted, over TLS. It replaces `allow_recursion` for those queries alone. The same entries and the same default: loopback and the private ranges. A phone outside the house needs `["0.0.0.0/0", "::/0"]`, which gives any stranger who connects the resolver, the blocking and the local zones. |
@@ -2438,7 +2445,7 @@ What the cache holds at one name, and which labels below it hold something.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `below` | array of [`BelowEntry`](#schema-belowentry) | yes | The labels directly below the name, in canonical order. |
-| `delegation` | [`CutEntry`](#schema-cutentry) | no |  |
+| `delegation` | [`CutEntry`](#schema-cutentry) | no | The zone cut at this exact name, from the walk of its route: the walk of its stub zone, or the walk from the root. Absent where neither holds one, as where the server forwards and no stub routes the name. |
 | `denied_by` | string | no | The closest name above that holds a denial of the whole name, which answers this name too. |
 | `does_not_exist` | [`NameDenied`](#schema-namedenied) | no |  |
 | `entries` | array of [`CacheEntry`](#schema-cacheentry) | yes | One per type. |
@@ -2645,7 +2652,7 @@ zones of the node give `tls_server_name`. A dashboard alerts on `ok` going false
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `certificate` | [`DiscoveryCertificate`](#schema-discoverycertificate) | no |  |
+| `certificate` | [`DiscoveryCertificate`](#schema-discoverycertificate) | no | What the certificate that serves gives a client that moves. Absent while no certificate serves. None of it changes `ok`: a certificate that holds the address and not the name is correct for a client that found the server by its address. |
 | `local_answer` | array of string | yes | The addresses that the local zones of this node give the name. |
 | `name` | string | yes | `tls_server_name`. |
 | `ok` | boolean | yes | Whether `problems` is empty and a certificate serves. The answer names no listener while no certificate serves, such as before the first ACME order finishes. |
@@ -2674,7 +2681,7 @@ name under it, and this server does not turn validation off by itself.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `anchors` | [`AnchorsHealth`](#schema-anchorshealth) | no |  |
+| `anchors` | [`AnchorsHealth`](#schema-anchorshealth) | no | The root keys that validation starts from, and how their refresh goes. |
 | `negative_trust_anchors` | array of [`NegativeTrustAnchorHealth`](#schema-negativetrustanchorhealth) | no | Each `[[negative_trust_anchor]]` of the running configuration, in the order of the file, and where it stands. Absent where the file holds none. An entry does not change `ok`, because an operator wrote it. |
 | `no_answer` | array of string | no | The routes that brought no key back, named the same way. Nothing is known about these, and a route that drops the probe is not a route that passed it. Absent where every route answered. |
 | `ok` | boolean | yes | Whether every route that validates answered the probe with the signatures, and the root keys are ok where `anchors` is present. |
@@ -2779,13 +2786,13 @@ Whether the server is answering, and what it is answering with.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `blocking` | [`BlockingHealth`](#schema-blockinghealth) | no |  |
-| `blocking_disabled` | [`BlockingState`](#schema-blockingstate) | no |  |
+| `blocking` | [`BlockingHealth`](#schema-blockinghealth) | no | What the lists are doing, where this build keeps them current. |
+| `blocking_disabled` | [`BlockingState`](#schema-blockingstate) | no | The disable switch, absent while it is on. The same reason as `last_failure`: a dashboard alerts on this appearing rather than on reading its value, so the common case, blocking on, says nothing about the switch at all. |
 | `certificates` | array of [`CertificateHealth`](#schema-certificatehealth) | no | Each certificate that the encrypted listeners serve, or wait for. Absent where `node.toml` names no certificate files and no ACME names. |
-| `clock` | [`ClockHealth`](#schema-clockhealth) | no |  |
-| `discovery` | [`DiscoveryHealth`](#schema-discoveryhealth) | no |  |
-| `dnssec` | [`DnssecHealth`](#schema-dnssechealth) | no |  |
-| `last_failure` | [`Failure`](#schema-failure) | no |  |
+| `clock` | [`ClockHealth`](#schema-clockhealth) | no | How far the server trusts the wall clock for DNSSEC. Present on every running server, in every state, whether or not anything validates. |
+| `discovery` | [`DiscoveryHealth`](#schema-discoveryhealth) | no | The encrypted endpoints this node names to a client that asks plain DNS for `_dns.resolver.arpa`, and why it names none where it does not. Absent where `node.toml` names no `tls_server_name`, or turns `advertise_encrypted` off. |
+| `dnssec` | [`DnssecHealth`](#schema-dnssechealth) | no | What DNSSEC validation is doing, where it is on. Absent where no route validates, and before the first probe of a start finishes. |
+| `last_failure` | [`Failure`](#schema-failure) | no | The newest change that was refused, when there is one. A monitoring system asks this: something tried to change the configuration and the server would not have it. Without it, a refusal lives only in a log line nobody is reading. |
 | `listen` | array of string | yes | The addresses this node answers DNS on. |
 | `live` | boolean | yes | Always `true` in a response: a server that cannot answer this does not answer at all, which is the only honest liveness check. |
 | `revision` | integer | yes | The generation the query path is using. |
@@ -3010,7 +3017,60 @@ One of `primary`, `stub`.
 | `cache_snapshot_minutes` | integer | no | How often the answer cache is written to disk, in minutes, so a restart starts warm. 0 to 1440, and 15 by default. 0 turns the snapshot off and deletes the file. |
 | `clock_grace_minutes` | integer | no | How long after a start the clock counts as unconfirmed where no time client has set it. 0 to 60 minutes, and 10 by default. 0 trusts a clock past the build floor from the start. A shorter window applies at once; a longer one waits for the next start. |
 | `clock_grace_names` | array of string | no | The names a time client on this network asks for, each with every name below it. They answer without DNSSEC validation while the clock is not trusted. Up to 64 entries, and the default covers the pools of the common Linux distributions and the public time servers. |
-| `clock_synchronized_file` | string | no | The file whose presence says a time client set the clock since this machine booted. An absolute path, or an empty string where there is none. The default is the file systemd-timesyncd writes on Linux, and an empty string elsewhere. |
+| `clock_synchronized_file` | string | no | The file whose presence says a time client set the clock since this machine booted. An absolute path, or an empty string where there is none. The default is `/run/systemd/timesync/synchronized`, the file systemd-timesyncd writes, on every platform. |
+| `console_listen` | array of string | no | Where to serve the web console and the management API, over TLS, on one origin. An address with a port after it, or without one to default to 5343. The rules of `listen` apply, and an address and port of another TCP listener cannot also be here. Empty by default. A non-empty list needs `tls_certificate_file` and `tls_private_key_file`, or `acme_names`. A binary built without the console refuses a non-empty list. |
+| `ecs_trust` | array of string | no | Senders whose EDNS Client Subnet option this server honours, where `ecs_accept` is `"trusted"`. A resolver in front of this one, whose own clients the option names. An address or a subnet per entry, up to 64, and empty by default. |
+| `encrypted_allow_recursion` | array of string | no | Which clients this server resolves for when a query arrives encrypted, over TLS. It replaces `allow_recursion` for those queries alone. The same entries and the same default: loopback and the private ranges. A phone outside the house needs `["0.0.0.0/0", "::/0"]`, which gives any stranger who connects the resolver, the blocking and the local zones. |
+| `exclude_ports` | array of [`PortEntry`](#schema-portentry) | no | Source ports this server never sends a query from, such as a port a VPN on this machine uses. A number for one port, or a string such as `"8000-8100"` for a range. Empty by default, and then the operating system picks each port. A list that leaves fewer than 4096 of the ports from 1024 up is refused, because a resolver with few source ports has given up the protection they give against a forged answer. |
+| `http3_listen` | array of string | no | Where to answer DNS over HTTPS on HTTP/3, on UDP for every entry, with the certificate of DNS over TLS. An address with a port after it, or without one to default to 443. The rules of `listen` apply. An address and port in `listen` or `quic_listen` cannot also be here, and one in `https_listen` can, because that one is TCP. Empty by default. A non-empty list needs `tls_certificate_file` and `tls_private_key_file`. |
+| `http_client_header` | string | no | The header a trusted proxy names the client in. The server reads the last address of the last such header. The default is `"X-Forwarded-For"`. |
+| `http_listen` | array of string | no | Where to answer plain HTTP from a reverse proxy that holds the TLS session with the client. An address with a port after it, or without one to default to 8053. The rules of `listen` apply, and an address and port of another listener cannot also be here. It answers only the proxies in `http_trust`, and 403 to anybody else. Empty by default. |
+| `http_path` | string | no | The URL path of every HTTP listener. It starts with `/` and holds no `?`, `#` or space. The default is `"/dns-query"`. |
+| `http_socket` | boolean | no | Whether to answer plain HTTP from a reverse proxy on `doh.sock`, a Unix socket in the runtime directory. The file mode of the socket, 0660, decides who connects. `false` by default. |
+| `http_trust` | array of string | no | The reverse proxies whose client header this server believes, on `https_listen` and `http_listen`. An address or a subnet per entry, up to 64, and empty by default. |
+| `https_listen` | array of string | no | Where to answer DNS over HTTPS, on TCP for every entry, with the certificate of DNS over TLS. An address with a port after it, or without one to default to 443. The rules of `listen` apply. An address and port in `listen`, `tls_listen` or `http_listen` cannot also be here. Empty by default. A non-empty list needs `tls_certificate_file` and `tls_private_key_file`. |
+| `listen` | array of string | no | Where to answer DNS, on UDP and TCP for every entry. An address with a port after it, or without one to default to 5300. A name, a wildcard address and port zero are all refused. The default is `["127.0.0.1:5300"]`. |
+| `log_format` | string | no | How the server writes a log line: `"text"` for a person, or `"json"` for one JSON object to a line, for a log collector. The default is `"text"`. The environment variable `TADORU_LOG_FORMAT` wins where it is set. A new value takes effect at once. |
+| `log_level` | string | no | How much the server logs: `"error"`, `"warn"`, `"info"`, `"debug"` or `"trace"`, for every part of the server. The default is `"info"`. The environment variable `TADORU_LOG` wins where it is set, and it also takes a level for each part. A new value takes effect at once. |
+| `metrics_listen` | string | no | Where Prometheus reads, as one address, or an empty string to turn it off. The default is `127.0.0.1:9153`. Turning it on takes effect at once, and an address that cannot be bound is logged rather than refused: the revision still stands. Moving it and turning it off take effect at the next start, because the exporter installs a process-wide recorder that keeps one address for the life of the process. |
+| `name` | string | no | The name of this node, as a person reads it, such as `dns1`: a label for the console and a list of nodes, and not an identity. 1 to 63 characters, of ASCII letters, digits, `-`, `_` and `.`. None by default, and then `GET /api/info` names the host name of the machine. |
+| `outbound_addresses` | array of string | no | The addresses of this machine that queries go out from, chosen at random for each query among those of the destination's family. One address per entry, up to 64. Empty by default, and then the operating system picks. A family with no entry is left to the operating system. An address this machine does not hold is refused where the revision becomes active. |
+| `proxy_protocol_from` | array of string | no | Load balancers that put a PROXY protocol header in front of what they relay, to name the client behind them. A source in the list must send the header on every DNS listener, and a source outside it never has one read. An address or a subnet per entry, up to 64, and empty by default. Entries that together hold every address of a family, such as `0.0.0.0/0`, are refused. |
+| `quic_backlog` | integer | no | How many connection attempts wait for a QUIC listener to take them. Past it, a new attempt is dropped with no answer, and the client sends it again. 16 to 4096, and 256 by default. |
+| `quic_idle_timeout_seconds` | integer | no | The idle timeout every QUIC listener announces, in seconds. A connection with no traffic for this long closes, or sooner where the client announces less. 5 to 300, and 30 by default. |
+| `quic_listen` | array of string | no | Where to answer DNS over QUIC, on UDP for every entry, with the certificate of DNS over TLS. An address with a port after it, or without one to default to 853. The rules of `listen` apply, and port 53 is refused as well. An address and port in `listen` cannot also be here, and one in `tls_listen` can, because that one is TCP. Empty by default. A non-empty list needs `tls_certificate_file` and `tls_private_key_file`. |
+| `quic_max_streams` | integer | no | How many queries or requests one QUIC connection can have open at once. A client that wants more waits for one to finish. 1 to 1000, and 100 by default. |
+| `rate_bypass` | array of string | no | Clients no rate limit applies to, such as a monitoring box that asks every name every minute. An address or a subnet per entry, up to 64, and empty by default. |
+| `tls_certificate_file` | string | no | The certificate that DNS over TLS presents: a PEM file with the chain, the leaf first. An absolute path. None by default. It goes with `tls_private_key_file`, and one without the other is refused. |
+| `tls_listen` | array of string | no | Where to answer DNS over TLS, on TCP for every entry. An address with a port after it, or without one to default to 853. The rules of `listen` apply, and port 53 is refused as well. An address and port in `listen` cannot also be here. Empty by default. A non-empty list needs `tls_certificate_file` and `tls_private_key_file`. |
+| `tls_private_key_file` | string | no | The private key of the leaf in `tls_certificate_file`, as a PEM file. An absolute path. None by default. The server reads the key in place and never copies it, so a backup of the server does not carry it. |
+| `tls_server_name` | string | no | The host name that this node names when a client asks for its encrypted endpoints, at `_dns.resolver.arpa`. A host name of two labels or more, in any case and with no final dot. An IP address, a wildcard, and `resolver.arpa` or a name under it are refused. None by default, which answers that question with no endpoint. A name here needs an address in `tls_listen`, `https_listen`, `quic_listen` or `http3_listen`. |
+| `udp_workers` | integer | no | How many UDP workers to run, each with its own socket. 0 to 256, and zero means one per core, which is the default. An address that starts serving with this revision gets this count; an address already served keeps its count until a restart. |
+
+<a id="schema-nodepatch"></a>
+
+### NodePatch
+
+The body of `PATCH /api/node`: the settings of `node.toml` to change. A key that the body leaves out stays as it is.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `acme_challenge` | string | no | How the authority checks that the names are yours. `"http-01"` asks on port 80 of `acme_http_listen`, and `"tls-alpn-01"` asks on the TLS listeners. `"dns-01"` asks for a TXT record in a zone of this server, which the server writes and removes. The default is `"http-01"`. |
+| `acme_contact` | array of string | no | The `mailto:` addresses of the account at the authority. Empty by default. |
+| `acme_directory` | string | no | The ACME authority: `"letsencrypt"`, `"letsencrypt-staging"`, or the `https://` URL of a directory. The default is `"letsencrypt"`. |
+| `acme_dns01_skip` | array of string | no | The addresses that the wait of dns-01 does not ask, such as the public address of a router with no NAT loopback, which drops a query from inside to its own public address. IP addresses with no port, up to 16. Empty by default, and a non-empty list needs `acme_challenge` to be `"dns-01"`. |
+| `acme_http_listen` | array of string | no | Where to answer the HTTP-01 challenge, on TCP for every entry. An address with a port after it, or without one to default to 80. The rules of `tls_listen` apply, and an address and port of another TCP listener cannot also be here. Empty by default, and `"http-01"` needs one. |
+| `acme_names` | array of string | no | The names on the certificate that the server gets and renews from an ACME authority, such as Let's Encrypt. A host name per entry, up to 100. An IP address and a name written twice are refused. A wildcard, one `*.` label before a host name, needs `acme_challenge` to be `"dns-01"`. Empty by default, which turns ACME off. A non-empty list cannot go with `tls_certificate_file`, and it needs `acme_terms_agreed` and a TLS listener. |
+| `acme_terms_agreed` | boolean | no | Whether you read the terms of the authority and agree to them. `false` by default, and a non-empty `acme_names` needs `true`. |
+| `advertise_encrypted` | boolean | no | Whether this node answers `_dns.resolver.arpa` with its encrypted endpoints, where `tls_server_name` names it. `true` by default. |
+| `allow_recursion` | array of string | no | Which clients this server resolves for. An address or a subnet per entry, and a query from anywhere else is answered REFUSED. The default is loopback and the private ranges. An empty list resolves for nobody, which is a server that answers its own zones alone. |
+| `api_client_header` | string | no | The header a proxy of `api_trust` names the client in. The default is `"X-Forwarded-For"`. |
+| `api_listen` | array of string | no | Where to serve the management API alone, over TLS, for a script on another host. An address with a port after it, or without one to default to 8453. The rules of `console_listen` apply: a non-empty list needs a certificate source, and a wildcard address is refused. Each address serves TLS 1.3 alone. A caller there gets none of the trust that the socket gives its owner. Empty by default. The file also takes one address as a string, and `""` as an empty list. |
+| `api_trust` | array of string | no | The reverse proxies whose client header `console_listen` and `api_listen` believe. An address or a subnet per entry, up to 16, and empty by default. Entries that together hold every address of a family, such as `0.0.0.0/0`, are refused. |
+| `cache_snapshot_minutes` | integer | no | How often the answer cache is written to disk, in minutes, so a restart starts warm. 0 to 1440, and 15 by default. 0 turns the snapshot off and deletes the file. |
+| `clock_grace_minutes` | integer | no | How long after a start the clock counts as unconfirmed where no time client has set it. 0 to 60 minutes, and 10 by default. 0 trusts a clock past the build floor from the start. A shorter window applies at once; a longer one waits for the next start. |
+| `clock_grace_names` | array of string | no | The names a time client on this network asks for, each with every name below it. They answer without DNSSEC validation while the clock is not trusted. Up to 64 entries, and the default covers the pools of the common Linux distributions and the public time servers. |
+| `clock_synchronized_file` | string | no | The file whose presence says a time client set the clock since this machine booted. An absolute path, or an empty string where there is none. The default is `/run/systemd/timesync/synchronized`, the file systemd-timesyncd writes, on every platform. |
 | `console_listen` | array of string | no | Where to serve the web console and the management API, over TLS, on one origin. An address with a port after it, or without one to default to 5343. The rules of `listen` apply, and an address and port of another TCP listener cannot also be here. Empty by default. A non-empty list needs `tls_certificate_file` and `tls_private_key_file`, or `acme_names`. A binary built without the console refuses a non-empty list. |
 | `ecs_trust` | array of string | no | Senders whose EDNS Client Subnet option this server honours, where `ecs_accept` is `"trusted"`. A resolver in front of this one, whose own clients the option names. An address or a subnet per entry, up to 64, and empty by default. |
 | `encrypted_allow_recursion` | array of string | no | Which clients this server resolves for when a query arrives encrypted, over TLS. It replaces `allow_recursion` for those queries alone. The same entries and the same default: loopback and the private ranges. A phone outside the house needs `["0.0.0.0/0", "::/0"]`, which gives any stranger who connects the resolver, the blocking and the local zones. |
@@ -3248,13 +3308,13 @@ One revision, as the history shows it.
 | `store_clients` | boolean | no | Whether the query log stores who asked: the address, and the client that `clients.toml` names for it. On by default. |
 | `store_names` | boolean | no | Whether the query log stores the name that was asked for. On by default, and turning it off stops new rows carrying it. |
 | `upstream_timeout_ms` | integer | no | How long to wait for one upstream before trying elsewhere, in milliseconds. 100 to 10000, and 2000 by default. It must not outlive `resolution_deadline_ms`. |
-| `zones` | object | no | The values a zone gets where nobody wrote one: the lifetime of a record that the API adds, the SOA of a zone that the API creates, the scheme of the serial, and who may ask a zone. A `[zones]` table, after every setting above it. In a PATCH, one key at a time by its dotted name, such as `zones.default_ttl`. This release reads and checks it. `serial` acts on each dynamic update and `query_from` on each query, and a later release acts on the rest. |
+| `zones` | [`ZoneDefaults`](#schema-zonedefaults) | no | The values a zone gets where nobody wrote one: the lifetime of a record that the API adds, the SOA of a zone that the API creates, the scheme of the serial, and who may ask a zone. A `[zones]` table, after every setting above it. In a PATCH, one key at a time by its dotted name, such as `zones.default_ttl`. This release reads and checks it. `serial` acts on each dynamic update and `query_from` on each query, and a later release acts on the rest. |
 
 <a id="schema-serverpatch"></a>
 
 ### ServerPatch
 
-`server.toml`: how this server resolves.
+The body of `PATCH /api/server`: the settings of `server.toml` to change, with each key of `[zones]` by its dotted name. A key that the body leaves out stays as it is.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -3405,9 +3465,9 @@ them said "224,572 rules" beside "the publisher declares 480 minutes" for two di
 | --- | --- | --- | --- |
 | `id` | string | yes | The id the configuration gave it, which is the `block_list` column of a blocked query's row. |
 | `interval_minutes` | integer | no | How often this source is read, in minutes. The interval the last pass decided on, which is the source's own number, or the file's shortened by what the publisher declares. Not the time left before the next read, and not the half minute a source that did not answer is tried again on. |
-| `last_attempt` | [`LastAttempt`](#schema-lastattempt) | no |  |
+| `last_attempt` | [`LastAttempt`](#schema-lastattempt) | no | What the last pass over it did, where one has run under the settings it names now. Absent for a source somebody just added and for one whose settings just changed: the pass this server remembers was about the list as it used to be read. |
 | `origin` | string | yes | Where it reads from now: the URL, or the path inside the config root. |
-| `serving` | [`Serving`](#schema-serving) | no |  |
+| `serving` | [`Serving`](#schema-serving) | no | What is answering queries for this source, where anything is. |
 | `state` | string | yes | What this source is serving: `ok`, `refused` or `empty`. `ok` means a set of its rules is answering queries. `refused` means it is serving nothing and a gate refused the body it read, which is the case an operator can decide about. `empty` is every other way of serving nothing: a source nothing has read yet, one whose host did not answer, and one whose body this build could not read. `last_attempt` says which. |
 
 <a id="schema-spantotals"></a>
@@ -3590,6 +3650,25 @@ What DNSSEC says of a value. `unchecked` where validation is off, and the four s
 `bogus`: a chain has to, and it is broken. `indeterminate`: the server cannot decide now.
 
 One of `unchecked`, `secure`, `insecure`, `bogus`, `indeterminate`.
+
+<a id="schema-zonedefaults"></a>
+
+### ZoneDefaults
+
+`[zones]` of `server.toml`: the defaults of a zone.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `default_ttl` | integer | no | The lifetime of a record that the API adds without one, in seconds. 0 to 2147483647, and 3600 by default. |
+| `expire` | integer | no | How long a secondary serves the zone without a check, in seconds. At least `refresh` plus `retry`, at most 2147483647, and 1209600 (two weeks) by default. |
+| `minimum` | integer | no | The lifetime of a negative answer from a created zone, in seconds (RFC 2308 section 4). 0 to 2147483647, and 300 by default. |
+| `name_server` | string | no | The primary name server of a zone that the API creates, which its SOA and its NS set name. A host name: labels of letters, digits and hyphens, with no hyphen at either end. An address, a wildcard and the root are refused. No default, because no name is right for every network. |
+| `query_from` | array of string | no | The networks whose clients get answers from a zone. Every address by default. 64 entries at most. |
+| `refresh` | integer | no | How often a secondary checks the serial of a created zone, in seconds. 60 to 2147483647, and 3600 by default. |
+| `responsible` | string | no | The mailbox of the person responsible for a created zone: a local part, which the apex of the zone completes, or a whole address. `hostmaster` by default (RFC 2142 section 7). A local part is letters, digits, dots and the signs of a plain mailbox, 63 bytes at most, and its dots become `\.` in the RNAME: `first.last@example.com` is `first\.last.example.com.`. A quoted local part, a space and a mailbox outside ASCII are refused. |
+| `retry` | integer | no | How long a secondary waits after a failed check, in seconds. 0 to 2147483647, and 900 by default. |
+| `serial` | string | no | How the server moves the serial of a zone on each change it makes: `increment`, `unixtime` or `date`. `increment` by default, which never runs ahead of a date however many changes a day brings. |
+| `soa_ttl` | integer | no | The lifetime of the SOA record of a created zone, in seconds. 0 to 2147483647, and 3600 by default. |
 
 <a id="schema-zoneedits"></a>
 
