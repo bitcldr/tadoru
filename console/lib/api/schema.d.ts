@@ -2889,6 +2889,13 @@ export interface components {
             /** @description Why it was refused. Absent for a change that was applied. */
             problem?: string | null;
             /**
+             * @description `true` where a rollback to this revision can find its content now: the row holds a record
+             *     that names the revision, `generations/<revision>/` is on disk, the revision does not run,
+             *     and the row does not say `failed`. A fact of the moment of the read, not a promise: a prune
+             *     can delete the directory before the rollback, which then answers 422.
+             */
+            restorable: boolean;
+            /**
              * Format: int64
              * @description The number this change became. Numbers only ever go up, including for a
              *     rollback and for a change that was refused.
@@ -3011,7 +3018,8 @@ export interface components {
              *     needs the resolver this list configures. A wildcard address and a port of zero
              *     are refused as well: neither is somewhere to send a query, and a wildcard means
              *     this machine. An entry that is one of this machine's own listening addresses is
-             *     refused as the change is applied. Empty by default, which answers NXDOMAIN for
+             *     refused as the change is applied. 8 addresses at most, counting each address in the
+             *     parentheses of an encrypted entry. Empty by default, which answers NXDOMAIN for
              *     every name this server does not hold.
              * @default []
              */
@@ -3351,7 +3359,8 @@ export interface components {
              *     needs the resolver this list configures. A wildcard address and a port of zero
              *     are refused as well: neither is somewhere to send a query, and a wildcard means
              *     this machine. An entry that is one of this machine's own listening addresses is
-             *     refused as the change is applied. Empty by default, which answers NXDOMAIN for
+             *     refused as the change is applied. 8 addresses at most, counting each address in the
+             *     parentheses of an encrypted entry. Empty by default, which answers NXDOMAIN for
              *     every name this server does not hold.
              */
             forwarders?: string[] | null;
@@ -6525,12 +6534,12 @@ export interface operations {
                  *     `revision` of the page before. Absent, the page starts at the newest row.
                  * @example 38
                  */
-                before?: number | null;
+                before?: number;
                 /**
                  * @description The most rows the page holds, from 1 to 1000, and 200 by default.
                  * @example 200
                  */
-                limit?: number | null;
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -6551,6 +6560,7 @@ export interface operations {
                      *         "at": 1789137416,
                      *         "command": "api:2644e6b680cedf4d73fba923",
                      *         "origin": "api",
+                     *         "restorable": false,
                      *         "revision": 2,
                      *         "running": true,
                      *         "state": "activated",
@@ -6589,7 +6599,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Reading the history failed */
+            /** @description Reading the history failed, or the listing of the kept configurations did not read (`storage`). A listing that fails is never a page where every row reads `restorable` false */
             500: {
                 headers: {
                     [name: string]: unknown;

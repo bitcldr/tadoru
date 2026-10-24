@@ -2644,7 +2644,7 @@
             "description": "List the rows with a smaller revision than this one. The next page takes the smallest\n`revision` of the page before. Absent, the page starts at the newest row.",
             "required": false,
             "schema": {
-              "type": ["integer", "null"],
+              "type": "integer",
               "format": "int64",
               "minimum": 0
             },
@@ -2656,7 +2656,7 @@
             "description": "The most rows the page holds, from 1 to 1000, and 200 by default.",
             "required": false,
             "schema": {
-              "type": ["integer", "null"],
+              "type": "integer",
               "format": "int32",
               "minimum": 0
             },
@@ -2680,6 +2680,7 @@
                     "at": 1789137416,
                     "command": "api:2644e6b680cedf4d73fba923",
                     "origin": "api",
+                    "restorable": false,
                     "revision": 2,
                     "running": true,
                     "state": "activated",
@@ -2721,7 +2722,7 @@
             }
           },
           "500": {
-            "description": "Reading the history failed",
+            "description": "Reading the history failed, or the listing of the kept configurations did not read (`storage`). A listing that fails is never a page where every row reads `restorable` false",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8609,7 +8610,7 @@
       "Revision": {
         "type": "object",
         "description": "One revision, as the history shows it.",
-        "required": ["revision", "command", "summary", "origin", "state", "at", "running"],
+        "required": ["revision", "command", "summary", "origin", "state", "at", "running", "restorable"],
         "properties": {
           "actor": {
             "type": ["string", "null"],
@@ -8631,6 +8632,10 @@
           "problem": {
             "type": ["string", "null"],
             "description": "Why it was refused. Absent for a change that was applied."
+          },
+          "restorable": {
+            "type": "boolean",
+            "description": "`true` where a rollback to this revision can find its content now: the row holds a record\nthat names the revision, `generations/<revision>/` is on disk, the revision does not run,\nand the row does not say `failed`. A fact of the moment of the read, not a promise: a prune\ncan delete the directory before the rollback, which then answers 422."
           },
           "revision": {
             "type": "integer",
@@ -8737,8 +8742,9 @@
             "items": {
               "type": "string"
             },
-            "description": "Where to send a question this server cannot answer, in the `forward` mode. An address\nwith a port after it, or without one to default to 53. A name is refused, because resolving one\nneeds the resolver this list configures. A wildcard address and a port of zero\nare refused as well: neither is somewhere to send a query, and a wildcard means\nthis machine. An entry that is one of this machine's own listening addresses is\nrefused as the change is applied. Empty by default, which answers NXDOMAIN for\nevery name this server does not hold.",
-            "default": []
+            "description": "Where to send a question this server cannot answer, in the `forward` mode. An address\nwith a port after it, or without one to default to 53. A name is refused, because resolving one\nneeds the resolver this list configures. A wildcard address and a port of zero\nare refused as well: neither is somewhere to send a query, and a wildcard means\nthis machine. An entry that is one of this machine's own listening addresses is\nrefused as the change is applied. 8 addresses at most, counting each address in the\nparentheses of an encrypted entry. Empty by default, which answers NXDOMAIN for\nevery name this server does not hold.",
+            "default": [],
+            "maxItems": 8
           },
           "hedge": {
             "type": ["boolean", "null"],
@@ -9064,7 +9070,8 @@
             "items": {
               "type": "string"
             },
-            "description": "Where to send a question this server cannot answer, in the `forward` mode. An address\nwith a port after it, or without one to default to 53. A name is refused, because resolving one\nneeds the resolver this list configures. A wildcard address and a port of zero\nare refused as well: neither is somewhere to send a query, and a wildcard means\nthis machine. An entry that is one of this machine's own listening addresses is\nrefused as the change is applied. Empty by default, which answers NXDOMAIN for\nevery name this server does not hold."
+            "description": "Where to send a question this server cannot answer, in the `forward` mode. An address\nwith a port after it, or without one to default to 53. A name is refused, because resolving one\nneeds the resolver this list configures. A wildcard address and a port of zero\nare refused as well: neither is somewhere to send a query, and a wildcard means\nthis machine. An entry that is one of this machine's own listening addresses is\nrefused as the change is applied. 8 addresses at most, counting each address in the\nparentheses of an encrypted entry. Empty by default, which answers NXDOMAIN for\nevery name this server does not hold.",
+            "maxItems": 8
           },
           "hedge": {
             "type": ["boolean", "null"],

@@ -22,9 +22,10 @@ import { serverTag, withZone } from "../../helpers.ts"
 const AT = Date.UTC(2026, 9, 19, 1, 40, 12) / 1000
 
 // A row carries the tag of its revision unless parts say otherwise. It does
-// not run unless parts say so.
+// not run unless parts say so. It carries no `restorable` unless parts give
+// one, as an older server of contract 2 sends it, so the rollback guesses.
 function revision(parts: Partial<Revision> = {}): Revision {
-  return {
+  const row: Partial<Revision> = {
     tag: serverTag(parts.revision ?? 42),
     running: false,
     revision: 42,
@@ -36,6 +37,7 @@ function revision(parts: Partial<Revision> = {}): Revision {
     at: AT,
     ...parts,
   }
+  return row as Revision
 }
 
 function onlyRow(parts: Partial<Revision>) {
@@ -208,6 +210,51 @@ test("canRollBack is true on the 10th activated row below the running one and fa
   assert.ok(tenth && eleventh)
   assert.equal(canRollBack(tenth, rows, "operator"), true)
   assert.equal(canRollBack(eleventh, rows, "operator"), false)
+})
+
+// Rows as the server of #334 sends them: each carries `restorable`, and the
+// listed revisions are the ones that a rollback can reach.
+function marked(rows: Revision[], restorable: readonly number[]): Revision[] {
+  return rows.map((row) => ({ ...row, restorable: restorable.includes(row.revision) }))
+}
+
+test("with restorable, canRollBack offers exactly the rows that the server marks", () => {
+  // The guess would offer 59 to 50. The server says otherwise: 57 is gone,
+  // and it still keeps 48, the 12th row below the running one.
+  const rows = marked(activated(60, 45), [59, 58, 56, 48])
+  const offered = rows.filter((row) => canRollBack(row, rows, "operator")).map((row) => row.revision)
+  assert.deepEqual(offered, [59, 58, 56, 48])
+})
+
+test("with restorable, canRollBack offers nothing where every row reads false", () => {
+  const rows = marked(activated(43, 40), [])
+  for (const row of rows) assert.equal(canRollBack(row, rows, "admin"), false, String(row.revision))
+})
+
+test("with restorable, canRollBack keeps the role and the tag of the running row", () => {
+  const rows = marked(activated(43, 40), [42])
+  const row = rows[1]
+  assert.ok(row)
+  assert.equal(canRollBack(row, rows, "viewer"), false)
+  assert.equal(canRollBack(row, rows, "admin"), true)
+  const untagged = rows.map((other) => (other.running ? { ...other, tag: null } : other))
+  const same = untagged[1]
+  assert.ok(same)
+  assert.equal(canRollBack(same, untagged, "admin"), false)
+})
+
+test("with restorable, a row of an older page offers a rollback", () => {
+  // The first page and an older page, as afterOlder joins them.
+  const rows = marked([...activated(260, 61), ...activated(60, 40).map((row) => ({ ...row, running: false }))], [41])
+  const older = rows.find((row) => row.revision === 41)
+  assert.ok(older)
+  assert.equal(canRollBack(older, rows, "operator"), true)
+})
+
+test("without restorable on any row, canRollBack keeps the guess of the 10 newest activated rows", () => {
+  const rows = activated(60, 45)
+  const offered = rows.filter((row) => canRollBack(row, rows, "operator")).map((row) => row.revision)
+  assert.deepEqual(offered, [59, 58, 57, 56, 55, 54, 53, 52, 51, 50])
 })
 
 test("rollBackTag gives the tag of the running row as the server sent it", () => {

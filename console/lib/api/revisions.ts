@@ -22,8 +22,7 @@ export function readRevisions(
   signal?: AbortSignal,
   send?: typeof fetch,
 ): Promise<Result<Revision[]>> {
-  // A null asks for nothing, as an absent value does.
-  const path = withQuery("/api/revisions", { before: page.before ?? undefined, limit: page.limit ?? undefined })
+  const path = withQuery("/api/revisions", page)
   return request<Revision[]>("GET", path, { signal }, send)
 }
 
