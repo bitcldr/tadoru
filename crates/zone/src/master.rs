@@ -20,6 +20,10 @@ use dns_proto::{Class, Name, RData, Record, RecordType, Ttl};
 
 use crate::document::{self, Comment, Document, Held, Lifetime, Mark};
 
+mod line;
+
+pub use line::{Line, LineError, read_line, read_owner};
+
 /// The record types a zone of this build reads in a text form.
 ///
 /// The ones a homelab writes by hand, and the two that a delegation and a mapping need: DS beside
