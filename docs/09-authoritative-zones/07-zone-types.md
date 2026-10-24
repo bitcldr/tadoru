@@ -1980,7 +1980,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       settlement stops join the stops of the replay. `manual/troubleshooting.md`. Tests: a torn
       frame cut and settled, one whose cut fails, which the next start settles, the torn match, and
       a torn row of a zone that the start stops.
-- [ ] The record change of ADR-095, task 8b1b: `config`: the rule of the head of a version is one
+- [x] The record change of ADR-095, task 8b1b: `config`: the rule of the head of a version is one
       function of `view.rs` (`head_in`, `version_with`), which the view reads, and the file of a
       reading keeps its header. No change of behavior. Tests: those of the view.
 - [ ] The record change of ADR-095, task 8b1c: `config`: the version of a change that a start
