@@ -491,10 +491,27 @@ fn field_rows(schema: &Value) -> Vec<[String; 5]> {
                 format!("`{name}`"),
                 kind_of(Some(property)),
                 yes_or_no(needed.contains(&name.as_str())),
-                one_line(property.get("description").and_then(Value::as_str)),
+                one_line(described(property)),
             ]
         })
         .collect()
+}
+
+/// The description of a property. Where the property is a `oneOf` of `null` and a reference, the
+/// derive writes the description beside the reference.
+fn described(property: &Value) -> Option<&str> {
+    property
+        .get("description")
+        .or_else(|| {
+            // The branch that `kind_of` reads, so the type and the description come from one.
+            property
+                .get("oneOf")?
+                .as_array()?
+                .iter()
+                .find(|branch| branch.get("type").and_then(Value::as_str) != Some("null"))?
+                .get("description")
+        })
+        .and_then(Value::as_str)
 }
 
 /// The schema a reference names, out of the document's own components.
@@ -826,6 +843,13 @@ in the state root, and the block above reads it. Every other example runs as it 
 
 A field a schema marks as not required is a field the answer leaves out rather than
 sends as null.
+
+The schema of a setting in `/api/openapi.json` also carries the checks of the server:
+`minimum`, `maximum`, `enum`, `minLength`, `maxLength`, `pattern`, `minItems` and `maxItems`.
+A value outside them is refused. On a read, `default` is the value the server uses for a key
+the file leaves out. A body has no `default`, because a key that a body leaves out stays as it
+is. `x-restart: true` marks a setting some changes of which wait for the next start, and its
+description says which. `x-max-bytes` counts bytes, where `maxLength` counts characters.
 "#;
 
 #[cfg(test)]

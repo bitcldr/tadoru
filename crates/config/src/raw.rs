@@ -216,8 +216,8 @@ pub struct Node {
     /// A shorter window applies at once; a longer one waits for the next start.
     pub clock_grace_minutes: Option<u32>,
     /// The file whose presence says a time client set the clock since this machine booted. An
-    /// absolute path, or an empty string where there is none. The default is the file
-    /// systemd-timesyncd writes on Linux, and an empty string elsewhere.
+    /// absolute path, or an empty string where there is none. The default is
+    /// `/run/systemd/timesync/synchronized`, the file systemd-timesyncd writes, on every platform.
     pub clock_synchronized_file: Option<String>,
     /// How much the server logs: `"error"`, `"warn"`, `"info"`, `"debug"` or `"trace"`, for every
     /// part of the server. The default is `"info"`. The environment variable `TADORU_LOG` wins
@@ -438,7 +438,6 @@ pub struct Server {
     /// name, such as `zones.default_ttl`. This release reads and checks it. `serial` acts on each
     /// dynamic update and `query_from` on each query, and a later release acts on the rest.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(inline)]
     pub zones: Option<ZoneDefaults>,
 }
 
