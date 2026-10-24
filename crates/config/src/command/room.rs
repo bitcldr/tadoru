@@ -247,7 +247,7 @@ impl ConfigManager {
     /// [`zone::Zone::text_bound`] of `served`, the zone `id` as the snapshot serves it, which the
     /// files and the place of `key` give. Counted record by record once, and kept for that key.
     fn text_bound_of(&self, id: &zone::ZoneId, served: &zone::Zone, key: BoundKey) -> u64 {
-        if let Some(kept) = self.kept(id, key) {
+        if let Some(kept) = self.noted_text_bound(id, key) {
             return kept;
         }
         let octets = counted(served);
@@ -255,7 +255,8 @@ impl ConfigManager {
         octets
     }
 
-    fn kept(&self, id: &zone::ZoneId, key: BoundKey) -> Option<u64> {
+    /// The bound that [`ConfigManager::note_text_bound`] kept for zone `id` and `key`.
+    fn noted_text_bound(&self, id: &zone::ZoneId, key: BoundKey) -> Option<u64> {
         self.checkpoints
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

@@ -75,6 +75,16 @@ pub fn record_tag_of(row: &Recorded) -> Option<RecordTag> {
     (generation.revision == revision).then(|| RecordTag::of(revision, &generation.identity(bytes)))
 }
 
+/// Whether `row` holds a record of a generation that reads and names the revision of the row: what
+/// a rollback to that revision reads first ([`ConfigManager::recorded_generation`]). For the
+/// `restorable` of a list of revisions, with no filter of the state, which the caller applies.
+pub fn holds_record(row: &Recorded) -> bool {
+    let (Some(revision), Some(bytes)) = (row.revision, row.generation.as_ref()) else {
+        return false;
+    };
+    ConfigGeneration::from_bytes(bytes).is_ok_and(|generation| generation.revision == revision)
+}
+
 /// What a submitter read before it wrote: the entity tags of its `If-Match` that name a revision
 /// and its record (ADR-099). The change applies where one of them is the tag of the running
 /// revision, which the applier checks under its lock. With none, nothing matches, as for a tag of a
@@ -1069,6 +1079,17 @@ impl ConfigManager {
         self.control
             .revisions(before, limit)
             .map_err(CommandError::from)
+    }
+
+    /// The revisions whose directory is under `generations/` now, smallest first, from one listing
+    /// of the store ([`Generations::try_revisions`]). A store, an entry or a metadata read that
+    /// fails is an error, not an empty list, so damage does not read as "nothing kept". It reads
+    /// no file of a generation, and a prune can delete one right after, so it is a fact of the
+    /// moment of the read: a rollback still checks the directory against its record.
+    pub fn kept(&self) -> Result<Vec<u64>, CommandError> {
+        self.generations
+            .try_revisions()
+            .map_err(CommandError::Invalid)
     }
 
     /// The newest change of the configuration that was refused, for `/health` to report.
@@ -9254,6 +9275,60 @@ mod tests {
         assert!(
             record(&manager.roots.state.path)
                 .matches(Path::new("server.toml"), Some(b"# second\n"))
+        );
+    }
+
+    /// `kept` lists the generation directories on disk now, and a store that does not list is an
+    /// error, never an empty list: an entry whose metadata does not read, and a store that is not
+    /// there. Control: `revisions_strict` takes the missing store as empty, for the journal prune
+    /// (`10-web-console/04-revision-history.md`).
+    #[test]
+    fn kept_is_an_error_where_the_store_does_not_list() {
+        let (_dir, manager) = manager();
+        let applied: Vec<u64> = ["# one\n", "# two\n", "# three\n"]
+            .iter()
+            .enumerate()
+            .map(|(at, text)| {
+                let id = format!("k{at}");
+                let applied = manager.submit(command(&id, replace("server.toml", text)), 100);
+                applied.unwrap().revision
+            })
+            .collect();
+        assert_eq!(manager.kept().unwrap(), applied);
+        std::fs::remove_dir_all(manager.generations.directory(applied[1])).unwrap();
+        assert_eq!(manager.kept().unwrap(), [applied[0], applied[2]]);
+
+        // A directory that a prune deletes between the read of the store and the read of its
+        // metadata is not kept, and the listing still reads.
+        use crate::generation::{FAIL_LISTING, ListingHook, VANISH_LISTING, VANISH_STORE};
+        let hook = ListingHook::set(&VANISH_LISTING, applied[2]);
+        let vanished = manager.kept();
+        drop(hook);
+        assert_eq!(vanished.unwrap(), [applied[0]]);
+
+        let hook = ListingHook::set(&FAIL_LISTING, applied[0]);
+        let failed = manager.kept();
+        drop(hook);
+        assert!(
+            matches!(failed, Err(CommandError::Invalid(_))),
+            "{failed:?}"
+        );
+
+        // A store that goes while it is listed is an error too, not the short list of the entries
+        // read before it went.
+        let hook = ListingHook::set(&VANISH_STORE, applied[0]);
+        let gone = manager.kept();
+        drop(hook);
+        assert!(matches!(gone, Err(CommandError::Invalid(_))), "{gone:?}");
+
+        let missing = manager.kept();
+        assert!(
+            matches!(missing, Err(CommandError::Invalid(_))),
+            "{missing:?}"
+        );
+        assert_eq!(
+            manager.generations.revisions_strict().unwrap(),
+            Vec::<u64>::new()
         );
     }
 

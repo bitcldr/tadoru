@@ -64,7 +64,8 @@ too (`routes::tagged`).
 `Revision` gains `restorable: bool`. It is true where a rollback to the revision can find its
 content now:
 
-1. The row holds the record of a generation. The applier writes it at the stage.
+1. The row holds the record of a generation, and the record reads and names the revision of the
+   row, as a rollback checks first. The applier writes it at the stage.
 2. `generations/<revision>/` is on disk, from one listing of the directory per request.
 3. The revision is not the one that runs.
 4. The row does not say `failed`.
@@ -298,7 +299,7 @@ the build. It also updates the manual page that names the route.
 
 - [x] Paging of `GET /api/revisions`: `before` and `limit`, the query of `ControlStore`, the 400 as
       a problem, and `running` in `Revision`. `manual/api.md` written again.
-- [ ] `restorable` in `Revision`, with `Generations::try_revisions`, `ConfigManager::kept` and the
+- [x] `restorable` in `Revision`, with `Generations::try_revisions`, `ConfigManager::kept` and the
       500 on a listing that fails. `manual/api.md` written again. (#334)
 - [ ] The refusal of a rollback to a `failed` revision, and the description of the rollback route
       in the schema. `manual/troubleshooting.md` names the refusal "revision N never ran".
@@ -316,6 +317,10 @@ the build. It also updates the manual page that names the route.
       `manual/accounts.md` says how to read an older page. (#336)
 - [ ] The pinned console uses `running`, `restorable`, `changed`, the difference and the pages
       (needs a console release that does). The browser check of `01-console-listener.md` covers it.
+- [ ] Follow-up hardening: a rollback reads `generations/<revision>/` through a symbolic link,
+      while `restorable` reads false for a link. The rollback refuses a link with `O_NOFOLLOW`, as
+      ADR-030 opens a path, and answers 422. Its test links a kept directory to a copy of itself:
+      the row reads false, and the rollback answers 422.
 
 ## Testing
 

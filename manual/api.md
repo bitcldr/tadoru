@@ -1381,7 +1381,7 @@ Role: any role.
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | `before` is not a revision, or `limit` is not a number from 1 to 1000. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the history failed |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the history failed, or the listing of the kept configurations did not read (`storage`). A listing that fails is never a page where every row reads `restorable` false |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -1395,6 +1395,7 @@ curl -s --unix-socket $S -H "$A" \
     "at": 1789137416,
     "command": "api:2644e6b680cedf4d73fba923",
     "origin": "api",
+    "restorable": false,
     "revision": 2,
     "running": true,
     "state": "activated",
@@ -3260,6 +3261,7 @@ One revision, as the history shows it.
 | `command` | string | yes | The command that asked for it. A client whose change timed out with no key to retry with looks for this. |
 | `origin` | string | yes | Where it came from: `api`, `filesystem` or `cluster`. |
 | `problem` | string | no | Why it was refused. Absent for a change that was applied. |
+| `restorable` | boolean | yes | `true` where a rollback to this revision can find its content now: the row holds a record that names the revision, `generations/<revision>/` is on disk, the revision does not run, and the row does not say `failed`. A fact of the moment of the read, not a promise: a prune can delete the directory before the rollback, which then answers 422. |
 | `revision` | integer | yes | The number this change became. Numbers only ever go up, including for a rollback and for a change that was refused. |
 | `running` | boolean | yes | `true` on the row of the revision that runs, and `false` on every other row. A rollback sends the `tag` of this row in `If-Match`. Where the running row is not on the page, no row of the page says `true`. |
 | `state` | string | yes | Where it got to: `activated` for a change that is running, `failed` for one that was refused, and `staged` or `received` for one a crash interrupted. |
