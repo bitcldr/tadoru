@@ -179,6 +179,39 @@ curl -s --unix-socket $S \
 }
 ```
 
+### GET /api/info
+
+What runs, and since when.
+
+Role: any role. Not open, because the version and the build tell an attacker which known
+defects apply. The socket proves nobody here, as for `GET /api/session`.
+
+This takes no parameters and no body.
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`Info`](#schema-info) as `application/json` | What runs. `build` is absent where the build did not know its commit |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the store failed |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Nothing handed the API what runs, as in an API mounted without the server behind it |
+
+```bash
+curl -s --unix-socket $S -H "$A" \
+  http://localhost/api/info
+```
+
+```json
+{
+  "build": "c1847881",
+  "contract": "2",
+  "started_at": 1789137416,
+  "uptime_seconds": 3600,
+  "version": "0.1.0"
+}
+```
+
 ### GET /api/openapi.json
 
 The OpenAPI document for this API.
@@ -2787,6 +2820,20 @@ Who somebody is, after they proved it.
 | `id` | string | yes | The account's immutable identifier, which is what a change to this account names. |
 | `role` | string | yes | `admin`, `operator` or `viewer`. |
 | `user` | string | yes | The name that account logs in with. |
+
+<a id="schema-info"></a>
+
+### Info
+
+What runs: the version of the binary and of the API, the build, and since when.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `build` | string | no | The commit of the build, absent where the build did not know it. |
+| `contract` | string | yes | The version of the API, the same as `info.version` of the OpenAPI document. |
+| `started_at` | integer | yes | The wall clock at the start of the process, in seconds since the Unix epoch. |
+| `uptime_seconds` | integer | yes | The seconds since the start, by the monotonic clock. A move of the wall clock leaves it alone. |
+| `version` | string | yes | The version of the binary. |
 
 <a id="schema-lastattempt"></a>
 

@@ -361,6 +361,8 @@ The reads. Each one takes `GET` and `HEAD` and reads no body:
 | `/api/zones/{id}/records`, `/api/zones/{id}/export` | Viewer | Yes    |
 | `/api/clients`, `/api/queries`                      | Viewer | No     |
 | `/api/stats/hourly`, `/api/stats/top`               | Viewer | No     |
+| `/api/info`                                         | Viewer | No     |
+| `/api/session`                                      | Own    | No     |
 | `/api/tokens`                                       | Own    | No     |
 | `/api/accounts`, `/api/accounts/history`            | Admin  | No     |
 

@@ -6,7 +6,8 @@ license.workspace = true
 description = "The Tadoru DNS and DHCP server. Reads the configuration, wires the crates together, and runs."
 
 # The clock floor of `07-dnssec-validation/05-clock-sanity-gate.md`, which a signature time is
-# judged against.
+# judged against, and the commit of the build from `TADORU_COMMIT`
+# (`10-web-console/02-session-and-node.md`).
 build = "build.rs"
 
 [features]
