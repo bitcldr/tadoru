@@ -2,6 +2,8 @@
 //! the route refuses is refused before any byte of the body, with nothing written and the version
 //! of the records as it was (review of the plan of task 10, T10P-006), and the body is bounded.
 
+use std::sync::{Arc, Mutex};
+
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tadoru_core::Role;
@@ -156,4 +158,111 @@ async fn every_refused_caller_is_refused_before_the_body() {
         StatusCode::OK,
         "the kernel's word through the guard: {body}"
     );
+}
+
+/// A body past 1 MiB is `413` before the handler, declared or sent, and writes nothing.
+#[tokio::test]
+async fn a_body_past_1_mib_is_too_large() {
+    let (_dir, state, manager) = four_zones_state(Role::Operator);
+    let router = crate::testing::router(state, crate::Door::Socket);
+    let mut declared = stalled(
+        &[("authorization", format!("Bearer {}", crate::testing::TOKEN))],
+        false,
+    );
+    declared.headers_mut().insert(
+        axum::http::header::CONTENT_LENGTH,
+        axum::http::HeaderValue::from(1024 * 1024 + 1),
+    );
+    assert_eq!(
+        before_the_body(&router, declared).await,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    let big = format!("{{\"add\": [\"{}\"]}}", "a".repeat(1024 * 1024));
+    let mut sent = super::post("static-zone", "k1", &big);
+    sent.headers_mut().remove("content-length");
+    let (status, _, body) = call(&router, sent).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
+    assert!(body.contains("body-too-large"), "{body}");
+    assert!(changes(&manager).is_empty());
+}
+
+/// The text of the key is in no answer, no header and no line of the log of a request that lands,
+/// repeats, is refused by the zone, is `key-reused`, does not read, or meets a row of the ledger
+/// that does not read. The submission holds the key id alone, so config never has the text.
+#[tokio::test]
+async fn the_text_of_the_key_is_in_no_answer_and_no_log() {
+    #[derive(Clone, Default)]
+    struct Kept(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Kept {
+        fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buffer);
+            Ok(buffer.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Kept {
+        type Writer = Self;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+    static SECOND: std::sync::LazyLock<tracing::Dispatch> = std::sync::LazyLock::new(|| {
+        tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default())
+    });
+    std::sync::LazyLock::force(&SECOND);
+    let kept = Kept::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(kept.clone())
+        .with_max_level(tracing::Level::TRACE)
+        .finish();
+    let _logged = tracing::subscriber::set_default(subscriber);
+    const KEY: &str = "key-that-must-not-show-7f3a";
+    let (dir, state, manager) = four_zones_state(Role::Operator);
+    let router = crate::testing::router(state, crate::Door::Socket);
+    let other = r#"{"add": ["other.static.test. 300 IN A 192.0.2.51"]}"#;
+    let mut seen = Vec::new();
+    for (zone, body) in [
+        ("static-zone", ADD),
+        ("static-zone", ADD),
+        ("static-zone", other),
+        ("no-zone", ADD),
+        ("static-zone", r#"{"add": ["relative A 192.0.2.1"]}"#),
+    ] {
+        let response = router
+            .clone()
+            .oneshot(super::post(zone, KEY, body))
+            .await
+            .unwrap();
+        seen.push(format!("{:?}", response.headers()));
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        seen.push(String::from_utf8_lossy(&bytes).into_owned());
+    }
+    super::behavior::damage(&dir, &manager);
+    let (status, _, body) = call(&router, super::post("static-zone", KEY, ADD)).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    seen.push(body);
+    let log = String::from_utf8_lossy(&kept.0.lock().unwrap()).into_owned();
+    assert!(
+        log.contains("row-unread"),
+        "the log of the 500 is captured: {log}"
+    );
+    for text in seen.iter().chain([&log]) {
+        assert!(!text.contains(KEY), "{text}");
+    }
+    let caller = crate::auth::Caller {
+        id: String::from("acct-7"),
+        name: String::from("alice"),
+        role: Role::Operator,
+        how: crate::auth::How::Token,
+    };
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("idempotency-key", KEY.parse().unwrap());
+    headers.insert("content-type", "application/json".parse().unwrap());
+    let zone = zone::ZoneId::new("static-zone").unwrap();
+    let submission = super::super::request::read(zone, &headers, ADD.as_bytes(), &caller).unwrap();
+    assert!(!format!("{submission:?}").contains(KEY));
 }
