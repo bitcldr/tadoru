@@ -28442,9 +28442,9 @@ pub(super) mod tests {
             let row = manager.control.by_revision(*revision).unwrap().unwrap();
             assert_ne!(row.state, CommandState::Failed);
         }
-        crate::generation::FAIL_LISTING.with(|fail| fail.set(Some(last)));
+        let hook = crate::generation::ListingHook::set(&crate::generation::FAIL_LISTING, last);
         let ran = prune_now(&manager);
-        crate::generation::FAIL_LISTING.with(|fail| fail.set(None));
+        drop(hook);
         assert_eq!(ran, None);
         assert_eq!(journal_frames(&dir), (0, vec![1, 2, 3, 4, 5, 6]));
     }

@@ -315,6 +315,46 @@ thread_local! {
     /// Set by a test so that the metadata of each revision at or below it does not read in a
     /// strict listing of the revisions of this thread, as an entry that the disk cannot read.
     pub(crate) static FAIL_LISTING: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    /// Set by a test so that a listing of this thread deletes the directory of this revision after
+    /// it read its name and before it reads its metadata, as a prune that runs beside it does.
+    pub(crate) static VANISH_LISTING: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    /// Set by a test so that a listing of this thread deletes the whole store when it reaches the
+    /// name of this revision, after the store was opened.
+    pub(crate) static VANISH_STORE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// A listing hook of this thread, set while this lives and cleared when it drops, a panic included,
+/// so a test that fails cannot leave the hook to the next test of the thread.
+#[cfg(test)]
+pub(crate) struct ListingHook(&'static std::thread::LocalKey<std::cell::Cell<Option<u64>>>);
+
+#[cfg(test)]
+impl ListingHook {
+    pub(crate) fn set(
+        hook: &'static std::thread::LocalKey<std::cell::Cell<Option<u64>>>,
+        revision: u64,
+    ) -> Self {
+        hook.with(|cell| cell.set(Some(revision)));
+        Self(hook)
+    }
+}
+
+#[cfg(test)]
+impl Drop for ListingHook {
+    fn drop(&mut self) {
+        self.0.with(|cell| cell.set(None));
+    }
+}
+
+/// What a listing does with an entry that is gone between the read of the directory and the read
+/// of its metadata.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Vanished {
+    /// It fails the listing: the journal prune runs under the lock that the prune of generations
+    /// takes, so an entry that goes then is not a prune.
+    Fails,
+    /// It is not kept: a reader lists outside that lock, and a prune can delete the entry then.
+    Absent,
 }
 
 /// A generation written and verified, and not yet running.
@@ -765,13 +805,36 @@ impl Generations {
     /// revision that it cannot see deletes nothing (ADR-151, point 1). Review found the errors of
     /// the listing passed over, and the floor of the revision behind them lost with them.
     pub fn revisions_strict(&self) -> Result<Vec<u64>, ConfigError> {
+        match std::fs::read_dir(&self.root) {
+            Ok(entries) => self.revisions_in(entries, Vanished::Fails),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) => Err(ConfigError::unreadable(&self.root, &error)),
+        }
+    }
+
+    /// Every revision on disk, smallest first, as [`Generations::revisions_strict`] gives them, or
+    /// the error where the store is not there as well. For the revisions that a rollback can reach
+    /// (`10-web-console/04-revision-history.md`): `prepare` makes the store when the owner opens it,
+    /// so a store that is not there is a loss, and it must not read as "nothing kept". It reads
+    /// outside the lock of the applier, so an entry that a prune deletes between the read of the
+    /// directory and the read of its metadata is not kept, and not an error.
+    pub fn try_revisions(&self) -> Result<Vec<u64>, ConfigError> {
+        let entries = std::fs::read_dir(&self.root)
+            .map_err(|error| ConfigError::unreadable(&self.root, &error))?;
+        self.revisions_in(entries, Vanished::Absent)
+    }
+
+    /// The revisions of a listing of the store, smallest first, or the first error of an entry or
+    /// of the metadata of a name like a revision. `vanished` says what an entry that is gone by
+    /// the read of its metadata is.
+    fn revisions_in(
+        &self,
+        entries: std::fs::ReadDir,
+        vanished: Vanished,
+    ) -> Result<Vec<u64>, ConfigError> {
         let unreadable = |error: &std::io::Error| ConfigError::unreadable(&self.root, error);
         let mut revisions = Vec::new();
-        let entries = match std::fs::read_dir(&self.root) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(revisions),
-            Err(error) => return Err(unreadable(&error)),
-        };
+        let mut skipped = false;
         for entry in entries {
             let entry = entry.map_err(|error| unreadable(&error))?;
             let name = entry.file_name();
@@ -787,16 +850,44 @@ impl Generations {
                 .is_some_and(|at| revision <= at);
             #[cfg(not(test))]
             let fails = false;
+            #[cfg(test)]
+            if VANISH_LISTING.with(std::cell::Cell::get) == Some(revision) {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+            #[cfg(test)]
+            if VANISH_STORE.with(std::cell::Cell::get) == Some(revision) {
+                let _ = std::fs::remove_dir_all(&self.root);
+            }
             let meta = if fails {
                 Err(std::io::Error::other(
                     "an entry that does not read, for a test",
                 ))
             } else {
                 std::fs::symlink_metadata(entry.path())
-            }
-            .map_err(|error| unreadable(&error))?;
+            };
+            let meta = match meta {
+                Err(error)
+                    if vanished == Vanished::Absent
+                        && error.kind() == std::io::ErrorKind::NotFound =>
+                {
+                    skipped = true;
+                    continue;
+                }
+                meta => meta.map_err(|error| unreadable(&error))?,
+            };
             if meta.is_dir() {
                 revisions.push(revision);
+            }
+        }
+        // An entry that went is a prune only where the store is still there. A store that went
+        // during the walk makes every later entry vanish, and the list would be short of them.
+        if skipped {
+            let store =
+                std::fs::symlink_metadata(&self.root).map_err(|error| unreadable(&error))?;
+            if !store.is_dir() {
+                return Err(unreadable(&std::io::Error::other(
+                    "the store stopped being a directory while it was listed",
+                )));
             }
         }
         revisions.sort_unstable();
