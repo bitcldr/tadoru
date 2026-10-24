@@ -717,6 +717,26 @@ in a fixed order, and among the lines that break one, the line of the lowest ran
 list, then its octets, and of two lines with equal octets the later one sent. Of two lines that break a rule together, the line met second in rank order answers. So two
 orders of one request name the same line, by its list and its octets.
 
+As built (task 10a), `zone::read_line` reads one line of the route, and `zone::read_owner` the
+owner of a `set_ttl` item. A line is one entry of the tokenizer of a master file, on text with no
+line end. It holds no comment and no parenthesis outside a word, no directive, and no blank before
+its owner. A byte that a backslash escapes stays in its word, so each line of `Zone::master_line`
+reads back. The reader has no origin. It reads the owner and the data against two origins of one
+length in the name `invalid` (RFC 6761), and refuses the line where the two reads differ, because a
+relative name or `@` takes the origin wherever it stands. That holds for the one name of the data
+of NSEC and RRSIG too, which `dns-proto` reads in no text form: its word is read as a name under
+each origin, so only an absolute line of a signer type is `signer-type` (review of task 10,
+R10A-2). The check of a `;`, `(` or `)` outside every word is one pass over the line with a cursor
+over the words, which the cut gives in order; a scan of every word for each such octet was
+quadratic, and one long line held a worker of the runtime for seconds (R10A-1). A backslash at the
+end of a line escapes nothing, and the cut drops it, so the line is refused (R10AA-003). A
+lifetime is optional, and so is the class `IN`; no `$TTL` gives a lifetime. An ANAME line is
+`Line::Aname`, and a type that a signer makes, in either form, is `Line::Signed`, so the route
+refuses each with its rule and its line. The reader of a zone file refuses those types with a
+message of its own, and ADR-095 makes `signer-type` a `422`. After the review of task 10, task
+10a1 was over the size of one commit, so the tests of the refusals, of the names of a signer type,
+of a dangling backslash and of the count of the steps of the check are task 10a1b.
+
 The working sets of an update give a record change four things more: the record that a set holds
 as the zone wrote it, whether an add would replace a record of its set, the lifetime of a whole
 set, and a serial that moves for a change of the records turned off alone, where the caller says so.
@@ -2065,14 +2085,15 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       at debug of target `tadoru::start`. `manual/observability.md`. Tests of the start after the
       recovery and the replay, of the order of the steps of a real start, of 30 days of rows, of
       the counters, of the warning, and of the lines of a tick.
-- [ ] The record change of ADR-095, task 10a1: `zone`: the reader of one line of the record route
+- [x] The record change of ADR-095, task 10a1: `zone`: the reader of one line of the record route
       (`read_line`, `read_owner`, `master/line.rs`). A line is one record on one line: its owner,
       an optional lifetime, an optional class `IN`, its type and its data, with every name
-      absolute. A read against two origins finds a relative name or `@` wherever it is. An escaped
-      byte stays in its word, and an unescaped comment, parenthesis or directive is refused. An
-      ANAME and a type that a signer makes are named apart. Tests: each form that reads, the escapes
-      `\;`, `\(`, `\)`, `\@` and `\$` in an owner and in a name of the data, and the owner of a
-      `set_ttl` item.
+      absolute. A read against two origins finds a relative name or `@` wherever it is, the name of
+      the data of NSEC and RRSIG included. An escaped byte stays in its word, and an unescaped
+      comment, parenthesis or directive is refused, by one pass over the line, and so is a backslash
+      at its end. An ANAME and a type that a signer makes are named apart. Tests: each form that
+      reads, the escapes `\;`, `\(`, `\)`, `\@` and `\$` in an owner and in a name of the data, and
+      the owner of a `set_ttl` item.
 - [ ] The record change of ADR-095, task 10a1b: `zone`: tests of the reader of a line: each
       refusal, the names of each held type relative and absolute, and an ANAME and a type that a
       signer makes named apart.
