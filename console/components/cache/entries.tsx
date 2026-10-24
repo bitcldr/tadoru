@@ -2,11 +2,11 @@
 
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
 import { useMemo } from "react"
-import { useTranslation } from "react-i18next"
+import { Trans, useTranslation } from "react-i18next"
 
 import { Empty } from "@/components/feedback/states"
 import type { CacheEntry, CacheView, ValidationState } from "@/lib/api/cache"
-import { entryForward, entryWhat, validationOf, type ValidationWord } from "@/lib/cache/view"
+import { entryPart, entryWhat, validationOf, type ValidationWord } from "@/lib/cache/view"
 
 const VALIDATION_CLASS: Readonly<Record<NonNullable<ValidationWord["color"]>, string>> = {
   pine: "text-pine",
@@ -16,8 +16,8 @@ const VALIDATION_CLASS: Readonly<Record<NonNullable<ValidationWord["color"]>, st
 const features = tableFeatures({})
 const helper = createColumnHelper<typeof features, CacheEntry>()
 
-// What the cache holds at the name: the forwarder whose part of the cache
-// holds it, a denial of the whole name, the entries of each type, the
+// What the cache holds at the name: the validating forwarder that keeps its
+// answers apart, a denial of the whole name, the entries of each type, the
 // answers for client networks and the zone cut. The page shows only the
 // parts that the answer holds.
 export function Entries({ view }: { view: CacheView }) {
@@ -27,7 +27,15 @@ export function Entries({ view }: { view: CacheView }) {
   return (
     <section className="flex flex-col gap-4">
       <h2 className="font-mono text-lg font-semibold break-all">{view.name}</h2>
-      {view.forward ? <p className="text-sm">{t("cache.forward", { name: view.forward })}</p> : null}
+      {view.forward ? (
+        <p className="text-sm">
+          <Trans
+            i18nKey="cache.forward"
+            values={{ name: view.forward }}
+            components={{ name: <span className="font-mono" /> }}
+          />
+        </p>
+      ) : null}
       {deniedBy ? <p className="text-sm">{t("cache.deniedBy", { name: deniedBy })}</p> : null}
       {denial ? (
         <div className="flex flex-col gap-1 rounded-lg border p-4 text-sm">
@@ -78,8 +86,8 @@ function RecordLines({ entry }: { entry: CacheEntry }) {
   )
 }
 
-// An entry in the part of the cache of another forwarder than the name names
-// that forwarder under its kind.
+// An entry in another part of the cache than the name names that part under
+// its kind.
 function EntryTable({ view }: { view: CacheView }) {
   const { t } = useTranslation()
   const columns = useMemo(
@@ -91,13 +99,21 @@ function EntryTable({ view }: { view: CacheView }) {
           header: t("cache.what"),
           cell: ({ row }) => {
             const what = entryWhat(row.original.kind)
-            const forward = entryForward(row.original, view)
+            const part = entryPart(row.original, view)
             return (
               <>
                 {t(what.key, what.values)}
-                {forward ? (
+                {part ? (
                   <span className="text-muted-foreground block text-xs">
-                    {t("cache.entryForward", { name: forward })}
+                    {part.kind === "forward" ? (
+                      <Trans
+                        i18nKey="cache.entryForward"
+                        values={{ name: part.name }}
+                        components={{ name: <span className="font-mono" /> }}
+                      />
+                    ) : (
+                      t("cache.entryMain")
+                    )}
                   </span>
                 ) : null}
               </>

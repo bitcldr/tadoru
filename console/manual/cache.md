@@ -78,9 +78,10 @@ the cache holds at the name:
 
 The page can also show the parts below. The cache does not always hold them, and the page shows only the parts that it holds.
 
-- "The forwarder for ... keeps this name in its own cache.": a forwarder that checks DNSSEC
-  answers this name, and the server keeps its answers apart from the others. An entry from
-  such a part names its forwarder under "What", as "Forwarder for ...".
+- "The cache keeps names under ... apart.": a forward entry set to `validate` covers
+  this name. The server checks the answers of that forwarder with DNSSEC, and keeps them in their
+  own part of the cache. An entry from another part says so under "What", as "Kept for ..." or
+  "Kept in the main cache".
 - "The name does not exist, for any type.": the cache holds a denial of the whole name.
 - "The cache holds a denial of ..., which covers this name too.": a name above does not exist,
   so this name does not exist either.
