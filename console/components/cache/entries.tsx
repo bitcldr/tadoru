@@ -6,7 +6,7 @@ import { Trans, useTranslation } from "react-i18next"
 
 import { Empty } from "@/components/feedback/states"
 import type { CacheEntry, CacheView, ValidationState } from "@/lib/api/cache"
-import { entryPart, entryWhat, validationOf, type ValidationWord } from "@/lib/cache/view"
+import { entryPart, entryWhat, ROOT, rootHelp, validationOf, type ValidationWord } from "@/lib/cache/view"
 
 const VALIDATION_CLASS: Readonly<Record<NonNullable<ValidationWord["color"]>, string>> = {
   pine: "text-pine",
@@ -19,14 +19,29 @@ const helper = createColumnHelper<typeof features, CacheEntry>()
 // What the cache holds at the name: the validating forwarder that keeps its
 // answers apart, a denial of the whole name, the entries of each type, the
 // answers for client networks and the zone cut. The page shows only the
-// parts that the answer holds.
+// parts that the answer holds. The root gets its name in words and a line
+// that says what it is. It holds nothing of its own on most servers, so an
+// empty root shows no empty box.
 export function Entries({ view }: { view: CacheView }) {
   const { t } = useTranslation()
   const { entries, tailored, delegation, does_not_exist: denial, denied_by: deniedBy } = view
   const nothing = entries.length === 0 && tailored.length === 0 && !delegation && !denial && !deniedBy
+  const root = view.name === ROOT
   return (
     <section className="flex flex-col gap-4">
-      <h2 className="font-mono text-lg font-semibold break-all">{view.name}</h2>
+      {root ? (
+        <div className="flex flex-col gap-1">
+          <h2 className="text-lg font-semibold">{t("cache.root")}</h2>
+          <p className="text-muted-foreground max-w-prose text-sm">
+            <Trans
+              i18nKey={rootHelp(view)}
+              components={{ dot: <code className="bg-muted text-foreground rounded px-1.5 font-mono" /> }}
+            />
+          </p>
+        </div>
+      ) : (
+        <h2 className="font-mono text-lg font-semibold break-all">{view.name}</h2>
+      )}
       {view.forward ? (
         <p className="text-sm">
           <Trans
@@ -50,7 +65,7 @@ export function Entries({ view }: { view: CacheView }) {
       {entries.length > 0 ? <EntryTable view={view} /> : null}
       {tailored.length > 0 ? <Tailored view={view} /> : null}
       {delegation ? <Delegation delegation={delegation} /> : null}
-      {nothing ? <Empty title={t("cache.empty")} /> : null}
+      {nothing && !root ? <Empty title={t("cache.empty")} description={t("cache.emptyHelp")} /> : null}
     </section>
   )
 }

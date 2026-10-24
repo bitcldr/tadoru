@@ -89,6 +89,13 @@ export function crumbsOf(name: string): Crumb[] {
   return crumbs
 }
 
+// The key of the line under the root. It names the list of the names below
+// only when the page shows that list: with names below, or with names that
+// the server hides.
+export function rootHelp(view: Pick<CacheView, "below" | "names_hidden">): string {
+  return view.names_hidden || view.below.length > 0 ? "cache.rootHelp" : "cache.rootHelpAlone"
+}
+
 const KIND_KEYS: Readonly<Record<string, string>> = {
   records: "cache.records",
   "no-records": "cache.noRecords",
