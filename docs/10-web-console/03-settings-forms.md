@@ -134,8 +134,12 @@ does not copy its number:
   `Limit::Range { least: 0, most: 10 }`. `between` takes a range of `u32`, and `between_ms` the
   range of `u64` of the two settings in milliseconds. `root_hints` has `Limit::LeastItems(1)` and
   `Limit::MostItems(Self::MAX_ROOT_HINTS)`, and so on.
-- `zone_defaults::RULES` for `[zones]`, and `Forward::RULES` and `NegativeTrustAnchor::RULES` for
-  the keys of one entry of each array of tables. `note` of both has `Limit::Bytes(MAX_NOTE_BYTES)`.
+- `zone_defaults::RULES` for `[zones]`, with each key by its dotted name, such as `zones.retry`.
+  `Forward::RULES` and `NegativeTrustAnchor::RULES` for the keys of one entry of each array of
+  tables, such as `to`. The checked types of an entry live in `tadoru_core`, so both tables sit on
+  the raw types, as `raw::Forward::RULES` and `raw::NegativeTrustAnchor::RULES`, in `server.rs`
+  beside the consts. `note` of both has `Limit::Bytes(Server::MAX_NOTE_BYTES)`, and `to` has
+  `Limit::LeastItems(1)` and `Limit::MostItems(Server::MAX_DESTINATIONS)`.
 - `Node::RULES` for `node.toml`. `listen` has `Limit::LeastItems(1)`, and `name` has `Length`
   and `Pattern` (`02-session-and-node.md`).
 - `Blocking::RULES` for the settings of `blocking.toml` that have a range, and only those for now.
@@ -149,11 +153,10 @@ parser, and it drifts from the first.
 `Node::DOCUMENTED_RANGES` and `Blocking::DOCUMENTED_RANGES` exist for the test of the default
 files alone, and they hold ranges and nothing else. `Server::RULES` has replaced
 `Server::DOCUMENTED_RANGES`. The test of the default files reads the `Range` limits of
-`Server::RULES`, and the two lists of `node.toml` and `blocking.toml`. It holds the five times of
-`[zones]` in a list of its own, built from `zone_defaults::LIFETIME` and `zone_defaults::REFRESH`,
-until `zone_defaults::RULES` exists. It finds a key of `[zones]` by the part after `zones.`, as it
-finds `retry` under `# [zones]`. It skips every other kind of limit. It also skips the rules of an
-entry of an array of tables, which have no prose line of their own. When `zone_defaults::RULES`,
+`Server::RULES` and `zone_defaults::RULES`, and the two lists of `node.toml` and `blocking.toml`.
+It finds a key of `[zones]` by the part after `zones.`, as it finds `retry` under `# [zones]`. It
+skips `zones.expire`, whose prose states its floor in words, and every other kind of limit. It also
+skips the rules of an entry of an array of tables, which have no prose line of their own. When
 `Node::RULES` and `Blocking::RULES` exist, the test reads them in place of the lists, so there is
 one list of ranges, not two.
 
@@ -197,7 +200,12 @@ them waits for a restart.
 Some settings have a bound that another setting moves. `expire` of `[zones]` is at least `refresh`
 plus `retry`. `minimum_ttl` and `prefetch_minimum_ttl` are at most `maximum_ttl`, and
 `upstream_timeout_ms` is at most `resolution_deadline_ms`. A schema keyword cannot say that, so
-their limit is the fixed part alone, and the description says the rest.
+their limit is the fixed part alone, and the description says the rest. The test of the rules
+writes the other setting at the end of its own range that lets each end pass. Two ends pass in no
+file: the top of `zones.retry`, 2147483647, is more than any `expire` less a `refresh` of 60 at
+least, and the bottom of `zones.expire`, 0, is below any `refresh`. The test holds each of them to
+the refusal of `zones.expire` for "below refresh plus retry", and holds one past the other end of
+each to its range.
 
 ### The defaults
 
@@ -209,9 +217,10 @@ gives the root servers built into the binary, and `name` of `node.toml` gives th
 (`02-session-and-node.md`).
 
 A key of one entry of an array of tables has no `Server::default()` to come from. Each rule of
-`Forward::RULES` and `NegativeTrustAnchor::RULES` carries its `default` as TOML text: `dnssec` is
-`"validate"`, `rebind_protection` is `true`, `probe` is `true`. The test below holds each of them
-to the check.
+`Forward::RULES` and `NegativeTrustAnchor::RULES` carries its `default` as TOML text, through
+`with_default`: `dnssec` is `"validate"`, quotes included, `rebind_protection` is `true`, `probe`
+is `true`. The required keys, `suffix`, `to` and `until`, and `note` have none. The test below
+holds each of them to the check.
 
 ### The schema
 
@@ -536,7 +545,7 @@ the build. It also updates the manual page that names the route or the setting.
       `server.toml`. `Server::DOCUMENTED_RANGES` goes, and the test of the default files reads the
       rules. The test that holds each rule to `Server::validate`, and the test that each property
       of `raw::Server` has a rule.
-- [ ] `zone_defaults::RULES`, `Forward::RULES` and `NegativeTrustAnchor::RULES`, with the defaults
+- [x] `zone_defaults::RULES`, `Forward::RULES` and `NegativeTrustAnchor::RULES`, with the defaults
       of the entries, and their tests.
 - [ ] `Node::RULES` and `Blocking::RULES`, with their tests. `Node::DOCUMENTED_RANGES` and
       `Blocking::DOCUMENTED_RANGES` go.
@@ -598,8 +607,12 @@ the build. It also updates the manual page that names the route or the setting.
   at `most` passes `Server::validate` or `Node::validate`. `least - 1` and `most + 1` are each
   refused, and the `ConfigError` names the setting. An end can meet a rule between two settings,
   such as `refresh` and `expire`, or `minimum_ttl` and `maximum_ttl`. The test then writes the
-  other setting too, from its own list. Break used: change `Self::RETRIES` to `(0, 11)` and the test
-  of the schema fails, then change the check to read `(0, 11)` and the test of the rule fails.
+  other setting too, from its own list. The two ends that pass in no file, the top of
+  `zones.retry` and the bottom of `zones.expire`, are each refused for `zones.expire` with "below
+  refresh plus retry". One past each is held to the range: `zones.retry` at 2147483648 is refused
+  for `zones.retry`, and the TOML type refuses -1 for `zones.expire`. Break used: change
+  `Self::RETRIES` to `(0, 11)` and the test of the schema fails, then change the check to read
+  `(0, 11)` and the test of the rule fails.
 - **Each floor holds.** For each `AtLeast` limit, `least` passes and `least - 1` is refused.
 - **Each choice is a word the check takes, and no other word passes.** For each `Choices` limit,
   every word passes, and `no-such-word` is refused with the setting named.
