@@ -784,7 +784,16 @@ seconds. A flag says that it is still wanted, which the handler clears when it e
 deadline, which answers `503` `still-writing` and names the key, and where the client closes the
 connection and the server drops the handler. The change is wanted only before its deadline as well
 (`still_wanted`). A change that has not passed the second check of whether it is wanted then writes
-nothing, and a retry with the key lands or gets what the first one did.
+nothing, and a retry with the key lands or gets what the first one did. Since task 10i1 the route is
+in the router, with its row in the table of the guard: the role `operator`, the kernel's word on the
+socket, and a body of 1 MiB at most. So the guard proves the caller and its role before any byte of
+the body, and answers a body past 1 MiB with `413` `body-too-large` before the handler. After the
+review of task 10, task 10i was over the size of one commit, so the fixes of the reference of the
+route are task 10i2, and the code and its tests name task 10i where they mean 10i1. The deviations
+from RFC 9110 and from the draft of the IETF for `Idempotency-Key`: a stale `If-Match` is `409` and
+not `412` (ADR-099 point 7); the key is the field value as sent, not a Structured Field string, as
+the other routes take it; and a request again while the first runs waits for it, or answers `503`
+`unsettled`, where the draft answers `409`.
 
 The working sets of an update give a record change four things more: the record that a set holds
 as the zone wrote it, whether an add would replace a record of its set, the lifetime of a whole
@@ -2270,7 +2279,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       the zone held, or `503` with every place taken); a lookup that takes the whole deadline (`503`
       `out-of-time`, no place, nothing lands); and a change held past its deadline that answers
       `still-writing`, writes no row, and lands at a retry with its key.
-- [ ] The record change of ADR-095, task 10i1 (needs the checkpoint route
+- [x] The record change of ADR-095, task 10i1 (needs the checkpoint route
       `/api/zones/{id}/checkpoint` on main, which the way out of `zone-listed` names): `api`: the
       route. Its row in `ROUTES` (operator, the socket, 1 MiB), the router, the schema and
       `manual/api.md`, which says, with the route, that a large correction of the clock can end the
@@ -2281,14 +2290,18 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       the guard, each with a body that never arrives: no credential is `401`; a bearer viewer and a
       viewer on the socket are `403`; a credential on the socket that does not read, or is dead, is
       `401`; a session without its forgery token is `403`; each before any byte of the body, with
-      nothing written and the version as it was. A body past 1 MiB is `413` before the handler, and
-      the text of the key is in no answer and no line of the log.
+      nothing written and the version as it was; and the kernel's word on the socket through the
+      guard.
 - [ ] The record change of ADR-095, task 10i2: `api`: the reference of the route. The guard keeps
       a problem document that a handler declares, so `manual/api.md` names the problem of the route
       for each of its answers, and a schema with `first` for its `422`. Each call of the page sends
       the headers that its route requires, and the call of this route sends a body. Tests: the
       schema of each answer of the route, the members of a real `key-reused` and `400`, and the
       headers of each call.
+- [ ] The record change of ADR-095, task 10j: `api`: tests of the route through the guard: a body
+      past 1 MiB, declared or sent, is `413` before the handler and writes nothing, and the text of
+      the key is in no answer, no header and no line of the log of a change that lands, repeats, is
+      refused, is `key-reused`, does not read, or meets a row that does not read.
 - [ ] The configuration routes read an `If-Match` that is an empty list as the record route reads
       it (RFC 9110 section 13.1.1, ADR-099 point 4), or a new ADR records why they differ. Today
       they answer it `400`, and the record route stores `409` `version-moved`. Until then the doc

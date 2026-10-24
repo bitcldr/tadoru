@@ -227,6 +227,18 @@ keeps the one in the state root, and the restore closes the stored answers of th
 way. A restore refuses an archive whose stored answers it cannot close, before it replaces
 anything.
 
+After a restore, a request of `POST /api/zones/{id}/records` under a key of the archive answers by
+what the archive kept for that key:
+
+- A settled answer, a `200` or a refusal of `404`, `409`, `422` or `500`: the key is new, so the
+  request runs again against the restored zone, and answers what that run gives. An `If-Match`
+  read before the restore is usually `409` `version-moved`, because the restored zone has no
+  journal.
+- A change that was still pending: its zone is held, so a request of that zone answers `503`
+  `unsettled` with the command, until a later build settles the change. The same key with other
+  lines answers `503` `recovery-owed`, which says that a restart does not clear it.
+- A `429` or a `503`: the archive kept nothing, so the request runs as a new one.
+
 The commands of dynamic updates, of ACME and of aging in `control.sqlite` carry a stamp. The server
 writes it after a command finishes, and deletes the command by it. A restore brings the stamps of the
 archive, or none from an archive of an older build. The first start after a restore deletes none

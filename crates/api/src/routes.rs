@@ -88,7 +88,10 @@ pub fn router() -> Router<ApiState> {
                 .patch(crate::zone_changes::patch)
                 .delete(crate::zone_changes::delete),
         )
-        .route("/zones/{id}/records", get(crate::zones::records))
+        .route(
+            "/zones/{id}/records",
+            get(crate::zones::records).post(crate::zone_records::change),
+        )
         .route("/zones/{id}/export", get(crate::zones::export))
         // One master file, which no other route takes (ADR-150).
         .route(
@@ -5996,6 +5999,7 @@ pub(crate) fn now_seconds() -> i64 {
         crate::zone_changes::delete,
         crate::zone_import::import,
         crate::zones::records,
+        crate::zone_records::change,
         crate::zones::export,
         crate::zone_freeze::freeze,
         crate::zone_freeze::thaw,
@@ -6059,6 +6063,13 @@ pub(crate) fn now_seconds() -> i64 {
         crate::zone_freeze::Thawed,
         crate::zone_freeze::ThawAsked,
         crate::zone_checkpoint::Checkpointed,
+        crate::zone_records::RecordProblem,
+        crate::zone_records::RecordsChanged,
+        crate::zone_records::ChangeResult,
+        crate::zone_records::LineOutcome,
+        crate::zone_records::RecordOutcomes,
+        crate::zone_records::request::RecordChange,
+        crate::zone_records::request::SetTtl,
         crate::zones::ZoneKind,
         crate::zones::ZoneEdits,
         crate::zones::StubRow,

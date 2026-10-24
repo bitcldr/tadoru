@@ -734,6 +734,35 @@ address of your DHCP server can write every name that the rule covers. So keep e
 allow UDP only for a sender that needs it. This build has no TSIG (transaction signatures), which
 would prove the sender with a shared key. TSIG comes in a later version.
 
+## Changing the records of a zone through the API
+
+`POST /api/zones/{id}/records` changes the records of one zone with no update rule: an account
+with the role `operator` or `admin` sends it, or the user that the server runs as, or root, on the
+socket. The body states the records that you want, in five lists: `add`, `remove`, `turn_off`,
+`turn_on`, and `set_ttl` for the lifetime of a whole set. Each line is one record as `GET
+/api/zones/{id}/records` gives it, with every name absolute:
+
+```bash
+S=./data/run/api.sock     # as the user that the server runs as, so no credential is needed
+ETAG=$(curl -s -D - -o /dev/null --unix-socket $S \
+  'http://localhost/api/zones/home-arpa/records?limit=1' | awk 'tolower($1) == "etag:" {print $2}' | tr -d '\r')
+curl -s -X POST --unix-socket $S -H 'content-type: application/json' \
+  -H 'idempotency-key: add-www-1' -H "if-match: $ETAG" \
+  -d '{"add": ["www.home.arpa. IN A 192.168.1.20"]}' \
+  http://localhost/api/zones/home-arpa/records
+```
+
+It differs from an update in what a line means. An update can pass over a record and still answer
+NOERROR. Here each line acts where the zone is not yet as it says, and is in effect where it is,
+and a line that the zone cannot take refuses the whole request, which names the line. So the same
+request again changes nothing.
+
+Two headers make it safe to send again. `Idempotency-Key` names the change, and a request again
+with it gets the first answer for 24 hours. `If-Match` takes the `ETag` of the records that you
+read, so a change made while you looked is a `409`, and nothing is lost. The change goes into the
+journal of the zone, as an update does. [API Reference](api.md) has every field, and
+[When something is refused](troubleshooting.md) says what each refusal means.
+
 ## Turning a zone off
 
 `enabled = false` in `zone.toml` turns a zone off without deleting it. The zone stays in the

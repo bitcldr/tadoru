@@ -55,7 +55,7 @@ async fn a_settled_repeat_takes_no_place_among_the_writers() {
 
 /// The command of the change of `key` in `zone`, kept apart from its zone in the ledger, so its
 /// row does not read: a second connection deletes its row of `command_zones`.
-fn damage(dir: &tempfile::TempDir, manager: &config::ConfigManager) {
+pub(super) fn damage(dir: &tempfile::TempDir, manager: &config::ConfigManager) {
     let command = changes(manager).pop().unwrap();
     let store = state::ControlStore::open(&dir.path().join("state")).unwrap();
     store

@@ -174,14 +174,15 @@ connection. `SO_PEERCRED` says which uid connected, the server accepts its own u
 root, and that caller acts as an operator. The configuration and revisions routes take it
 (ADR-025), for `tadoru config apply` against a running server, which cannot take the state
 root's lock while the server holds it. So do the blocklist routes and the switch of
-blocking (ADR-031, ADR-032), the cache routes (ADR-041), and eleven zone routes. ADR-087 names
+blocking (ADR-031, ADR-032), the cache routes (ADR-041), and twelve zone routes. ADR-087 names
 nine of them:
 - `GET /api/zones`, `GET /api/zones/{id}`, its records and its export
 - `POST /api/zones`, and `DELETE` and `PATCH` of `/api/zones/{id}`
 - `POST` of `/api/zones/{id}/freeze` and of `/api/zones/{id}/thaw`
 
 The tenth is `PUT /api/zones/{id}/import`, the import of a master file (ADR-150). The eleventh is
-the checkpoint of a zone, `POST /api/zones/{id}/checkpoint` (ADR-098). `HEAD` of a read follows its
+the checkpoint of a zone, `POST /api/zones/{id}/checkpoint` (ADR-098). The twelfth is the change of
+records, `POST /api/zones/{id}/records` (ADR-095 Decision 8). `HEAD` of a read follows its
 `GET`. The kernel's word counts on the socket alone: the extractor of the handler reads it only on
 that door, so a TCP door never carries it, behind the guard or not.
 

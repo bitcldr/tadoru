@@ -9,6 +9,7 @@ use tadoru_core::Role;
 use crate::zones::tests::{call, four_zones_state};
 
 mod behavior;
+mod guarded;
 
 /// A router of the record route alone, with the read of the records beside it.
 pub(crate) fn bare(state: crate::ApiState) -> Router {
