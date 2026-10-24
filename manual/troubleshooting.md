@@ -641,10 +641,13 @@ Where a change of the configuration deleted its zone, made it again, or serves i
 after a rollback, the change settles with an answer that names no version, so a repeat of its key
 gets no ETag. It settles at the next try, within a minute, and does not wait for a start. A change
 whose append did not settle waits for the next start too. A change of records that another process
-left pending holds its zone the same way once the server meets it. Where the server meets a row of a
-change of records in `control.sqlite` that does not read, the request answers 500 `row-unread`.
-Nothing then says which journal that change can change, so every zone is held until the server
-stops, and each refusal says `does not read`. The next start reads the ledger again.
+left pending holds its zone the same way once the server meets it. So does a change of records that
+stopped inside the server after its pending row: its request answers 500 `internal`, the log says
+`a change of records stopped inside the server`, and the next start settles the change. Where the
+server meets a row of a change of records in `control.sqlite` that does not read, the request
+answers 500 `row-unread`. Nothing then says which journal that change can change, so every zone is
+held until the server stops, and each refusal says `does not read`. The next start reads the ledger
+again.
 
 Each start checks every change of records that `control.sqlite` keeps with a place in a journal
 against the journal of its zone, before it moves the command of any change on. Where they
