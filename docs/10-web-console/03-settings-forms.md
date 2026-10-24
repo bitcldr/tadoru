@@ -622,7 +622,8 @@ moves, once for the phase, at the last task of the phase that changes a type.
 
 The exit criterion "The schema gives each setting its default, its limits, its closed choices and
 whether it waits for a restart. A test holds them to the values that `config` checks" needs tasks 1
-to 5.
+to 5 for `server.toml` and `node.toml`. It also needs `blocking.toml`, whose schema comes with its
+routes in `05-blocking-and-clients.md`.
 
 Each task that adds a route or a field writes `manual/api.md` again in the same commit, with
 `TADORU_WRITE_API_REFERENCE=1 cargo test -p api reference`, or `crates/api/src/reference.rs` fails

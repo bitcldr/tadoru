@@ -158,9 +158,12 @@ The dry run of `03-settings-forms.md`, which says that the routes of the two fil
 ### The rules of the two files in the schema
 
 `03-settings-forms.md` gives each setting its default, its limits and its closed choices in the
-schema, through a table of rules for each file. It leaves `Blocking::RULES` to this file. This file
-writes `Blocking::RULES` from `Blocking::DOCUMENTED_RANGES` and the checks of `blocking.rs`. It
-writes the rules of each table of `clients.toml` from the checks of `clients.rs`. They hold the
+schema, through a table of rules for each file. Its task 3 wrote `Blocking::RULES` for the ranges
+of `blocking.toml`, and `Blocking::DOCUMENTED_RANGES` is gone. No component of the schema holds
+`blocking.toml` yet, so the rules reach no schema. This file gives `Blocking::RULES` a rule for
+every other setting of `blocking.toml`, from the checks of `blocking.rs`, and holds it to
+`raw::Blocking` both ways. It writes the rules of each table of `clients.toml` from the checks of
+`clients.rs`. They hold the
 bound of 256 clients and of 64 groups, and the alphabet and the length of a name. They hold the
 closed words of `mode` and `private_relay` too. The test of `03-settings-forms.md` that holds the
 schema to the checks covers both files.
@@ -404,8 +407,9 @@ the route too. Each task compiles and passes the full checks on its own.
       empty text and `ReplaceFile` adds the file. Tests of each payload on each kind of file, a zone
       path still refused, and a race of two writers. The paragraph in
       `03-config-store-and-api/04-command-write-path.md`.
-- [ ] `Blocking::RULES` and the rules of `clients.toml`, in the mechanism of `03-settings-forms.md`
-      (needs that task), with the test that holds the schema to the checks.
+- [ ] `Blocking::RULES` for every setting of `blocking.toml`, not its ranges alone, and the rules
+      of `clients.toml`, in the mechanism of `03-settings-forms.md`, with the test that holds the
+      schema to the checks. This gives the exit criterion of the schema its third file.
 - [ ] The shared part, with no route: `patch_file`, `replace_file` and the dry run take the file
       that they serve, and read a body as `raw::Blocking` or `raw::Clients` for those two files. The
       text read of an absent file of the two answers empty text. Unit tests of each body.
