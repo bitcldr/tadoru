@@ -2816,7 +2816,7 @@ impl ConfigManager {
         // The rows of changes of records that the recovery of the start left for the replay,
         // against what this call published, with every head of a zone that owes held already
         // (task 8b, R8Q-003, R8Q-004).
-        let stopped = self.settle_recovering(&replayed);
+        let stopped = self.settle_recovering(&replayed, revision);
         replayed.stopped.extend(stopped);
         self.record_raised(&replayed);
         self.note_due_at_start(revision, &operators);

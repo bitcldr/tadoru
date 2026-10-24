@@ -1064,14 +1064,15 @@ keeps its fields in one order:
   recovery of a start decides it (8a5a) or its replay settles it (8b1). A start that refuses after
   `made_journal`, which only a writer outside the lock can cause, leaves that journal empty, which
   fails safe.
-- The crash points, after a restart, as the tests of 6b5 hold them (`record_submit/crashes.rs`):
-  after the journal and before the row, an empty journal, no row, nothing owed, the version as
-  before, and the same key lands; after the row and before the append, the zone held as owing
-  the row, `unsettled` in the health report, a repeat `503` `unsettled`, and every writer of the
-  journal refused, while another zone goes on; a torn frame, cut by the start, and the zone held;
-  a whole frame not published, served by the replay, and the zone held; a whole frame with its
-  highest witness, likewise; and an `applied` row whose frame is gone, which the lost reading
-  stops.
+- The crash points, after a restart, as the tests of 6b5, 8a5a and 8b hold them
+  (`record_submit/crashes.rs`): after the journal and before the row, an empty journal, no row,
+  nothing owed, the version as before, and the same key lands; after the row and before the
+  append, the row settled `failed` by the next start with the stored `500` `not-in-journal`, which a
+  repeat of the key gets, and the zone free (8a5a); a torn frame, cut by the replay of the start,
+  and the row settled `failed` the same way (8b1a); a whole frame not published, served by the
+  replay, and the row settled `applied` with the version that the view names (8b1d); a whole frame
+  with its highest witness, likewise; and an `applied` row whose frame is gone, which the lost
+  reading stops.
 - The recovery of a start, as built (tasks 8a1a to 8a6, `record_recovery/`). After the commands
   with a revision, `recover` runs one set of steps (`between_passes`): the thaws of the running
   generation, the finish of the new journal of each zone of a row with a place, and the recovery of
@@ -1100,6 +1101,24 @@ keeps its fields in one order:
   folded is not seen; no path of this build writes one. A journal that ends in a freeze with the
   digest of a change of records keeps its stop, because no journal command drops a freeze; only a
   frame made by hand gives that state.
+- The settlement after the replay, as built (tasks 8b1a to 8b2, `record_recovery/after.rs`). A
+  candidate, a whole frame of the change at its place, and a torn frame there, wait for the replay
+  of the start (`Owed::Recovering`, from 8b1a), which settles them under its lock once every head
+  of a zone that owes is held. A torn row settles `failed` where the replay cut the short frame
+  (`Replayed::torn`). A candidate settles `applied` where the revision that the replay published
+  serves its change (`unproved`: its place read through cuts alone, the replayed head in the
+  current journal at or past it and past the floor, and the frame that the recovery read), and no
+  other command holds its place. Its version comes from the files of the revision of its row, and
+  from the history of its own journal up to its place (`version.rs`): the header of the file where
+  the file is that journal, and else the header that a cut kept, with the replacement of that
+  journal from the ledger. The view and the recovery read one rule of the head of a version
+  (`head_in` and `version_with` of `view.rs`), and the recovery reaches it through
+  `version_in_record`. Only a record that the ledger does not hold, or that does not decode, gives
+  `applied` with no version. A store error keeps the row pending. The zone gets its replayed head
+  back where the replay serves it and no entry holds every zone, and then the entry goes. Where the
+  start held another command of the zone beside the row, that command holds the zone. A row that
+  does not settle waits for the next start. The zones that the settlement stops join the stops of
+  the replay, so `record_raised` keeps their base.
 - The try of an owed result, as built (tasks 7a1a to 7a4, `record_submit/settle/owed.rs`).
   `try_owed` tries what a zone owes: a settlement `applied` or of a refused append is written again,
   and a change with no version known gets its version from the files of the revision of its row, at
@@ -1990,7 +2009,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       that the ledger gives. Only a record that is not there or does not decode gives no version,
       and a store error is an error. Tests: the version of a landing, with and without a cut at
       its place.
-- [ ] The record change of ADR-095, task 8b1d: `config`: after the replay of the start, each
+- [x] The record change of ADR-095, task 8b1d: `config`: after the replay of the start, each
       candidate whose zone the replay published at its journal settles `applied` with that version.
       The zone then takes changes again, where no entry holds every zone, and a command that the
       start held beside the row keeps it held. Each check reads the revision that the replay

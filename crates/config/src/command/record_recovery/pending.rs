@@ -131,8 +131,8 @@ impl ConfigManager {
                 return hold(recovered, Until::NextStart);
             }
             Decision::Candidate { current, checksum } => {
-                tracing::warn!(%command, zone = %id, journal = hex(&current), checksum = hex(&checksum), "the journal holds the frame of a pending change of records, which a later build settles");
-                return hold(recovered, Until::LaterBuild);
+                tracing::warn!(%command, zone = %id, journal = hex(&current), "the journal holds the frame of a pending change of records, which the start settles after its replay");
+                return self.wait_for_the_replay(row, id, Waits::Candidate { checksum }, recovered);
             }
             Decision::Torn => {
                 tracing::warn!(%command, zone = %id, "a torn frame is at the place of a pending change of records, which the start settles after its replay");
@@ -178,7 +178,7 @@ impl ConfigManager {
             row.key(),
             row.command().clone(),
             id.clone(),
-            row.place(),
+            (row.revision(), row.place()),
             waits,
         );
         self.owed

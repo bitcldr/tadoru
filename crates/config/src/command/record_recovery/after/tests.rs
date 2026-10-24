@@ -11,7 +11,7 @@ fn a_torn_row_settles_only_after_the_cut_of_its_frame() {
         state::RecordKey::new([1; 16]),
         command(),
         zone.clone(),
-        at(1, 3),
+        (1, at(1, 3)),
         super::Waits::Torn,
     );
     for (case, torn, cut) in [

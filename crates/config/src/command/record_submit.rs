@@ -1133,7 +1133,7 @@ impl ConfigManager {
 }
 
 /// The 16 octets of a version of the records, from its 32 hex digits.
-fn version_octets(version: &str) -> Option<[u8; 16]> {
+pub(in crate::command) fn version_octets(version: &str) -> Option<[u8; 16]> {
     let mut octets = [0; 16];
     if version.len() != 32 {
         return None;
@@ -4039,10 +4039,11 @@ pub(super) mod tests {
         }
     }
 
-    /// A pending row whose whole frame is in the journal: the start passes it over, the replay
-    /// serves the frame, and the zone is held.
+    /// A pending row whose whole frame is in the journal: the generic recovery passes it over, the
+    /// replay serves the frame, and the start settles the row `applied` after it (task 8b1d), so
+    /// the zone takes the next update.
     #[test]
-    fn a_pending_row_with_a_whole_frame_is_served_and_held() {
+    fn a_pending_row_with_a_whole_frame_is_served_and_settled() {
         use crate::command::updates::tests::{add, command as update};
         let (dir, manager, live) = serving();
         manager
@@ -4095,7 +4096,7 @@ pub(super) mod tests {
         drop(file);
         drop(manager);
         let (manager, live, recovered) = started(&dir);
-        assert_eq!(recovered.owed_records, std::slice::from_ref(&command));
+        assert!(recovered.owed_records.is_empty(), "{recovered:?}");
         let name = Name::from_text("h0.example.test.").unwrap();
         let snapshot = live.snapshot();
         let zone = snapshot.zones.iter().find(|zone| zone.id() == &id).unwrap();
@@ -4105,13 +4106,16 @@ pub(super) mod tests {
         );
         assert!(matches!(
             manager.head(&id),
-            Some(crate::command::updates::Head::Unsettled { .. })
+            Some(crate::command::updates::Head::At { place, .. })
+                if place == state::JournalPlace { journal, sequence: 2 }
         ));
-        assert!(
-            manager
-                .submit_update(update("u2", add("b", 2)), 300)
-                .is_err()
+        assert_eq!(
+            manager.control.get(&command).unwrap().unwrap().state,
+            tadoru_core::CommandState::Activated
         );
+        manager
+            .submit_update(update("u2", add("b", 2)), 300)
+            .unwrap();
     }
 
     /// A change that acts on a zone with no journal, past a quota, a pinned bound or the bound of

@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use tadoru_core::{CommandId, CommandState};
+use tadoru_core::CommandState;
 
 use super::settle::{CRASH_AFTER, FAULT, Fault, LandStep};
 use super::tests::submission;
@@ -81,21 +81,15 @@ fn served() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     (dir, manager, live)
 }
 
-/// After one restart, a pending row of `sent` holds its zone, on that same start: the start lists
-/// it, the head is `Unsettled` at `sequence` of the journal on the disk, the zone serves the change
-/// where `serves_change`, the health report names the command and the later build, a repeat of
-/// the key answers `503` `unsettled` with the command, and each writer of the zone's journal is
-/// refused with no row, while the other zone takes an update.
-fn held_after_restart(
-    dir: &tempfile::TempDir,
-    sent: &RecordSubmission,
-    sequence: u64,
-    serves_change: bool,
-) {
+/// After one restart, the pending row of `sent`, whose whole frame is at `sequence` of the journal,
+/// settles `applied` after the replay of that start (task 8b1d): the zone serves the change, its
+/// head is `At` the place, the row names the place and the version that the view of the start
+/// names, its command is `activated` at that place, a repeat of the key gets the stored `200` with
+/// that version as its ETag, and the zone takes the next update.
+fn applied_after_restart(dir: &tempfile::TempDir, sent: &RecordSubmission, sequence: u64) {
     let (manager, live, replayed, recovered) = restarted_recovered(dir);
     assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
     let row = row_of(&manager, sent).expect("the row stays");
-    assert!(matches!(row.result(), state::RecordResult::Pending { .. }));
     let command = row.command().clone();
     assert_eq!(recovered.owed_records, std::slice::from_ref(&command));
     let (journal, frames) = on_disk(dir);
@@ -104,51 +98,42 @@ fn held_after_restart(
         Some(sequence),
         "the journal on the disk"
     );
-    assert_eq!(
-        manager.head(&id()),
-        Some(Head::Unsettled {
-            known: state::JournalPlace { journal, sequence }
-        })
-    );
-    assert_eq!(serves(&live, "h0.example.test."), serves_change);
-    let (state, reason) = health(&manager, &live).expect("named");
-    assert_eq!(state, ZoneState::Unsettled);
+    let place = state::JournalPlace { journal, sequence };
+    let version = manager
+        .zone_view()
+        .unwrap()
+        .records_version(&id())
+        .expect("a version");
+    let named = |octets: [u8; 16]| -> String {
+        octets.iter().map(|octet| format!("{octet:02x}")).collect()
+    };
     assert!(
-        reason.contains(command.as_str()) && reason.contains("recovery of a later build"),
-        "{reason}"
+        matches!(row.result(), state::RecordResult::Settled {
+            settled: state::RecordSettled::Applied { place: at, version: Some(kept), .. },
+            ..
+        } if at.place() == place && named(kept.octets()) == version),
+        "{:?}",
+        row.result()
+    );
+    assert!(matches!(manager.head(&id()), Some(Head::At { place: at, .. }) if at == place));
+    assert!(serves(&live, "h0.example.test."));
+    assert!(health(&manager, &live).is_none());
+    assert_eq!(manager.control.places_of(&command).unwrap(), [place]);
+    assert_eq!(
+        manager.control.get(&command).unwrap().unwrap().state,
+        CommandState::Activated
     );
     let repeat = answer(&manager, sent, 300);
     assert!(
-        matches!(&repeat, RecordChangeAnswer::Again {
-            status: 503,
-            rule: Some("unsettled"),
-            command: Some(held),
-            ..
-        } if *held == command),
+        matches!(&repeat, RecordChangeAnswer::Stored(stored) if stored.status == 200
+            && stored.etag.as_deref() == Some(format!("\"{version}\"").as_str())
+            && String::from_utf8_lossy(&stored.body).contains(&version)),
         "{repeat:?}"
     );
-    let refused = manager
+    manager
         .submit_update(update("u9", add("z", 9)), 310)
-        .expect_err("the zone owes a result");
-    assert!(refused.to_string().contains("owes the result"), "{refused}");
-    let u9 = CommandId::new("u9").unwrap();
-    assert!(manager.control.get(&u9).unwrap().is_none(), "no row");
-    let freeze = manager
-        .freeze(
-            &id(),
-            CommandId::new("freeze-1").unwrap(),
-            crate::command::tests::by_hand(),
-            320,
-        )
-        .expect_err("the zone owes a result");
-    assert!(freeze.to_string().contains("owes the result"), "{freeze}");
-    let checkpoint = manager
-        .checkpoint(&id(), crate::command::tests::by_hand(), 330)
-        .expect_err("the zone owes a result");
-    assert!(
-        checkpoint.to_string().contains("owes the result"),
-        "{checkpoint}"
-    );
+        .unwrap();
+    assert_eq!(on_disk(dir).1.last().copied(), Some(sequence + 1));
     manager.submit_update(other_command("o1", 7), 340).unwrap();
 }
 
@@ -316,23 +301,23 @@ fn a_torn_frame_is_cut_and_its_row_settled() {
 }
 
 /// A crash after a whole frame and before the publish: the start replays the frame, so the zone
-/// serves the change, and holds the zone as owing the row, at sequence 2.
+/// serves the change, and settles the row `applied` at sequence 2.
 #[test]
-fn a_whole_frame_is_served_and_the_zone_held() {
+fn a_whole_frame_is_served_and_its_row_settled() {
     let (dir, manager, live) = served();
     let sent = submission("example-test", "k1", None, "op");
     CRASH_AFTER.with(|crash| crash.set(Some(LandStep::Append)));
     answer(&manager, &sent, 200);
     assert!(!serves(&live, "h0.example.test."), "not published");
     drop(manager);
-    held_after_restart(&dir, &sent, 2, true);
+    applied_after_restart(&dir, &sent, 2);
 }
 
 /// A crash right after the highest witness of a whole frame, whose settlement the ledger did not
 /// take: from the disk alone, the frame, the witness and the pending row are there, and the
-/// start serves the change and holds the zone, at sequence 2.
+/// start serves the change and settles the row `applied` at sequence 2.
 #[test]
-fn a_witnessed_frame_is_served_and_the_zone_held() {
+fn a_witnessed_frame_is_served_and_its_row_settled() {
     let (dir, manager, _live) = served();
     let sent = submission("example-test", "k1", None, "op");
     FAULT.with(|fault| fault.set(Some(Fault::BothFail)));
@@ -349,7 +334,7 @@ fn a_witnessed_frame_is_served_and_the_zone_held() {
     let control = state::ControlStore::open(&dir.path().join("state")).unwrap();
     assert_eq!(control.highest_sequence(journal).unwrap(), Some(2));
     drop(control);
-    held_after_restart(&dir, &sent, 2, true);
+    applied_after_restart(&dir, &sent, 2);
 }
 
 /// An `applied` row whose frame is gone: the lost reading of the start stops the zone, whose
