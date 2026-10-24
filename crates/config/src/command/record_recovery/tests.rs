@@ -451,46 +451,132 @@ fn a_settled_row_that_agrees_is_repaired() {
 }
 
 /// A settled row that agrees with its journal and stayed at `received` is not moved on where the
-/// start stops its zone for another row: every row is checked before any repair, and a stop holds
-/// the zone (R8AA-006 b). The command stays at `received`, and its zone owes it.
+/// start stops its zone for another row, or stops every zone: every row is checked before any
+/// repair, and a stop holds the zone (R8AA-006 a and b). The command stays at `received`, and its
+/// zone owes it.
 #[test]
 fn a_zone_that_the_start_stops_repairs_no_row() {
-    let (dir, manager, _live) = two_zones();
-    let sent = submission("example-test", "k1", None, "op");
-    assert!(landed(&answer(&manager, &sent, 200)));
-    let command = manager
-        .control
-        .record_change_of(&sent.key())
-        .unwrap()
-        .unwrap()
-        .command()
-        .clone();
     // A second change of example-test, which adds a name more than the first, so it appends.
-    let other = crate::command::record_submit::tests::submission_of(
-        "example-test",
-        "k2",
-        None,
-        "op",
-        crate::command::record_submit::tests::adds(2),
-    );
-    CRASH_AFTER.with(|crash| crash.set(Some(LandStep::Append)));
-    answer(&manager, &other, 210);
-    let failed_command = manager
-        .control
-        .record_change_of(&other.key())
-        .unwrap()
-        .unwrap()
-        .command()
-        .clone();
-    let failed = super::decide::not_in_journal(&failed_command, "a test").unwrap();
-    settled_by_another(&manager, &other.key(), &failed_command, failed);
-    left_received(&manager, &command);
-    drop(manager);
-    let (manager, live, _replayed, recovered) = restarted_recovered(&dir);
-    assert!(stop_of(&live, &id()).is_some());
-    assert!(recovered.repaired.is_empty(), "{:?}", recovered.repaired);
-    assert_eq!(state_of(&manager, &command), CommandState::Received);
-    assert!(manager.owed_barrier(&id()).is_some());
+    let second = || {
+        crate::command::record_submit::tests::submission_of(
+            "example-test",
+            "k2",
+            None,
+            "op",
+            crate::command::record_submit::tests::adds(2),
+        )
+    };
+    for case in ["another row stops the zone", "the start stops every zone"] {
+        let (dir, manager, _live) = two_zones();
+        let sent = submission("example-test", "k1", None, "op");
+        assert!(landed(&answer(&manager, &sent, 200)), "{case}");
+        let command = manager
+            .control
+            .record_change_of(&sent.key())
+            .unwrap()
+            .unwrap()
+            .command()
+            .clone();
+        match case {
+            "another row stops the zone" => {
+                let other = second();
+                CRASH_AFTER.with(|crash| crash.set(Some(LandStep::Append)));
+                answer(&manager, &other, 210);
+                let row = manager
+                    .control
+                    .record_change_of(&other.key())
+                    .unwrap()
+                    .unwrap();
+                let command = row.command().clone();
+                let failed = super::decide::not_in_journal(&command, "a test").unwrap();
+                settled_by_another(&manager, &other.key(), &command, failed);
+            }
+            _ => {
+                let other = second();
+                assert!(landed(&answer(&manager, &other, 210)), "{case}");
+                manager
+                    .control
+                    .lock_for_tests()
+                    .execute_batch(&format!(
+                        "DROP TRIGGER record_change_settles_once;
+                         PRAGMA ignore_check_constraints = ON;
+                         UPDATE record_changes SET outcomes = x'ff' WHERE key_id = x'{}';",
+                        crate::command::remake::hex(&other.key().octets())
+                    ))
+                    .unwrap();
+            }
+        }
+        left_received(&manager, &command);
+        drop(manager);
+        let (manager, live, _replayed, recovered) = restarted_recovered(&dir);
+        assert!(stop_of(&live, &id()).is_some(), "{case}");
+        assert!(
+            recovered.repaired.is_empty(),
+            "{case}: {:?}",
+            recovered.repaired
+        );
+        assert_eq!(
+            state_of(&manager, &command),
+            CommandState::Received,
+            "{case}"
+        );
+        assert!(manager.owed_barrier(&id()).is_some(), "{case}");
+    }
+}
+
+/// A settled row that names a zone that is no zone id, or whose journal is a journal of another
+/// zone, gives no journal that the start can check, so every zone stops, with a reason that names
+/// the zone or the command (R8AA-006 c and d).
+#[test]
+fn a_row_with_no_journal_of_its_zone_stops_every_zone() {
+    for case in ["no zone id", "a journal of another zone"] {
+        let (dir, manager, _live) = two_zones();
+        let (key, command) = crashed_after_its_frame(&manager, "k1");
+        let failed = super::decide::not_in_journal(&command, "a test").unwrap();
+        settled_by_another(&manager, &key, &command, failed);
+        let other = manager
+            .control
+            .journals_of("other-test", &[])
+            .unwrap()
+            .last()
+            .unwrap()
+            .journal;
+        let damage = match case {
+            "no zone id" => format!(
+                "DROP TRIGGER record_change_zone_stays_on_update;
+                 UPDATE command_zones SET zone = 'Not A Zone' WHERE command = '{command}';"
+            ),
+            _ => format!(
+                "DROP TRIGGER record_change_settles_once;
+                 DROP TRIGGER record_change_place_on_update;
+                 UPDATE record_changes SET journal = x'{}' WHERE command = '{command}';",
+                crate::command::remake::hex(&other)
+            ),
+        };
+        manager
+            .control
+            .lock_for_tests()
+            .execute_batch(&damage)
+            .unwrap();
+        drop(manager);
+        let (_manager, live, _replayed, recovered) = restarted_recovered(&dir);
+        let every = recovered
+            .stopped_every
+            .clone()
+            .unwrap_or_else(|| panic!("{case}: {recovered:?}"));
+        let part = match case {
+            "no zone id" => "Not A Zone, which is no zone id",
+            _ => "is not of its zone example-test",
+        };
+        assert!(every.contains(part), "{case}: {every}");
+        for zone in [id(), other_id()] {
+            assert_eq!(
+                stop_of(&live, &zone).as_deref(),
+                Some(every.as_str()),
+                "{case}"
+            );
+        }
+    }
 }
 
 /// A `failed` row whose zone the running revision gives no chain, as a rollback that lists the
@@ -617,4 +703,78 @@ fn a_finish_that_fails_stops_a_zone_with_a_settled_row() {
     );
     assert_eq!(recovered.stopped, [(id(), reason)]);
     assert_eq!(stop_of(&live, &other_id()), None);
+}
+
+/// Where the ledger cannot list the rows, or one row does not read, nothing says which journal a
+/// change can change: every zone stops, and a name of each answers SERVFAIL, not only its writers
+/// (R8Q-001, break B3). A row does not read where a rule of migration 10 fails, where a column
+/// does not decode as the read of one row decodes it (R8A-001), and where a result that names no
+/// place holds a place (R8A-002). The reason names the key of the row. A zone that a generation
+/// adds after the start stops too.
+#[test]
+fn a_ledger_that_does_not_read_stops_every_zone() {
+    for case in [
+        "a row that does not read",
+        "a column that does not decode",
+        "a quiet row with a place",
+        "the list does not read",
+    ] {
+        let (dir, manager, _live) = serving();
+        let sent = submission("example-test", "k1", None, "op");
+        assert!(landed(&answer(&manager, &sent, 200)), "{case}");
+        let damage = match case {
+            "a row that does not read" => {
+                "DROP TRIGGER record_change_zone_stays_on_delete;
+                 DELETE FROM command_zones WHERE command GLOB 'records:*';"
+            }
+            "a column that does not decode" => {
+                "DROP TRIGGER record_change_settles_once;
+                 PRAGMA ignore_check_constraints = ON;
+                 UPDATE record_changes SET outcomes = x'ff';"
+            }
+            "a quiet row with a place" => {
+                "DROP TRIGGER record_change_settles_once;
+                 DROP TRIGGER record_change_state_follows_result;
+                 DROP TRIGGER record_change_place_on_update;
+                 PRAGMA ignore_check_constraints = ON;
+                 UPDATE record_changes SET result = 'unchanged';"
+            }
+            _ => "DROP TABLE record_change_era;",
+        };
+        manager
+            .control
+            .lock_for_tests()
+            .execute_batch(damage)
+            .unwrap();
+        drop(manager);
+        let (manager, live, replayed, _recovered) = restarted_recovered(&dir);
+        let reason = stop_of(&live, &id()).unwrap_or_else(|| panic!("{case}: not stopped"));
+        assert!(
+            reason.contains("cannot tell which journal"),
+            "{case}: {reason}"
+        );
+        let named = crate::command::remake::hex(&sent.key().octets());
+        assert_eq!(
+            reason.contains(&named),
+            case != "the list does not read",
+            "{case}: {reason}"
+        );
+        assert!(
+            replayed.stopped.iter().any(|(zone, _)| *zone == id()),
+            "{case}"
+        );
+        // A row that does not read holds every zone too, as a lookup of one holds it. Where the
+        // list does not read, no command waits here, and the stop holds the zone.
+        assert_eq!(
+            manager.owed_barrier(&id()).is_some(),
+            case != "the list does not read",
+            "{case}"
+        );
+        add_room_zone(&manager);
+        let added = stop_of(&live, &other_id()).unwrap_or_else(|| panic!("{case}: served"));
+        assert!(
+            added.contains("cannot tell which journal"),
+            "{case}: {added}"
+        );
+    }
 }

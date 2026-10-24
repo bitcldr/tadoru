@@ -868,6 +868,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
             owed_records = recovered.owed_records.len(),
             repaired = recovered.repaired.len(),
             stopped = recovered.stopped.len(),
+            every_zone_stopped = recovered.stopped_every.is_some(),
             "recovered commands the last run did not finish"
         );
     }
