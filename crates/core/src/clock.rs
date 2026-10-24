@@ -158,6 +158,13 @@ impl ClockGate {
         self.deadline.fetch_min(window.as_secs(), Ordering::Relaxed);
     }
 
+    /// The grace window the gate holds now, from the start: the shortest that the start and every
+    /// revision asked for, in whole seconds. It only shortens, so a revision that asks for more
+    /// than this waits for the next start.
+    pub fn window(&self) -> Duration {
+        Duration::from_secs(self.deadline.load(Ordering::Relaxed))
+    }
+
     /// Count an answer the grace policy let through.
     pub fn count_graced(&self) {
         self.graced.fetch_add(1, Ordering::Relaxed);
@@ -262,6 +269,19 @@ mod tests {
             Clock::Assumed,
             "zero ends the window"
         );
+    }
+
+    /// The window is the shortest asked for: a longer one leaves it, and a shorter one moves it.
+    #[test]
+    fn the_window_is_the_shortest_asked_for() {
+        let (gate, _) = gate(Instant::now());
+        assert_eq!(gate.window(), 10 * MINUTE, "the window of the start");
+        gate.shorten(20 * MINUTE);
+        assert_eq!(gate.window(), 10 * MINUTE, "a longer one waits");
+        gate.shorten(3 * MINUTE);
+        assert_eq!(gate.window(), 3 * MINUTE, "a shorter one applies");
+        gate.shorten(5 * MINUTE);
+        assert_eq!(gate.window(), 3 * MINUTE, "and stays");
     }
 
     /// Once the window ended, an earlier `Instant` does not bring it back, and a window of any length
