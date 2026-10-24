@@ -126,6 +126,10 @@
       "conflict": "Has a conflict"
     },
     "notSet": "Not set",
+    "useDefault": "Use the default",
+    "keepValue": "Keep the value",
+    "goesToDefault": "The save puts this setting back to its default.",
+    "defaultValue": "The default",
     "noRules": "The console cannot read the rules of the server. Limits, defaults and restart marks are missing.",
     "changed": "Changed",
     "on": "On",

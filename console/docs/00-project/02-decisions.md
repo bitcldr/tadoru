@@ -684,3 +684,20 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
     the server. It still finds the unit of each number there. It holds the kinds to the schema,
     and each choice field to an `enum`.
   - Before the OpenAPI document loads, a field has no line of limits.
+
+## ADR-032: "Use the default" sends a null, and shows where the value differs from the default
+
+- **Context:** The server takes a `null` in a `PATCH` as a setting back to its default (C6). It
+  takes the key out of the file and puts the documented line back. A read fills a key that the
+  file leaves out with its default, so the console cannot tell whether the file holds a value.
+- **Decision:**
+  1. A setting shows "Use the default" when the schema gave its rules and its value differs from
+     the default of the schema. A setting with no default shows it when it holds a value that is
+     not empty. A read-only field and a table never show it.
+  2. A click puts a `null` input in the draft, and the body of the save sends `null`. The input
+     shows the default until the save, and "Keep the value" undoes the click.
+  3. The review list and a field in conflict show the `null` as "The default".
+- **Consequences:**
+  - A file that holds a value equal to the default shows no button. The value runs the same, but
+    the file keeps the line, so a new default of a later release does not reach it.
+  - Before the OpenAPI document loads, or when it fails, no setting shows the button.

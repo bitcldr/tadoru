@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next"
 
 import { ConflictChoice, conflictId } from "@/components/settings/conflict"
 import { Unit, ValueView } from "@/components/settings/value"
+import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input as TextInput } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
@@ -13,7 +14,7 @@ import type { Translate } from "@/lib/feedback/problem-message"
 import type { Phrase } from "@/lib/phrase"
 import type { Choice, Conflict } from "@/lib/settings/conflicts"
 import { type Field as SettingField, limitsPhrase } from "@/lib/settings/fields"
-import type { Input } from "@/lib/settings/values"
+import { canReset, type Input, inputOf, shownInput } from "@/lib/settings/values"
 import { cn } from "@/lib/utils"
 
 type SettingProps = {
@@ -75,15 +76,18 @@ export function Setting(props: SettingProps) {
         {field.kind === "table" ? (
           <TableValue value={value} file={field.file} />
         ) : editable ? (
-          <SettingInput
-            id={id}
-            field={field}
-            value={value}
-            input={input}
-            invalid={error !== undefined || refusal !== undefined}
-            describedBy={describedBy}
-            onInput={onInput}
-          />
+          <>
+            <SettingInput
+              id={id}
+              field={field}
+              value={value}
+              input={shownInput(field, input)}
+              invalid={error !== undefined || refusal !== undefined}
+              describedBy={describedBy}
+              onInput={onInput}
+            />
+            <UseDefault field={field} value={value} input={input} onInput={onInput} />
+          </>
         ) : (
           // The value of a field for a viewer and of a read-only field.
           <p className="text-sm">
@@ -106,6 +110,40 @@ export function Setting(props: SettingProps) {
   )
 }
 
+// "Use the default" under the input, when the value differs from the
+// default of the server (C6). After a click, the input shows the default, and
+// a line says that the save puts the setting back. "Keep the value" undoes
+// the click. A new input of the user replaces it.
+function UseDefault({ field, value, input, onInput }: Pick<SettingProps, "field" | "value" | "input" | "onInput">) {
+  const { t } = useTranslation()
+  if (input === null) {
+    return (
+      <p className="text-muted-foreground flex flex-wrap items-center gap-x-2 text-sm">
+        {t("settings.goesToDefault")}
+        <Button
+          variant="link"
+          size="sm"
+          className="h-auto p-0"
+          onClick={() => onInput(field.key, inputOf(field, value))}
+        >
+          {t("settings.keepValue")}
+        </Button>
+      </p>
+    )
+  }
+  if (!canReset(field, value)) return null
+  return (
+    <Button
+      variant="link"
+      size="sm"
+      className="text-muted-foreground h-auto p-0"
+      onClick={() => onInput(field.key, null)}
+    >
+      {t("settings.useDefault")}
+    </Button>
+  )
+}
+
 // The classes of the row. Under 56rem of form (@4xl), the row is one
 // column, as wide as a line of text. From 56rem, the left column is about 60
 // characters of help text, and the input fills the rest. A thin line under
@@ -123,7 +161,7 @@ type SettingInputProps = {
   id: string
   field: SettingField
   value: unknown
-  input: Input
+  input: string | boolean
   invalid: boolean
   describedBy: string
   onInput: (key: string, input: Input) => void

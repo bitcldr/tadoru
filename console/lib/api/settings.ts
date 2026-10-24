@@ -13,9 +13,10 @@ export type Applied = components["schemas"]["Applied"]
 // which has no tag, so the tag travels inside the data.
 export type Settings<T> = { settings: T; etag: string | undefined }
 
-// One value in the body of a change. The server refuses a null and an
-// object, so this type keeps them out of the body.
-export type SettingValue = boolean | number | string | readonly (number | string)[]
+// One value in the body of a change. A null puts the setting back to its
+// default (C6). The server refuses an object, so this type keeps it out of
+// the body.
+export type SettingValue = boolean | number | string | readonly (number | string)[] | null
 
 // The body of a change: the setting names, a [zones] setting by its dotted
 // name, such as zones.retry.

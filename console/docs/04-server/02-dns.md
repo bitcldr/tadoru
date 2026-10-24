@@ -28,13 +28,13 @@ size or of a forwarder needs a shell on the server. The user then edits the TOML
 
 The server could not do four things when this page was built. Each one shapes this page:
 
-- C3: `PATCH` refuses an array of tables and a `null`. So `forward` and `negative_trust_anchor`
+- C3: `PATCH` refuses an array of tables, also as a `null`. So `forward` and `negative_trust_anchor`
   are read-only tables, and the form never sends back the whole answer (ADR-008).
 - C4: done. The schema gives the limits, the defaults and the closed choices, and the form reads
   them at run time (ADR-031).
 - C5: no dry run. A refused value shows only after "Save changes".
-- C6: no `PATCH` puts a setting back to its default, and the answer does not mark a default. So
-  no control resets a setting, and an empty input on a `null` value is no change.
+- C6: done. A `null` in a `PATCH` puts a setting back to its default, and "Use the default" sends
+  it (ADR-032).
 
 ## Design
 

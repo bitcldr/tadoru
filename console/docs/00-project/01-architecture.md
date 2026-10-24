@@ -176,7 +176,8 @@ The DNS page and the This node page are one form, `SettingsForm` in
   "Other settings".
 - The draft (`lib/settings/draft.ts`) holds the answer of the read, its `ETag`, its revision, the
   edits and the pending save. After a save, the draft has no tag until the next read, so it
-  cannot save (ADR-029). The body of a `PATCH` holds only the changed settings, and never `null`.
+  cannot save (ADR-029). The body of a `PATCH` holds only the changed settings. A `null` puts a setting back to its
+  default (ADR-032).
 - `sendGuarded` in `lib/settings/save.ts` is the save sequence (ADR-023). It sends one `PATCH`
   with `If-Match` and an `Idempotency-Key`. Each try has a deadline of 25 seconds. A 503
   `still-writing`, a network problem or the deadline makes the outcome unknown. Then the sequence

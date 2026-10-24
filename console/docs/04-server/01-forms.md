@@ -213,8 +213,9 @@ time, and `withRules` puts them on the field (ADR-031):
 - `pending` is `{ key, body }` of the last save with no known outcome, or `null`.
 - `edits` maps a key to the input of the user. If an input gives the value of `base` again, it
   is no change, and its key leaves `edits`.
-- An empty input on a field whose `base` is `null` is no change. The console never sends `null`,
-  and no control puts a setting back to its default (C6).
+- An empty input on a field whose `base` is `null` is no change. An input of `null` puts the
+  setting back to its default, and `bodyOf` sends it as `null` (ADR-032). A `null` input on a
+  `null` value is no change.
 - `changesOf(draft, rules)` gives one entry for each changed key, in the order of the table:
   `{ key, old, new, restart }`. `restart` comes from the rules. An input that does not parse gives
   a field error and no change.
@@ -360,6 +361,22 @@ at the side.
   that runs, so it can name a setting of an earlier save. A rollback on the History page shows
   the same toast.
 
+### Use the default
+
+The read fills a key that the file leaves out with its default. So the console cannot tell a
+default from a value that the file holds. A `null` in a `PATCH` puts a setting back to its
+default, and the server writes its documented line back into the file (C6, ADR-032).
+
+- `canReset(field, value)` in `lib/settings/values.ts` is true when the schema gave the rules of
+  the field, the form can change it, and the value differs from the default. A setting with no
+  default, such as `name`, needs a value that is not empty. A read-only field and a table give
+  false.
+- When it is true, "Use the default" shows under the input. A click puts the input `null` in the
+  draft. The input then shows the default (`shownInput`), and a line says "The save puts this
+  setting back to its default." "Keep the value" puts the value of the server back, which is no
+  change. A new input of the user replaces the `null`.
+- The review list and a field in conflict show the `null` as "The default".
+
 ### When the server refuses
 
 `sendGuarded(change, etag, key, options)` in `lib/settings/save.ts` gives one outcome (ADR-023).
@@ -475,6 +492,10 @@ These are the words of the frame of the form. The words of each page, section an
 | `settings.tabMark.error`          | Has an error                                                                                                       |
 | `settings.tabMark.conflict`       | Has a conflict                                                                                                     |
 | `settings.notSet`                 | Not set                                                                                                            |
+| `settings.useDefault`             | Use the default                                                                                                    |
+| `settings.keepValue`              | Keep the value                                                                                                     |
+| `settings.goesToDefault`          | The save puts this setting back to its default.                                                                    |
+| `settings.defaultValue`           | The default                                                                                                        |
 | `settings.noRules`                | The console cannot read the rules of the server. Limits, defaults and restart marks are missing.                   |
 | `settings.changed`                | Changed                                                                                                            |
 | `settings.on`                     | On                                                                                                                 |
@@ -579,6 +600,8 @@ These are the words of the frame of the form. The words of each page, section an
 - [x] Read the limits, the defaults, the closed words and the restart mark from the schema of the
       server, with `rulesOf` and `withRules` and their tests. Write ADR-031.
 - [x] Give the toast of `waits_for_restart` after a save and a rollback, with its tests.
+- [x] Write "Use the default", with `canReset`, `shownInput` and a `null` input, and their tests.
+      Write ADR-032.
 
 ## Testing
 
@@ -598,13 +621,15 @@ These are the words of the frame of the form. The words of each page, section an
   default of a whole field is within its limits. A document with no schemas gives no rules.
   `withRules` puts the rules on a field, keeps a field with no rules, and makes a choice with no
   closed words a text field.
-- `tests/lib/settings/values.test.ts`: `flatten` of `zones`. `inputOf` and `valueOf` of each
+- `tests/lib/settings/values.test.ts`: `valueOf` of `null`. `canReset` of a value that differs
+  from the default, of the default, of a setting with no default, with no rules, of a read-only
+  field and of a table. `shownInput` of a `null` input. `flatten` of `zones`. `inputOf` and `valueOf` of each
   kind, both ways, with a `null`. `valueOf` refuses "12a" and "1.5" for a `whole` field, drops
   blank lines, and reads `8000-8100` as text and `53` as a number for `ports`. `sameValue` of
   equal lists, lists in another order, and a number and its text.
 - `tests/lib/settings/draft.test.ts`: an edit back to the old value and an empty input on a `null`
   are no change. `changesOf` keeps the order of the table, marks the restart settings and gives a
-  field error. `bodyOf` holds only the changed keys, never a `null`, and `zones.retry` by its dotted
+  field error. `bodyOf` holds only the changed keys, a `null` for a reset, and `zones.retry` by its dotted
   name. `fieldOfProblem` of `max_retries`, `forwarders[2]`, `zones.retry` and `forward[0].to`.
   `revisionOf` of a tag of contract 2, of a bare revision such as `"41"`, and of each tag with one
   character changed. A new digit of the record keeps the revision. A new digit of the revision gives

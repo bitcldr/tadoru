@@ -14,8 +14,12 @@ export type Rules = {
   // entries for a list, and of the count of characters for a text field.
   least?: number
   most?: number
-  // The value that runs when the file leaves the key out.
+  // The value that runs when the file leaves the key out, for the line of
+  // limits: a number or a text.
   fallback?: number | string
+  // The same default as the server gives it, of any type, such as a list or
+  // a switch. Absent where the setting has no default.
+  initial?: unknown
   // The closed words of a choice, in the order of the server.
   choices?: readonly string[]
   // Some changes of the setting wait for the next start of the server.
@@ -50,7 +54,7 @@ export function rulesOf(spec: OpenApiDocument, file: SettingsFile): RuleBook {
 // server, and when the OpenAPI document did not load.
 export function withRules(field: Field, book: RuleBook): Field {
   const rules = book.get(field.key)
-  const ruled: Field = rules === undefined ? field : { ...field, ...rules }
+  const ruled: Field = rules === undefined ? field : { ...field, ...rules, ruled: true }
   return field.kind === "choice" && rules?.choices === undefined ? { ...ruled, kind: "text" } : ruled
 }
 
@@ -63,6 +67,7 @@ function rulesOfProperty(property: Property, read: Property): Rules {
   if (typeof most === "number") rules.most = most
   const fallback = read.default
   if (typeof fallback === "number" || (typeof fallback === "string" && fallback !== "")) rules.fallback = fallback
+  if (Object.hasOwn(read, "default")) rules.initial = fallback
   const words = Array.isArray(property.enum) ? property.enum.filter((word) => typeof word === "string") : []
   if (words.length > 0) rules.choices = words
   return rules

@@ -32,8 +32,11 @@ export type Field = {
   least?: number
   most?: number
   fallback?: number | string
+  initial?: unknown
   choices?: readonly string[]
   restart: boolean
+  // The schema of the server gave rules for this field.
+  ruled?: boolean
   // The form shows the value and never sends it.
   readOnly: boolean
 }
