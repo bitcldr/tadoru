@@ -71,6 +71,23 @@ pub fn recorded(journals: &[state::ZoneJournal]) -> Vec<Recorded<'_>> {
         .collect()
 }
 
+/// How the current journal of a chain stands to a pair of a journal and a sequence
+/// ([`Chain::behind`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Behind {
+    /// The pair names the current journal.
+    Current,
+    /// The current journal replaces the journal of the pair through cuts alone, each at a point at
+    /// or past the sequence. Each cut keeps the frame of the pair with its sequence, its checksum
+    /// and its digest.
+    Cuts,
+    /// A link on the way back to the journal of the pair is a remake, or a cut below the sequence.
+    /// No reading follows such a link, so the frame of the pair never comes back.
+    Dropped,
+    /// No link leads back from the current journal to the journal of the pair.
+    Unlinked,
+}
+
 /// How a journal of the chain replaces the one before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
@@ -314,24 +331,39 @@ impl Chain {
     /// current journal replaces through cuts alone, at or below each cut point, inside the chain
     /// or behind the journal of the anchor. A pair behind a remake never counts.
     pub fn counts(&self, journal: [u8; 16], sequence: u64) -> bool {
+        matches!(
+            self.behind(journal, sequence),
+            Behind::Current | Behind::Cuts
+        )
+    }
+
+    /// How the current journal stands to a pair of a journal id and a sequence, back along the
+    /// links from the current journal, inside the chain or behind the journal of the anchor
+    /// (ADR-079). Each link on the way counts, not the last alone.
+    pub fn behind(&self, journal: [u8; 16], sequence: u64) -> Behind {
         let mut at = self.current();
+        if at == journal {
+            return Behind::Current;
+        }
         let mut seen: HashSet<[u8; 16]> = HashSet::from([at]);
-        loop {
-            if at == journal {
-                return true;
-            }
-            let Some(link) = self.links.iter().find(|link| link.to == at) else {
-                return false;
-            };
+        let mut dropped = false;
+        while let Some(link) = self.links.iter().find(|link| link.to == at) {
             match link.step {
                 Step::Cut { at: point } if sequence <= point => {}
-                _ => return false,
+                _ => dropped = true,
             }
             if !seen.insert(link.from) {
-                return false;
+                break;
             }
             at = link.from;
+            if at == journal {
+                return match dropped {
+                    true => Behind::Dropped,
+                    false => Behind::Cuts,
+                };
+            }
         }
+        Behind::Unlinked
     }
 
     /// Whether the current journal holds `mark`: the pair of the mark counts, and the journal has
@@ -432,6 +464,34 @@ mod tests {
         assert!(chain.counts([2; 16], 7) && chain.counts([1; 16], 5));
         assert!(!chain.counts([2; 16], 8) && !chain.counts([1; 16], 6));
         assert_eq!(chain.floor(), base(1));
+    }
+
+    /// Each link back to a journal counts, not the last alone: a pair of a journal that two cuts
+    /// replace is kept where both points are at or past its sequence, and dropped where either is
+    /// below it or a remake comes between. A journal that no link reaches is unlinked.
+    #[test]
+    fn each_link_back_to_a_journal_counts() {
+        let ledger = [
+            row(1, 1, None, false),
+            row(2, 1, Some((1, 5)), false),
+            row(3, 1, Some((2, 7)), false),
+        ];
+        let chain = chain_of(&ledger, &Standing::Neither, None);
+        assert_eq!(chain.behind([3; 16], 100), Behind::Current);
+        assert_eq!(chain.behind([2; 16], 7), Behind::Cuts);
+        assert_eq!(chain.behind([2; 16], 8), Behind::Dropped);
+        assert_eq!(chain.behind([1; 16], 5), Behind::Cuts);
+        // The first cut, at 5, is below 6, though the last, at 7, is not.
+        assert_eq!(chain.behind([1; 16], 6), Behind::Dropped);
+        assert_eq!(chain.behind([9; 16], 1), Behind::Unlinked);
+        let remade = [
+            row(1, 1, None, false),
+            row(2, 1, Some((1, 0)), true),
+            row(3, 1, Some((2, 4)), false),
+        ];
+        let chain = chain_of(&remade, &Standing::Neither, None);
+        assert_eq!(chain.behind([2; 16], 4), Behind::Cuts);
+        assert_eq!(chain.behind([1; 16], 0), Behind::Dropped);
     }
 
     /// A remake keeps no frame: the floor moves to its header base, which the ledger keeps, and no

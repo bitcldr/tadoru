@@ -1847,7 +1847,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       fails the list. `holder_of` gives the command of one place. Tests: each row that does not
       read, a damage of each column, and the plan of the query, which scans `record_changes` alone
       and finds every other row by an index with equal values.
-- [ ] The record change of ADR-095, task 8a2a: `config`: `Chain::behind` says how the current
+- [x] The record change of ADR-095, task 8a2a: `config`: `Chain::behind` says how the current
       journal of a chain stands to an intended place, by each link back to it: current, through
       cuts that keep it, dropped, or not linked. Tests of each case, with a cycle.
 - [ ] The record change of ADR-095, task 8a2b: `config`: the reading of a zone with rows
