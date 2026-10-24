@@ -2,8 +2,9 @@
 //! `07-zone-types.md`, the matrix of plan 2 of task 6b). A crash is a landing that a test ends right
 //! after one step ([`settle::CRASH_AFTER`]), or a whole state that the test then damages, and a
 //! manager dropped and opened again, whose one start recovers and replays. Every assertion after
-//! the restart reads that one start, and the disk. A pending row holds its zone in every later
-//! process: task 7a does not decide a row that a start left, 8a scans it, and only 8b settles it.
+//! the restart reads that one start, and the disk. The start settles a pending row with no frame
+//! of it at its place (task 8a5a). A pending row with its frame, whole or torn, holds its zone,
+//! until the replay of a later start settles it (task 8b).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -180,17 +181,49 @@ fn a_crash_after_the_journal_leaves_an_empty_journal() {
     assert_eq!(on_disk(&dir).1, [1]);
 }
 
-/// A crash after the pending row and before the append: no frame, and the next start holds the
-/// zone as owing the row, at sequence 1.
+/// A crash after the pending row and before the append: no frame at its place, so the next start
+/// settles the row `failed` with the stored `500` `not-in-journal`, which a repeat of the key
+/// gets, and the zone takes changes again (task 8a5a).
 #[test]
-fn a_crash_after_the_row_holds_the_zone() {
+fn a_crash_after_the_row_settles_it_failed_at_the_next_start() {
     let (dir, manager, _live) = served();
     let sent = submission("example-test", "k1", None, "op");
     CRASH_AFTER.with(|crash| crash.set(Some(LandStep::Row)));
     answer(&manager, &sent, 200);
     drop(manager);
     assert_eq!(on_disk(&dir).1, [1], "no frame of the change");
-    held_after_restart(&dir, &sent, 1, false);
+    let (manager, live, replayed, recovered) = restarted_recovered(&dir);
+    assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+    let row = row_of(&manager, &sent).expect("the row stays");
+    let command = row.command().clone();
+    assert_eq!(recovered.settled, std::slice::from_ref(&command));
+    assert!(recovered.owed_records.is_empty());
+    assert!(
+        matches!(row.result(), state::RecordResult::Settled {
+            settled: state::RecordSettled::Failed { place, status },
+            ..
+        } if place.place().sequence == 2 && status.get() == 500),
+        "{:?}",
+        row.result()
+    );
+    let kept = manager.control.get(&command).unwrap().unwrap();
+    assert_eq!(kept.state, CommandState::Failed);
+    assert_eq!(
+        kept.problem.as_deref(),
+        Some("the start found no frame of the change at its place in the journal")
+    );
+    let repeat = answer(&manager, &sent, 300);
+    assert!(
+        matches!(&repeat, RecordChangeAnswer::Stored(stored) if stored.status == 500
+            && String::from_utf8_lossy(&stored.body).contains("\"rule\":\"not-in-journal\"")),
+        "{repeat:?}"
+    );
+    assert!(manager.owed_barrier(&id()).is_none());
+    assert!(health(&manager, &live).is_none());
+    manager
+        .submit_update(update("u9", add("z", 9)), 310)
+        .unwrap();
+    assert_eq!(on_disk(&dir).1, [1, 2], "the next update takes the place");
 }
 
 /// A crash in the middle of the write of the frame leaves it torn: the start cuts the torn frame,

@@ -556,23 +556,50 @@ the same reasons. Otherwise keep the journal as it is, because it holds the upda
 answered. Where it cannot come back, `tadoru zone journal cut` keeps the readable frames, and
 `tadoru zone journal remake` makes a new, empty one.
 
-A start can find a change of records that the last run did not finish. The log then says `a change
-of records waits for the recovery of a later build, and its zone takes no change of its journal
-until then`, with the command id. The start replays the journal of the zone, so the zone serves
-every whole frame of it: a change that the last run appended and did not publish is served too.
-The zone is `unsettled`, so `tadoru health` names it and its records have no version. The reason in the health
-report names the command and says that it waits for the recovery of a later build. Where the zone
-is also off, stopped or at its files, the health report gives that state, and its reason adds
-what the zone owes. A restart of this build does not clear it. Until a build that settles the change starts, the zone takes no update, no
+A start can find a change of records that the last run did not finish. The start reads the
+journal of its zone, and settles the change where the journal says how it ended. The log then says
+`the start settled a change of records that the last run did not finish`, with the command id, and
+the zone takes changes again:
+
+- No whole frame of the change is at its place in the journal. The change failed, and a request
+  with its key answers 500 `not-in-journal`.
+- A cut below the place of the change, or a remake, replaced its journal, so no reading reaches the
+  change again. A request with its key answers 500 `unknown`. Read the records of the zone before
+  you send the change again.
+
+Where the journal and `control.sqlite` disagree on the change, the start stops the zone, as below.
+For example, the frame of the change is at a place that `control.sqlite` gives to another update,
+a frame of another kind carries the id of the change, a cut should have kept the frame and lacks
+it, or the base of the journal is past the place of the change.
+
+In every other case the change stays pending, and its zone is held until a start settles it. The
+log then says `a change of records waits for the next start, and its zone takes no change of its
+journal until then`, with the command id. A start of this build settles it once the cause is gone:
+
+- The journal does not read. Put the right journal back, and start the server again.
+- `control.sqlite` did not take the outcome of the start twice. Start the server again.
+
+Where the journal holds the whole frame of the change or a torn frame at its place, or where the
+running configuration does not read the journal of the change, as after a restore or a rollback that lists the zone, or after a
+change of the configuration that deleted it, the log says `a change of records waits for the
+recovery of a later build`. A restart of this build does not
+clear it. Until a build that settles the change starts, the zone stays held.
+
+The start replays the journal of the zone, so the zone serves every whole frame of it: a change
+that the last run appended and did not publish is served too. The zone is `unsettled`, so `tadoru
+health` names it and its records have no version. The reason in the health report names the
+command, and says that the next start decides it, or that it waits for the recovery of a later
+build. Where the zone is also off, stopped or at its files, the health report gives that state,
+and its reason adds what the zone owes. Until the change is settled, the zone takes no update, no
 record of an ACME challenge, no change of records, no checkpoint, no freeze, no thaw and no prune
 of its journal. Each refusal says `owes the result of the change of records` and names the
 command, and a refusal under a key is kept nowhere, so the same key works once the change is
 settled. A change of the configuration still runs, and holds the zone as it is. The other zones
-take changes as before. Where the ledger does not give the one zone of such a change, or gives a
-zone that its journal is not of, every zone is held this way. Where the start cannot tell which
-commands are changes of records, the log says `the ledger cannot say which commands are changes of
-records`, every zone is held, and the refusal says `could not tell from a change of records`. A start that reads the
-ledger decides those commands.
+take changes as before. Where the journal of such a change is not of its zone, every zone is held
+this way. Where the start cannot tell which commands are changes of records, the log says `the
+ledger cannot say which commands are changes of records`, every zone is held, and the refusal says
+`could not tell from a change of records`. That start settles no change and moves no command on. A
+start that reads the ledger decides those commands.
 
 A running server can owe the result of a change of records too: where the write or the sync of its
 append failed, where `control.sqlite` did not take its outcome, or where the version of the records

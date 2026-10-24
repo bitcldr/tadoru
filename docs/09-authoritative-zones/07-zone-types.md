@@ -1911,7 +1911,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
 - [x] The record change of ADR-095, task 8a4g: `config`: a benchmark of the start with 20,000 and
       50,000 settled rows, in one zone and in four, in `docs/99-reference/benchmarks.md`
       (`the_start_checks_a_full_window`).
-- [ ] The record change of ADR-095, task 8a5a: `config`: `recover` decides each pending row of a
+- [x] The record change of ADR-095, task 8a5a: `config`: `recover` decides each pending row of a
       zone that no check stops (`record_recovery/pending.rs`). It stores `failed` with
       `not-in-journal` where no frame of the change is at its place, and `unknown` after a cut below
       its place or a remake. It keeps the row pending for a later build where the running revision
