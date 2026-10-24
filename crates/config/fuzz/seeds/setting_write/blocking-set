@@ -1,0 +1,258 @@
+#: blocking.toml - the lists this server blocks from.
+#:
+#: Shared. In a cluster every node runs the same copy of this file, because a
+#: blocklist is policy rather than a fact about one machine.
+#:
+#: This file holds mostly entries rather than settings, so it ships empty: a
+#: fresh install blocks nothing until you name a list here. Every entry below is
+#: an example inside this prose, not a setting that is commented out.
+#:
+#: One answer does not wait for a list. canary below is on by default, so a
+#: fresh install already refuses use-application-dns.net. Turn it off on a
+#: server you never mean to name a list in.
+#:
+#: What this build does with the file: it reads it, checks every entry, refuses a
+#: revision that names a source or a name it cannot use, fetches every source it
+#: names, and blocks what they hold. A blocked name answers 0.0.0.0 for an A
+#: question and :: for AAAA.
+
+#: How often a list is read {{{
+
+#: How many hours between reads of a list that names no number of its own.
+#:
+#: Between 1 and 8760 hours. Both publishers change their lists daily.
+
+# refresh_hours = 24
+
+#: The shortest interval this server will use, in minutes, whatever a publisher
+#: declares. A publisher says how long their file stays current, and a
+#: declaration shorter than refresh_hours shortens the interval for that list,
+#: down to this number. A longer one changes nothing.
+#:
+#: Between 1 minute and the hours of refresh_hours.
+
+# min_refresh_minutes = 60
+
+#: }}}
+
+#: What to answer for a blocked name {{{
+
+#: What this server answers when a rule blocks a name.
+#:
+#: zero answers 0.0.0.0 for A and :: for AAAA, and an empty answer for every
+#: other type. It is the default, because it keeps a client talking to this
+#: server rather than looking for another resolver.
+#: nodata answers nothing at all, for every type.
+#: nxdomain says the name does not exist, for every type. It blocks harder
+#: and can break a name nobody blocked, because a resolver can take it to
+#: mean nothing under the name exists either.
+#: address answers block_v4, block_v6, or both, each of which is refused
+#: unless mode is address:
+#:
+#:     mode = "address"
+#:     block_v4 = "0.0.0.0"
+#:     block_v6 = "::"
+
+# mode = "zero"
+
+#: How long a blocked answer lives, in seconds.
+#:
+#: Between 0 and 86400 seconds. Short on purpose: an operator allows a name,
+#: and a client holding a five minute answer keeps failing for five minutes.
+
+# answer_ttl_seconds = 2
+
+#: Whether a TXT question about a blocked name answers with the list and the
+#: rule that blocked it. On by default. A client that cannot read the query
+#: log still learns why a name failed.
+
+# block_report = true
+
+#: Whether the names inside an answer are tested as well as the name asked
+#: for. On by default. A tracker behind an alias of the site is blocked with
+#: this on, and reached with it off.
+
+# cname_blocking = true
+
+#: }}}
+
+#: Names this server answers about itself {{{
+
+#: Whether use-application-dns.net is answered NXDOMAIN, which tells Firefox
+#: that this network filters DNS. On by default. With it off, Firefox can turn
+#: on a resolver of its own and this server sees none of that browser's queries.
+#: Turn it off on a server that filters nothing.
+
+# canary = true
+
+#: What to do about the two names an Apple device starts Private Relay through.
+#: allow by default, because Private Relay is a feature people pay for. block
+#: refuses mask.icloud.com and mask-h2.icloud.com, and the device then sends its
+#: queries here.
+#:
+#: Neither answer here is a firewall rule. A device that carries its own
+#: resolver address past this server needs a rule on the router, and no setting
+#: in this file replaces one.
+
+# private_relay = "allow"
+
+#: }}}
+
+#: Clients this server never blocks {{{
+
+#: An address or a subnet that is answered as though no rule matched it. Empty
+#: by default. An address is bare, and a subnet carries its bits after `/`:
+#: `192.168.1.10` or `192.168.10.0/24`, either family.
+
+# bypass = []
+
+#: }}}
+
+#: What a body has to be to be served {{{
+
+#: A body that arrives is tested against six numbers, two of them before it is
+#: compiled and four after. A body that fails one is not served, and the source
+#: keeps what it had. What they are for is the failure nothing else notices: a
+#: list that answers with a maintenance page, or a download a proxy cut short.
+#: Both compile into a set that blocks less than it should, and a name that is
+#: not in a set is a name this server forwards.
+#:
+#: Every number here is also a key on a source, where one list is not like the
+#: others. A source's own number wins over the file's. Three of them turn their
+#: own check off at the end of their range, and each says so below.
+
+#: The most decoded bytes one source's body may hold.
+#:
+#: Between 1024 bytes and 128 mebibytes, which is 134217728. The biggest list
+#: published is about 46 megabytes of text.
+
+# max_source_bytes = 67108864
+
+#: How much of a body's rule lines may hold no usable name, as a percentage. An
+#: error page from a web server reads as thousands of unreadable lines.
+#:
+#: Between 0 and 100 percent. A hundred turns this check off.
+
+# max_invalid_percent = 20
+
+#: The fewest block rules a list may compile to. An empty body, or a maintenance
+#: page, compiles into a set that blocks nothing and says nothing.
+#:
+#: Between 1 and 10000000 rules. A source with a path starts from a floor of one
+#: rule rather than a hundred, because a file in this directory is what you
+#: typed. This number applies to it as well, and min_rules on that source is how
+#: you give it a floor of its own.
+
+# min_rules = 100
+
+#: How much of what a source held before a new body must still hold, as a
+#: percentage. A list that lost half its names overnight is a broken publisher
+#: rather than an edit.
+#:
+#: Between 0 and 100 percent. Zero turns this check off, for a publisher who
+#: rewrites their list.
+
+# min_share_percent = 50
+
+#: The most bytes one source's compiled set may take.
+#:
+#: Between 1024 bytes and 268435456, which is the default. The biggest list
+#: published compiles to about 55 megabytes. This number lowers the limit rather
+#: than raising it: a set bigger than the default is one this build writes and
+#: then cannot read back, which costs a fetch of that source at every start.
+
+# max_compiled_bytes = 268435456
+
+#: How far below the count its own header declares a body may read, as a
+#: percentage. A download a proxy cut short passes every other number here.
+#:
+#: Between 0 and 100 percent. A hundred turns this check off.
+
+# max_count_drift_percent = 5
+
+#: }}}
+
+#: Sources {{{
+
+#: A source is a list somebody publishes. Each one is a table, and it needs an
+#: id and one place to read from:
+#:
+#:     [[source]]
+#:     id = "hagezi-pro"
+#:     url = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt"
+#:
+#:     [[source]]
+#:     id = "oisd-small"
+#:     url = "https://small.oisd.nl/domainswild2"
+#:
+#: The id is yours to choose. Lower case letters, digits and hyphens, 40 bytes at
+#: most, and no two sources share one: it names the files this server writes the
+#: compiled list to, and the column a blocked query's log row carries.
+#:
+#: The url is https only. A list over plain HTTP is a list anybody on the path can
+#: edit, and what they can edit is which names this server refuses to answer.
+#:
+#: A source can name a file instead, relative to this directory. No leading
+#: slash, no `..`, and no symbolic link along the way:
+#:
+#:     [[source]]
+#:     id = "ours"
+#:     path = "blocklists/ours.txt"
+#:
+#: More keys are optional per source. Each has a default that is right for the
+#: lists above.
+#:
+#:     subtree = true
+#:
+#: Whether a plain name in the list covers the names under it. On by default,
+#: which is what both publishers mean: an entry for example.com blocks
+#: example.com and subdomain.example.com, and does not block thiseexample.com.
+#: Set it to false for a list whose entries mean the exact name and nothing else.
+#:
+#:     exceptions = "source"
+#:
+#: Whose blocks this list's own allow rules cancel. "source" is the default and
+#: cancels its own blocks only. "global" cancels every source's, which is a thing
+#: to give a publisher you trust with the whole policy: an advertising list that
+#: allows a name would otherwise turn off a malware list somebody else maintains.
+#:
+#:     refresh_hours = 6
+#:
+#: How many hours between reads of this one list. It wins over the file's own
+#: number and over the expiry the publisher declares. Leave it out and the
+#: publisher decides, inside the two settings above.
+#:
+#: The six numbers of the section above are keys on a source as well:
+#: max_source_bytes, max_invalid_percent, min_rules, min_share_percent,
+#: max_compiled_bytes and max_count_drift_percent. A publisher who lists forty
+#: names is real, and their min_rules is their own business.
+#:
+#: This server carries 64 sources at most.
+
+#: }}}
+
+#: Your own entries {{{
+
+#: Names you block whatever the lists say:
+#:
+#:     [[block]]
+#:     name = "ads.example.net"
+#:     note = "the smart television"
+#:
+#: Names you allow whatever the lists say:
+#:
+#:     [[allow]]
+#:     name = "clicks.example.com"
+#:     note = "the shop we buy from sends order mail through this"
+#:
+#: An entry covers the names under it, the same as a plain name in a source. An
+#: allow entry here beats every block, from every list, because you looked at the
+#: name and decided.
+#:
+#: The note is for whoever reads this file in a year. Nothing reads it, and it
+#: goes in the audit trail of the change that added it.
+#:
+#: Each of the two lists holds 10000 entries at most.
+
+#: }}}
+ refresh_hours 12

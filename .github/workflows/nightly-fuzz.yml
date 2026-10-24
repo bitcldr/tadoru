@@ -60,6 +60,7 @@ jobs:
           - { crate: resolver, target: plan_denial }
           - { crate: acme, target: certificate_read }
           - { crate: acme, target: order_step }
+          - { crate: config, target: setting_write }
     steps:
       - uses: actions/checkout@v4
 
