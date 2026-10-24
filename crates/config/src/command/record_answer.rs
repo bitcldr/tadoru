@@ -36,6 +36,7 @@ pub fn title(rule: &str) -> Option<&'static str> {
         "broken" => "The zone after the change breaks a rule of a zone",
         "soa" => "The serial moves by the scheme of the zone",
         "signer-type" => "A signer makes records of this type",
+        "aname" => "An ANAME changes through an edit of the zone file",
         "named-twice" => "The request names one record or one set in two lines",
         "replaces-itself" => "Two lines of the request replace each other",
         "key-reused" => "The key names another request",
@@ -234,7 +235,7 @@ pub enum Repeat {
     /// makes this, and the answer shows nothing of the row.
     OtherCaller,
     /// A settled row whose body is not one JSON object, which no answer of this build writes: the
-    /// row does not read, and the answer is `ledger-unread`, with why.
+    /// row does not read, and the answer is `row-unread`, with why.
     Unread(String),
 }
 
@@ -353,6 +354,7 @@ last-apex-ns The apex keeps one NS record at least
 broken The zone after the change breaks a rule of a zone
 soa The serial moves by the scheme of the zone
 signer-type A signer makes records of this type
+aname An ANAME changes through an edit of the zone file
 named-twice The request names one record or one set in two lines
 replaces-itself Two lines of the request replace each other
 key-reused The key names another request
@@ -375,7 +377,7 @@ unknown The outcome of the change is not known";
             let (rule, title_of) = line.split_once(' ').unwrap();
             assert_eq!(title(rule), Some(title_of), "{rule}");
         }
-        assert_eq!(TITLES.lines().count(), 29);
+        assert_eq!(TITLES.lines().count(), 30);
         assert_eq!(title("no-such-rule"), None);
     }
 
