@@ -1,0 +1,579 @@
+//! An array of tables replaced whole, as `[[name]]` blocks (ADR-092).
+//!
+//! A `Set` of a setting whose rule is `Limit::Tables`, such as `forward`, carries the whole list as
+//! TOML text, `[{ suffix = "lan", to = ["192.168.1.1"] }]`, and an `Unset` of it carries none. The
+//! text keeps every byte outside the blocks of the setting. The n-th block is written where the
+//! n-th block of the file stood, so the comment lines above it stay, and the lines inside it go. A
+//! list equal to the one of the file after the check keeps the file as it is.
+//! `docs/10-web-console/03-settings-forms.md` says why.
+
+use std::path::Path;
+
+use super::CommandError;
+use crate::error::ConfigError;
+use crate::rules::{ArrayOfTables, Same, arrays_of};
+
+/// The array of tables that `setting` names in the file at `path`, if it names one. The setting is
+/// read as a TOML key, so `"forward"` in quotes names it too.
+pub(super) fn array_of(path: &Path, setting: &str) -> Option<&'static ArrayOfTables> {
+    let keys = toml_edit::Key::parse(setting).ok()?;
+    let [key] = keys.as_slice() else {
+        return None;
+    };
+    arrays_of(path)
+        .iter()
+        .find(|array| array.setting == key.get())
+}
+
+/// The text of a file with every block of `array` replaced by the entries of `value`, a TOML list
+/// of tables, or taken out where `value` is `None` or an empty list. Where the entries check to
+/// those of the file, the text comes back as it is.
+pub(super) fn replace_blocks(
+    file: &Path,
+    text: &str,
+    array: &ArrayOfTables,
+    value: Option<&str>,
+) -> Result<String, CommandError> {
+    let changed = blocks_in_text(file, text, array, value)?;
+    if changed != text && same_tables(file, text, &changed, array) {
+        return Ok(text.to_string());
+    }
+    Ok(changed)
+}
+
+/// Whether the two texts of the file hold the same entries of `array` after the check of the
+/// file, which reads one value from many spellings: `10.0.0.1` and `10.0.0.1:53` in `to`, an
+/// `until` with any offset. A text that the check refuses holds no entries that equal any.
+fn same_tables(file: &Path, old: &str, new: &str, array: &ArrayOfTables) -> bool {
+    match array.same {
+        Same::Server(same) => {
+            let checked = |text: &str| {
+                toml::from_str::<crate::raw::Server>(text)
+                    .ok()
+                    .and_then(|raw| crate::Server::validate(raw, file).ok())
+            };
+            match (checked(old), checked(new)) {
+                (Some(old), Some(new)) => same(&old, &new),
+                _ => false,
+            }
+        }
+    }
+}
+
+/// The place of one block in the text: where the comment lines above it start, where its header
+/// line starts, and the end of the line where its last value ends.
+struct Place {
+    above: usize,
+    start: usize,
+    end: usize,
+}
+
+/// The text with the blocks of `array` written from `value`, before the comparison with the
+/// check. The keys of each block come in the order of the rules of its table, and a key at the
+/// default of its rule is left out, unless the block at the same place of the file wrote it. A key
+/// that no rule names is refused.
+fn blocks_in_text(
+    file: &Path,
+    text: &str,
+    array: &ArrayOfTables,
+    value: Option<&str>,
+) -> Result<String, CommandError> {
+    let setting = array.setting;
+    let refused = |why: &str| -> CommandError { ConfigError::invalid(file, setting, why).into() };
+    let entries = match value {
+        None => Vec::new(),
+        Some(value) => entries_of(value).ok_or_else(|| {
+            refused(&format!(
+                "is a list of [[{setting}]] tables, so it takes a list of tables, and {value} is \
+                 not one"
+            ))
+        })?,
+    };
+    // A key that no rule of the table names is refused by its place, as the check of the file
+    // would refuse it by its line.
+    for (at, entry) in entries.iter().enumerate() {
+        if let Some((key, _)) = entry
+            .iter()
+            .find(|(key, _)| !array.keys.iter().any(|rule| rule.setting == *key))
+        {
+            let names: Vec<&str> = array.keys.iter().map(|rule| rule.setting).collect();
+            return Err(ConfigError::invalid(
+                file,
+                &format!("{setting}[{at}].{key}"),
+                format!(
+                    "is not a key of a [[{setting}]] block, which takes {}",
+                    names.join(", ")
+                ),
+            )
+            .into());
+        }
+    }
+    let document = toml_edit::Document::parse(text)
+        .map_err(|error| ConfigError::invalid(file, "content", error.to_string()))?;
+    let old: Vec<&toml_edit::Table> = match document.as_table().get(setting) {
+        None => Vec::new(),
+        Some(toml_edit::Item::ArrayOfTables(blocks)) => blocks.iter().collect(),
+        // An inline `forward = []` and an empty list sent hold the same nothing.
+        Some(toml_edit::Item::Value(toml_edit::Value::Array(inline)))
+            if inline.is_empty() && entries.is_empty() =>
+        {
+            return Ok(text.to_string());
+        }
+        Some(_) => {
+            return Err(refused(&format!(
+                "is written in this file as something other than [[{setting}]] blocks, so it is \
+                 not replaced here. Send the whole file"
+            )));
+        }
+    };
+    let places = old
+        .iter()
+        .map(|table| place_of(text, table))
+        .collect::<Option<Vec<Place>>>()
+        .ok_or_else(|| {
+            refused(&format!(
+                "has a [[{setting}]] block that holds a table of its own, so the blocks are not \
+                 replaced here. Send the whole file"
+            ))
+        })?;
+    let line_end = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let blocks: Vec<String> = entries
+        .iter()
+        .enumerate()
+        .map(|(at, entry)| block_of(array, entry, old.get(at).copied(), line_end))
+        .collect();
+
+    // New blocks past the old ones go after the last of them where a table follows it, and at the
+    // end of the file where none does, so a comment below the last block stays below the blocks.
+    let insert_after_last = places
+        .last()
+        .is_some_and(|last| header_after(document.as_table(), last.end));
+    let mut changed = String::with_capacity(text.len());
+    let mut at = 0;
+    for (index, place) in places.iter().enumerate() {
+        if let Some(block) = blocks.get(index) {
+            changed.push_str(&text[at..place.start]);
+            changed.push_str(block);
+        } else if index == 0 {
+            // An array that becomes empty keeps the comments above its first block, and drops the
+            // blank lines right above it, which a write of the first block added.
+            let kept = &text[at..place.start];
+            changed.push_str(&kept[..before_blank_lines(kept)]);
+        } else {
+            changed.push_str(&text[at..place.above.max(at)]);
+        }
+        at = place.end;
+        if insert_after_last && index + 1 == places.len() {
+            for block in blocks.iter().skip(places.len()) {
+                changed.push_str(line_end);
+                changed.push_str(block);
+            }
+        }
+    }
+    changed.push_str(&text[at..]);
+    if !insert_after_last {
+        for block in blocks.iter().skip(places.len()) {
+            if !changed.trim_start_matches('\u{feff}').is_empty() {
+                if !changed.ends_with('\n') {
+                    changed.push_str(line_end);
+                }
+                changed.push_str(line_end);
+            }
+            changed.push_str(block);
+        }
+    }
+
+    // What is written reads as the old file with this one setting holding the blocks, and holds
+    // every other value as it was.
+    let written = |text: &str| toml::from_str::<toml::Table>(text).ok();
+    let wanted = written(&blocks.concat()).and_then(|mut table| table.remove(setting));
+    let (Some(mut before), Some(mut after)) = (written(text), written(&changed)) else {
+        return Err(refused(
+            "could not be written as blocks, and the file is left as it is",
+        ));
+    };
+    before.remove(setting);
+    if after.remove(setting) != wanted || after != before {
+        return Err(refused(
+            "could not be written as blocks, and the file is left as it is",
+        ));
+    }
+    Ok(changed)
+}
+
+/// Whether a header of a table, or of an entry of an array of tables, starts at `at` or after it,
+/// under `table`.
+fn header_after(table: &toml_edit::Table, at: usize) -> bool {
+    let after = |table: &toml_edit::Table| {
+        table.span().is_some_and(|span| span.start >= at) || header_after(table, at)
+    };
+    table.iter().any(|(_, item)| match item {
+        toml_edit::Item::Table(table) => after(table),
+        toml_edit::Item::ArrayOfTables(blocks) => blocks.iter().any(after),
+        _ => false,
+    })
+}
+
+/// The length of `kept` without the lines of blanks at its end.
+fn before_blank_lines(kept: &str) -> usize {
+    let mut end = 0;
+    let mut at = 0;
+    for line in kept.split_inclusive('\n') {
+        at += line.len();
+        if !line.trim().is_empty() {
+            end = at;
+        }
+    }
+    end
+}
+
+/// The tables of a TOML list of tables, or `None` where `value` is not one list of inline tables
+/// and nothing else.
+fn entries_of(value: &str) -> Option<Vec<toml_edit::InlineTable>> {
+    let parsed = format!("value = {value}")
+        .parse::<toml_edit::DocumentMut>()
+        .ok()?;
+    if parsed.as_table().len() != 1 {
+        return None;
+    }
+    parsed
+        .get("value")?
+        .as_array()?
+        .iter()
+        .map(|item| item.as_inline_table().cloned())
+        .collect()
+}
+
+/// Where `table` stands in `text`, or `None` where it holds a table of its own, a dotted key too.
+/// The header and the last value have their lines to themselves, which the check says rather than
+/// trusts.
+fn place_of(text: &str, table: &toml_edit::Table) -> Option<Place> {
+    let header = table.span()?;
+    let mut start = text[..header.start].rfind('\n').map_or(0, |at| at + 1);
+    if start == 0 && text.starts_with('\u{feff}') {
+        start = '\u{feff}'.len_utf8();
+    }
+    if !text[start..header.start]
+        .chars()
+        .all(|c| c == ' ' || c == '\t')
+    {
+        return None;
+    }
+    let mut last = header.end;
+    for (_, item) in table.iter() {
+        last = last.max(item.as_value()?.span()?.end);
+    }
+    let end = text[last..]
+        .find('\n')
+        .map_or(text.len(), |at| last + at + 1);
+    let rest = text[last..end].trim();
+    if !(rest.is_empty() || rest.starts_with('#')) {
+        return None;
+    }
+    let above = table
+        .decor()
+        .prefix()
+        .and_then(toml_edit::RawString::span)
+        .map_or(start, |prefix| prefix.start.min(start));
+    Some(Place { above, start, end })
+}
+
+/// One `[[name]]` block of `entry`, each line with `line_end`.
+fn block_of(
+    array: &ArrayOfTables,
+    entry: &toml_edit::InlineTable,
+    old: Option<&toml_edit::Table>,
+    line_end: &str,
+) -> String {
+    let header = toml_edit::Key::new(array.setting);
+    let mut block = format!("[[{}]]{line_end}", header.display_repr());
+    let mut line = |key: &str, value: &toml_edit::Value| {
+        let mut value = value.clone();
+        value.decor_mut().clear();
+        let key = toml_edit::Key::new(key);
+        block.push_str(&format!("{} = {value}{line_end}", key.display_repr()));
+    };
+    for rule in array.keys {
+        let Some(value) = entry.get(rule.setting) else {
+            continue;
+        };
+        let at_default = rule
+            .default
+            .is_some_and(|default| same_value(value, default));
+        if !at_default || old.is_some_and(|old| old.contains_key(rule.setting)) {
+            line(rule.setting, value);
+        }
+    }
+    block
+}
+
+/// Whether `value` reads as the TOML text `default`, whatever its spelling.
+fn same_value(value: &toml_edit::Value, default: &str) -> bool {
+    let read = |text: &str| {
+        toml::from_str::<toml::Table>(&format!("value = {text}"))
+            .ok()
+            .and_then(|mut table| table.remove("value"))
+    };
+    let mut bare = value.clone();
+    bare.decor_mut().clear();
+    read(&bare.to_string()).is_some_and(|value| read(default) == Some(value))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    fn forward() -> &'static ArrayOfTables {
+        array_of(Path::new("server.toml"), "forward").unwrap()
+    }
+
+    fn write(text: &str, value: Option<&str>) -> String {
+        let file = Path::new("/c/server.toml");
+        replace_blocks(file, text, forward(), value).unwrap()
+    }
+
+    /// The keys come in the order of the rules, a key at its default is left out, and a key that
+    /// the block at the same place wrote stays written. The rest of the file keeps its bytes, and
+    /// the blocks of the other array are not touched.
+    #[test]
+    fn the_blocks_take_the_order_of_the_rules_and_leave_defaults_out() {
+        let text = "max_retries = 4 # mine\n\n[[negative_trust_anchor]]\nsuffix = \"x.test\"\n\
+                    until = 2026-10-21T08:00:00Z\n\n# home\n[[forward]]\nsuffix = \"a.lan\"\n\
+                    to = [\"192.0.2.1\"]\ndnssec = \"validate\"\n";
+        let sent = r#"[{ rebind_protection = true, to = ["192.0.2.2"], dnssec = "validate", suffix = "a.lan" }, { dnssec = "validate", rebind_protection = false, suffix = "b.lan", to = ["192.0.2.3"] }]"#;
+        assert_eq!(
+            write(text, Some(sent)),
+            "max_retries = 4 # mine\n\n[[negative_trust_anchor]]\nsuffix = \"x.test\"\n\
+             until = 2026-10-21T08:00:00Z\n\n# home\n[[forward]]\nsuffix = \"a.lan\"\n\
+             to = [\"192.0.2.2\"]\ndnssec = \"validate\"\n\n[[forward]]\nsuffix = \"b.lan\"\n\
+             to = [\"192.0.2.3\"]\nrebind_protection = false\n"
+        );
+    }
+
+    /// The comment lines above each block stay by place when the count grows, stays and shrinks,
+    /// and those inside a block go. An empty list and `None` take every block out and keep the
+    /// comments above the first. A file of CRLF gets CRLF.
+    #[test]
+    fn the_comments_above_each_block_stay_by_place() {
+        let text = "# first\n[[forward]]\nsuffix = \"a.lan\"\n# inside\nto = [\"192.0.2.1\"]\n\n\
+                    # second\n[[forward]]\nsuffix = \"b.lan\"\nto = [\"192.0.2.2\"]\n";
+        let one = r#"[{ suffix = "c.lan", to = ["192.0.2.9"] }]"#;
+        assert_eq!(
+            write(text, Some(one)),
+            "# first\n[[forward]]\nsuffix = \"c.lan\"\nto = [\"192.0.2.9\"]\n"
+        );
+        let two = r#"[{ suffix = "c.lan", to = ["192.0.2.9"] }, { suffix = "d.lan", to = ["192.0.2.8"] }]"#;
+        assert_eq!(
+            write(text, Some(two)),
+            "# first\n[[forward]]\nsuffix = \"c.lan\"\nto = [\"192.0.2.9\"]\n\n\
+             # second\n[[forward]]\nsuffix = \"d.lan\"\nto = [\"192.0.2.8\"]\n"
+        );
+        let three = r#"[{ suffix = "c.lan", to = ["192.0.2.9"] }, { suffix = "d.lan", to = ["192.0.2.8"] }, { suffix = "e.lan", to = ["192.0.2.7"] }]"#;
+        assert_eq!(
+            write(text, Some(three)),
+            "# first\n[[forward]]\nsuffix = \"c.lan\"\nto = [\"192.0.2.9\"]\n\n\
+             # second\n[[forward]]\nsuffix = \"d.lan\"\nto = [\"192.0.2.8\"]\n\n\
+             [[forward]]\nsuffix = \"e.lan\"\nto = [\"192.0.2.7\"]\n"
+        );
+        for value in [Some("[]"), None] {
+            assert_eq!(write(text, value), "# first\n", "{value:?}");
+        }
+        let crlf = text.replace('\n', "\r\n");
+        assert_eq!(
+            write(&crlf, Some(one)),
+            "# first\r\n[[forward]]\r\nsuffix = \"c.lan\"\r\nto = [\"192.0.2.9\"]\r\n"
+        );
+    }
+
+    /// A file with no block gets the blocks at its end, after a blank line. A list equal to the
+    /// one of the file after the check keeps the bytes, also where the spelling differs.
+    #[test]
+    fn new_blocks_go_at_the_end_and_an_equal_list_keeps_the_file() {
+        let one = r#"[{ suffix = "a.lan", to = ["10.0.0.1"] }]"#;
+        assert_eq!(
+            write("max_retries = 4", Some(one)),
+            "max_retries = 4\n\n[[forward]]\nsuffix = \"a.lan\"\nto = [\"10.0.0.1\"]\n"
+        );
+        assert_eq!(
+            write("", Some(one)),
+            "[[forward]]\nsuffix = \"a.lan\"\nto = [\"10.0.0.1\"]\n"
+        );
+        assert_eq!(write("# only prose\n", Some("[]")), "# only prose\n");
+        let text = "[[forward]] # mine\nto = [ '10.0.0.1' ] # why\nsuffix = 'a.lan'\n";
+        let same = r#"[{ suffix = "a.lan", to = ["10.0.0.1:53"], dnssec = "validate", rebind_protection = true }]"#;
+        assert_eq!(write(text, Some(same)), text);
+        assert_ne!(
+            write(text, Some(r#"[{ suffix = "a.lan", to = ["10.0.0.2"] }]"#)),
+            text
+        );
+        let anchors = array_of(Path::new("server.toml"), "negative_trust_anchor").unwrap();
+        let text =
+            "[[negative_trust_anchor]]\nsuffix = \"x.test\"\nuntil = 2026-10-21T08:00:00+02:00\n";
+        let same = r#"[{ suffix = "x.test", until = "2026-10-21T06:00:00Z", probe = true }]"#;
+        let written = |value: &str| {
+            let file = Path::new("/c/server.toml");
+            replace_blocks(file, text, anchors, Some(value)).unwrap()
+        };
+        assert_eq!(written(same), text);
+        assert_eq!(
+            written(r#"[{ suffix = "x.test", until = "2026-10-21T07:00:00Z", probe = true }]"#),
+            "[[negative_trust_anchor]]\nsuffix = \"x.test\"\nuntil = \"2026-10-21T07:00:00Z\"\n"
+        );
+    }
+
+    /// The file as it ships gets the blocks at its end, below every commented setting, so a later
+    /// `Set` that brings a commented setting to life puts it above the blocks rather than into the
+    /// last of them. Taking the blocks out again gives the shipped text back.
+    #[test]
+    fn the_blocks_of_the_shipped_file_stay_below_its_settings() {
+        let shipped = crate::defaults::ConfigFile::Server.default_text();
+        let one = r#"[{ suffix = "a.lan", to = ["192.0.2.1"] }]"#;
+        let written = write(shipped, Some(one));
+        assert!(written.starts_with(shipped), "the shipped text moved");
+        let file = Path::new("/c/server.toml");
+        let set = super::super::set_in_text(file, &written, "max_retries", "5").unwrap();
+        let raw: crate::raw::Server = toml::from_str(&set).expect(&set);
+        let read = crate::Server::validate(raw, file).unwrap();
+        assert_eq!(read.max_retries(), 5);
+        assert_eq!(read.forwards().iter().count(), 1);
+        // The round trip gives the shipped text back, byte for byte.
+        assert_eq!(write(&written, None), shipped);
+        assert_eq!(write(&written, Some("[]")), shipped);
+    }
+
+    /// A comment below the last block stays below the blocks: a new block past the old ones goes at
+    /// the end of the file where no table follows, and after the last block where one does. A
+    /// shorter list keeps the comment too. An empty list on an inline `forward = []` is no change.
+    #[test]
+    fn a_comment_below_the_last_block_stays_below() {
+        let block =
+            |suffix: &str| format!("[[forward]]\nsuffix = \"{suffix}\"\nto = [\"192.0.2.1\"]\n");
+        let entry = |suffix: &str| format!("{{ suffix = \"{suffix}\", to = [\"192.0.2.1\"] }}");
+        let one = format!("{}\n# trailing\n", block("a.lan"));
+        let grown = write(
+            &one,
+            Some(&format!("[{}, {}]", entry("a.lan"), entry("b.lan"))),
+        );
+        assert_eq!(
+            grown,
+            format!("{}\n# trailing\n\n{}", block("a.lan"), block("b.lan"))
+        );
+        let two = format!("{}\n{}\n# trailing\n", block("a.lan"), block("b.lan"));
+        let shrunk = write(&two, Some(&format!("[{}]", entry("a.lan"))));
+        assert_eq!(shrunk, format!("{}\n# trailing\n", block("a.lan")));
+        let zones = format!("{}\n# zones\n[zones]\nretry = 60\n", block("a.lan"));
+        let grown = write(
+            &zones,
+            Some(&format!("[{}, {}]", entry("a.lan"), entry("b.lan"))),
+        );
+        assert_eq!(
+            grown,
+            format!(
+                "{}\n{}\n# zones\n[zones]\nretry = 60\n",
+                block("a.lan"),
+                block("b.lan")
+            )
+        );
+        let inline = "max_retries = 4\nforward = []\n";
+        assert_eq!(write(inline, Some("[]")), inline);
+        assert_eq!(write(inline, None), inline);
+    }
+
+    /// A value that is not a list of tables, a setting written as something other than blocks,
+    /// and a block that holds a table of its own are each refused by the setting.
+    #[test]
+    fn what_cannot_be_written_as_blocks_is_refused() {
+        let file = Path::new("/c/server.toml");
+        for (text, value) in [
+            ("", "3"),
+            ("", "[1, 2]"),
+            ("", "[{ suffix = \"a\" }]\nmax_retries = 4"),
+            ("forward = [{ suffix = \"a\" }]\n", "[]"),
+            ("[[forward]]\nsuffix = \"a\"\n[forward.x]\ny = 1\n", "[]"),
+            ("[[forward]]\nx.y = 1\n", "[]"),
+            ("", "[{ suffix = \"a\", nosuch = 1 }]"),
+        ] {
+            let error = replace_blocks(file, text, forward(), Some(value))
+                .expect_err(&format!("{text:?} with {value}"));
+            let error = error.to_string();
+            assert!(error.contains("forward"), "{error}");
+        }
+    }
+
+    /// The property of the block writer over many lists made from a seed: entries of one to three
+    /// keys, with defaults and without, in any order of keys, over files with a comment above
+    /// each block and a setting before them. What is written reads back as the list sent, with each
+    /// default filled in, every other setting of the file stays, and the comment above the n-th
+    /// block stays for each place both lists have.
+    #[test]
+    fn the_blocks_read_back_as_the_list_sent() {
+        let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = move |below: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % below
+        };
+        for _ in 0..300 {
+            let held = next(4) as usize;
+            let mut text = String::from("max_retries = 4\n");
+            for at in 0..held {
+                text.push_str(&format!(
+                    "\n# above {at}\n[[forward]]\nsuffix = \"old{at}.lan\"\n# in\n\
+                     to = [\"192.0.2.1\"]\n"
+                ));
+            }
+            let sent = next(4) as usize;
+            let mut entries = Vec::new();
+            let mut wanted = Vec::new();
+            for at in 0..sent {
+                let mut keys = vec![
+                    format!("suffix = \"new{at}.lan\""),
+                    format!("to = [\"192.0.2.{}\"]", next(250) + 1),
+                ];
+                let dnssec = ["validate", "insecure"][next(2) as usize];
+                if dnssec == "insecure" || next(2) == 0 {
+                    keys.push(format!("dnssec = \"{dnssec}\""));
+                }
+                let rebind = next(2) == 0;
+                if !rebind || next(2) == 0 {
+                    keys.push(format!("rebind_protection = {rebind}"));
+                }
+                let turn = next(keys.len() as u64) as usize;
+                keys.rotate_left(turn);
+                entries.push(format!("{{ {} }}", keys.join(", ")));
+                wanted.push((format!("new{at}.lan"), dnssec, rebind));
+            }
+            let value = format!("[{}]", entries.join(", "));
+            let written = write(&text, Some(&value));
+            let raw: crate::raw::Server = toml::from_str(&written).expect(&written);
+            assert_eq!(raw.max_retries, Some(4), "{written}");
+            let read = crate::Server::validate(raw, Path::new("/c/server.toml")).unwrap();
+            let got: Vec<(String, &str, bool)> = read
+                .forwards()
+                .iter()
+                .map(|f| {
+                    (
+                        f.suffix().to_string(),
+                        f.dnssec().as_str(),
+                        f.rebind_protection(),
+                    )
+                })
+                .collect();
+            let wanted: Vec<(String, &str, bool)> = wanted
+                .iter()
+                .map(|(suffix, dnssec, rebind)| (format!("{suffix}."), *dnssec, *rebind))
+                .collect();
+            assert_eq!(got, wanted, "{value}\n{written}");
+            for at in 0..held {
+                assert_eq!(
+                    written.contains(&format!("# above {at}\n")),
+                    at < sent.max(1),
+                    "{value}\n{written}"
+                );
+            }
+            assert!(!written.contains("# in\n"), "{written}");
+        }
+    }
+}

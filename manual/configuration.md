@@ -1971,8 +1971,9 @@ keeps the comments above it. The file that a first boot writes has a commented l
 settings, such as `# max_retries = 2`. That line comes back in its place, so the file reads as it
 shipped. A setting that the file does not hold is no change, and without an idempotency key it
 spends no revision. A setting that the file cannot hold is refused, as it is with a value. A `null`
-inside a list is refused. A table takes no `null` whole, such as `zones` or an array of tables
-such as `forward`, whether the file holds it or not.
+inside a list is refused. The table `zones` takes no `null` whole, whether the file holds it or not.
+A `null` of `forward` or `negative_trust_anchor` takes every block of it out of the file, and keeps
+the comments above the first block.
 
 A read answers from the snapshot the query path is using, rather than from the file on
 disk. The two differ for the moment between a write and its activation, which is exactly
