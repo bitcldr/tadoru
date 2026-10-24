@@ -2302,7 +2302,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       requires, and the call of this route sends its key and a body. Tests: the schema of each
       answer of the route and of `first`, the members of a real `key-reused` and `400`, a `oneOf` on
       the page, and the headers of each call.
-- [ ] The record change of ADR-095, task 10j: `api`: tests of the route through the guard: a body
+- [x] The record change of ADR-095, task 10j: `api`: tests of the route through the guard: a body
       past 1 MiB, declared or sent, is `413` before the handler and writes nothing, and the text of
       the key is in no answer, no header and no line of the log of a change that lands, repeats, is
       refused, is `key-reused`, does not read, or meets a row that does not read.
