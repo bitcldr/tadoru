@@ -2035,6 +2035,9 @@ impl ConfigManager {
                         tracing::warn!(zone = %id, cut, "the start cut the journal of the zone");
                         replayed.cut.push(id.clone());
                     }
+                    if let Some((journal, last)) = one.torn {
+                        replayed.torn.push((id.clone(), journal, last));
+                    }
                     if let Some(repair) = one.repair {
                         replayed.repairs.push((id.clone(), repair));
                     }
@@ -2810,6 +2813,11 @@ impl ConfigManager {
             publish(snapshot)?;
         }
         self.settle_replayed(&replayed);
+        // The rows of changes of records that the recovery of the start left for the replay,
+        // against what this call published, with every head of a zone that owes held already
+        // (task 8b, R8Q-003, R8Q-004).
+        let stopped = self.settle_recovering(&replayed);
+        replayed.stopped.extend(stopped);
         self.record_raised(&replayed);
         self.note_due_at_start(revision, &operators);
         Ok(replayed)
@@ -3306,6 +3314,10 @@ impl ConfigManager {
         // A torn append is cut once the whole frames before it replayed.
         let cut = match (tail, &mut journal) {
             (Tail::Short, Some(journal)) => {
+                #[cfg(test)]
+                if FAIL_START_CUT.with(|fail| fail.replace(false)) {
+                    return Err(Stop::Failed("a cut that fails, for a test".to_string()));
+                }
                 journal
                     .cut()
                     .map_err(|error| Stop::Failed(error.to_string()))?;
@@ -3313,6 +3325,9 @@ impl ConfigManager {
             }
             _ => None,
         };
+        // The proof of a cut of a short frame after transaction `last`, which `Journal::cut`
+        // synced, for the torn row of a change of records that the start settles (R8Q-005).
+        let torn = cut.map(|_| (journal_id, last));
         // A reading that writes nothing leaves the cut for the next start.
         let repair = (tail == Tail::Short && journal.is_none()).then_some("cuts a torn append");
         // A file that a prune raised above the ledger holds its floor and its marks, which the
@@ -3342,6 +3357,7 @@ impl ConfigManager {
             replayed,
             count,
             cut,
+            torn,
             repair,
             at_files: None,
             frozen,
@@ -4316,6 +4332,9 @@ pub struct Replayed {
     pub replayed: Vec<(zone::ZoneId, usize)>,
     /// The zones whose journal the start cut: a torn append cut, or a header cut short moved aside.
     pub cut: Vec<zone::ZoneId>,
+    /// Each short frame that the start cut and synced: the zone, the journal, and the last whole
+    /// transaction before it. A torn row of a change of records settles by it (R8Q-005).
+    pub(super) torn: Vec<(zone::ZoneId, [u8; 16], u64)>,
     /// The zones whose files are known to be behind their journal, with the reason. Each is stopped
     /// ([`zone::Zone::with_stopped`]) and answers SERVFAIL until the process ends or a generation
     /// deletes the zone.
@@ -4339,6 +4358,14 @@ pub struct Replayed {
 }
 
 impl Replayed {
+    /// The head that the replay of the start gives zone `id`, where it replayed the zone.
+    pub(super) fn head_of(&self, id: &zone::ZoneId) -> Option<Head> {
+        self.heads
+            .iter()
+            .find(|(zone, _)| zone == id)
+            .map(|(_, head)| *head)
+    }
+
     /// Whether the start publishes the replayed snapshot: where the revision is not live yet, or
     /// where [`Replayed::replayed`] names a zone, which the snapshot holds after its checks, or
     /// where [`Replayed::stopped`] names a zone, which the snapshot holds stopped. The reconcile of
@@ -4382,6 +4409,9 @@ thread_local! {
     /// before the replay of the check did that. So a test can build the state that such a build
     /// left for the start.
     pub(super) static FILES_ALONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set by a test to make the next cut of a torn append by the start fail.
+    pub(in crate::command) static FAIL_START_CUT: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
 }
 
 /// A journal as `replay_one` reads it: the last sequence and what follows it, and the reading. The
@@ -4626,6 +4656,9 @@ pub(super) struct OneReplay {
     count: usize,
     /// What the start cut from the journal, where it cut something.
     cut: Option<&'static str>,
+    /// The journal and the last whole transaction before a short frame that the start cut and
+    /// synced, where it cut one.
+    torn: Option<([u8; 16], u64)>,
     /// What the next start writes to the journal before it serves the zone, where a reading that
     /// writes nothing found such a repair and left it ([`ReadFor::Generation`]).
     repair: Option<&'static str>,

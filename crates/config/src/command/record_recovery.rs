@@ -5,6 +5,7 @@
 //! it repairs any command, and decides every pending row from the same reading: `failed`,
 //! `unknown`, pending, a candidate or a torn frame for the replay, or a stop of the zone.
 
+mod after;
 mod check;
 mod decide;
 mod pending;
@@ -15,6 +16,7 @@ mod start;
 mod stops;
 mod way_out;
 
+pub(in crate::command) use after::Recovering;
 pub(in crate::command) use reading::stop_reason;
 pub(in crate::command) use rows::RecordsRecovered;
 #[cfg(test)]

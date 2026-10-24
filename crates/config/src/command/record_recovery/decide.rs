@@ -18,6 +18,9 @@ pub(super) const NO_FRAME: &str =
 /// The problem of a command that a start settles `failed`, where the frame at its place is of
 /// another command. One sequence holds one frame, and a cut copies it as it is.
 pub(super) const OTHER_FRAME: &str = "another command's frame holds its place in the journal";
+/// The problem of a command that a start settles `failed` after its replay cut a torn frame at its
+/// place, right after the transaction before it (task 8b).
+pub(super) const TORN_CUT: &str = "the start cut a torn frame at its place in the journal";
 /// The problem of a command that a start settles `unknown`: no reading reaches its frame again.
 pub(super) const DROPPED: &str =
     "a cut below its place, or a remake, replaced the journal of the change";
