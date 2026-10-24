@@ -570,7 +570,9 @@ the zone takes changes again:
 Where the journal and `control.sqlite` disagree on the change, the start stops the zone, as below.
 For example, the frame of the change is at a place that `control.sqlite` gives to another update,
 a frame of another kind carries the id of the change, a cut should have kept the frame and lacks
-it, or the base of the journal is past the place of the change.
+it, or the base of the journal is past the place of the change. Two changes of one zone that both
+wait stop the zone, because a zone waits for one change at most. The reason says `pending changes
+of records` and names both commands.
 
 In every other case the change stays pending, and its zone is held until a start settles it. The
 log then says `a change of records waits for the next start, and its zone takes no change of its
