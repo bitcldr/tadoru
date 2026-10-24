@@ -180,8 +180,12 @@ not write a secret. The handler runs it on a blocking thread, as the other reads
 A store that cannot be read answers 500 `storage`. The cause goes to the log and not to the
 detail of the answer, because a stranger reads the answer, and the text of a store error can
 name a path. `POST /api/setup` follows the same rule: a stranger reads its 500 too, so the answer
-holds no cause and the log does. Only `status` builds a `SetupState`, so `token_usable` is never
-there without `needed`.
+holds no cause and the log does. So does `POST /api/session`: its 500s are the same whether the
+name has an account or not, and the log says why. A stored password verifier that this build
+cannot read is no 500, because a 500 for that account alone would tell a stranger which names
+exist. The login logs an error, hashes the password against the verifier of its own so the time
+matches, and answers the 401 of a wrong password. Only `status` builds a `SetupState`, so
+`token_usable` is never there without `needed`.
 
 This is a new disclosure. Today `POST /api/setup` gives one 401 for a wrong token and for a server
 that has an administrator (`refuse_setup`). A stranger cannot tell the two apart. With this
@@ -375,7 +379,7 @@ changes a type.
       name that the start reads, `node` in `GET /api/info`, and `manual/configuration.md`. (#327)
 - [x] The 500 of `POST /api/setup` names no store error, as the 500 of `GET /api/setup` does,
       because a stranger reads it. The cause goes to the log.
-- [ ] The 500s of `POST /api/session` name no store error, as those of `POST /api/setup` do,
+- [x] The 500s of `POST /api/session` name no store error, as those of `POST /api/setup` do,
       because a stranger reads them. The cause goes to the log.
 - [ ] The pinned console uses these routes (needs a console release that does). The console
       reads its session back after a reload, picks setup or login from `GET /api/setup`, and shows
@@ -383,6 +387,11 @@ changes a type.
 
 ## Testing
 
+- **The 500s of setup and login name no cause.** For `POST /api/setup` and `POST /api/session`,
+  a test breaks the table that one store step reads or writes. The answer is the fixed 500, the
+  body holds no store text, the log holds the cause on an error line, and no password or token
+  is in the log. The login also answers the same with and without an account of that name, and a
+  damaged verifier answers the 401 of a wrong password for both.
 - **Setup is needed on a store with no administrator.** `GET /api/setup` with no credential on a
   fresh store with a token answers `{"needed": true, "token_usable": true}`. After
   `POST /api/setup` it answers `{"needed": false}`. Control: the same store with an `operator` who

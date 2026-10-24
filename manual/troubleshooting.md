@@ -1293,6 +1293,24 @@ tadoru: ./data/config, setting configuration: console_listen names 192.168.1.2:5
 - A binary built without the console refuses an address in `console_listen`. Use a binary built
   with it, or serve the API alone on `api_listen`.
 
+## A right password that a login refuses
+
+A login answers 401, "the name or the password is wrong", for a password that you know is right.
+If the log of the server holds this text at the level ERROR at the same time, with the name of
+the account, the account keeps a password verifier that this build cannot read:
+
+```
+a stored password verifier is not one this build can read
+```
+
+The login answers as it does for a wrong password, so a stranger cannot learn from it that the
+name has an account. Set the password of the account again. The new verifier replaces the one
+that the build cannot read:
+
+```bash
+tadoru accounts password alice --password-file ./passphrase
+```
+
 ## A log setting the server will not take
 
 `log_level` and `log_format` are refused when the word is not one of the choices, and the message
