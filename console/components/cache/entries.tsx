@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next"
 
 import { Empty } from "@/components/feedback/states"
 import type { CacheEntry, CacheView, ValidationState } from "@/lib/api/cache"
-import { entryWhat, validationOf, type ValidationWord } from "@/lib/cache/view"
+import { entryForward, entryWhat, validationOf, type ValidationWord } from "@/lib/cache/view"
 
 const VALIDATION_CLASS: Readonly<Record<NonNullable<ValidationWord["color"]>, string>> = {
   pine: "text-pine",
@@ -16,9 +16,10 @@ const VALIDATION_CLASS: Readonly<Record<NonNullable<ValidationWord["color"]>, st
 const features = tableFeatures({})
 const helper = createColumnHelper<typeof features, CacheEntry>()
 
-// What the cache holds at the name: a denial of the whole name, the entries
-// of each type, the answers for client networks and the zone cut. The page
-// shows only the parts that the answer holds.
+// What the cache holds at the name: the forwarder whose part of the cache
+// holds it, a denial of the whole name, the entries of each type, the
+// answers for client networks and the zone cut. The page shows only the
+// parts that the answer holds.
 export function Entries({ view }: { view: CacheView }) {
   const { t } = useTranslation()
   const { entries, tailored, delegation, does_not_exist: denial, denied_by: deniedBy } = view
@@ -26,6 +27,7 @@ export function Entries({ view }: { view: CacheView }) {
   return (
     <section className="flex flex-col gap-4">
       <h2 className="font-mono text-lg font-semibold break-all">{view.name}</h2>
+      {view.forward ? <p className="text-sm">{t("cache.forward", { name: view.forward })}</p> : null}
       {deniedBy ? <p className="text-sm">{t("cache.deniedBy", { name: deniedBy })}</p> : null}
       {denial ? (
         <div className="flex flex-col gap-1 rounded-lg border p-4 text-sm">
@@ -37,7 +39,7 @@ export function Entries({ view }: { view: CacheView }) {
           <p className="text-muted-foreground font-mono break-all">{denial.soa}</p>
         </div>
       ) : null}
-      {entries.length > 0 ? <EntryTable entries={entries} label={view.name} /> : null}
+      {entries.length > 0 ? <EntryTable view={view} /> : null}
       {tailored.length > 0 ? <Tailored view={view} /> : null}
       {delegation ? <Delegation delegation={delegation} /> : null}
       {nothing ? <Empty title={t("cache.empty")} /> : null}
@@ -76,7 +78,9 @@ function RecordLines({ entry }: { entry: CacheEntry }) {
   )
 }
 
-function EntryTable({ entries, label }: { entries: CacheEntry[]; label: string }) {
+// An entry in the part of the cache of another forwarder than the name names
+// that forwarder under its kind.
+function EntryTable({ view }: { view: CacheView }) {
   const { t } = useTranslation()
   const columns = useMemo(
     () =>
@@ -87,7 +91,17 @@ function EntryTable({ entries, label }: { entries: CacheEntry[]; label: string }
           header: t("cache.what"),
           cell: ({ row }) => {
             const what = entryWhat(row.original.kind)
-            return t(what.key, what.values)
+            const forward = entryForward(row.original, view)
+            return (
+              <>
+                {t(what.key, what.values)}
+                {forward ? (
+                  <span className="text-muted-foreground block text-xs">
+                    {t("cache.entryForward", { name: forward })}
+                  </span>
+                ) : null}
+              </>
+            )
           },
         }),
         helper.display({
@@ -106,13 +120,13 @@ function EntryTable({ entries, label }: { entries: CacheEntry[]; label: string }
           cell: ({ row }) => <RecordLines entry={row.original} />,
         }),
       ]),
-    [t],
+    [t, view],
   )
   // The server sends one entry per type, so the type names the row.
-  const table = useTable({ features, columns, data: entries, getRowId: (entry) => entry.type })
+  const table = useTable({ features, columns, data: view.entries, getRowId: (entry) => entry.type })
   return (
     <div className="overflow-x-auto rounded-lg border">
-      <table className="w-full min-w-2xl text-sm" aria-label={label}>
+      <table className="w-full min-w-2xl text-sm" aria-label={view.name}>
         <thead className="text-muted-foreground text-left">
           {table.getHeaderGroups().map((group) => (
             <tr key={group.id} className="h-10 border-b">

@@ -976,6 +976,8 @@
     "stale": "Stale",
     "doesNotExist": "The name does not exist, for any type.",
     "deniedBy": "The cache holds a denial of {{name}}, which covers this name too.",
+    "forward": "The forwarder for {{name}} keeps this name in its own cache.",
+    "entryForward": "Forwarder for {{name}}",
     "tailored": "Answers for client networks",
     "network": "Network",
     "delegation": "Zone cut",
