@@ -136,7 +136,9 @@ Some changes apply only after a restart of the server: a new count of UDP worker
 of the metrics, the stop of the metrics, and a longer clock wait after a start. The row of such a setting says "Applies after a
 restart". A line above the list gives the count of these settings, such as "1 setting applies only
 after a restart of the server". The server saves the value at once. It uses the value only after
-the next restart.
+the next restart. After the save, a message at the edge of the screen counts the saved settings
+that wait for a restart, such as "1 saved setting of This node waits for a restart of the
+server.". The overview says so too, until the server restarts.
 
 The form saves only after a read of the file. Right after a save, it waits for its next read. If
 the server sent no revision with the last read, the form waits too. The dialog then says so. If the

@@ -7,7 +7,7 @@ import type { Applied, Guard, SettingsBody } from "../../../lib/api/settings.ts"
 import type { Conflict } from "../../../lib/settings/conflicts.ts"
 import { changesOf, type Draft, editDraft, newDraft } from "../../../lib/settings/draft.ts"
 import { afterRead, canSave } from "../../../lib/settings/form.ts"
-import { afterSave, type FormState, saveRequest, type Settled } from "../../../lib/settings/outcome.ts"
+import { afterSave, type FormState, restartNotices, saveRequest, type Settled } from "../../../lib/settings/outcome.ts"
 import { sendGuarded } from "../../../lib/settings/save.ts"
 import { serverTag } from "../../helpers.ts"
 
@@ -248,3 +248,23 @@ for (const [name, answer] of [
     assert.notEqual(keys[1], keys[0])
   })
 }
+
+test("afterSave of saved adds one toast when settings wait for a restart", () => {
+  const request = saveRequest(edited({ max_retries: "4" }), [])
+  assert.ok(request)
+  const after = afterSave("server", state(request.draft), request.pending, {
+    kind: "saved",
+    revision: 42,
+    stillStored: [],
+    waits: ["udp_workers", "metrics_listen"],
+  })
+  assert.deepEqual(after.notices.at(-1), {
+    kind: "info",
+    phrase: { key: "settings.waitsRestart", values: { count: 2 } },
+  })
+})
+
+test("restartNotices gives nothing with no setting that waits", () => {
+  assert.deepEqual(restartNotices(undefined), [])
+  assert.deepEqual(restartNotices([]), [])
+})

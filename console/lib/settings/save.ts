@@ -12,10 +12,12 @@ import type { Applied, Guard, KeyGuard } from "../api/settings.ts"
 export type StillStored = NonNullable<Applied["still_stored"]>[number]
 
 // The one outcome of a save. A 200 replay is saved too, with an empty
-// stillStored, because the server keeps no list for a replay. A refused
+// stillStored, because the server keeps no list for a replay. `waits` names
+// the settings of node.toml that wait for a restart after the save, from
+// waits_for_restart, and is there only when one waits. A refused
 // replay (already-refused) holds the first refusal in its detail, so the form
 // shows it above the fields, and never under the field of its setting.
-export type SaveOutcome = { kind: "saved"; revision: number; stillStored: StillStored[] } | Unsaved
+export type SaveOutcome = { kind: "saved"; revision: number; stillStored: StillStored[]; waits?: string[] } | Unsaved
 
 // The outcome of sendKeyed: the answer of the server, or the same outcomes
 // as a save that did not land.
@@ -64,8 +66,9 @@ export async function sendGuarded(
 ): Promise<SaveOutcome> {
   const outcome = await sendKeyed(change, etag, key, options)
   if (outcome.kind !== "saved") return outcome
-  const { revision, still_stored } = outcome.answer
-  return { kind: "saved", revision, stillStored: still_stored ?? [] }
+  const { revision, still_stored, waits_for_restart: waits } = outcome.answer
+  const saved = { kind: "saved" as const, revision, stillStored: still_stored ?? [] }
+  return waits && waits.length > 0 ? { ...saved, waits } : saved
 }
 
 // sendGuarded for any answer. With an etag, each try sends it in If-Match.

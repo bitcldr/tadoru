@@ -12,7 +12,7 @@ import type { Phrase } from "../phrase.ts"
 import { canWrite, type Role } from "../session/store.ts"
 import type { Pending } from "../settings/draft.ts"
 import { pendingAfter } from "../settings/key.ts"
-import { type Settled, stillStoredNotices } from "../settings/outcome.ts"
+import { restartNotices, type Settled, stillStoredNotices } from "../settings/outcome.ts"
 
 export type StateWord = Phrase & { color: "pine" | "crimson" | "ochre" }
 
@@ -149,6 +149,7 @@ export function afterRollBack(
         notices: [
           { kind: "saved", phrase: rolledBackPhrase(sent.body, outcome.revision), revision: outcome.revision },
           ...stillStoredNotices(outcome.stillStored),
+          ...restartNotices(outcome.waits),
         ],
       }
     case "conflict":
