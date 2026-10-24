@@ -24,6 +24,18 @@ cargo build --release
 The binary lands in `target/release/tadoru`. `cargo build` with no flag makes a debug build in `target/debug/tadoru`. It
 is slower, and it builds faster while you change the code.
 
+Two environment variables change what the build records. `TADORU_COMMIT` names the commit, which `tadoru --version`
+and `GET /api/info` show. It takes 7 to 40 lower-case hexadecimal digits, and any other text stops the build.
+`SOURCE_DATE_EPOCH` gives the time of the commit. The server treats a clock earlier than that time as wrong. The build
+runs no `git`, so you set both yourself. The image build takes both as build arguments of `packaging/Dockerfile`:
+
+```bash
+TADORU_COMMIT=$(git rev-parse --short HEAD) SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) cargo build --release
+docker build -f packaging/Dockerfile -t tadoru:local \
+  --build-arg TADORU_COMMIT=$(git rev-parse --short HEAD) \
+  --build-arg SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) .
+```
+
 To run the binary, read [Install and run](install.md).
 
 ## Build with the web console
