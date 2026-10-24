@@ -25,8 +25,9 @@ const DEVELOPMENT_PORT: u16 = 5300;
 /// Where the metrics endpoint listens when the address names no port.
 const METRICS_PORT: u16 = 9153;
 
-/// Where `console_listen` listens when an address names no port.
-const CONSOLE_PORT: u16 = 8443;
+/// Where `console_listen` listens when an address names no port: 53 for DNS and 43 for HTTPS
+/// (ADR-169).
+const CONSOLE_PORT: u16 = 5343;
 
 /// Where `api_listen` listens when an address names no port. Not 8053, the port of `http_listen`.
 const API_PORT: u16 = 8453;
@@ -2949,7 +2950,7 @@ mod tests {
         ))
         .unwrap();
         let ports = |doors: &[SocketAddr]| doors.iter().map(SocketAddr::port).collect::<Vec<_>>();
-        assert_eq!(ports(node.console_listen()), [8443, 9443]);
+        assert_eq!(ports(node.console_listen()), [5343, 9443]);
         assert_eq!(ports(node.api_listen()), [8453]);
     }
 

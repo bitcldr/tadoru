@@ -155,10 +155,14 @@ Four settings in `node.toml`. All four belong to this machine, as the other list
 
 | Setting             | Default             | What it does                                      |
 | ------------------- | ------------------- | ------------------------------------------------- |
-| `console_listen`    | `[]`                | Addresses for the console and the API. Port 8443  |
+| `console_listen`    | `[]`                | Addresses for the console and the API. Port 5343  |
 | `api_listen`        | `[]`                | Addresses for the API alone. Port 8453            |
 | `api_trust`         | `[]`                | Proxies whose client header the two lists believe |
 | `api_client_header` | `"X-Forwarded-For"` | Where a proxy of `api_trust` names the client     |
+
+The port 5343 of `console_listen` is 53 for DNS and 43 for the 443 of HTTPS, a number that is
+easy to remember. It is TLS only. It replaced 8443, the usual second port of HTTPS, which another
+web service on the host can already hold (ADR-169).
 
 `console_listen` and `api_listen` take the entries of `listen`, with its refusals: a name, a
 wildcard address and port zero. A wildcard is refused here too, although TCP can serve one. An
@@ -1050,7 +1054,7 @@ The binary gains the feature `console`, which turns on `api/console`. The featur
 default, so `cargo build` and `cargo test` need no download. The image build turns it on. Without
 it, the crate is not in the build at all, so the binary holds no console file. The preflight of
 the binary then refuses a revision with a non-empty `console_listen`: "console_listen names
-192.168.1.2:8443, and this build holds no console. Build with the console feature, or use
+192.168.1.2:5343, and this build holds no console. Build with the console feature, or use
 api_listen".
 
 Rejected: the files in this repository. Each console release then adds megabytes of generated
@@ -1552,6 +1556,9 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       console. The network panel shows every call to `/api` on the origin of the page, and the
       session cookie with `Secure`. A script on another host reads `/api/server` on `api_listen`
       with a token. Exit criteria 1 and 3 need it.
+- [x] `console_listen` takes port 5343 by default, not 8443 (ADR-169). The tests, the
+      `node.toml` template, `manual/configuration.md`, `manual/console.md` and
+      `manual/troubleshooting.md` change, and `manual/api.md` is generated again.
 
 One task of this file lands last in the phase, after feature 07, so `00-phase.md` lists it as the
 final task of the phase: the second pin. It names the console release that takes the
@@ -1615,8 +1622,8 @@ clears the whole key, as today.
 
 ```bash
 curl --cacert ca.pem -H "Authorization: Bearer $TOKEN" https://dns.example.net:8453/api/server
-curl --cacert ca.pem -sI https://dns.example.net:8443/ | grep -i content-security-policy
-curl --cacert ca.pem -s https://dns.example.net:8443/api/health
+curl --cacert ca.pem -sI https://dns.example.net:5343/ | grep -i content-security-policy
+curl --cacert ca.pem -s https://dns.example.net:5343/api/health
 ```
 
 ## References

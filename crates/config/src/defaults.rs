@@ -343,7 +343,7 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 # metrics_listen = "127.0.0.1:9153"
 
 #: Where to serve the web console and the management API on one origin, over
-#: TLS. An address with a port after it, or without one to use 8443. The rules
+#: TLS. An address with a port after it, or without one to use 5343. The rules
 #: of listen apply, and an address and port of another TCP listener is refused.
 #: Empty by default, and an address here needs the two certificate files or
 #: acme_names.

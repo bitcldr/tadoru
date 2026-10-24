@@ -5838,3 +5838,21 @@ reads it again, with ADR-161 to ADR-167.
     reader of frames. A bound on the decoded size of a frame, or a check of the form that streams,
     is a task of its own in `10-dynamic-updates-later.md` (review JFF-002).
   - A new record type with a wider wire form needs the argument again.
+
+## ADR-169: The console listens on port 5343 by default (amends ADR-088 point 1)
+
+Decided 2026-10-23 by the maintainer, with `10-web-console/01-console-listener.md`.
+
+- **Context:** ADR-088 gives `console_listen` the default port 8443. The maintainer wants a
+  number that is easy to remember and that says DNS. 8443 says nothing of DNS, and as the usual
+  second port of HTTPS, another web service on the same host can already hold it.
+- **Decision:**
+  1. An address of `console_listen` without a port takes port 5343: 53 for DNS, 43 for the 443 of
+     HTTPS.
+  2. The console still always carries TLS, as ADR-088 point 2 says. The main agent offered a plain
+     HTTP port, 5380 by the same rule, and the maintainer declined it.
+  3. `api_listen` keeps its default port 8453.
+- **Consequences:** a `node.toml` that names a console address without a port moves from 8443 to
+  5343 at the next start. No build serves the console yet: the first pin is open, a build with
+  the `console` feature stops without it, and a build without the feature refuses the address.
+  So no running node changes.

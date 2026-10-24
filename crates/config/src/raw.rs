@@ -164,7 +164,7 @@ pub struct Node {
     /// process.
     pub metrics_listen: Option<String>,
     /// Where to serve the web console and the management API, over TLS, on one origin. An address
-    /// with a port after it, or without one to default to 8443. The rules of `listen` apply, and
+    /// with a port after it, or without one to default to 5343. The rules of `listen` apply, and
     /// an address and port of another TCP listener cannot also be here. Empty by default. A
     /// non-empty list needs `tls_certificate_file` and `tls_private_key_file`, or `acme_names`.
     /// A binary built without the console refuses a non-empty list.

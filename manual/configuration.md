@@ -72,7 +72,7 @@ the socket gives its owner, so every route that needs an account wants a token o
 `console_listen` serves the web console and the API, with the same rules. Only a binary built with the console serves
 it, and any other build refuses an address there.
 
-An entry of either list follows the rules of `listen`. A port left out defaults to 8443 for
+An entry of either list follows the rules of `listen`. A port left out defaults to 5343 for
 `console_listen` and to 8453 for `api_listen`. A wildcard address is refused too, so you name the
 network that reaches the API. An address and port of one list cannot be in the other list, or in
 `listen`, `tls_listen`, `https_listen`, `http_listen`, `acme_http_listen` or `metrics_listen`. An
