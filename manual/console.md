@@ -137,15 +137,15 @@ line with the client address and the name. No line carries a password, a token o
 ## The web console
 
 The web console is a set of web pages inside the binary. It runs in a browser, and it calls the API on the address that
-served it. Turn it on with `console_listen` in `node.toml`. An address without a port takes port 8443:
+served it. Turn it on with `console_listen` in `node.toml`. An address without a port takes port 5343:
 
 ```toml
-console_listen = ["192.168.1.2:8443"]
+console_listen = ["192.168.1.2:5343"]
 tls_certificate_file = "/etc/letsencrypt/live/dns.example.net/fullchain.pem"
 tls_private_key_file = "/etc/letsencrypt/live/dns.example.net/privkey.pem"
 ```
 
-Then open `https://dns.example.net:8443/` in a browser, and log in with an account. [Accounts](accounts.md) says how to
+Then open `https://dns.example.net:5343/` in a browser, and log in with an account. [Accounts](accounts.md) says how to
 make the first administrator.
 
 `console_listen` follows the rules of `api_listen`. It uses the same certificate, the server refuses the same lists for
@@ -171,7 +171,7 @@ machines, and it refuses a longer header with 502. A `location` of the console f
 
 ```nginx
 location / {
-    proxy_pass https://192.168.1.2:8443;
+    proxy_pass https://192.168.1.2:5343;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_buffer_size 16k;
     proxy_buffers 4 16k;
