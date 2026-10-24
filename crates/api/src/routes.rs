@@ -2508,7 +2508,7 @@ pub struct ChangeAccount {
     ),
     request_body(
         content = ServerPatch,
-        description = "The settings to change. Anything left out is left alone, and the comments and the layout of the file survive. A key sent as `null` is taken out of the file, so its default applies, and its commented line from the default file comes back. A key this server does not know is refused rather than ignored, also as `null`. A key of a table, such as `zones`, goes one at a time by its dotted name, such as `zones.default_ttl`: the table sent whole as an object is refused, as `forward` is",
+        description = "The settings to change. Anything left out is left alone, and the comments and the layout of the file survive. A key sent as `null` is taken out of the file, so its default applies, and its commented line from the default file comes back. A key this server does not know is refused rather than ignored, also as `null`. A key of a table, such as `zones`, goes one at a time by its dotted name, such as `zones.default_ttl`: the table sent whole as an object is refused. A list of tables, `forward` or `negative_trust_anchor`, goes whole as a list of objects and replaces every block of it, in place, with the keys in the order of the manual and a key at its default left out. The comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, and an empty list or `null` takes every block out. A list of objects for any other setting is refused",
         example = json!({"max_retries": 4, "zones.default_ttl": 600}),
     ),
     responses(
@@ -5012,7 +5012,11 @@ impl utoipa::PartialSchema for ServerPatch {
             object.description = Some(String::from(
                 "The body of `PATCH /api/server`: the settings of `server.toml` to change, with \
                  each key of `[zones]` by its dotted name. A key that the body leaves out stays \
-                 as it is, and a key sent as `null` goes back to its default.",
+                 as it is, and a key sent as `null` goes back to its default. `forward` and \
+                 `negative_trust_anchor` take the whole list and replace every block of it: the \
+                 comment lines above each block stay by place, and those inside a block are \
+                 lost. A list equal to the one that runs changes nothing, and an empty list or \
+                 `null` takes every block out.",
             ));
             object.properties.remove("zones");
             if let RefOr::T(Schema::Object(zones)) =
@@ -5113,14 +5117,26 @@ pub(crate) fn settings_payload(
                  setting back to its default, send null for the whole of it"
             )));
         }
+        // A list of objects is the whole of an array of tables, such as `forward`, and goes to
+        // no other setting (ADR-092).
+        if let Some(items) = value.as_array()
+            && items.iter().any(serde_json::Value::is_object)
+        {
+            members.push(Payload::Set {
+                path: PathBuf::from(file),
+                setting: setting.clone(),
+                value: tables_as_toml(file, setting, items)?,
+            });
+            continue;
+        }
         let Some(toml) = json_as_toml(value) else {
             // The file can hold a table. This body cannot carry one, because it changes one
             // setting at a time and a table is a group of them. Review found the earlier wording
             // blaming the file for that.
             return Err(Problem::bad_request(format!(
-                "{setting} was sent as a value this body cannot carry. A table, such as a \
-                 [[forward]] or a [[source]], goes in the whole file sent as text/plain. One key \
-                 of a table such as [zones] goes by its dotted name, such as zones.default_ttl"
+                "{setting} was sent as a value this body cannot carry. A list of tables, such \
+                 as forward, goes as a list of objects. One key of a table such as [zones] goes \
+                 by its dotted name, such as zones.default_ttl"
             )));
         };
         members.push(Payload::Set {
@@ -5135,6 +5151,60 @@ pub(crate) fn settings_payload(
     } else {
         Payload::Batch(members)
     })
+}
+
+/// A JSON list of objects as the TOML list of inline tables that a `Set` of an array of tables
+/// carries. A key sent as `null` is left out of its entry. Refused with 400 for a setting of `file`
+/// that takes no tables, for a list that mixes objects with other values, and for an object that
+/// holds an object.
+fn tables_as_toml(
+    file: &str,
+    setting: &str,
+    items: &[serde_json::Value],
+) -> Result<String, Problem> {
+    let takes_tables = config::rules::arrays_of(std::path::Path::new(file))
+        .iter()
+        .any(|array| array.setting == setting);
+    if !takes_tables {
+        return Err(Problem::bad_request(format!(
+            "{setting} was sent as a list of objects, and it takes no tables. Only a list of \
+             tables of the file, such as forward, takes objects"
+        )));
+    }
+    let mut array = toml_edit::Array::new();
+    for (at, item) in items.iter().enumerate() {
+        let Some(object) = item.as_object() else {
+            return Err(Problem::bad_request(format!(
+                "{setting} mixes objects with other values, and each entry of it is an object"
+            )));
+        };
+        let mut entry = toml_edit::InlineTable::new();
+        for (key, member) in object {
+            // A key read as `null`, such as the `note` of a forward that has none, is a key the
+            // entry leaves out, so the list that a read gave goes back as it came.
+            if member.is_null() {
+                continue;
+            }
+            // The place of the key, as the check of the file names it.
+            let place = format!("{setting}[{at}].{key}");
+            if holds_null(member) {
+                return Err(Problem::bad_request(format!(
+                    "{place} holds null in its list, and a list takes values alone. To leave the \
+                     key out of the entry, send null for the whole of it"
+                )));
+            }
+            let Some(value) = json_as_value(member) else {
+                return Err(Problem::bad_request(format!(
+                    "{place} was sent as a value this body cannot carry: an object, or a number \
+                     past what TOML holds. Each key of an entry is a string, a number, a boolean \
+                     or a list of those, or null to leave it out"
+                )));
+            };
+            entry.insert(key, value);
+        }
+        array.push(entry);
+    }
+    Ok(array.to_string())
 }
 
 /// Whether a list in `value`, at any depth, holds `null`.
@@ -11708,6 +11778,174 @@ mod tests {
             held.replace("\nminimum_ttl = 60\n", "\n# minimum_ttl = 0\n")
                 .replace("\n# max_retries = 2\n", "\nmax_retries = 4\n")
         );
+    }
+
+    /// A `PUT` of `server.toml` with this text, which must apply.
+    async fn put_server(router: &Router, text: &str) {
+        let request = signed()
+            .method("PUT")
+            .uri("/api/server")
+            .header("content-type", "text/plain")
+            .body(Body::from(text.to_string()))
+            .unwrap();
+        let (status, body) = call(router, request).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    /// A list of forwards replaces the `[[forward]]` blocks of `server.toml`. The list that the
+    /// read gave, with each default filled in, keeps the bytes and spends no revision. A new list
+    /// writes blocks with `suffix` first and no line for a key at its default, keeps the comment
+    /// above each block by place as the count stays and shrinks, and reads back as sent. With a
+    /// scalar, it is one revision. An empty list and `null` take every block out.
+    #[tokio::test]
+    async fn a_list_of_forwards_replaces_the_blocks() {
+        let (_dir, router, manager) = served();
+        let text = "max_retries = 4\n\n# first\n[[forward]]\nsuffix = \"a.lan\"\n# in a\n\
+                    to = [\"192.0.2.1\"]\n\n# second\n[[forward]]\nsuffix = \"b.lan\"\n\
+                    to = [\"192.0.2.2\"] # in b\n";
+        put_server(&router, text).await;
+        let held = server_text(&manager);
+        let revision = manager.generations().current().unwrap();
+        let (_, body) = call(&router, get("/api/server")).await;
+        let read: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(read["forward"][0]["dnssec"], "validate", "{body}");
+        let same = serde_json::json!({ "forward": read["forward"] }).to_string();
+        let (status, answer) = call(&router, patch(&same)).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(server_text(&manager), held);
+        assert_eq!(manager.generations().current().unwrap(), revision);
+
+        let two = r#"{"forward": [{"to": ["192.0.2.3"], "dnssec": "validate", "suffix": "c.lan"},
+                                  {"suffix": "d.lan", "to": ["192.0.2.4"], "dnssec": "insecure"}]}"#;
+        let (status, answer) = call(&router, patch(two)).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(
+            server_text(&manager),
+            "max_retries = 4\n\n# first\n[[forward]]\nsuffix = \"c.lan\"\nto = [\"192.0.2.3\"]\n\n\
+             # second\n[[forward]]\nsuffix = \"d.lan\"\nto = [\"192.0.2.4\"]\ndnssec = \"insecure\"\n"
+        );
+        let (_, body) = call(&router, get("/api/server")).await;
+        let read: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(read["forward"][0]["suffix"], "c.lan.", "{body}");
+        assert_eq!(read["forward"][1]["dnssec"], "insecure", "{body}");
+
+        let one = r#"{"max_retries": 5, "forward": [{"suffix": "e.lan", "to": ["192.0.2.5"]}]}"#;
+        let before = manager.generations().current().unwrap().unwrap();
+        let (status, answer) = call(&router, patch(one)).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(manager.generations().current().unwrap(), Some(before + 1));
+        assert_eq!(
+            server_text(&manager),
+            "max_retries = 5\n\n# first\n[[forward]]\nsuffix = \"e.lan\"\nto = [\"192.0.2.5\"]\n"
+        );
+        for empty in [r#"{"forward": []}"#, r#"{"forward": null}"#] {
+            let (status, answer) = call(&router, patch(one)).await;
+            assert_eq!(status, StatusCode::OK, "{answer}");
+            let (status, answer) = call(&router, patch(empty)).await;
+            assert_eq!(status, StatusCode::OK, "{empty}: {answer}");
+            let text = server_text(&manager);
+            assert_eq!(text, "max_retries = 5\n\n# first\n", "{empty}");
+        }
+    }
+
+    /// A list of negative trust anchors that the read gave goes back as no change, though the read
+    /// spells `until` in UTC as a string and the file wrote it as a TOML date. A new `until` more
+    /// than 7 days ahead is a 422, and the file stays.
+    #[tokio::test]
+    async fn a_list_of_anchors_read_back_is_no_change() {
+        let (_dir, router, manager) = served();
+        let ahead = |days: u64| {
+            let at = std::time::SystemTime::now() + std::time::Duration::from_secs(days * 86_400);
+            config::moment::to_datetime(at).to_string()
+        };
+        let text = format!(
+            "[[negative_trust_anchor]]\nsuffix = \"broken.example\"\nuntil = {}\n",
+            ahead(1)
+        );
+        put_server(&router, &text).await;
+        let held = server_text(&manager);
+        let revision = manager.generations().current().unwrap();
+        let (_, body) = call(&router, get("/api/server")).await;
+        let read: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            read["negative_trust_anchor"][0]["suffix"], "broken.example.",
+            "{body}"
+        );
+        let same = serde_json::json!({ "negative_trust_anchor": read["negative_trust_anchor"] });
+        let (status, answer) = call(&router, patch(&same.to_string())).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(server_text(&manager), held);
+        assert_eq!(manager.generations().current().unwrap(), revision);
+        let far = serde_json::json!({ "negative_trust_anchor":
+            [{"suffix": "broken.example", "until": ahead(8)}] });
+        let (status, answer) = call(&router, patch(&far.to_string())).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+        assert!(answer.contains("7 days"), "{answer}");
+        assert_eq!(server_text(&manager), held);
+        assert_eq!(manager.generations().current().unwrap(), revision);
+    }
+
+    /// A list of objects is refused where the file cannot take it, and refused whole: an unknown
+    /// key of an entry is a 422 that names `forward`, a nested object and a list that mixes objects
+    /// with values are a 400, 33 forwards are a 422, and a list of objects for `rebind_allow` is a
+    /// 400. A bad entry beside a scalar leaves both undone, and no revision is spent.
+    #[tokio::test]
+    async fn a_bad_list_of_forwards_is_refused_whole() {
+        let (_dir, router, manager) = served();
+        let held = server_text(&manager);
+        let before = manager.generations().current().unwrap();
+        let many: Vec<serde_json::Value> = (0..33)
+            .map(|at| serde_json::json!({"suffix": format!("s{at}.lan"), "to": ["192.0.2.1"]}))
+            .collect();
+        let many = serde_json::json!({ "forward": many }).to_string();
+        for (body, refused) in [
+            (
+                r#"{"max_retries": 5, "forward": [{"suffix": "a.lan", "to": ["192.0.2.1"], "nosuch": 1}]}"#,
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                r#"{"forward": [{"suffix": "a.lan", "to": {"a": 1}}]}"#,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                r#"{"forward": [{"suffix": "a.lan", "to": ["192.0.2.1"]}, 3]}"#,
+                StatusCode::BAD_REQUEST,
+            ),
+            (many.as_str(), StatusCode::UNPROCESSABLE_ENTITY),
+            (
+                r#"{"rebind_allow": [{"suffix": "a.lan"}]}"#,
+                StatusCode::BAD_REQUEST,
+            ),
+        ] {
+            let (status, answer) = call(&router, patch(body)).await;
+            assert_eq!(status, refused, "{body}: {answer}");
+            if status == StatusCode::UNPROCESSABLE_ENTITY {
+                assert!(answer.contains("forward"), "{answer}");
+            }
+        }
+        let (_, answer) = call(&router, patch(r#"{"rebind_allow": [{"a": 1}]}"#)).await;
+        assert!(answer.contains("takes no tables"), "{answer}");
+        // A key of an entry is named by its place, and a null inside its list says so.
+        for (body, said) in [
+            (
+                r#"{"forward": [{"suffix": "a.lan", "to": ["192.0.2.1"]}, {"suffix": "b.lan", "to": ["192.0.2.1", null]}]}"#,
+                "forward[1].to holds null in its list",
+            ),
+            (
+                r#"{"forward": [{"suffix": "a.lan", "to": {"a": 1}}]}"#,
+                "forward[0].to was sent as a value this body cannot carry",
+            ),
+            (
+                r#"{"forward": [{"suffix": "a.lan", "to": [18446744073709551615]}]}"#,
+                "forward[0].to was sent as a value this body cannot carry",
+            ),
+        ] {
+            let (status, answer) = call(&router, patch(body)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {answer}");
+            assert!(answer.contains(said), "{body}: {answer}");
+        }
+        assert_eq!(server_text(&manager), held);
+        assert_eq!(manager.generations().current().unwrap(), before);
     }
 
     /// The health answer lists each frozen zone, and notes a zone frozen for more than a day,

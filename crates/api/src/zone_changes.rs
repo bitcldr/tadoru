@@ -2388,6 +2388,19 @@ mod tests {
         assert_eq!(meta(), made);
     }
 
+    /// `zone.toml` takes no list of tables in a `PATCH`, so a list of objects for `update.allow`
+    /// is a 400 and spends no revision, rather than an inline list that nobody designed.
+    #[tokio::test]
+    async fn a_list_of_objects_for_a_zone_is_refused() {
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        let before = manager.generations().current().unwrap();
+        let body = r#"{"update.allow": [{"from": ["192.0.2.1"], "types": ["A"]}]}"#;
+        let (status, _, answer) = call(&router, patch("static-zone", body, &[])).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+        assert!(answer.contains("takes no tables"), "{answer}");
+        assert_eq!(manager.generations().current().unwrap(), before);
+    }
+
     /// A change of a frozen zone with a key that `zone.toml` cannot hold meets the freeze first: a
     /// 409 `zone-frozen` rather than the 422 of the file.
     #[tokio::test]

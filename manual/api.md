@@ -3319,7 +3319,7 @@ One revision, as the history shows it.
 
 ### ServerPatch
 
-The body of `PATCH /api/server`: the settings of `server.toml` to change, with each key of `[zones]` by its dotted name. A key that the body leaves out stays as it is, and a key sent as `null` goes back to its default.
+The body of `PATCH /api/server`: the settings of `server.toml` to change, with each key of `[zones]` by its dotted name. A key that the body leaves out stays as it is, and a key sent as `null` goes back to its default. `forward` and `negative_trust_anchor` take the whole list and replace every block of it: the comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, and an empty list or `null` takes every block out.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |

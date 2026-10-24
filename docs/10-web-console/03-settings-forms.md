@@ -80,10 +80,13 @@ ones a reader of RFC 7396 expects, so the body keeps them.
 
 RFC 7396 is `partial` in the RFC index. Tasks 7, 8a and 8b built `null` of a setting in the three routes
 `PATCH /api/server`, `PATCH /api/node` and `PATCH /api/zones/{id}`. A key of a table goes by its
-dotted name. What waits is an array of tables, which takes no `null` and no array of objects yet
-(task 9). The deviations are the ones above: the body is not a merge patch, and a key of a table
-goes by its dotted name. A `null` of a key that the target does not hold is no change, as RFC 7396
-says. A key that the file cannot hold is refused, though.
+dotted name. Task 9 built the arrays of tables of `server.toml`: a list of objects replaces the
+array whole, and `null` takes it out. The arrays of `blocking.toml` and `clients.toml` wait for
+their routes (`05-blocking-and-clients.md`). The deviations are the ones above: the body is not a
+merge patch, and a key of a table goes by its dotted name. A `null` of a key that the target does
+not hold is no change, as RFC 7396 says. A key that the file cannot hold is refused, though. A
+`null` of a key inside an entry of a list leaves the key out of the entry, so the list that a read
+gave goes back as it came. RFC 7396 has no `null` inside an array, which it replaces as it is.
 
 ## Design
 
@@ -432,8 +435,10 @@ applies. This is RFC 7396 section 2.
   deeper than one table is refused too. `names_a_table` refuses a key that names a table or an array
   of tables of the file, whether the file holds it or not. Such a key has a rule of `Limit::Tables`,
   such as `forward`, or rules of keys under it, such as `zones`. `update` of `zone.toml` is one too.
-  A key that only another table holds is not found. The Design did not say how a key that the file
-  does not hold meets the refusal of an unknown key, so `check_known` was added. It reads the file
+  Since task 9, an `Unset` of a setting of `arrays_of` goes to the blocks before this refusal, so
+  it refuses `zones` and `update` alone. A key that only another table holds is not found. The
+  Design did not say how a key that the file does not hold meets the refusal of an unknown key, so
+  `check_known` was added. It reads the file
   with that key alone in it, through the `deny_unknown_fields` of its raw type. Only the refusal of
   an unknown field counts, so a key the file can hold is no change. In a frozen zone, a key that is
   not there is no change too, and answers 200 as a `Set` of the running value does. A key that the
@@ -464,7 +469,7 @@ RFC 7396 section 2 again: an array is replaced whole.
   outside an array is still refused: `zones` goes by its dotted keys.
 - An array of objects goes only to a setting that its rule marks `Limit::Tables`. For any other
   setting, `settings_payload` refuses it with 400, naming the setting, before a revision number is
-  spent. It asks `config::rules::tables_of(file)` for the settings that take one.
+  spent. It asks `config::rules::arrays_of(file)` for the settings that take one.
   `PATCH /api/zones/{id}` shares `settings_payload`, and `zone.toml` has no rule of that kind. So
   `"update.allow": [{...}]` there is refused, rather than written as an inline array that nobody
   designed.
@@ -502,6 +507,41 @@ RFC 7396 section 2 again: an array is replaced whole.
   apply to it (`07-dnssec-validation/04-trust-anchors.md`).
 - `If-Match` is what keeps two forms from replacing each other's entries. The console sends it on
   every save (console ADR-023).
+
+What task 9 built differs from the plan above in these places:
+
+- `json_as_value` is as it was. `tables_as_toml` in `crates/api/src/routes.rs` turns a list of
+  objects into the TOML text of a list of inline tables, which a `Payload::Set` of the setting
+  carries. No new payload: a `Set` of a setting of `config::rules::arrays_of(file)` goes to
+  `command/blocks.rs`, and so does an `Unset` of one. A member sent as `null` is left out of its
+  entry, because `GET /api/server` answers `"note": null` for a forward with no note.
+- `arrays_of` gives an `ArrayOfTables`: the setting, the rules of the keys of one entry, and
+  `same`, a `rules::Same` with one variant per file that holds the comparison of two checked
+  files. So an array cannot be added without its comparison, and `05-blocking-and-clients.md`
+  adds a variant for each of its files. A test holds `arrays_of` to the settings of
+  `Limit::Tables` of each file.
+- `same_tables` is private to `command/blocks.rs`. It reads both texts with the check of the file
+  that the variant of `same` names. The checked types already derived `PartialEq`.
+- A key that no rule of the table names is refused before the write, by its place, such as
+  `forward[0].nosuch`, with the keys that the block takes.
+- The blocks are written in the text, not through a document of `toml_edit`. Each new block takes
+  the place of the old block at its place, from its header line to the end of the line of its last
+  value. A new block past the old ones goes at the end of the file, after a blank line, where no
+  table follows the last block, so a comment below the last block stays below the blocks. Where a
+  table follows, it goes after the last block. A file with no block gets the blocks at its end,
+  after a blank line, so they stay below every commented setting of the file as it ships. A block
+  that is taken out goes with the comment lines above it, except the first, which keeps its
+  comments and loses the blank lines right above it. So blocks written to a file with none, and
+  taken out again, give the file back byte for byte. The result must read as the old file with
+  this one setting holding the blocks, or the change is refused.
+- A setting that the file writes in another form, such as an inline `forward = [{ ... }]`, and a
+  block that holds a table of its own, are refused with the advice to send the whole file. An
+  empty list on an inline `forward = []` is no change.
+- A refusal of a key of an entry in the API names its place, such as `forward[1].to`, as the
+  check of the file does. A `null` inside a list of an entry gets the words of a `null` inside a
+  list.
+- An `until` sent as JSON is a string, so a changed one is written in quotes. The check reads it
+  as the same moment.
 
 The whole answer of `GET /api/server` does not go back through a `PATCH` unchanged, and this file
 does not promise it. The answer carries `zones` as an object, which the body takes only by dotted
@@ -663,7 +703,7 @@ the build. It also updates the manual page that names the route or the setting.
 - [x] `replace_blocks` writes the `[[name]]` blocks of a `Limit::Tables` setting: in the order of
       the rules, the keys at their default left out, the comments above each block by place, and
       an equal array changes nothing. An `Unset` takes every block out. Tests in `config`.
-- [ ] Arrays of tables in `PATCH`. Objects in an array go to a `Limit::Tables` setting alone, and
+- [x] Arrays of tables in `PATCH`. Objects in an array go to a `Limit::Tables` setting alone, and
       an empty array or `null` takes every block out. This closes the open task of
       `03-config-store-and-api/09-http-api.md`, which the main agent ticks there with a note on the
       blocks. ADR-092 is in `docs/00-project/02-decisions.md`, and `05-storage-layout.md` gains its

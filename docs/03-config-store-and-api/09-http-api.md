@@ -462,14 +462,19 @@ history must not delay a configuration change.
 - [x] The entity tag names the record of its revision, and the applier checks it under its lock, so
       a tag from before a restore, a bare revision and a weak tag are a conflict (ADR-099, decided
       by the maintainer on 2026-10-20).
-- [ ] An array of tables through the JSON body of a `PATCH`. `json_as_value` refuses a JSON
+- [x] An array of tables through the JSON body of a `PATCH`. `json_as_value` refuses a JSON
       object, because a table is a group of settings rather than a value. So `[[source]]`,
       `[[block]]`, `[[allow]]`, `[[client]]`, `[[group]]`, `[[regex]]` and `[[forward]]` are sent
       as file text instead. The schema names every one of them, so a caller reads a field they
       cannot set. One change covers all seven: a JSON object becomes an inline table. The cost is
       the layout. A hand-written `[[forward]]` block comes back as `forward = [{ ... }]`, so the
       manual page has to say so (`04-blocking-and-first-deploy/12-reverse-forwarding.md` raised
-      it).
+      it). Built otherwise by task 9 of `10-web-console/03-settings-forms.md` (ADR-092): a list of
+      objects replaces the array whole as `[[name]]` blocks, not as an inline array, so the blocks
+      that a person wrote stay blocks, and the comment lines above each block stay by place. It
+      serves `[[forward]]` and `[[negative_trust_anchor]]` of `server.toml`. The arrays of
+      `blocking.toml` and `clients.toml` take the same code with their rules and routes, in
+      `10-web-console/05-blocking-and-clients.md`.
 - [ ] Every closed vocabulary in an answer is a schema enum rather than a `String` with
       the words in a doc comment. Eight fields spell one that way today, including
       `SourceReport::state`, `Revision::state` and `ClientGroup::sources`. A caller
