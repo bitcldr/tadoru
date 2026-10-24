@@ -36,7 +36,11 @@ export default function SetupPage() {
     <main className="mx-auto flex w-full max-w-sm flex-1 flex-col justify-center gap-6 px-4 py-8">
       <h1 className="text-2xl font-semibold">{t("setup.title")}</h1>
       {view === "reading" ? <Loading rows={3} className="h-10" /> : null}
-      {view === "done" ? <p className="text-sm">{t("setup.exists")}</p> : null}
+      {view === "done" ? (
+        <p role="status" className="text-sm">
+          {t("setup.exists")}
+        </p>
+      ) : null}
       {view === "new-token" ? (
         <p role="status" className="border-ochre/40 bg-ochre/10 rounded-lg border p-4 text-sm">
           {t("setup.newToken")}
