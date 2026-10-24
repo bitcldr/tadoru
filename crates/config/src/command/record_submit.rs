@@ -19,6 +19,7 @@ mod settle;
 pub(in crate::command) use settle::Barrier;
 
 pub(in crate::command) use settle::OwedResult;
+pub(in crate::command) use settle::settled_words;
 #[cfg(test)]
 pub(in crate::command) use settle::{CRASH_AFTER, FAULT, Fault, LandStep};
 
