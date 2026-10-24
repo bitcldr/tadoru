@@ -87,17 +87,26 @@ export type Built = { ok: true; entry: Entry } | { ok: false; errors: Record<str
 // The entry of the inputs. It starts from the entry that the dialog opened,
 // so a member that the console does not know stays. An empty text or list
 // leaves its member out, and so does a switch or a choice at the value of
-// the server that the entry did not hold. A required member that is empty
-// gives an error under its input. The server checks the rest.
+// the server that the entry did not hold. The read answers a member that the
+// file leaves out as null, and an empty input keeps that null, so an entry
+// that the user did not change equals the read. An end that names the same
+// instant as before keeps its text, seconds and all. A required member that
+// is empty gives an error under its input. The server checks the rest.
 export function entryOf(table: TableKey, inputs: EntryInputs, before: Entry = {}): Built {
   const entry: Record<string, unknown> = { ...before }
   const errors: Record<string, Phrase> = {}
   for (const member of TABLE_MEMBERS[table]) {
     const value = memberValue(member, inputs[member.key])
-    const kept = Object.hasOwn(before, member.key)
-    if (value === undefined || (value === member.fallback && !kept)) {
-      delete entry[member.key]
-      if (member.required && value === undefined) errors[member.key] = { key: "settings.table.required", values: {} }
+    const old = before[member.key]
+    const kept = old !== undefined && old !== null
+    if (member.required && value === undefined) errors[member.key] = { key: "settings.table.required", values: {} }
+    if (sameInstant(member, value, old)) {
+      entry[member.key] = old
+    } else if (value === undefined || (value === member.fallback && !kept)) {
+      // A member that the read gave as null stays null, so the entry still
+      // equals the read. The server leaves out a member sent as null.
+      if (old === null) entry[member.key] = null
+      else delete entry[member.key]
     } else {
       entry[member.key] = value
     }
@@ -119,6 +128,12 @@ export function entrySummary(table: TableKey, entry: Entry): Phrase {
     : { key: "settings.table.until", values: { time: formatHourOfDate(until) } }
 }
 
+function sameInstant(member: Member, value: unknown, old: unknown): boolean {
+  if (member.kind !== "time" || typeof value !== "string" || typeof old !== "string") return false
+  const ms = Date.parse(value)
+  return !Number.isNaN(ms) && ms === Date.parse(old)
+}
+
 function memberValue(member: Member, input: string | boolean | undefined): unknown {
   if (member.kind === "switch") return input === true
   const text = typeof input === "string" ? input.trim() : ""
@@ -134,14 +149,16 @@ function memberValue(member: Member, input: string | boolean | undefined): unkno
 }
 
 // "2026-10-25T18:00:00Z" as the value of a datetime-local input in the zone
-// of the browser, such as "2026-10-25T14:00". A text that is not a time
-// stays, so the user sees it.
+// of the browser, such as "2026-10-25T14:00", with the seconds where they
+// are not zero. A text that is not a time gives an empty input, and the
+// required error then asks for a time.
 function localTime(text: string): string {
   const ms = Date.parse(text)
-  if (Number.isNaN(ms)) return text
+  if (Number.isNaN(ms)) return ""
   const date = new Date(ms)
   const pad = (n: number) => String(n).padStart(2, "0")
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
+  const seconds = date.getSeconds() === 0 ? "" : `:${pad(date.getSeconds())}`
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}${seconds}`
 }
 
 // The value of a datetime-local input, a time of the browser, in UTC with

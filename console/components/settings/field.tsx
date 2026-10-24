@@ -64,7 +64,8 @@ export function Setting(props: SettingProps) {
   return (
     <Field className={cn(ROW, mark)}>
       <FieldLabel
-        htmlFor={editable ? id : undefined}
+        id={`${id}-label`}
+        htmlFor={editable && field.kind !== "table" ? id : undefined}
         className={cn(LABEL, editable && field.kind !== "switch" && LABEL_BESIDE_INPUT)}
       >
         {t(`${names}.label`)}
@@ -76,6 +77,7 @@ export function Setting(props: SettingProps) {
         ) : null}
         {field.kind === "table" ? (
           <TableField
+            id={id}
             field={field}
             value={value}
             input={tableInput(field, value, shownInput(field, input))}
