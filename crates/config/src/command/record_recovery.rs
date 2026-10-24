@@ -14,6 +14,7 @@ mod rows;
 mod settle;
 mod start;
 mod stops;
+mod version;
 mod way_out;
 
 pub(in crate::command) use after::Recovering;

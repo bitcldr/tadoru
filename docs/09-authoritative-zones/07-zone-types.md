@@ -1983,7 +1983,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
 - [x] The record change of ADR-095, task 8b1b: `config`: the rule of the head of a version is one
       function of `view.rs` (`head_in`, `version_with`), which the view reads, and the file of a
       reading keeps its header. No change of behavior. Tests: those of the view.
-- [ ] The record change of ADR-095, task 8b1c: `config`: the version of a change that a start
+- [x] The record change of ADR-095, task 8b1c: `config`: the version of a change that a start
       settles after its replay comes from the function of Decision 7, with the files of the
       revision of its row and the history of its own journal up to its place
       (`record_recovery/version.rs`). A cut at the place keeps the version, from the replacement
