@@ -756,6 +756,16 @@ problem (`RecordProblem`). The main agent chose the tokens `bad-request`, `unrea
 `wrong-content-type` and `too-many-lines` on 2026-10-24 (plan of task 10, Q14), for the
 maintainer to confirm.
 
+As built (task 10f), `api::zone_records::answer` sends each answer of config. A stored answer goes
+out as its row keeps it: its status, its `ETag`, and its octets, as `application/json` for a change
+and `application/problem+json` for a problem. Every other answer is a `RecordProblem` of the rule
+that config names, with the rule as its `rule` member; a `503` with no rule is `unavailable`, the
+type that `GET /api/zones/{id}/records` gives for records that are not known. `Retry-After` is the
+time that config gives, at least 1 second, so a time of 0 never makes a client send again at once;
+a `429` with no time waits a day, and `audit-full` with no time one tick of 60 seconds. No other
+answer carries one. A `500` that no row keeps, and `ids-taken`, log an error with the rule and the
+zone, and never the key, the body or `If-Match`.
+
 The working sets of an update give a record change four things more: the record that a set holds
 as the zone wrote it, whether an add would replace a record of its set, the lifetime of a whole
 set, and a serial that moves for a change of the records turned off alone, where the caller says so.
@@ -2205,11 +2215,12 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       after every line reads; and a property test that no body or header makes the reader panic,
       each header missing, sent twice or of octets of any kind, and that every refusal is of the
       closed set of statuses and types.
-- [ ] The record change of ADR-095, task 10f: `api`: the answers of a change
+- [x] The record change of ADR-095, task 10f: `api`: the answers of a change
       (`zone_records/answer.rs`): each `RecordChangeAnswer` as its status, type, title, body, `ETag`
       and `Retry-After`, and the quota scope of a caller. `OverQuota` is `429` with `Retry-After`,
       one day where none is known. `AuditFull`, `PinnedZone` and `PinnedServer` are `503`
       `audit-full`, each with `Retry-After`, one tick of 60 seconds where none is known.
+      The title of `recovery-owed` names no way out, which its detail gives.
       `manual/troubleshooting.md` gains the answers of a change of records through the API and the
       way on after each. Tests: each kind of answer, `429` with no time as a day and with a time as
       that time and at least 1, `audit-full` with no time as 60, `recovery-owed` with no
