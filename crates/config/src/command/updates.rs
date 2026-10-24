@@ -12245,6 +12245,96 @@ pub(super) mod tests {
         }
     }
 
+    /// An `Unset` of a key of a frozen zone meets the freeze as a `Set` of the key does: a key
+    /// the file holds, a key it does not hold, so that the files do not change, and a key that
+    /// cannot be taken out, so that the files do not build. Each is [`CommandError::Frozen`], and
+    /// the file stays as it was.
+    #[test]
+    fn an_unset_of_a_frozen_zone_meets_the_freeze_as_a_set_does() {
+        let (_dir, manager, _live) = serving();
+        static_zone(&manager);
+        let id = zone::ZoneId::new("static-test").unwrap();
+        manager
+            .freeze(&id, super::super::tests::id("freeze"), operator(), 320)
+            .unwrap();
+        let revision = manager.generations.current().unwrap();
+        let meta = zone_file("static-test", "zone.toml");
+        let before = manager.files_of(revision.unwrap()).unwrap()[&meta].clone();
+        let unset = |setting: &str| Payload::Unset {
+            path: meta.clone(),
+            setting: setting.into(),
+        };
+        let set = Payload::Set {
+            path: meta.clone(),
+            setting: String::from("kind"),
+            value: String::from("\"primary\""),
+        };
+        for (name, payload) in [
+            ("set", set),
+            ("unset", unset("kind")),
+            ("absent", unset("enabled")),
+            ("unwritable", unset("nosuch.key")),
+            ("batch", Payload::Batch(vec![unset("kind")])),
+        ] {
+            let error = manager
+                .submit(super::super::tests::command(name, payload), 330)
+                .expect_err("a change of a frozen zone");
+            assert!(matches!(error, CommandError::Frozen(_)), "{name}: {error}");
+            assert_eq!(manager.generations.current().unwrap(), revision, "{name}");
+        }
+        let after = manager.files_of(revision.unwrap()).unwrap()[&meta].clone();
+        assert_eq!(after, before);
+    }
+
+    /// An `Unset` of a key of `zone.toml` of a zone with an update policy meets the rule of a hand
+    /// edit as a `Set` does. Through a command, both of the same key pass, because neither moves
+    /// the apex, and the zone keeps its policy. No `Unset` can move an apex, so the refusal is
+    /// shown where the rule reads the zone of the running revision and it does not read: the
+    /// rule reads the path of the `Unset`, and refuses it as it refuses a `Set`.
+    #[test]
+    fn an_unset_of_a_dynamic_zone_meets_the_rule_of_a_hand_edit() {
+        let (_dir, manager, live) = serving();
+        let meta = zone_file("example-test", "zone.toml");
+        let set = Payload::Set {
+            path: meta.clone(),
+            setting: String::from("default_ttl"),
+            value: String::from("600"),
+        };
+        let unset = Payload::Unset {
+            path: meta.clone(),
+            setting: String::from("default_ttl"),
+        };
+        generation(&manager, "set", set.clone(), 300);
+        generation(&manager, "unset", unset.clone(), 310);
+        let revision = manager.generations.current().unwrap().unwrap();
+        let text = manager.files_of(revision).unwrap()[&meta].0.clone();
+        assert_eq!(String::from_utf8(text).unwrap(), ZONE_META);
+        let id = zone::ZoneId::new("example-test").unwrap();
+        let served = live.load();
+        let zone = served.zones.iter().find(|zone| zone.id() == &id).unwrap();
+        assert!(zone.policy().is_some());
+
+        let mut parent = manager.recorded_generation(revision).unwrap().unwrap();
+        parent
+            .manifest
+            .iter_mut()
+            .find(|entry| entry.path == meta)
+            .unwrap()
+            .digest = [0; 32];
+        let files = manager.files_of(revision).unwrap();
+        for payload in [set, unset] {
+            let error = manager
+                .check_hand_edit(&payload, Some(&parent), &files)
+                .expect_err("nothing says what the edit changes");
+            assert!(
+                error
+                    .to_string()
+                    .contains("zone example-test of the running revision does not read"),
+                "{payload:?}: {error}"
+            );
+        }
+    }
+
     /// `submit_on` answers a repeat that the ledger holds before it looks at its base, records
     /// nothing where its base moved, and applies where its base runs.
     #[test]

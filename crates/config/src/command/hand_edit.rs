@@ -649,10 +649,6 @@ enum Changes {
     Unbound,
 }
 
-/// Every path that `payload` edits as a person does: writes, deletes or sets, the members of a
-/// batch included. A thaw, a checkpoint and a rollback are no edit of this kind: the thaw and the
-/// checkpoint carry the files that the server made for the zone, and a rollback puts back the
-/// files of a revision that ran.
 /// What a cut does for the freeze in which the journal of a stopped zone ends
 /// ([`ConfigManager::freeze_cut`]).
 enum FreezeCut {
@@ -664,18 +660,31 @@ enum FreezeCut {
     Refused,
 }
 
+/// Every path that `payload` edits as a person does: writes, deletes, sets or unsets, the members of a
+/// batch included. A thaw, a checkpoint and a rollback are no edit of this kind: the thaw and the
+/// checkpoint carry the files that the server made for the zone, and a rollback puts back the
+/// files of a revision that ran.
 fn edited_paths<'a>(payload: &'a Payload, out: &mut Vec<&'a Path>) {
     match payload {
         Payload::ReplaceFile { path, .. }
         | Payload::CreateFile { path, .. }
         | Payload::DeleteFile { path }
-        | Payload::Set { path, .. } => out.push(path),
+        | Payload::Set { path, .. }
+        | Payload::Unset { path, .. } => out.push(path),
         Payload::Batch(members) => {
             for member in members {
                 edited_paths(member, out);
             }
         }
-        _ => {}
+        // A thaw is the way in of the edits of a frozen zone, and the rest change no file of a
+        // zone by hand. Every variant is named, so a new one meets this `match`.
+        Payload::Rollback { .. }
+        | Payload::Checkpoint { .. }
+        | Payload::Thaw { .. }
+        | Payload::Adopt
+        | Payload::ZoneUpdate { .. }
+        | Payload::AcmeRecord(_)
+        | Payload::RecordChange(_) => {}
     }
 }
 

@@ -78,6 +78,11 @@ The body is not a merge patch. Its content type stays `application/json`. A key 
 its dotted name, such as `zones.default_ttl`, not as a nested object. The two rules above are the
 ones a reader of RFC 7396 expects, so the body keeps them.
 
+RFC 7396 is `partial` in the RFC index. What landed is the `Unset` of a setting at the top of a file
+in `config` (task 7). What waits is `null` in the API, the keys of a table (task 8) and the arrays
+of tables (task 9). The deviations are the ones above: the body is not a merge patch, and a key of a
+table goes by its dotted name.
+
 ## Design
 
 ### The rules of a setting
@@ -410,6 +415,19 @@ applies. This is RFC 7396 section 2.
   - A key of a table, such as `zones.retry`, follows the same rule inside its table. The header of
     the table stays, also where the table is then empty.
   - An array of tables follows the rule of the next section.
+- Task 7 built the variant and the cut of the text, and task 8 adds the rest. `unset_in_text` cuts
+  the text at the place that the parser gives the key and the value. The cut runs from the line of
+  the key to the end of the line of the value, with the comment after the value. A byte order mark
+  in front of the first line stays. It does not write a document out again: there the comment above
+  a key belongs to the key, and goes with it. Until task 8, a dotted key such as `zones.retry` is
+  refused, and so is a key that names a table. A key that only a table holds, or only an inline
+  table, is not found, so the text comes back as it is. The documented commented line comes back in
+  task 8 too. Until then, the key goes and its documented line goes with it. `edited_paths` and
+  `is_hand_edit` name every variant. `holds_zone_update` is `no_revision_reason` in the code. It,
+  `deletions_in`, the payload `match` of `stage_and_flip` and the `match` of `command/thaw.rs` keep
+  their wildcard arms. An `Unset` gets what the column "After" says through them. The `match` of
+  `command/thaw.rs` never meets an `Unset`, because the `Thaw` arm of `apply_payload` refuses any
+  member that is not a whole file.
 - So an `Unset` of a key of a frozen `zone.toml` is refused as a `Set` of it is, and an `Unset` of
   a key of a dynamic zone meets the rule of a hand edit as a `Set` does
   (`09-authoritative-zones/06-freeze-thaw.md`).
@@ -616,7 +634,7 @@ the build. It also updates the manual page that names the route or the setting.
       from `ClockGate::window`. `manual/configuration.md` says where a restart is named,
       and that the log names each of the four changes that wait, which closes item 13 of section H
       of the gaps file. (#333)
-- [ ] `Payload::Unset` in `config`: the variant, its hash and its summary, every arm of every
+- [x] `Payload::Unset` in `config`: the variant, its hash and its summary, every arm of every
       `match`, and the seven `match`es of the table above, with no wildcard arm in `edited_paths`
       and `is_hand_edit`. `unset_in_text` takes the key out and keeps the comment lines above it.
       Tests through a `Command`: the frozen zone, the dynamic zone, and the batch.
