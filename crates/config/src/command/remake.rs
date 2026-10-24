@@ -562,7 +562,8 @@ impl ConfigManager {
     ///
     /// It reads the zone through [`ConfigManager::prepare_journal_command`], which finishes what
     /// an earlier writer left and refuses what every journal command refuses. It refuses a zone
-    /// with an anchor that the start does not stop for its journal. A stop for a check of the set
+    /// with an anchor that the start does not stop for its journal or for a change of records
+    /// ([`ConfigManager::records_stop_of`]). A stop for a check of the set
     /// is no stop for the journal. With an anchor the remake replaces the current journal. With
     /// no anchor it replaces the journal of the zone that the file holds, where that has no link
     /// out, or else the last journal that the ledger records for the zone, where that has no link
@@ -645,7 +646,11 @@ impl ConfigManager {
         if let Err(super::updates::Stop::Failed(reason)) = reading {
             return Err(JournalCommandError::Unreadable(reason));
         }
-        if let Ok(one) = reading {
+        // The recovery of the start stops the zone for a change of records, and a remake is a way
+        // out (ADR-170, R8AA-002).
+        if let Ok(one) = reading
+            && self.records_stop_of(id, &read.unfinished).is_none()
+        {
             let reason = one.at_files.map_or_else(String::new, |reason| {
                 format!(". The start serves its files: {reason}")
             });

@@ -641,9 +641,14 @@ the zone again. Where `control.sqlite` cannot say whether the journal of a chang
 its zone, the start checks no change of that zone and stops it the same way, and the reason says
 `cannot say whether a journal`. Where the start reads the journal of a zone and stops it too, the
 reason gives the reason of the start first, then `The replay of the start stops it too:` and the
-reason of the journal. Where the new journal of a zone, which a cut or a remake left, does not finish at
-the start, the reason says `the new journal of the zone does not finish`, and the next start tries
-it again.
+reason of the journal. Stop the server, run `tadoru zone journal cut <zone-id> --at <sequence>` with a
+sequence below the place of the change, or `tadoru zone journal remake <zone-id>`, and start the
+server. Each takes a zone that the start stops for a change of records, and the next start settles
+each change of the zone that waits as 500 `unknown`. Where the base of the journal is past the place
+of the change, a cut below the place is below the base, so remake the journal. A journal that ends
+in a freeze keeps it: neither command drops a freeze. Where the new journal of a zone, which a cut
+or a remake left, does not finish at the start, the reason says `the new journal of the zone does
+not finish`, and the next start tries it again.
 
 The start stops every zone where nothing says which journal a change of records can change. The
 reason says `cannot tell which journal`, with the cause:
