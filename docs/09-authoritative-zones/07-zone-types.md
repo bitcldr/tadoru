@@ -1924,7 +1924,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       that keeps the frame and one that drops it, a remake, another holder of the place, a frame
       lost after a cut or after its witness, a base past the place before the marks, a file below
       its recorded base, a zone that a check stops, and a ledger that cannot name the commands.
-- [ ] The record change of ADR-095, task 8a5c: `config`: a settlement of a start tries twice
+- [x] The record change of ADR-095, task 8a5c: `config`: a settlement of a start tries twice
       (`record_recovery/settle.rs`). A row gone, a row settled otherwise and a place that another
       command holds stop the zone, and two failures keep the row pending until the next start.
       Tests: a row gone before its settlement, and a settlement that fails twice.

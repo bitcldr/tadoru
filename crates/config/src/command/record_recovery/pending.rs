@@ -7,7 +7,7 @@ use state::PlacedRecordChange;
 use super::super::remake::hex;
 use super::super::{ConfigManager, Until};
 use super::decide::{Decision, decide, not_in_journal, unknown};
-use super::reading::Reading;
+use super::reading::{Reading, stop_reason};
 use super::rows::RecordsRecovered;
 use super::settle::StartSettled;
 
@@ -117,6 +117,12 @@ impl ConfigManager {
                 recovered.settled.push(command.clone());
             }
             StartSettled::Owed => hold(recovered, Until::NextStart),
+            StartSettled::Disagrees(what) => {
+                let reason = stop_reason(command, &what);
+                self.stop_at_start(id, &reason);
+                recovered.stopped.push((id.clone(), reason));
+                hold(recovered, Until::NextStart);
+            }
         }
     }
 }
