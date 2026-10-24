@@ -286,7 +286,7 @@ enum Value {
 }
 
 /// The columns of a row, each held to text, blob or integer as the table has it.
-struct Raw {
+pub(super) struct Raw {
     command: String,
     caller: String,
     fingerprint: Vec<u8>,
@@ -298,7 +298,9 @@ struct Raw {
 }
 
 impl Raw {
-    fn of(row: &rusqlite::Row<'_>) -> Result<Self, &'static str> {
+    /// The columns of the canonical read, at the indexes 0 to 17 of `row`, in the order of the
+    /// statement of [`raw_record_change`].
+    pub(super) fn of(row: &rusqlite::Row<'_>) -> Result<Self, &'static str> {
         let value = |index: usize| -> Result<Option<Value>, &'static str> {
             Ok(
                 match row
@@ -349,7 +351,8 @@ impl Raw {
         })
     }
 
-    fn read(self, key: &RecordKey) -> Result<RecordChange, &'static str> {
+    /// The row of `key` that the columns give, or why they do not read.
+    pub(super) fn read(self, key: &RecordKey) -> Result<RecordChange, &'static str> {
         let shape = shape_of(&self.result).ok_or("a result that this build does not know")?;
         for (value, want) in self.rest.iter().zip(shape.bytes()) {
             match (value, want) {
