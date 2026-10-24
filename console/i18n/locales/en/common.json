@@ -9,7 +9,9 @@
     "user": "User name",
     "password": "Password",
     "submit": "Log in",
-    "setupLink": "First time here? Set up the first administrator"
+    "setupLink": "First time here? Set up the first administrator",
+    "noAdmin": "This server has no administrator yet. Make one with the setup token first.",
+    "setUpNow": "Set up Tadoru"
   },
   "setup": {
     "title": "Set up Tadoru",
@@ -21,7 +23,9 @@
     "passwordHelp": "At least 12 characters",
     "submit": "Make the administrator",
     "done": "Administrator made. Log in with the new name and password.",
-    "loginLink": "Have an account? Log in"
+    "loginLink": "Have an account? Log in",
+    "exists": "This server has an administrator. Log in with an account that it has.",
+    "newToken": "The setup token in the state folder no longer works. Restart the server, and it writes a new one."
   },
   "feedback": {
     "cancel": "Cancel",

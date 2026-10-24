@@ -1,0 +1,24 @@
+// GET /api/setup: whether the server still needs its first administrator.
+// The route is open, so the login and setup pages read it with no session.
+// Tests give their own fetch as the last parameter.
+import { type Result, request } from "./client.ts"
+import { BAD_BODY_PROBLEM_TYPE, consoleProblem } from "./problem.ts"
+import type { components } from "./schema.d.ts"
+
+export type SetupState = components["schemas"]["SetupState"]
+
+// A body without a boolean needed gives a problem. A token_usable that is
+// not a boolean counts as absent.
+export async function readSetup(signal?: AbortSignal, send?: typeof fetch): Promise<Result<SetupState>> {
+  const answer = await request<unknown>("GET", "/api/setup", { ignoreUnauthorized: true, signal }, send)
+  if (!answer.ok) return answer
+  const { needed, token_usable: tokenUsable } = (answer.data ?? {}) as Record<string, unknown>
+  if (typeof needed !== "boolean") {
+    return { ok: false, problem: consoleProblem(BAD_BODY_PROBLEM_TYPE, "the setup state needs a boolean needed") }
+  }
+  return {
+    ok: true,
+    data: typeof tokenUsable === "boolean" ? { needed, token_usable: tokenUsable } : { needed },
+    etag: undefined,
+  }
+}

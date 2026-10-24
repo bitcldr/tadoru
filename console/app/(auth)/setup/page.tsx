@@ -4,7 +4,9 @@ import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { useTranslation } from "react-i18next"
 
+import { Loading } from "@/components/feedback/states"
 import { type FieldSpec, SessionForm } from "@/components/session/form"
+import { useSetupView } from "@/hooks/use-setup-view"
 import { setUp } from "@/lib/api/session"
 import { saved } from "@/lib/feedback/toast"
 import { LOGIN_PATH } from "@/lib/navigation"
@@ -22,26 +24,44 @@ const FIELDS: readonly FieldSpec<"token" | "user" | "password">[] = [
 ]
 
 // Make the first administrator with the setup token. Setup starts no
-// session, so the page opens the login page next. If an administrator
-// exists, the server refuses, and the form shows its words.
+// session, so the page opens the login page next. When an administrator
+// exists, the page shows that in place of the form. When the next start of
+// the server writes a new token, a note above the form says so. When the
+// page cannot tell, it shows the form, and the server refuses a setup that
+// is not needed.
 export default function SetupPage() {
   const { t } = useTranslation()
-  const router = useRouter()
+  const view = useSetupView()
   return (
     <main className="mx-auto flex w-full max-w-sm flex-1 flex-col justify-center gap-6 px-4 py-8">
       <h1 className="text-2xl font-semibold">{t("setup.title")}</h1>
-      <SessionForm
-        fields={FIELDS}
-        submit="setup.submit"
-        send={(value) => setUp({ token: value("token"), user: value("user"), password: value("password") })}
-        onDone={() => {
-          saved(t("setup.done"))
-          router.replace(LOGIN_PATH)
-        }}
-      />
+      {view === "reading" ? <Loading rows={3} className="h-10" /> : null}
+      {view === "done" ? <p className="text-sm">{t("setup.exists")}</p> : null}
+      {view === "new-token" ? (
+        <p role="status" className="border-ochre/40 bg-ochre/10 rounded-lg border p-4 text-sm">
+          {t("setup.newToken")}
+        </p>
+      ) : null}
+      {view === "needed" || view === "new-token" || view === "unknown" ? <SetupForm /> : null}
       <Link href={LOGIN_PATH} className="text-sm underline underline-offset-4">
         {t("setup.loginLink")}
       </Link>
     </main>
+  )
+}
+
+function SetupForm() {
+  const { t } = useTranslation()
+  const router = useRouter()
+  return (
+    <SessionForm
+      fields={FIELDS}
+      submit="setup.submit"
+      send={(value) => setUp({ token: value("token"), user: value("user"), password: value("password") })}
+      onDone={() => {
+        saved(t("setup.done"))
+        router.replace(LOGIN_PATH)
+      }}
+    />
   )
 }
