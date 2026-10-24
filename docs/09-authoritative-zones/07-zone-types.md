@@ -1874,7 +1874,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       generation holds is finished (`record_recovery/start.rs`). Tests: a recorded `.new` of a
       zone with a settled row and no command that waits, beside a zone with no row, which keeps
       it for its next writer.
-- [ ] The record change of ADR-095, task 8a4b: `config`: the stops of a start
+- [x] The record change of ADR-095, task 8a4b: `config`: the stops of a start
       (`record_recovery/stops.rs`). `stop_at_start` stops one zone and `stop_every_zone_at_start`
       every zone of an operator, until the process ends. Every generation of the process keeps
       the stops (`keep_stops`), for a zone deleted and made again under its name too, and the

@@ -8,12 +8,28 @@ use zone::journal::Header;
 use crate::command::ConfigManager;
 use crate::command::record_submit::tests::{landed, submission};
 use crate::command::record_submit::{RecordChangeAnswer, RecordChangeOutcome};
-use crate::command::updates::tests::{add, command as update, journal, serving};
+use crate::command::updates::tests::{
+    add, add_room_zone, command as update, generation, journal, note, other_command,
+    restarted_with, serving,
+};
 use crate::journal::{Journal, new_id};
 use crate::live::Live;
 
 fn id() -> zone::ZoneId {
     zone::ZoneId::new("example-test").unwrap()
+}
+
+fn other_id() -> zone::ZoneId {
+    zone::ZoneId::new("other-test").unwrap()
+}
+
+/// The reason that the published snapshot of `live` stops zone `zone` for, where it does.
+fn stop_of(live: &Live, zone: &zone::ZoneId) -> Option<String> {
+    live.load()
+        .zones
+        .iter()
+        .find(|served| served.id() == zone)
+        .and_then(|served| served.stopped().map(str::to_owned))
 }
 
 fn answer(
@@ -84,4 +100,130 @@ fn the_start_finishes_a_new_journal_of_a_zone_with_a_row() {
         assert_eq!(named("replaced").exists(), row, "{case}");
         assert_eq!(file_journal(&dir), before, "{case}");
     }
+}
+
+/// A zone that the recovery of a start stops is published stopped by a generation before the
+/// replay of the start, as the reconcile of the start runs one, and by the replay, which keeps the
+/// reason. A stop of every zone stops each zone of an operator, and a zone that a generation adds
+/// after the start (task 8a4b).
+#[test]
+fn the_stops_of_a_start_hold_through_the_replay_and_every_generation() {
+    let (dir, manager, _live) = serving();
+    manager
+        .submit_update(update("u1", add("a", 1)), 100)
+        .unwrap();
+    drop(manager);
+    let seen = std::cell::RefCell::new(None);
+    let (manager, live, replayed) = restarted_with(&dir, |manager| {
+        manager.stop_at_start(&id(), "a test stops it");
+        generation(manager, "note", note(), 150);
+        *seen.borrow_mut() = Some(stop_of(manager.live.as_ref().unwrap(), &id()));
+    });
+    let stopped = Some("a test stops it".to_owned());
+    assert_eq!(seen.into_inner(), Some(stopped.clone()));
+    assert_eq!(stop_of(&live, &id()), stopped);
+    assert!(
+        replayed
+            .stopped
+            .contains(&(id(), "a test stops it".to_owned()))
+    );
+    drop(manager);
+
+    let (dir, manager, _live) = serving();
+    manager
+        .submit_update(update("u1", add("a", 1)), 100)
+        .unwrap();
+    drop(manager);
+    let (manager, live, _replayed) = restarted_with(&dir, |manager| {
+        manager.stop_every_zone_at_start("every zone, for a test")
+    });
+    let every = Some("every zone, for a test".to_owned());
+    assert_eq!(stop_of(&live, &id()), every);
+    add_room_zone(&manager);
+    assert_eq!(stop_of(&live, &other_id()), every);
+}
+
+/// Delete zone other-test with a generation under `name`, or add it again under `name`.
+pub(super) fn other_zone(manager: &ConfigManager, name: &str, add: bool) {
+    let path = |file: &str| std::path::PathBuf::from(format!("zones/other-test/{file}"));
+    let payloads = match add {
+        true => vec![
+            crate::Payload::CreateFile {
+                path: path("zone.toml"),
+                content: crate::command::tests::ZONE_META.replace("example.test", "other.test"),
+            },
+            crate::Payload::CreateFile {
+                path: path("records.zone"),
+                content: crate::command::tests::ZONE_RECORDS.replace("example.test", "other.test"),
+            },
+        ],
+        false => ["zone.toml", "records.zone"]
+            .map(|file| crate::Payload::DeleteFile { path: path(file) })
+            .into(),
+    };
+    generation(manager, name, crate::Payload::Batch(payloads), 160);
+}
+
+/// A zone that the recovery of the start stopped stays stopped with its reason when a generation
+/// deletes it and another makes it again under its name, until the process ends (R8A-006).
+#[test]
+fn a_stop_of_the_start_holds_for_a_zone_made_again() {
+    let (dir, manager, _live) = two_zones();
+    drop(manager);
+    let (manager, live, _replayed) = restarted_with(&dir, |manager| {
+        manager.stop_at_start(&other_id(), "a test stops it");
+    });
+    assert_eq!(
+        stop_of(&live, &other_id()).as_deref(),
+        Some("a test stops it")
+    );
+    other_zone(&manager, "gone", false);
+    assert!(
+        !live
+            .load()
+            .zones
+            .iter()
+            .any(|zone| zone.id() == &other_id())
+    );
+    other_zone(&manager, "back", true);
+    assert_eq!(
+        stop_of(&live, &other_id()).as_deref(),
+        Some("a test stops it")
+    );
+    assert_eq!(stop_of(&live, &id()), None);
+}
+
+/// A zone that the recovery of the start stops, and that the replay of the start stops for its
+/// journal too, publishes both reasons: the reason of the start first, and then the replay's
+/// (ADR-170 point 8, R8C-002). Every generation after keeps that reason.
+#[test]
+fn a_zone_that_the_start_and_the_replay_stop_names_both_reasons() {
+    let (dir, manager, _live) = two_zones();
+    drop(manager);
+    let mut bytes = std::fs::read(journal(&dir)).unwrap();
+    bytes[10] ^= 0xff;
+    std::fs::write(journal(&dir), bytes).unwrap();
+    let (manager, live, replayed) = restarted_with(&dir, |manager| {
+        manager.stop_at_start(&id(), "a test stops it");
+    });
+    let reason = stop_of(&live, &id()).expect("stopped");
+    assert!(
+        reason.starts_with("a test stops it. The replay of the start stops it too: "),
+        "{reason}"
+    );
+    assert!(reason.len() > "a test stops it. The replay of the start stops it too: ".len());
+    assert!(replayed.stopped.contains(&(id(), reason.clone())));
+    generation(&manager, "note", note(), 300);
+    assert_eq!(stop_of(&live, &id()), Some(reason));
+}
+
+/// Two zones that serve their journals, example-test and other-test, after an update of each.
+pub(super) fn two_zones() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
+    let (dir, manager, live) = serving();
+    add_room_zone(&manager);
+    manager
+        .submit_update(update("u1", add("a", 1)), 100)
+        .unwrap();
+    manager.submit_update(other_command("o1", 6), 101).unwrap();
+    (dir, manager, live)
 }
