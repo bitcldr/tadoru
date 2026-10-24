@@ -12,9 +12,23 @@ user name at the bottom of the sidebar, then click "Your account".
 The header says "Your account". Under it are your user name and your role, such as "dana,
 Administrator".
 
+## The tabs
+
+Under the header are two tabs:
+
+- "Password": the form that changes your password.
+- "Tokens": your tokens, with "New token" and "Revoke".
+
+The page opens on "Password". When you click a tab, the address of the page changes, such as
+`/account/?tab=tokens`. So a reload, or a link with that address, opens the same tab. "Back" in
+the browser leaves the page, and does not go back to the other tab.
+
+When you change the tab, the page keeps what you typed in the other tab. The page does not read
+your tokens again.
+
 ## Change your password
 
-The "Password" part has three fields:
+The tab "Password" has three fields, one under the other:
 
 - "Current password": the password that you logged in with.
 - "New password": the password that you want. It must have at least 12 characters.
@@ -64,8 +78,8 @@ The password of another account is not on this page. An administrator sets it on
 ## Your tokens
 
 A token is a long secret text. A script sends it to the API of the server, and the server then
-treats the script as you. The token has your role. The "Your tokens" part lists your own tokens,
-newest first. Each row shows:
+treats the script as you. The token has your role. The tab "Tokens" lists your own tokens under
+"New token", newest first. Each row shows:
 
 - "Token": the first part of the token, before the dot. It names the token. It is not the secret.
 - "Label": the words that you gave the token, such as "a dashboard". A token can have no label.
@@ -73,7 +87,7 @@ newest first. Each row shows:
 
 On a phone, the label and the time show on a second line, under the token.
 
-When you have no token, the part says "No tokens yet. A token lets a script use the API as you."
+When you have no token, the tab says "No tokens yet. A token lets a script use the API as you."
 
 An administrator sees the tokens of every account on the [Accounts](accounts.md) page. This page
 shows only your own tokens, also for an administrator.

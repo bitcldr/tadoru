@@ -83,15 +83,22 @@ function readSource(path: string): string {
     .replace(/(^|[^:])\/\/.*$/gm, "$1")
 }
 
-// The keys that the password part of Your account names in its source.
+// The keys that the tabs and the password part of Your account name in
+// their source.
 test("Your account uses the keys of the table", () => {
-  const source = ["components/accounts/your-account.tsx", "components/accounts/own-password.tsx"]
+  const source = [
+    "components/accounts/your-account.tsx",
+    "components/accounts/own-password.tsx",
+    "lib/accounts/tabs.ts",
+  ]
     .map(readSource)
     .join("\n")
   const used = [
     "yourAccount.title",
     "yourAccount.who",
+    "yourAccount.tabs",
     "yourAccount.password",
+    "yourAccount.tokensTab",
     "yourAccount.current",
     "yourAccount.new",
     "yourAccount.newHelp",
@@ -109,7 +116,6 @@ test("Your account uses the keys of the table", () => {
 test("the tokens of Your account use the keys of the table", () => {
   const source = TOKEN_SOURCES.map(readSource).join("\n")
   const used = [
-    "yourAccount.tokens",
     "yourAccount.noTokens",
     "yourAccount.newToken",
     "yourAccount.tokenLabel",

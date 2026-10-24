@@ -13,9 +13,10 @@ import { problemText } from "@/lib/feedback/problem-message"
 import { failed, saved } from "@/lib/feedback/toast"
 
 // The password form of Your account: the current password, the new password
-// and the new password again. The passwords live in the state of this form
-// only, and go when the page closes. They go to no address, no log and no
-// storage (ADR-003).
+// and the new password again, in one column. The fields fill the tab up to
+// the width of a settings field (max-w-3xl). The passwords live in the state
+// of this form only, and go when the page closes. They go to no address, no
+// log and no storage (ADR-003).
 export function OwnPassword({ id, user }: { id: string; user: string }) {
   const { t } = useTranslation()
   const [current, setCurrent] = useState("")
@@ -51,7 +52,7 @@ export function OwnPassword({ id, user }: { id: string; user: string }) {
   }
 
   return (
-    <form onSubmit={(event) => void onSubmit(event)} className="flex max-w-md flex-col gap-4">
+    <form onSubmit={(event) => void onSubmit(event)} className="flex max-w-3xl flex-col gap-4">
       {/* The name of the account, hidden, so a password manager knows which
           entry the new password belongs to. */}
       <input type="text" name="username" autoComplete="username" value={user} readOnly hidden />
