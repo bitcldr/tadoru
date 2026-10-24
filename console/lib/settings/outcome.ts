@@ -73,6 +73,7 @@ export function afterSave(file: SettingsFile, state: FormState, sent: Pending, o
         notices: [
           { kind: "saved", phrase: savedPhrase(outcome.revision), revision: outcome.revision },
           ...stillStoredNotices(outcome.stillStored),
+          ...restartNotices(outcome.waits),
         ],
       }
     case "refused": {
@@ -89,6 +90,14 @@ export function afterSave(file: SettingsFile, state: FormState, sent: Pending, o
       // The key stays, and so does the line of a save before with no answer.
       return { ...known, unknown: state.unknown, notices: [{ kind: "failed", problem: outcome.problem }] }
   }
+}
+
+// One info toast when settings of node.toml wait for a restart after the
+// save: "1 saved setting waits for a restart of the server." The list is of
+// the revision that runs, so it can hold a setting of an earlier save.
+export function restartNotices(waits: readonly string[] | undefined): Notice[] {
+  const count = waits?.length ?? 0
+  return count === 0 ? [] : [{ kind: "info", phrase: { key: "settings.waitsRestart", values: { count } } }]
 }
 
 // The info toasts of still_stored, one for each entry.

@@ -71,6 +71,15 @@ test("a 200 gives saved after one try, with the revision and still_stored", asyn
   assert.deepEqual(deadlines, [25_000])
 })
 
+test("a 200 with waits_for_restart gives saved with waits, and an empty list gives none", async () => {
+  const waiting = changes(ok({ revision: 42, command: "c1", waits_for_restart: ["udp_workers"] }))
+  const outcome = await sendGuarded((guard) => waiting.change(BODY, guard), ETAG, KEY, options().options)
+  assert.deepEqual(outcome, { kind: "saved", revision: 42, stillStored: [], waits: ["udp_workers"] })
+  const empty = changes(ok({ revision: 42, command: "c1", waits_for_restart: [] }))
+  const none = await sendGuarded((guard) => empty.change(BODY, guard), ETAG, KEY, options().options)
+  assert.deepEqual(none, { kind: "saved", revision: 42, stillStored: [] })
+})
+
 test("a 503 still-writing, then a 200, gives saved after two tries with the same key and body", async () => {
   const { change, tries } = changes(STILL_WRITING, ok({ revision: 42, command: "c1" }))
   const { waits, options: opts } = options()

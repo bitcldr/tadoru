@@ -355,6 +355,10 @@ at the side.
   clear of the query log needs a design of its own.
 - A replayed success has an empty `still_stored`. So a save that succeeds only on a resend shows
   no `info` toast.
+- When `waits_for_restart` of `Applied` is not empty, one `info` toast says "1 saved setting of
+  This node waits for a restart of the server." (`restartNotices`). The list is of the revision
+  that runs, so it can name a setting of an earlier save. A rollback on the History page shows
+  the same toast.
 
 ### When the server refuses
 
@@ -366,7 +370,7 @@ The change function holds the body, so each resend sends the same body. `sendGua
 
 | Outcome    | When                                                                         |
 | ---------- | ---------------------------------------------------------------------------- |
-| `saved`    | A 200, also a 200 replay. It holds `{ revision, stillStored }`               |
+| `saved`    | A 200, also a 200 replay. It holds `{ revision, stillStored, waits? }`       |
 | `refused`  | A 422, with the field of `fieldOfProblem`. A 409 `already-refused`, no field |
 | `conflict` | A 409 `/problems/stale-revision`                                             |
 | `unknown`  | No outcome after the last resend, or a 409 `/problems/unfinished`            |
@@ -517,6 +521,8 @@ These are the words of the frame of the form. The words of each page, section an
 | `settings.restartRow`             | Applies after a restart                                                                                            |
 | `settings.restartLine_one`        | {{count, number}} setting applies only after a restart of the server.                                              |
 | `settings.restartLine`            | {{count, number}} settings apply only after a restart of the server.                                               |
+| `settings.waitsRestart_one`       | {{count, number}} saved setting of This node waits for a restart of the server.                                    |
+| `settings.waitsRestart`           | {{count, number}} saved settings of This node wait for a restart of the server.                                    |
 | `settings.save`                   | Save changes                                                                                                       |
 | `settings.saving`                 | Saving                                                                                                             |
 | `settings.savedAs`                | Changes saved as revision {{revision}}                                                                             |
@@ -572,6 +578,7 @@ These are the words of the frame of the form. The words of each page, section an
       Testing (task 24).
 - [x] Read the limits, the defaults, the closed words and the restart mark from the schema of the
       server, with `rulesOf` and `withRules` and their tests. Write ADR-031.
+- [x] Give the toast of `waits_for_restart` after a save and a rollback, with its tests.
 
 ## Testing
 
@@ -609,7 +616,8 @@ These are the words of the frame of the form. The words of each page, section an
   of the user. A pick of each side, and a pick back. An edit counts as a pick. A read of the same
   revision keeps the picks, a newer read gives new conflicts, and a read with no edit leaves none.
   The line of the save bar with no conflict, one and two.
-- `tests/lib/settings/save.test.ts` and `key.test.ts`: each outcome, the resends with the same
+- `tests/lib/settings/save.test.ts` and `key.test.ts`: `waits` from `waits_for_restart`, and none
+  for an empty list. Each outcome, the resends with the same
   key and body, a page abort and a deadline abort, and the three replays. `keyFor` with no
   `pending`, with the same body and with another body. The key across two saves.
 - `tests/lib/settings/outcome.test.ts`: after `saved`, the draft has the new revision and no tag.

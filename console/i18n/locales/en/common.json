@@ -180,6 +180,8 @@
     "restartRow": "Applies after a restart",
     "restartLine_one": "{{count, number}} setting applies only after a restart of the server.",
     "restartLine": "{{count, number}} settings apply only after a restart of the server.",
+    "waitsRestart_one": "{{count, number}} saved setting of This node waits for a restart of the server.",
+    "waitsRestart": "{{count, number}} saved settings of This node wait for a restart of the server.",
     "save": "Save changes",
     "saving": "Saving",
     "savedAs": "Changes saved as revision {{revision}}",
