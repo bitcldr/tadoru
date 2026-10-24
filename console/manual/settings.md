@@ -103,11 +103,11 @@ If a setting holds another value than its default, "Use the default" shows under
 
 1. Click "Use the default". The field then shows the default, and a line says "The save puts this
    setting back to its default.".
-2. Save the changes as usual. The review list shows "The default" as the new value.
+2. Save the changes as usual. The review list shows "The default" as the new value. The server
+   takes the setting out of the file, so a later release can bring a new default. A setting with
+   no default, such as "Node name", goes back to no value.
 
-To keep the value instead, click "Keep the value". The server takes the setting out of the file,
-so a later release can bring a new default. A setting with no default, such as "Node name", goes
-back to no value.
+To keep the value instead, click "Keep the value" before the save.
 
 ### Your changes
 

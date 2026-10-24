@@ -227,7 +227,13 @@ export function useSettingsForm(file: SettingsFile): SettingsForm {
       if (outcome.kind === "aborted") return
       setSaving(false)
       const { draft: now, conflicts: picks, unknown: before, t: say } = latest.current
-      const after = afterSave(file, { draft: now ?? request.draft, conflicts: picks, unknown: before }, sent, outcome)
+      const after = afterSave(
+        file,
+        { draft: now ?? request.draft, conflicts: picks, unknown: before },
+        sent,
+        outcome,
+        rules,
+      )
       put(after.draft)
       putConflicts(after.conflicts)
       if (after.conflicts.length === 0) setMerged([])
@@ -236,7 +242,7 @@ export function useSettingsForm(file: SettingsFile): SettingsForm {
       notify(after.notices, say, show)
       if (after.readAgain) readAgain()
     },
-    [file, life, put, putConflicts, putUnknown, readAgain],
+    [file, life, put, putConflicts, putUnknown, readAgain, rules],
   )
 
   return {

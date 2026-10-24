@@ -8,8 +8,9 @@ import type { Conflict } from "../../../lib/settings/conflicts.ts"
 import { changesOf, type Draft, editDraft, newDraft } from "../../../lib/settings/draft.ts"
 import { afterRead, canSave } from "../../../lib/settings/form.ts"
 import { afterSave, type FormState, restartNotices, saveRequest, type Settled } from "../../../lib/settings/outcome.ts"
+import { rulesOf } from "../../../lib/settings/rules.ts"
 import { sendGuarded } from "../../../lib/settings/save.ts"
-import { serverTag } from "../../helpers.ts"
+import { readFixture, serverTag } from "../../helpers.ts"
 
 // Fills the bytes with 0, 1, 2, ... and then with the next number on each
 // call, so each key is known and each call gives another key.
@@ -267,4 +268,25 @@ test("afterSave of saved adds one toast when settings wait for a restart", () =>
 test("restartNotices gives nothing with no setting that waits", () => {
   assert.deepEqual(restartNotices(undefined), [])
   assert.deepEqual(restartNotices([]), [])
+})
+
+test("afterSave of a null takes the default of the rules into base, so the read again finds no conflict", () => {
+  const rules = rulesOf(readFixture(), "server")
+  const draft = editDraft(newDraft({ ...BASE, max_retries: 4 }, serverTag(41)), "max_retries", null)
+  const request = saveRequest(draft, [])
+  assert.ok(request)
+  assert.deepEqual(request.pending.body, { max_retries: null })
+  // The user types 5 in the same field while the save runs.
+  const during = editDraft(request.draft, "max_retries", "5")
+  const after = afterSave(
+    "server",
+    state(during),
+    request.pending,
+    { kind: "saved", revision: 42, stillStored: [] },
+    rules,
+  )
+  assert.equal(after.draft.base.max_retries, 2)
+  const read = afterRead(after.draft, { ...BASE, max_retries: 2 }, serverTag(42))
+  assert.deepEqual(read.conflicts, [])
+  assert.deepEqual(read.draft.edits, { max_retries: "5" })
 })
