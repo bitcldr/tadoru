@@ -494,6 +494,12 @@ impl Server {
     /// shared. A router answers on one address, or two where it has an address of each family.
     pub const MAX_DESTINATIONS: usize = 8;
 
+    /// How many addresses `forwarders` may hold: the bound of one `[[forward]]`, because the list
+    /// is the same thing for every name no `[[forward]]` covers. Each address is a health slot and
+    /// a share of the socket budget, and the retry floor of one attempt per upstream grows with
+    /// the list. A house names one resolver, or two for a spare.
+    pub const MAX_FORWARDERS: usize = Self::MAX_DESTINATIONS;
+
     /// How many `[[negative_trust_anchor]]` entries this file may hold.
     ///
     /// The bound `[[forward]]` has. An entry is a suffix test on every resolved name, and the probe
@@ -562,7 +568,7 @@ impl Server {
     /// the description says the rest. `zones` is a table, and its keys have rules of their own.
     /// Every setting of this file applies at once (`03-config-store-and-api/07-hot-reload.md`).
     pub const RULES: &'static [Rule] = &[
-        Rule::of("forwarders", &[]),
+        Rule::of("forwarders", &[Limit::MostItems(Self::MAX_FORWARDERS)]),
         Rule::of("resolution", &[Limit::Choices(&["forward", "recurse"])]),
         Rule::of(
             "root_hints",
@@ -665,6 +671,17 @@ impl Server {
         let forwarders = match raw.forwarders {
             None => defaults.forwarders().to_vec(),
             Some(entries) => {
+                if entries.len() > Server::MAX_FORWARDERS {
+                    return Err(ConfigError::invalid(
+                        file,
+                        "forwarders",
+                        format!(
+                            "holds {} entries, and this file carries {}",
+                            entries.len(),
+                            Server::MAX_FORWARDERS
+                        ),
+                    ));
+                }
                 let mut forwarders = Vec::with_capacity(entries.len());
                 // The index is in the setting, so a refusal about the third entry says
                 // three rather than leaving an operator to read the whole list. Review
@@ -687,6 +704,19 @@ impl Server {
                         "mixes plain and encrypted entries. A plain entry answers whenever the \
                          encrypted ones fail, so anybody on the path can force the plain one. \
                          Make every entry encrypted, or every entry plain",
+                    ));
+                }
+                // Each address is an upstream of its own, the same count `to` of a forward makes.
+                let addresses = tadoru_core::Forwarder::addresses_in(&forwarders);
+                if addresses > Server::MAX_FORWARDERS {
+                    return Err(ConfigError::invalid(
+                        file,
+                        "forwarders",
+                        format!(
+                            "holds {addresses} addresses in all, and this file carries {}, \
+                             counting each address in the parentheses of an encrypted entry",
+                            Server::MAX_FORWARDERS
+                        ),
                     ));
                 }
                 forwarders
@@ -1459,13 +1489,7 @@ fn forwards(
         }
         // Each address is an upstream of its own, so the retry floor of one attempt per upstream
         // and the sockets of one forward stay those of eight addresses.
-        let addresses: usize = to
-            .iter()
-            .map(|destination| match destination {
-                tadoru_core::Forwarder::Plain(_) => 1,
-                tadoru_core::Forwarder::Encrypted(entry) => entry.addresses().len(),
-            })
-            .sum();
+        let addresses = tadoru_core::Forwarder::addresses_in(&to);
         if addresses > Server::MAX_DESTINATIONS {
             return Err(ConfigError::invalid(
                 file,
@@ -3478,6 +3502,37 @@ mod tests {
                 .count(),
             Server::MAX_DESTINATIONS
         );
+    }
+
+    /// The list is bounded by entries and by addresses, and a refusal says which count it read.
+    #[test]
+    fn forwarders_hold_at_most_the_bound() {
+        let list = |count: usize| {
+            let entries: Vec<String> = (1..=count).map(|at| format!("\"192.0.2.{at}\"")).collect();
+            format!("forwarders = [{}]", entries.join(", "))
+        };
+        let most = Server::MAX_FORWARDERS;
+        assert_eq!(parse(&list(most)).unwrap().forwarders().len(), most);
+        let error = parse(&list(most + 1)).unwrap_err().to_string();
+        assert!(error.contains("forwarders"), "{error}");
+        assert!(
+            error.contains(&format!("holds {} entries", most + 1)),
+            "{error}"
+        );
+
+        // Few entries, many addresses: encrypted entries of `first` and `second` addresses.
+        let pair = |first: usize, second: usize| {
+            let entry = |from: usize, count: usize| {
+                let addresses: Vec<String> = (from..from + count)
+                    .map(|at| format!("192.0.2.{at}"))
+                    .collect();
+                format!("\"tls://dns{from}.example.net ({})\"", addresses.join(", "))
+            };
+            format!("forwarders = [{}, {}]", entry(1, first), entry(100, second))
+        };
+        assert_eq!(parse(&pair(4, 4)).unwrap().forwarders().len(), 2);
+        let error = parse(&pair(4, 5)).unwrap_err().to_string();
+        assert!(error.contains("holds 9 addresses in all"), "{error}");
     }
 
     #[test]

@@ -706,7 +706,7 @@ the build. It also updates the manual page that names the route or the setting.
       of the entries, and their tests.
 - [x] `Node::RULES` and `Blocking::RULES`, with their tests. `Node::DOCUMENTED_RANGES` and
       `Blocking::DOCUMENTED_RANGES` go.
-- [ ] A count limit of `forwarders` in `Server::validate`, `MAX_FORWARDERS`, for the reason of
+- [x] A count limit of `forwarders` in `Server::validate`, `MAX_FORWARDERS`, for the reason of
       `MAX_DESTINATIONS`, and its rule.
 - [x] The modifier `SettingRules` and the component `NodePatch` in `crates/api`: the limits on the
       reads and the bodies, `default` on the reads alone, and `x-restart`. The test of the document,

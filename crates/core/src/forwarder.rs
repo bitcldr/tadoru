@@ -25,6 +25,20 @@ pub enum Forwarder {
     Encrypted(EncryptedForwarder),
 }
 
+impl Forwarder {
+    /// How many upstream addresses a list holds: one for a plain entry, and the addresses in the
+    /// parentheses of an encrypted one. Each is an upstream of its own.
+    #[must_use]
+    pub fn addresses_in(list: &[Self]) -> usize {
+        list.iter()
+            .map(|entry| match entry {
+                Self::Plain(_) => 1,
+                Self::Encrypted(entry) => entry.addresses().len(),
+            })
+            .sum()
+    }
+}
+
 /// The encrypted transport of an entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Encryption {
