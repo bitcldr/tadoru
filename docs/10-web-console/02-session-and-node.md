@@ -221,7 +221,7 @@ not open. The version and the build tell an attacker which known defects apply. 
 makes it smaller. Not on the socket, for the reason of `GET /api/session` above.
 
 ```json
-{"version": "0.1.0", "build": "c1847881", "contract": "1",
+{"version": "0.1.0", "build": "c1847881", "contract": "2",
  "started_at": 1789137416, "uptime_seconds": 3600, "node": "dns1",
  "waits_for_restart": ["udp_workers"]}
 ```
@@ -262,7 +262,7 @@ makes it smaller. Not on the socket, for the reason of `GET /api/session` above.
   configuration from it. Task 6 of `03-settings-forms.md` adds it.
 
 The binary hands the API the values that only the binary knows. `ApiState` gains one field,
-`info: Option<Arc<Info>>`, with the version, the build, `Started` and the host name. A test that
+`info: Option<Arc<Process>>`, with the version, the build, `Started` and the host name. A test that
 builds the state by hand gives `None`. The route then answers 503, as the cache routes do with no
 cache behind them. The version string is read in the binary crate, not in `api`, because
 `CARGO_PKG_VERSION` of `api` is the version of the library.
@@ -270,6 +270,21 @@ cache behind them. The version string is read in the binary crate, not in `api`,
 The OpenAPI entry: `get` on `/api/info`, tag `health`, the 200 with `Info` and its example, and
 the 401, 429, 500 and 503. The 500 is a store that `auth::reader` cannot read. `PATHS` gains
 `/api/info`.
+
+As built: the route, `Info`, `Started` and `Process` are in `crates/api/src/info.rs`. The state
+holds `Process`, not `Info`, because `Info` is the answer, which the route builds at each read with
+the monotonic clock of that moment. Task 3 gives `Process` the version, the build and `Started`.
+Task 5 adds the host name to `Process` and `node` to `Info`, and task 6 of `03-settings-forms.md`
+adds `waits_for_restart` to `Info`. Both are optional. `name` and the list come from the running
+snapshot at each read, and the host name comes from `Process`, read once at the start. `ROUTES`
+gains the row `GET /api/info`, `Needs::Viewer` and without the socket, so the guard answers the 401 before the
+handler, and the 503 comes only after a credential. `main` takes `Started` just before `start`.
+The check of `TADORU_COMMIT` is `tadoru/src/commit.rs`, which `build.rs` takes with `#[path]` and
+the binary compiles only for its tests, as `crates/console-files` does with its checks. An empty
+variable counts as no variable, because an image build without the argument can leave it empty.
+`build.rs` always sets `TADORU_BUILD`, empty where there is no commit, so a `TADORU_BUILD` of the
+shell never reaches the binary past the check. `tadoru --version` prints `tadoru 0.1.0 (c1847881)`,
+or `tadoru 0.1.0` with no commit.
 
 Feature 01 embeds a pinned console (`01-console-listener.md`). Once that feature is on `main`,
 `Info` gains `console`, the version of the embedded console, absent in a build without the
@@ -333,7 +348,7 @@ changes a type.
       eight hours after the login. ADR-091 is in
       `docs/00-project/02-decisions.md` with this task, and the exit criterion of `00-phase.md`
       takes the text above. (#325)
-- [ ] `GET /api/info` with `Info`. `TADORU_COMMIT` goes through `tadoru/build.rs` with its check,
+- [x] `GET /api/info` with `Info`. `TADORU_COMMIT` goes through `tadoru/build.rs` with its check,
       and the build shows in `tadoru --version`. `Started` in `main`, `ApiState::info` and the 503
       with no `Info`. The OpenAPI entry, `PATHS`, and `manual/api.md` written again.
       `manual/install.md` says that a build from source sets `TADORU_COMMIT` to give the build its
@@ -391,8 +406,8 @@ changes a type.
 - **No answer admits another origin.** A request with `Origin: https://evil.example` to the
   session read, the login and a read of settings gets no `Access-Control-Allow-Origin` header and
   no `Access-Control-Allow-Credentials` header.
-- **The info answer names this build.** `version` equals the hand-written version of the
-  workspace in the test, `contract` equals `"1"`, and `started_at` and `uptime_seconds` come from
+- **The info answer names this build.** `version` of the `Process` that `main` builds
+  equals the hand-written version of the workspace, `contract` equals `"2"`, and `started_at` and `uptime_seconds` come from
   a `Started` that the test builds with a fixed time. With no `Info` in the state, the route
   answers 503. With no credential, 401.
 - **The build check refuses a bad commit.** A unit test of the check that `build.rs` uses takes

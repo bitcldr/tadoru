@@ -26,6 +26,7 @@ pub mod cache;
 pub mod console;
 mod entity_tag;
 pub mod guard;
+pub mod info;
 pub mod problem;
 pub mod reference;
 pub mod routes;
@@ -138,6 +139,10 @@ pub struct ApiState {
     /// (`09-authoritative-zones/03-aname.md`). Empty where nothing flattens, as in a state built
     /// by hand.
     pub anames: Published<tadoru_core::AnameReport>,
+    /// What the binary knows about itself, for `GET /api/info`
+    /// (`10-web-console/02-session-and-node.md`). `None` where the state is built by hand, and then
+    /// the route answers 503.
+    pub info: Option<Arc<info::Process>>,
 }
 
 /// A value that a task beside the API publishes, which a route reads and never writes.
@@ -890,6 +895,7 @@ pub(crate) mod testing {
             discovery: None,
             stubs_in_force: Published::default(),
             anames: Published::default(),
+            info: None,
         };
         (dir, state, manager, token)
     }
@@ -1081,6 +1087,7 @@ pub(crate) mod testing {
             discovery: None,
             stubs_in_force: Published::default(),
             anames: Published::default(),
+            info: None,
         };
         (dir, state, manager, whole.expose().to_string(), writer)
     }

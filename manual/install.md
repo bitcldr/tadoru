@@ -31,6 +31,14 @@ checkout that is `./target/release/tadoru`, or put it on your path once:
 export PATH="$PWD/target/release:$PATH"
 ```
 
+To give the build its commit, set `TADORU_COMMIT` to the hash, short or whole, in lower case.
+`tadoru --version` and `GET /api/info` then name it. Any other text stops the build. Without the
+variable the build names no commit, because the build runs no `git`.
+
+```bash
+TADORU_COMMIT=$(git rev-parse --short HEAD) cargo build --release
+```
+
 ## A container
 
 Build the image from a checkout, make the directory it writes to, and start it:

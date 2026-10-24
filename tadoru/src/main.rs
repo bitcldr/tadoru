@@ -11,6 +11,8 @@ mod certificates;
 mod challenges;
 mod cli;
 mod clock;
+#[cfg(test)]
+mod commit;
 mod designation;
 mod dns01_wait;
 mod learned;
@@ -95,9 +97,35 @@ async fn wait_for<T>(
     }
 }
 
+/// The commit of this build, which `build.rs` checked, where `TADORU_COMMIT` named one.
+const BUILD: Option<&str> = match env!("TADORU_BUILD").as_bytes() {
+    [] => None,
+    _ => Some(env!("TADORU_BUILD")),
+};
+
+/// What `--version` prints after the name: the version, and the build after it where it is known.
+static VERSION: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| version_line(env!("CARGO_PKG_VERSION"), BUILD));
+
+/// What `GET /api/info` describes: this build, and the start of this run.
+fn process(started: api::info::Started) -> api::info::Process {
+    api::info::Process {
+        version: env!("CARGO_PKG_VERSION"),
+        build: BUILD,
+        started,
+    }
+}
+
+fn version_line(version: &str, build: Option<&str>) -> String {
+    match build {
+        Some(build) => format!("{version} ({build})"),
+        None => version.to_string(),
+    }
+}
+
 /// Tadoru: a DNS and DHCP server.
 #[derive(Debug, Parser)]
-#[command(version, about)]
+#[command(version = VERSION.as_str(), about)]
 struct Args {
     /// What to do. Without one, this runs the server.
     #[command(subcommand)]
@@ -475,7 +503,9 @@ fn main() -> std::process::ExitCode {
         return cli::archive(what, &roots, env!("CARGO_PKG_VERSION"));
     }
 
-    match start(&args) {
+    // Before the first log line, so the uptime of `GET /api/info` counts the whole start.
+    let started = api::info::Started::now();
+    match start(&args, started) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("tadoru: {error}");
@@ -517,7 +547,7 @@ fn archive_command(command: Command) -> Option<cli::ArchiveCommand> {
     }
 }
 
-fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
+fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::error::Error>> {
     // Where everything lives, before anything writes anything. `bootstrap.toml`
     // is looked for with the flags and the platform default, and nothing in it
     // can move the directory it is looked for in.
@@ -674,8 +704,8 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // The RFC 5011 state of the root, from `trust-anchors.toml` merged with the keys of this build.
     // The owner lock is held, so this process is the file's one writer. The floored clock is the
     // one the built-in keys are judged by (`07-dnssec-validation/04-trust-anchors.md`).
-    let started = clock::floored(std::time::SystemTime::now());
-    let root_keys = anchors::open(&roots.state.path, started);
+    let floored_now = clock::floored(std::time::SystemTime::now());
+    let root_keys = anchors::open(&roots.state.path, floored_now);
     // What every validator reads. The anchor task is the one writer.
     let trust_anchors = Arc::new(resolver::Anchors::new(root_keys.tracker.anchors()));
     // What the anchor task last knew, for the health report. The task is the one writer.
@@ -1133,6 +1163,7 @@ fn start(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             discovery: listeners.discovery_report(),
             listeners: &listeners,
             zones: zone_handles(&service, aname_read),
+            started,
         },
         &roots.runtime.path,
         stopping,
@@ -2262,6 +2293,8 @@ struct Serving<'a> {
     listeners: &'a Arc<listeners::Listeners>,
     /// What `GET /api/zones/{id}` reads beside the view of the zones ([`zone_handles`]).
     zones: ZoneHandles,
+    /// When `main` started, for `GET /api/info`.
+    started: api::info::Started,
 }
 
 /// The two read-only handles of the zone routes of the API: the stub routes that the query path has
@@ -2317,6 +2350,7 @@ async fn run(
         discovery,
         listeners,
         zones: (stubs_in_force, anames),
+        started,
     } = serving;
     let snapshot = live.snapshot();
     let listen = snapshot
@@ -2409,6 +2443,7 @@ async fn run(
         discovery: Some(discovery),
         stubs_in_force,
         anames,
+        info: Some(Arc::new(process(started))),
     };
     // Outside the refresh-task block below, because the switch exists whether or not anything
     // is keeping a list current.
@@ -2582,6 +2617,28 @@ fn refuse_a_lost_pointer(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// `--version` prints the build after the version where the build knew its commit, and the
+    /// version alone where it did not.
+    #[test]
+    fn the_version_names_the_build_where_it_is_known() {
+        assert_eq!(version_line("0.1.0", Some("c1847881")), "0.1.0 (c1847881)");
+        assert_eq!(version_line("0.1.0", None), "0.1.0");
+        let printed = <Args as clap::CommandFactory>::command().render_version();
+        let want = match BUILD {
+            None => "tadoru 0.1.0".to_string(),
+            Some(build) => format!("tadoru 0.1.0 ({build})"),
+        };
+        assert_eq!(printed.trim_end(), want);
+    }
+
+    /// The process the API describes carries the version of the workspace, written here by hand.
+    #[test]
+    fn the_process_names_the_version_of_the_workspace() {
+        let process = process(api::info::Started::now());
+        assert_eq!(process.version, "0.1.0");
+        assert_eq!(process.build, BUILD);
+    }
 
     /// A sample sets the count of each zone. A zone whose count is unknown keeps its last value,
     /// and a zone that left the snapshot reads 0, at that sample and after it (JG1-01).

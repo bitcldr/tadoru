@@ -29,7 +29,8 @@ They are global, so they read the same before or after a subcommand.
 `tadoru config show --data-dir ./data` means what `tadoru --data-dir ./data config show`
 means. [Install and run](install.md) says what each root holds and what the defaults are.
 
-`--version` prints the version. `--help` prints this, and `tadoru <command> --help` prints
+`--version` prints the version, and the commit of the build after it where the build knew it
+([Install and run](install.md) says how). `--help` prints this, and `tadoru <command> --help` prints
 one command's own.
 
 ## Which commands need the server stopped

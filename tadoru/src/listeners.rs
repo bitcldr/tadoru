@@ -3810,6 +3810,7 @@ pub(crate) mod tests {
             discovery: None,
             stubs_in_force: api::Published::default(),
             anames: api::Published::default(),
+            info: None,
         };
         (dir, state)
     }
