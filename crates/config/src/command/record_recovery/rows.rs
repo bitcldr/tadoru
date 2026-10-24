@@ -277,7 +277,8 @@ impl ConfigManager {
 
     /// Hold the zone `zone`, or every zone for `None`, as owing the result of `command`, which
     /// stays at `received` for the start that `until` names. A zone that owes a result already
-    /// keeps it.
+    /// keeps it. Where its entry is a row that waits for the replay of this start, the command is
+    /// kept beside it, so the zone stays held when that row settles (R8BA-011).
     pub(super) fn hold_at_start(
         &self,
         zone: Option<zone::ZoneId>,
@@ -296,8 +297,16 @@ impl ConfigManager {
             .owed
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        owed.entry(zone)
-            .or_insert_with(|| Owed::started(command.clone(), until));
+        match owed.entry(zone) {
+            std::collections::btree_map::Entry::Vacant(vacant) => {
+                vacant.insert(Owed::started(command.clone(), until));
+            }
+            std::collections::btree_map::Entry::Occupied(mut occupied) => {
+                if let Owed::Recovering(row) = occupied.get_mut() {
+                    row.hold_too(command.clone());
+                }
+            }
+        }
     }
 }
 

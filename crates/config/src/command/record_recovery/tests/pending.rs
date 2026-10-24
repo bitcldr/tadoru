@@ -126,7 +126,7 @@ pub(super) fn journal_remake(
 
 /// Append a whole frame of the command whose digest is `digest` at `sequence` of the journal of
 /// example-test, with no record, at the serial of its last frame.
-fn append_frame(dir: &tempfile::TempDir, sequence: u64, digest: [u8; 16]) {
+pub(super) fn append_frame(dir: &tempfile::TempDir, sequence: u64, digest: [u8; 16]) {
     let path = journal(dir);
     let mut bytes = std::fs::read(&path).unwrap();
     let serial = zone::journal::read(&bytes)
@@ -165,6 +165,7 @@ fn each_pending_row_is_decided_from_its_journal() {
     enum Then {
         Failed(&'static str),
         Unknown,
+        Applied,
         Pending,
     }
     for (case, step, then) in [
@@ -172,8 +173,8 @@ fn each_pending_row_is_decided_from_its_journal() {
         ("another frame", LandStep::Row, Then::Failed(OTHER_FRAME)),
         ("a cut below", LandStep::Append, Then::Unknown),
         ("a remake", LandStep::Append, Then::Unknown),
-        ("its frame", LandStep::Append, Then::Pending),
-        ("its frame, cut at it", LandStep::Append, Then::Pending),
+        ("its frame", LandStep::Append, Then::Applied),
+        ("its frame, cut at it", LandStep::Append, Then::Applied),
         ("a listed zone", LandStep::Row, Then::Pending),
     ] {
         let (dir, manager, _live) = two_zones();
@@ -244,6 +245,29 @@ fn each_pending_row_is_decided_from_its_journal() {
                     "{case}"
                 );
                 assert!(stored("unknown"), "{case}: {repeat:?}");
+                assert!(manager.owed_barrier(&id()).is_none(), "{case}");
+            }
+            Then::Applied => {
+                assert!(
+                    matches!(
+                        settled.result(),
+                        state::RecordResult::Settled {
+                            settled: state::RecordSettled::Applied {
+                                version: Some(_),
+                                ..
+                            },
+                            ..
+                        }
+                    ),
+                    "{case}: {:?}",
+                    settled.result()
+                );
+                assert_eq!(kept.state, CommandState::Activated, "{case}");
+                assert!(
+                    matches!(&repeat, RecordChangeAnswer::Stored(stored) if stored.status == 200
+                        && stored.etag.is_some()),
+                    "{case}: {repeat:?}"
+                );
                 assert!(manager.owed_barrier(&id()).is_none(), "{case}");
             }
             Then::Pending => {

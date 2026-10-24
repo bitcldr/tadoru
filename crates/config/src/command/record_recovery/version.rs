@@ -2,9 +2,6 @@
 //! settles `applied` (ADR-095 Decision 6, the last paragraph of the recovery, and Decision 7;
 //! R8P-010): the files of the revision of its row, and its own journal up to its place.
 
-// The settlement after the replay reads it from task 8b1d on.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use state::JournalPlace;
 use zone::journal::{Header, JournalId, Replacement};
 
