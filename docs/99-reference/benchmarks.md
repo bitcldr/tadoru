@@ -1332,3 +1332,33 @@ is safe needs the authorizer hook of SQLite, for a gain of a few seconds once pe
 from 12, the three migrations keep 101.6 MB for good and take 53.9 MB more for a while, 11.6
 percent of the file. With the index gone, a batch that deletes 100 rows takes 0.03 s and leaves
 2.1 MB of WAL, and a batch that stamps 1,000 rows takes 0.10 s.
+
+## The check of the changes of records at a start
+
+Measured 2026-10-24 in release mode, on the code of the commit that records it, on top of
+`9f26ccd2`, on the machine of the sections above (16 cores of an AMD EPYC 9R14), at a load average
+of about 1.5. Each start reads every row of `record_changes` with a place in one statement, and
+decodes each row whole by the decoder of the read of one row. It reads the journal of each zone with
+rows once, syncs its file first, finishes its new journal, and checks each settled row against it
+(tasks 8a4c, 8a4d and 8a4g of `07-zone-types.md`, reviews R8Q-007, R8A-009 and R8AA-011). The test
+is `the_start_checks_a_full_window` in `crates/config/src/command/record_recovery/tests.rs`. It spreads
+the rows over the zones, gives the journal of each zone one frame for each of its rows, each row
+settled `applied` at its frame, and times the read of the rows alone and the whole of `recover`.
+`TADORU_RECOVERY_ROWS` sets the count of rows, and `TADORU_RECOVERY_ZONES` the count of zones. 20,000
+is the quota of the server for rows that wrote a journal, in the window of 24 hours, so a start
+meets no more than that and the rows that the prune has not reached yet.
+
+| Rows   | Zones | Journals | Read of the rows | `recover` |
+| ------ | ----- | -------- | ---------------- | --------- |
+| 20,000 | 1     | 1.8 MB   | 0.25 s           | 0.53 s    |
+| 20,000 | 4     | 1.8 MB   | 0.25 s           | 0.57 s    |
+| 50,000 | 1     | 4.5 MB   | 0.63 s           | 1.35 s    |
+| 50,000 | 4     | 4.5 MB   | 0.64 s           | 1.41 s    |
+
+50,000 is the bound of the pinned commands of the server, past which no change of records that
+writes a journal starts. The setup copies one landed row in one transaction of the ledger, past its
+triggers, and took 5 s and 13 s, which the start does not pay. The time of `recover` grows with the
+rows and the frames, once each: 2.5 times the rows took 2.5 times as long. Each zone with rows adds
+about 12 ms at 20,000 rows: the two syncs of its file, the finish of its new journal and its own
+reading. The decode of each row whole, which the review asked for, costs about a third more in the
+read of the rows than the read of 2026-10-23, at 0.18 s and 0.47 s.
