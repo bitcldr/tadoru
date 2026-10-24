@@ -1205,6 +1205,7 @@ does not hide.
 
 `PATCH /api/server` changes one key of the table by its dotted name, such as
 `{"zones.default_ttl": 600}`. The table sent whole as an object is refused, as a `[[forward]]` is.
+`{"zones.default_ttl": null}` takes the key out of the table, and the header `[zones]` stays.
 
 ## `blocking.toml`: the lists this server blocks from
 
@@ -1955,10 +1956,23 @@ curl -s -X PATCH --unix-socket $S -H "$A" \
   -H 'content-type: application/json' -d '{"max_retries":4}' \
   http://localhost/api/server
 
+# Put one setting back to its default.
+curl -s -X PATCH --unix-socket $S -H "$A" \
+  -H 'content-type: application/json' -d '{"max_retries":null}' \
+  http://localhost/api/server
+
 # Replace the whole file. PUT takes the file's text, not JSON.
 curl -s -X PUT --unix-socket $S -H "$A" \
   --data-binary @server.toml http://localhost/api/server
 ```
+
+A setting sent as `null` goes back to its default. The server takes its line out of the file and
+keeps the comments above it. The file that a first boot writes has a commented line for most
+settings, such as `# max_retries = 2`. That line comes back in its place, so the file reads as it
+shipped. A setting that the file does not hold is no change, and without an idempotency key it
+spends no revision. A setting that the file cannot hold is refused, as it is with a value. A `null`
+inside a list is refused. A table takes no `null` whole, such as `zones` or an array of tables
+such as `forward`, whether the file holds it or not.
 
 A read answers from the snapshot the query path is using, rather than from the file on
 disk. The two differ for the moment between a write and its activation, which is exactly

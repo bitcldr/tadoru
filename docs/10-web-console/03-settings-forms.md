@@ -78,10 +78,12 @@ The body is not a merge patch. Its content type stays `application/json`. A key 
 its dotted name, such as `zones.default_ttl`, not as a nested object. The two rules above are the
 ones a reader of RFC 7396 expects, so the body keeps them.
 
-RFC 7396 is `partial` in the RFC index. What landed is the `Unset` of a setting at the top of a file
-in `config` (task 7). What waits is `null` in the API, the keys of a table (task 8) and the arrays
-of tables (task 9). The deviations are the ones above: the body is not a merge patch, and a key of a
-table goes by its dotted name.
+RFC 7396 is `partial` in the RFC index. Tasks 7, 8a and 8b built `null` of a setting in the three routes
+`PATCH /api/server`, `PATCH /api/node` and `PATCH /api/zones/{id}`. A key of a table goes by its
+dotted name. What waits is an array of tables, which takes no `null` and no array of objects yet
+(task 9). The deviations are the ones above: the body is not a merge patch, and a key of a table
+goes by its dotted name. A `null` of a key that the target does not hold is no change, as RFC 7396
+says. A key that the file cannot hold is refused, though.
 
 ## Design
 
@@ -654,7 +656,7 @@ the build. It also updates the manual page that names the route or the setting.
       Tests through a `Command`: the frozen zone, the dynamic zone, and the batch.
 - [x] `unset_in_text` puts the documented commented line back, takes a key of a table, and
       `check_known` refuses a key the file cannot hold. Tests in `config`.
-- [ ] `null` in the API: `settings_payload` turns it into an `Unset`, and `keep_name_and_kind`
+- [x] `null` in the API: `settings_payload` turns it into an `Unset`, and `keep_name_and_kind`
       becomes exhaustive and refuses an `Unset` of `name` or `kind`. `manual/api.md` written again,
       and `manual/configuration.md` and `manual/zones.md` say what `null` does. (#331)
 - [ ] Arrays of tables in `PATCH`. Objects in an array go to a `Limit::Tables` setting alone,
@@ -757,7 +759,8 @@ the build. It also updates the manual page that names the route or the setting.
   `PATCH /api/zones/{id}` each answer 422 `zone-key`, and `zone.toml` stays as it was. Control:
   `{"zones.retry": null}` is not a key of `zone.toml`, so it gets the refusal of an unknown key, and
   `{"default_ttl": null}` applies.
-- **A `null` of a frozen zone is refused** with 409 `zone-frozen`, as a `Set` of the same key is.
+- **A `null` of a frozen zone is refused** with 409 `zone-frozen` where it changes the text, as a
+  `Set` of the same key is. A `null` that takes nothing out is no change and answers 200.
 - **An unchanged array keeps the file.** A `server.toml` with two `[[forward]]` blocks, comments
   inside both, and no `dnssec` key, gets a `PATCH` of the two forwards as `GET /api/server` gave
   them, with `dnssec` and `rebind_protection` filled in. The bytes of the file stay the same, and

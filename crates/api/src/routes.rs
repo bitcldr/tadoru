@@ -2508,7 +2508,7 @@ pub struct ChangeAccount {
     ),
     request_body(
         content = ServerPatch,
-        description = "The settings to change. Anything left out is left alone, and the comments and the layout of the file survive. A key this server does not know is refused rather than ignored. A key of a table, such as `zones`, goes one at a time by its dotted name, such as `zones.default_ttl`: the table sent whole as an object is refused, as `forward` is",
+        description = "The settings to change. Anything left out is left alone, and the comments and the layout of the file survive. A key sent as `null` is taken out of the file, so its default applies, and its commented line from the default file comes back. A key this server does not know is refused rather than ignored, also as `null`. A key of a table, such as `zones`, goes one at a time by its dotted name, such as `zones.default_ttl`: the table sent whole as an object is refused, as `forward` is",
         example = json!({"max_retries": 4, "zones.default_ttl": 600}),
     ),
     responses(
@@ -2663,7 +2663,7 @@ async fn still_carried(
     ),
     request_body(
         content = crate::setting_rules::NodePatch,
-        description = "The settings to change. Anything left out is left alone. A key this server does not know is refused rather than ignored",
+        description = "The settings to change. Anything left out is left alone. A key sent as `null` is taken out of the file, so its default applies, and its commented line from the default file comes back. A key this server does not know is refused rather than ignored, also as `null`",
         example = json!({"udp_workers": 4}),
     ),
     responses(
@@ -5012,7 +5012,7 @@ impl utoipa::PartialSchema for ServerPatch {
             object.description = Some(String::from(
                 "The body of `PATCH /api/server`: the settings of `server.toml` to change, with \
                  each key of `[zones]` by its dotted name. A key that the body leaves out stays \
-                 as it is.",
+                 as it is, and a key sent as `null` goes back to its default.",
             ));
             object.properties.remove("zones");
             if let RefOr::T(Schema::Object(zones)) =
@@ -5068,8 +5068,9 @@ pub(crate) async fn patch_file(
     }
 }
 
-/// The `Set` of each setting of a JSON object in `body`, for `file`: one, or a `Batch` of them.
-/// The refusals are the answers of [`patch_file`].
+/// The `Set` of each setting of a JSON object in `body`, for `file`, and the `Unset` of each one
+/// sent as `null`: one, or a `Batch` of them. A `null` inside an array is refused with the rest of
+/// what the body cannot carry. The refusals are the answers of [`patch_file`].
 pub(crate) fn settings_payload(
     headers: &HeaderMap,
     file: &str,
@@ -5093,10 +5094,25 @@ pub(crate) fn settings_payload(
 
     let mut members = Vec::with_capacity(object.len());
     for (setting, value) in object {
+        // `null` takes the setting out of the file, so its default applies (RFC 7396 section 2).
+        if value.is_null() {
+            members.push(Payload::Unset {
+                path: PathBuf::from(file),
+                setting: setting.clone(),
+            });
+            continue;
+        }
         // JSON in, TOML out. They spell a number and a string the same way and a
         // list the same way, which is what makes this honest for the settings
         // these files hold. A value neither can express is refused rather than
         // guessed at.
+        // A list takes values alone. `null` there has no place in the file.
+        if holds_null(value) {
+            return Err(Problem::bad_request(format!(
+                "{setting} holds null in its list, and a list takes values alone. To put the \
+                 setting back to its default, send null for the whole of it"
+            )));
+        }
         let Some(toml) = json_as_toml(value) else {
             // The file can hold a table. This body cannot carry one, because it changes one
             // setting at a time and a table is a group of them. Review found the earlier wording
@@ -5119,6 +5135,13 @@ pub(crate) fn settings_payload(
     } else {
         Payload::Batch(members)
     })
+}
+
+/// Whether a list in `value`, at any depth, holds `null`.
+fn holds_null(value: &serde_json::Value) -> bool {
+    value
+        .as_array()
+        .is_some_and(|items| items.iter().any(|item| item.is_null() || holds_null(item)))
 }
 
 /// One JSON value as the TOML text a configuration file holds.
@@ -11589,6 +11612,104 @@ mod tests {
             );
         }
         assert_eq!(manager.generations().current().unwrap(), Some(1));
+    }
+
+    /// The text of `server.toml` in the revision that runs.
+    fn server_text(manager: &config::ConfigManager) -> String {
+        let revision = manager.generations().current().unwrap().unwrap();
+        String::from_utf8_lossy(
+            &manager.files_of(revision).unwrap()[&PathBuf::from("server.toml")].0,
+        )
+        .into_owned()
+    }
+
+    /// `null` takes a setting out of `server.toml`, a key of `[zones]` too, and puts back the
+    /// commented line of the default file where the setting was, with the prose above it. The read
+    /// then gives the default, and the header of `[zones]` stays. A second `null` finds nothing to
+    /// take out and spends no revision. A setting with no default, `root_hints`, goes, and the
+    /// read gives `null`: the default file documents it in prose alone, so no line comes back.
+    #[tokio::test]
+    async fn a_null_puts_the_default_back_with_its_commented_line() {
+        let (_dir, router, manager) = served();
+        let shipped = server_text(&manager);
+        let set = r#"{"max_retries": 4, "zones.retry": 60, "root_hints": ["192.0.2.53"]}"#;
+        let (status, body) = call(&router, patch(set)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let unset = r#"{"max_retries": null, "zones.retry": null, "root_hints": null}"#;
+        let (status, body) = call(&router, patch(unset)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let revision = manager.generations().current().unwrap();
+        let text = server_text(&manager);
+        assert_eq!(text, shipped.replace("\n# [zones]\n", "\n[zones]\n"));
+        assert!(
+            text.contains("#: Between 0 and 10.\n\n# max_retries = 2\n"),
+            "{text}"
+        );
+        let (_, body) = call(&router, get("/api/server")).await;
+        let read: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(read["max_retries"], 2, "{body}");
+        assert_eq!(read["zones"]["retry"], 900, "{body}");
+        assert!(read["root_hints"].is_null(), "{body}");
+        let (status, body) = call(&router, patch(r#"{"max_retries": null}"#)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(manager.generations().current().unwrap(), revision);
+    }
+
+    /// A `null` and a value in one body are one revision, and a refusal of either leaves both
+    /// undone. A `null` of a key that `server.toml` cannot hold is the 422 of an unknown key, a
+    /// `null` of a table of the file is a 422 whether the file holds it or not, and a `null`
+    /// inside an array is a 400 that names it.
+    #[tokio::test]
+    async fn a_null_and_a_value_are_one_revision() {
+        let (_dir, router, manager) = served();
+        let (status, body) = call(&router, patch(r#"{"minimum_ttl": 60}"#)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let before = manager.generations().current().unwrap();
+        let held = server_text(&manager);
+        for (body, refused) in [
+            (
+                r#"{"max_retries": 99, "minimum_ttl": null}"#,
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                r#"{"max_retries": 4, "nosuch": null}"#,
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                r#"{"forwarders": ["192.0.2.1", null]}"#,
+                StatusCode::BAD_REQUEST,
+            ),
+        ] {
+            let (status, answer) = call(&router, patch(body)).await;
+            assert_eq!(status, refused, "{body}: {answer}");
+        }
+        let (_, answer) = call(&router, patch(r#"{"forwarders": ["192.0.2.1", null]}"#)).await;
+        assert!(answer.contains("holds null"), "{answer}");
+        // A table of the file is refused whole, also where the file does not hold it.
+        for body in [r#"{"forward": null}"#, r#"{"zones": null}"#] {
+            let (status, answer) = call(&router, patch(body)).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}: {answer}");
+            assert!(answer.contains("is a table"), "{answer}");
+        }
+        let (_, answer) = call(&router, patch(r#"{"nosuch": null}"#)).await;
+        let problem: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(problem["setting"], "nosuch", "{answer}");
+        assert!(answer.contains("unknown field"), "{answer}");
+        assert_eq!(server_text(&manager), held);
+        assert_eq!(manager.generations().current().unwrap(), before);
+        let (status, body) =
+            call(&router, patch(r#"{"max_retries": 4, "minimum_ttl": null}"#)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let applied: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let revision = manager.generations().current().unwrap();
+        assert_eq!(applied["revision"].as_u64(), revision, "{body}");
+        let text = server_text(&manager);
+        // Both changes in the one revision after the one that held `minimum_ttl = 60`.
+        assert_eq!(
+            text,
+            held.replace("\nminimum_ttl = 60\n", "\n# minimum_ttl = 0\n")
+                .replace("\n# max_retries = 2\n", "\nmax_retries = 4\n")
+        );
     }
 
     /// The health answer lists each frozen zone, and notes a zone frozen for more than a day,
