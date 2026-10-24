@@ -360,6 +360,10 @@ thread_local! {
     /// leaves it: nothing after the step is written, and the test drops the manager.
     pub(in crate::command) static CRASH_AFTER: std::cell::Cell<Option<LandStep>> =
         const { std::cell::Cell::new(None) };
+    /// Set by a test to make the next landing panic right after a step, as a defect of this build
+    /// would, so the test sees what the catch of the change holds (T10P-001).
+    pub(in crate::command) static PANIC_AFTER: std::cell::Cell<Option<LandStep>> =
+        const { std::cell::Cell::new(None) };
     /// What a test runs once after the version of a landing is read and before its settlement,
     /// under the lock, as a reader of the view would see the zone then.
     pub(super) static AFTER_VERSION: std::cell::RefCell<Option<super::BeforeAdmission>> =
@@ -387,11 +391,18 @@ pub(in crate::command) enum LandStep {
     /// The settlement did not land, and the highest witness of its place did; the result is not
     /// owed yet.
     Witness,
+    /// The settlement landed, and the landing has not answered: a test panics here, to see that
+    /// the catch of the change holds nothing (review of task 10, R10AA-008).
+    Settled,
 }
 
 /// Whether a test asked the landing to crash right after `step`.
 #[cfg(test)]
 fn crashes_after(step: LandStep) -> bool {
+    if PANIC_AFTER.with(|panic| panic.get() == Some(step)) {
+        PANIC_AFTER.with(|panic| panic.set(None));
+        panic!("a panic of a test after {step:?}");
+    }
     CRASH_AFTER.with(|crash| {
         let now = crash.get() == Some(step);
         if now {
@@ -714,6 +725,10 @@ impl ConfigManager {
             return owed_answer(&command);
         };
         let settled = self.settle(&of, settlement, now);
+        #[cfg(test)]
+        if crashes_after(LandStep::Settled) {
+            return internal("a crash of a test");
+        }
         settled_answer(settled, submission, &command)
     }
 
