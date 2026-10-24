@@ -10016,7 +10016,7 @@ mod tests {
         // The count first, because an open of the database can rewrite its pages.
         let rows_before = state::ControlStore::open(&roots.state.path)
             .unwrap()
-            .revisions(100)
+            .revisions(None, 100)
             .unwrap()
             .len();
         let state_before = digests_under(&roots.state.path);
@@ -10057,7 +10057,7 @@ mod tests {
         };
         assert_eq!(kept(digests_under(&roots.state.path)), kept(state_before));
         let control = state::ControlStore::open(&roots.state.path).unwrap();
-        assert_eq!(control.revisions(100).unwrap().len(), rows_before);
+        assert_eq!(control.revisions(None, 100).unwrap().len(), rows_before);
         // A thawed journal stops no restore.
         thaw_zone(&roots, "home-arpa", config::ThawSerial::AsWritten).unwrap();
         let later = dir.path().join("later.tar.gz");

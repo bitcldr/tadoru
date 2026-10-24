@@ -4809,17 +4809,68 @@ pub struct Revision {
     /// a refused one, and where the record does not read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tag: Option<String>,
+    /// `true` on the row of the revision that runs, and `false` on every other row. A rollback
+    /// sends the `tag` of this row in `If-Match`. Where the running row is not on the page, no
+    /// row of the page says `true`.
+    pub running: bool,
 }
 
-/// The generation history, newest first.
+/// What `GET /api/revisions` asks for: one page of the history.
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct RevisionPage {
+    /// List the rows with a smaller revision than this one. The next page takes the smallest
+    /// `revision` of the page before. Absent, the page starts at the newest row.
+    #[param(value_type = Option<u64>, example = 38)]
+    pub before: Option<String>,
+    /// The most rows the page holds, from 1 to 1000, and 200 by default.
+    #[param(value_type = Option<u32>, example = 200)]
+    pub limit: Option<String>,
+}
+
+impl RevisionPage {
+    /// The rows of a page when the request names no `limit`.
+    const DEFAULT: usize = 200;
+    /// The most rows a page holds.
+    const MOST: usize = 1000;
+
+    /// The page as numbers, or the problem that a parameter which does not read answers. Each
+    /// parameter is taken as text and read here, so a bad one answers a problem document and not
+    /// the plain text 400 of the extractor (gap F2).
+    fn read(&self) -> Result<(Option<u64>, usize), Problem> {
+        let before = match self.before.as_deref() {
+            None => None,
+            Some(text) => Some(text.parse::<u64>().map_err(|_| {
+                Problem::bad_request(format!("before: {text:?} is not a revision"))
+            })?),
+        };
+        let limit = match self.limit.as_deref() {
+            None => Self::DEFAULT,
+            Some(text) => text
+                .parse::<usize>()
+                .map_err(|_| Problem::bad_request(format!("limit: {text:?} is not a number")))?,
+        };
+        if !(1..=Self::MOST).contains(&limit) {
+            return Err(Problem::bad_request(format!(
+                "limit: {limit} is outside 1 to {}",
+                Self::MOST
+            )));
+        }
+        Ok((before, limit))
+    }
+}
+
+/// The generation history, newest first, one page at a time.
 ///
 /// Role: any role.
 #[utoipa::path(
     get,
     path = "/api/revisions",
     tag = "revisions",
+    params(RevisionPage),
     responses(
-        (status = 200, body = Vec<Revision>, description = "What was asked for, newest first, and at most 200 of them. A refused change is here too, with the reason", example = json!([{"revision": 2, "command": "api:2644e6b680cedf4d73fba923", "summary": "set max_retries to 4 in server.toml", "origin": "api", "actor": "alice", "state": "activated", "at": 1789137416, "tag": "\"2.4f1c09a2be57d3e8106fa9c4d2b0e771\""}])),
+        (status = 200, body = Vec<Revision>, description = "One page of the history, newest first. A refused change is here too, with the reason. An empty array is the end of the history", example = json!([{"revision": 2, "command": "api:2644e6b680cedf4d73fba923", "summary": "set max_retries to 4 in server.toml", "origin": "api", "actor": "alice", "state": "activated", "at": 1789137416, "tag": "\"2.4f1c09a2be57d3e8106fa9c4d2b0e771\"", "running": true}])),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "`before` is not a revision, or `limit` is not a number from 1 to 1000"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the history failed"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
@@ -4830,22 +4881,38 @@ async fn revisions(
     headers: HeaderMap,
     local: auth::FromSocket,
     client: crate::guard::Client,
+    asked: Result<axum::extract::Query<RevisionPage>, axum::extract::rejection::QueryRejection>,
 ) -> axum::response::Response {
     if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds()) {
         return problem.into_response();
     }
+    // A query that does not read at all, such as `limit` sent twice, is a problem document too,
+    // and it comes after the credentials, as every other bad page does.
+    let Ok(axum::extract::Query(asked)) = asked else {
+        return Problem::bad_request(
+            "the page is asked with `before`, a revision, and `limit`, a number, each once",
+        )
+        .into_response();
+    };
+    let (before, limit) = match asked.read() {
+        Ok(page) => page,
+        Err(problem) => return problem.into_response(),
+    };
     // On a blocking thread, because SQLite is synchronous and a transaction must
     // never span an `await` (`08-state-stores.md`).
     // The tag of each row reads its record, so it is made on the same thread.
     let config = std::sync::Arc::clone(&state.config);
     let read = tokio::task::spawn_blocking(move || {
-        config.revisions(200).map(|rows| {
+        config.revisions(before, limit).map(|rows| {
             rows.into_iter()
                 .map(|row| (config::record_tag_of(&row), row))
                 .collect::<Vec<_>>()
         })
     })
     .await;
+    // Read after the rows: a change that lands in between runs a revision that is not on the
+    // page, so no row says `running`, rather than an older row that no longer runs.
+    let running = state.live.revision();
 
     match read {
         Ok(Ok(rows)) => {
@@ -4863,6 +4930,7 @@ async fn revisions(
                         state: row.state.label().to_string(),
                         problem: row.problem,
                         at: row.received_at,
+                        running: row.revision == Some(running),
                     })
                 })
                 .collect();
@@ -7590,6 +7658,196 @@ mod tests {
             "{body}"
         );
         assert!(history.iter().all(|row| row["revision"].is_u64()), "{body}");
+    }
+
+    /// The revisions of one page of the history, newest first, with the status of the answer.
+    async fn revisions_of(router: &Router, query: &str) -> (StatusCode, Vec<u64>) {
+        let (status, body) = call(router, get(&format!("/api/revisions{query}"))).await;
+        if status != StatusCode::OK {
+            return (status, Vec::new());
+        }
+        let rows: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+        let revisions = rows.iter().map(|row| row["revision"].as_u64().unwrap());
+        (status, revisions.collect())
+    }
+
+    /// The pages cover the list once: 450 revisions, refused ones among them, come in pages of
+    /// 200, 200 and 50 by `before`, each once and newest first, and then an empty page. A revision
+    /// that lands between two reads moves no row of the next page (`04-revision-history.md`).
+    #[tokio::test]
+    async fn the_pages_cover_the_history_once() {
+        let (dir, router, _) = served();
+        let (_, first) = revisions_of(&router, "?limit=1000").await;
+        let ledger = state::ControlStore::open(&dir.path().join("state")).unwrap();
+        let api = tadoru_core::ChangeOrigin::Api {
+            user: "admin".into(),
+        };
+        let record = |name: String| {
+            let id = tadoru_core::CommandId::new(name).unwrap();
+            ledger.record(&id, &api, "a change", 100).unwrap();
+            id
+        };
+        for at in first.len()..450 {
+            let id = record(format!("change-{at}"));
+            if at % 7 == 0 {
+                let refused = tadoru_core::CommandState::Failed;
+                ledger
+                    .set_state(&id, refused, Some("refused"), 101)
+                    .unwrap();
+            }
+        }
+
+        let (status, page) = revisions_of(&router, "").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(page.len(), 200, "the default is 200 rows");
+        let mut seen = Vec::new();
+        let mut before = None;
+        let mut lengths = Vec::new();
+        // Bounded, so a cursor that does not move fails here rather than looping.
+        for _ in 0..10 {
+            let query = before.map_or("?limit=200".to_owned(), |before: u64| {
+                format!("?limit=200&before={before}")
+            });
+            let (status, page) = revisions_of(&router, &query).await;
+            assert_eq!(status, StatusCode::OK, "{query}");
+            if page.is_empty() {
+                break;
+            }
+            lengths.push(page.len());
+            before = page.last().copied();
+            seen.extend(page);
+        }
+        assert_eq!(lengths, [200, 200, 50]);
+        assert_eq!(seen, (1..=450).rev().collect::<Vec<u64>>());
+
+        let (_, top) = revisions_of(&router, "?limit=200").await;
+        record("one-more".to_owned());
+        let next = format!("?limit=200&before={}", top.last().unwrap());
+        let (_, next) = revisions_of(&router, &next).await;
+        assert_eq!(
+            next,
+            (51..=250).rev().collect::<Vec<u64>>(),
+            "a new row moved the page"
+        );
+        let (_, newest) = revisions_of(&router, "?limit=1").await;
+        assert_eq!(newest, [451], "control: the new row is on the first page");
+    }
+
+    /// A page that does not read is a problem document, not the plain text 400 of the extractor.
+    /// Control: the bounds themselves read.
+    #[tokio::test]
+    async fn a_bad_page_of_the_history_is_a_problem() {
+        let (_dir, router, _) = served();
+        for query in [
+            "?limit=0",
+            "?limit=1001",
+            "?limit=x",
+            "?before=x",
+            "?before=-1",
+            "?limit=1&limit=2",
+        ] {
+            let response = router
+                .clone()
+                .oneshot(get(&format!("/api/revisions{query}")))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{query}");
+            let kind = response.headers()[header::CONTENT_TYPE].to_str().unwrap();
+            assert_eq!(kind, "application/problem+json", "{query}");
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            let problem: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(problem["type"], "/problems/bad-request", "{query}");
+        }
+        for query in [
+            "?limit=1",
+            "?limit=1000",
+            "?before=0",
+            "?before=18446744073709551615",
+        ] {
+            let (status, _) = revisions_of(&router, query).await;
+            assert_eq!(status, StatusCode::OK, "{query}");
+        }
+    }
+
+    /// One row runs: after two applied revisions and a refused change, the newest applied one is
+    /// the one row with `running` true. A rollback with its tag in `If-Match` applies, and with
+    /// the tag of the revision before it answers 409.
+    #[tokio::test]
+    async fn one_row_of_the_history_runs() {
+        let (_dir, router, _) = served();
+        call(&router, patch(r#"{"max_retries":3}"#)).await;
+        call(&router, patch(r#"{"max_retries":4}"#)).await;
+        call(&router, patch(r#"{"max_retries":900}"#)).await;
+        let (status, body) = call(&router, get("/api/revisions")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let rows: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+        let running: Vec<&serde_json::Value> =
+            rows.iter().filter(|row| row["running"] == true).collect();
+        assert_eq!(running.len(), 1, "{body}");
+        assert_eq!(running[0]["revision"], 3, "{body}");
+        let refused = rows.iter().find(|row| row["state"] == "failed").unwrap();
+        assert_eq!(refused["running"], false, "{body}");
+        assert!(rows.iter().all(|row| row["running"].is_boolean()), "{body}");
+        let tag = |revision: u64| {
+            let row = rows.iter().find(|row| row["revision"] == revision).unwrap();
+            row["tag"].as_str().unwrap().to_owned()
+        };
+        let rollback = |tag: String| {
+            signed()
+                .method("POST")
+                .uri("/api/revisions/1/rollback")
+                .header("if-match", tag)
+                .body(Body::empty())
+                .unwrap()
+        };
+        let (status, body) = call(&router, rollback(tag(2))).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        let (status, body) = call(&router, rollback(tag(3))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    /// `running` follows the live revision, not the newest activated row: a newer row that says
+    /// `activated` while nothing published it, as a crash between the flip and the publish can
+    /// leave, is not the one that runs.
+    #[tokio::test]
+    async fn running_is_the_live_revision_and_not_the_newest_activated_row() {
+        let (dir, router, _) = served();
+        call(&router, patch(r#"{"max_retries":3}"#)).await;
+        let ledger = state::ControlStore::open(&dir.path().join("state")).unwrap();
+        let id = tadoru_core::CommandId::new("unpublished".to_owned()).unwrap();
+        let api = tadoru_core::ChangeOrigin::Api {
+            user: "admin".into(),
+        };
+        ledger.record(&id, &api, "a change", 100).unwrap();
+        let activated = tadoru_core::CommandState::Activated;
+        ledger.set_state(&id, activated, None, 101).unwrap();
+        drop(ledger);
+        let (status, body) = call(&router, get("/api/revisions")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let rows: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+        assert_eq!(rows[0]["revision"], 3, "{body}");
+        assert_eq!(rows[0]["state"], "activated", "{body}");
+        assert_eq!(rows[0]["running"], false, "{body}");
+        let running: Vec<&serde_json::Value> =
+            rows.iter().filter(|row| row["running"] == true).collect();
+        assert_eq!(running.len(), 1, "{body}");
+        assert_eq!(running[0]["revision"], 2, "{body}");
+    }
+
+    /// Where the running row is not on the page, no row of the page says `running`.
+    #[tokio::test]
+    async fn a_page_without_the_running_row_has_none_running() {
+        let (_dir, router, _) = served();
+        call(&router, patch(r#"{"max_retries":3}"#)).await;
+        let (status, body) = call(&router, get("/api/revisions?before=2")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let rows: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+        assert_eq!(rows.len(), 1, "{body}");
+        assert_eq!(rows[0]["running"], false, "{body}");
+        let (_, body) = call(&router, get("/api/revisions?limit=1")).await;
+        assert!(body.contains(r#""running":true"#), "control: {body}");
     }
 
     /// A `PUT` is the file's text, and it replaces the whole file. So what the

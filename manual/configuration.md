@@ -2043,7 +2043,10 @@ are their own operations, and they use neither `If-Match` nor an idempotency key
 - A failure is a problem document, as `application/problem+json` (RFC 9457). A failure
   about a setting names the file, the setting and the line.
 - Every change is a revision. `GET /api/revisions` says what was applied, what was refused
-  and why, and which account asked.
+  and why, and which account asked. The row with `running` set to `true` is the revision that
+  runs. The list comes one page at a time, newest first: 200 rows by default, and `limit` takes
+  1 to 1000. To read an older page, send the smallest `revision` of a page as `before`. An empty
+  page is the end of the history.
 - A change that writes what is already there is not a change. The answer names the
   revision that already holds it, and no new revision is made. That covers a `PUT` and a
   `PATCH` sent without an idempotency key, and `tadoru config apply`. A rollback always
