@@ -1163,7 +1163,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     ));
 
     let outcome = runtime.block_on(run(
-        Serving {
+        Parts {
             live: &live,
             manager: &manager,
             auth: &auth,
@@ -2273,11 +2273,11 @@ impl Reload {
 /// that a change is one ordered step rather than a task waking up later
 /// (`07-hot-reload.md`). What is left for this to do is report the failure that
 /// ends the process.
-/// What one running server holds.
+/// The shared parts of one running server.
 ///
 /// One value rather than six parameters. They are all the shared state a server serves with,
 /// and a function taking them one by one grows a parameter every time the server gains a part.
-struct Serving<'a> {
+struct Parts<'a> {
     live: &'a Arc<config::Live>,
     manager: &'a Arc<config::ConfigManager>,
     auth: &'a Arc<state::AuthStore>,
@@ -2346,11 +2346,11 @@ fn aname_handles() -> (
 }
 
 async fn run(
-    serving: Serving<'_>,
+    parts: Parts<'_>,
     runtime_dir: &std::path::Path,
     mut stopping: tokio::sync::mpsc::UnboundedReceiver<String>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let Serving {
+    let Parts {
         live,
         manager,
         auth,
@@ -2369,7 +2369,7 @@ async fn run(
         listeners,
         zones: (stubs_in_force, anames),
         started,
-    } = serving;
+    } = parts;
     let snapshot = live.snapshot();
     let listen = snapshot
         .node

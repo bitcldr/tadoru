@@ -313,20 +313,29 @@ knows what it serves, and `config` knows what a revision asks for, so each half 
       pub metrics: Option<SocketAddr>,
       /// The worker count of each UDP address that is served.
       pub udp_workers: BTreeMap<SocketAddr, usize>,
-      /// The grace window of the clock gate, which a revision can shorten and never lengthen.
+      /// The grace window that the clock gate holds, `ClockGate::window`, and not the window that
+      /// the running revision asked for. A revision can shorten it and never lengthen it.
       pub clock_grace: Duration,
   }
   ```
 
   The binary writes it at the start and after each commit, into
   `ApiState::serving: Option<Arc<ArcSwap<Serving>>>`. A test that builds the state by hand gives
-  `None`.
-- `config::Node::waits_for_restart(&self, serving: &Serving) -> Vec<&'static str>` is pure. It
-  gives `metrics_listen` where a recorder runs and the revision names another address or none. It
-  gives `udp_workers` where an address that the revision lists is served with another worker
-  count. It gives `clock_grace_minutes` where the window of the revision is longer than the one that
+  `None`. Each field comes from what runs, not from the revision. `metrics` is set only once the
+  recorder installed. `udp_workers` holds the count that each bind took: `Prepared` and `Running`
+  of the listener set keep it, and an address whose bind failed is not in the map.
+  `clock_grace` is `ClockGate::window`, the shortest window that the start and every revision
+  asked for. The private `Serving` of the binary, the shared parts of one running server, is now
+  `Parts`, so the two types do not meet under one name.
+- `config::Node::waits_for_restart(&self, serving: &Serving) -> Vec<&'static str>` reads only
+  the revision and `serving`, and the count of cores where `udp_workers` is 0. It gives
+  `metrics_listen` where a recorder runs and the revision names another address or none. It gives
+  `udp_workers` where an address of `listen` in the revision is served with another worker count.
+  It gives `clock_grace_minutes` where the window of the revision is longer than the one that
   runs. A recorder that does not run yet starts at the commit, so turning the endpoint on applies
-  at once.
+  at once. The names come in the order of `Node::RULES`. After the count of cores of the machine
+  changes, a revision with `udp_workers = 0` names `udp_workers` for an address that is served,
+  because a restart takes the new count.
 - The commit logs a warning for each name that it gives. Today `udp_workers` and
   `clock_grace_minutes` log nothing.
 - `Applied` gains `waits_for_restart`, the list after the change, absent while empty. Every route
@@ -335,10 +344,12 @@ knows what it serves, and `config` knows what a revision asks for, so each half 
 - `GET /api/info` gains the same list for the running revision (`02-session-and-node.md`). That
   read needs a credential. The open half of `/api/health` holds no new field.
 
-The test of the rules holds `waits_for_restart` to the table. For every setting of `Node::RULES`,
-the test changes the setting in a revision against a `Serving` of the revision before it. Each name
-in the answer must have `SometimesAfterRestart`. Each rule with `SometimesAfterRestart` must give
-its name in one case of the test at least.
+A test in `node.rs` holds `waits_for_restart` to the table. A list of the test gives one change of
+each setting of `Node::RULES`, and the test holds its keys to those of the table both ways. For
+every setting, the test changes the setting in a revision against a `Serving` of the revision
+before it. A setting with `SometimesAfterRestart` must give its own name and nothing else, and any
+other setting must give nothing. So a rule that loses its restart, or gains one, fails the test, and
+so does a name of the answer that has no such rule.
 
 ### `null`: back to the default
 
@@ -585,11 +596,13 @@ the build. It also updates the manual page that names the route or the setting.
 - [x] The modifier `SettingRules` and the component `NodePatch` in `crates/api`: the limits on the
       reads and the bodies, `default` on the reads alone, and `x-restart`. The test of the document,
       and `manual/api.md` written again. (#329)
-- [ ] `tadoru_core::Serving` and `Node::waits_for_restart`, with the test that holds it to the
+- [x] `tadoru_core::Serving` and `Node::waits_for_restart`, with the test that holds it to the
       rules. `clock_grace_minutes` has its rule of a restart from task 3.
 - [ ] The binary writes `Serving` at the start and after each commit, the commit warns for each
       setting that waits, and `waits_for_restart` goes in `Applied` and in `GET /api/info` (needs
-      task 3 of `02-session-and-node.md`). `manual/configuration.md` says where a restart is named,
+      task 3 of `02-session-and-node.md`). `Prepared` and `Running` keep the worker count of each
+      bind, and `Serving::udp_workers` comes from them, not from the revision. `clock_grace` comes
+      from `ClockGate::window`. `manual/configuration.md` says where a restart is named,
       and that the log names each of the four changes that wait, which closes item 13 of section H
       of the gaps file. (#333)
 - [ ] `Payload::Unset` in `config`: the variant, its hash and its summary, every arm of every
