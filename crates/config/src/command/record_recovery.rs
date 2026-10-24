@@ -8,7 +8,12 @@
 mod check;
 mod decide;
 mod reading;
+mod start;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod fixture;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests;

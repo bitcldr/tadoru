@@ -13841,7 +13841,10 @@ pub(super) mod tests {
         assert!(error.to_string().contains("waits for the start"), "{error}");
         drop(manager);
 
+        // The recovery tries the thaw twice: before the commands without a revision, and after
+        // its loop. Neither appends it here.
         let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
+        super::super::thaw::FAIL_RUNNING_THAWS.with(|fail| fail.set(true));
         super::super::thaw::FAIL_THAW_APPEND.with(|fail| fail.set(true));
         assert!(manager.recover(530).unwrap().thawed.is_empty());
         held_back(&manager, 540);
