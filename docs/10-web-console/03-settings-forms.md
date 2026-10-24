@@ -660,15 +660,15 @@ the build. It also updates the manual page that names the route or the setting.
 - [x] `null` in the API: `settings_payload` turns it into an `Unset`, and `keep_name_and_kind`
       becomes exhaustive and refuses an `Unset` of `name` or `kind`. `manual/api.md` written again,
       and `manual/configuration.md` and `manual/zones.md` say what `null` does. (#331)
-- [ ] Arrays of tables in `PATCH`. Objects in an array go to a `Limit::Tables` setting alone,
-      and an equal array changes nothing. The blocks are `[[name]]`, in the order of the rules, with
-      the keys at their default left out. The comments above each block stay by place. An empty
-      array or `null` takes every block out. This closes the open task of
+- [x] `replace_blocks` writes the `[[name]]` blocks of a `Limit::Tables` setting: in the order of
+      the rules, the keys at their default left out, the comments above each block by place, and
+      an equal array changes nothing. An `Unset` takes every block out. Tests in `config`.
+- [ ] Arrays of tables in `PATCH`. Objects in an array go to a `Limit::Tables` setting alone, and
+      an empty array or `null` takes every block out. This closes the open task of
       `03-config-store-and-api/09-http-api.md`, which the main agent ticks there with a note on the
-      blocks. ADR-092 is in
-      `docs/00-project/02-decisions.md`, and `05-storage-layout.md` gains its sentence.
-      `manual/configuration.md` and `manual/api.md` say what a `PATCH` does to the comments of an
-      entry. (#330)
+      blocks. ADR-092 is in `docs/00-project/02-decisions.md`, and `05-storage-layout.md` gains its
+      sentence. `manual/configuration.md` and `manual/api.md` say what a `PATCH` does to the
+      comments of an entry. (#330)
 - [ ] A fuzz target, `setting_write`, in a new `crates/config/fuzz/` workspace, with its seeds and
       its `regressions/` folder. Its input is a file text, a setting and a TOML value or none. It
       calls `config::edit_text(path, text, &payload)`, a public function over `set_in_text` and

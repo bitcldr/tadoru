@@ -11657,7 +11657,7 @@ mod tests {
 
     /// A `null` and a value in one body are one revision, and a refusal of either leaves both
     /// undone. A `null` of a key that `server.toml` cannot hold is the 422 of an unknown key, a
-    /// `null` of a table of the file is a 422 whether the file holds it or not, and a `null`
+    /// `null` of `zones` is a 422 whether the file holds it or not, and a `null`
     /// inside an array is a 400 that names it.
     #[tokio::test]
     async fn a_null_and_a_value_are_one_revision() {
@@ -11686,11 +11686,9 @@ mod tests {
         let (_, answer) = call(&router, patch(r#"{"forwarders": ["192.0.2.1", null]}"#)).await;
         assert!(answer.contains("holds null"), "{answer}");
         // A table of the file is refused whole, also where the file does not hold it.
-        for body in [r#"{"forward": null}"#, r#"{"zones": null}"#] {
-            let (status, answer) = call(&router, patch(body)).await;
-            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}: {answer}");
-            assert!(answer.contains("is a table"), "{answer}");
-        }
+        let (status, answer) = call(&router, patch(r#"{"zones": null}"#)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+        assert!(answer.contains("is a table"), "{answer}");
         let (_, answer) = call(&router, patch(r#"{"nosuch": null}"#)).await;
         let problem: serde_json::Value = serde_json::from_str(&answer).unwrap();
         assert_eq!(problem["setting"], "nosuch", "{answer}");

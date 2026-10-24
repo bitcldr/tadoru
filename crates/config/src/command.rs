@@ -340,6 +340,7 @@ impl From<Closed> for CommandError {
 
 pub mod acme;
 mod audit_prune;
+mod blocks;
 mod checkpoint;
 mod cut;
 pub mod export;
@@ -2944,7 +2945,12 @@ fn apply_payload(
                     "is not text, so a setting cannot be changed in it",
                 ))
             })?;
-            let changed = set_in_text(&roots.config.path.join(path), text, setting, value)?;
+            let file = roots.config.path.join(path);
+            // A list of tables replaces every block of an array of tables (ADR-092).
+            let changed = match blocks::array_of(path, setting) {
+                Some(array) => blocks::replace_blocks(&file, text, array, Some(value))?,
+                None => set_in_text(&file, text, setting, value)?,
+            };
             files.insert(path.clone(), (changed.into_bytes(), *scope));
         }
         Payload::Unset { path, setting } => {
@@ -2959,6 +2965,12 @@ fn apply_payload(
                 ))
             })?;
             let file = roots.config.path.join(path);
+            // An array of tables goes whole: every block of it leaves the file (ADR-092).
+            if let Some(array) = blocks::array_of(path, setting) {
+                let changed = blocks::replace_blocks(&file, text, array, None)?;
+                files.insert(path.clone(), (changed.into_bytes(), *scope));
+                return Ok(());
+            }
             if names_a_table(path, setting) {
                 return Err(CommandError::Invalid(ConfigError::invalid(
                     &file,
@@ -3495,6 +3507,7 @@ fn header_of(line: &str) -> Option<&str> {
 /// Whether `setting` is a table or an array of tables of the file at `path`, whatever the file
 /// holds: a setting whose rule is `Limit::Tables`, such as `forward`, or one whose rules name keys
 /// under it, such as `zones` of `server.toml`, and `update` of `zone.toml`, which has no rules.
+/// `apply_payload` sends an `Unset` of an array of tables to `blocks` before it asks this.
 fn names_a_table(path: &Path, setting: &str) -> bool {
     let Ok(keys) = toml_edit::Key::parse(setting) else {
         return false;
@@ -10190,12 +10203,20 @@ mod tests {
             assert!(matches!(&error, CommandError::Invalid(_)), "{error}");
             assert!(error.to_string().contains("unknown field"), "{error}");
         }
-        // A table of the file, held or not, is refused whole.
-        for setting in ["forward", "zones", "negative_trust_anchor"] {
+        // A table of the file, held or not, is refused whole. An array of tables that the file
+        // does not hold has no block to take out.
+        let error = manager
+            .submit_if_changed(command("zones", unset("zones")), 125)
+            .expect_err("a table of server.toml");
+        assert!(error.to_string().contains("is a table"), "{error}");
+        for setting in ["forward", "negative_trust_anchor"] {
             let error = manager
                 .submit_if_changed(command(setting, unset(setting)), 125)
-                .expect_err("a table of server.toml");
-            assert!(error.to_string().contains("is a table"), "{error}");
+                .expect_err("no block to take out");
+            assert!(
+                matches!(error, CommandError::AlreadyApplied(_)),
+                "{error:?}"
+            );
         }
         let again = manager
             .submit_if_changed(command("again", unset("zones.expire")), 130)
@@ -10242,6 +10263,73 @@ mod tests {
             manager.generations.current().unwrap(),
             Some(applied.revision)
         );
+    }
+
+    /// A `Set` of a list of tables replaces every `[[forward]]` block of `server.toml` through a
+    /// `Command`, and the snapshot serves the list sent. The same list again is no change, and an
+    /// `Unset` takes every block out and keeps the comment above the first. In a batch with a
+    /// scalar, the list is one revision with it, and a bad entry refuses both.
+    #[test]
+    fn a_list_of_tables_replaces_the_blocks_through_a_command() {
+        let (_dir, manager) = manager();
+        let text = "max_retries = 4\n\n# home\n[[forward]]\nsuffix = \"a.lan\"\n\
+                    to = [\"192.0.2.1\"]\n";
+        manager
+            .submit(command("file", replace("server.toml", text)), 100)
+            .unwrap();
+        let set = |value: &str| Payload::Set {
+            path: PathBuf::from("server.toml"),
+            setting: "forward".into(),
+            value: value.into(),
+        };
+        let scalar = Payload::Set {
+            path: PathBuf::from("server.toml"),
+            setting: "max_retries".into(),
+            value: "5".into(),
+        };
+        let two = r#"[{ to = ["192.0.2.2"], suffix = "b.lan", dnssec = "validate" }, { suffix = "c.lan", to = ["192.0.2.3"], rebind_protection = false }]"#;
+        let bad = r#"[{ suffix = "b.lan", to = ["192.0.2.2"], nosuch = 1 }]"#;
+        let held = running(&manager, "server.toml");
+        let refused = Payload::Batch(vec![scalar.clone(), set(bad)]);
+        let error = manager
+            .submit(command("bad", refused), 110)
+            .expect_err("an unknown key of a forward");
+        assert!(error.to_string().contains("nosuch"), "{error}");
+        assert_eq!(running(&manager, "server.toml"), held);
+        let batch = Payload::Batch(vec![scalar, set(two)]);
+        let applied = manager.submit(command("two", batch), 120).unwrap();
+        assert_eq!(
+            running(&manager, "server.toml"),
+            "max_retries = 5\n\n# home\n[[forward]]\nsuffix = \"b.lan\"\nto = [\"192.0.2.2\"]\n\n\
+             [[forward]]\nsuffix = \"c.lan\"\nto = [\"192.0.2.3\"]\nrebind_protection = false\n"
+        );
+        let snapshot = manager.snapshot_of(applied.revision).unwrap();
+        let suffixes: Vec<String> = snapshot
+            .server
+            .forwards()
+            .iter()
+            .map(|forward| forward.suffix().to_string())
+            .collect();
+        assert_eq!(suffixes, ["b.lan.", "c.lan."]);
+        let same = r#"[{ suffix = "b.lan", to = ["192.0.2.2:53"] }, { suffix = "c.lan", to = ["192.0.2.3"], rebind_protection = false, dnssec = "validate" }]"#;
+        let again = manager
+            .submit_if_changed(command("same", set(same)), 130)
+            .expect_err("the list of the file");
+        assert!(
+            matches!(again, CommandError::AlreadyApplied(_)),
+            "{again:?}"
+        );
+        let unset = Payload::Unset {
+            path: PathBuf::from("server.toml"),
+            setting: "forward".into(),
+        };
+        let gone = manager.submit(command("unset", unset), 140).unwrap();
+        assert_eq!(
+            running(&manager, "server.toml"),
+            "max_retries = 5\n\n# home\n"
+        );
+        let snapshot = manager.snapshot_of(gone.revision).unwrap();
+        assert!(snapshot.server.forwards().iter().next().is_none());
     }
 
     /// A dotted setting writes the table it names and no empty header above it.
