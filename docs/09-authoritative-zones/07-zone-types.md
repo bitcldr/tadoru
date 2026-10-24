@@ -766,6 +766,26 @@ a `429` with no time waits a day, and `audit-full` with no time one tick of 60 s
 answer carries one. A `500` that no row keeps, and `ids-taken`, log an error with the rule and the
 zone, and never the key, the body or `If-Match`.
 
+As built (task 10g), the handler `api::zone_records::change` proves the caller again with
+`writer_or_socket`, as every zone write route does, reads the request alone, and then makes the
+repeat lookup of `record_repeat` before it takes a place among the writers, so a settled repeat
+takes no place (review of the plan of task 10, T10P-002). It reads the request on a blocking thread,
+eight at most at once, past which a request is `503` `too-many-changes`, so a long line never holds
+a worker of the runtime (review of task 10, R10A-1). The detail of that answer names the readings,
+not the write path, and `read_on_a_place` takes the bound as an argument, so a test holds a bound of
+its own (R10C-001, R10C-002). Where the reading and the lookup take the whole deadline, the change
+takes no place among the writers and starts nothing, and the answer is `503` `out-of-time`, which is
+safe to send again (R10B-1). The lookup runs on a blocking thread, eight at most at once, within the
+write timeout. Where its bound is full or it does not finish, the request goes on, because
+`submit_record_change` looks again before the lock. Where every place among the writers is taken,
+the handler looks once more, as Decision 5 says, and anything but a settled row is `503`
+`too-many-changes`. The change then runs on a blocking thread within the write timeout of 20
+seconds. A flag says that it is still wanted, which the handler clears when it ends: at its
+deadline, which answers `503` `still-writing` and names the key, and where the client closes the
+connection and the server drops the handler. The change is wanted only before its deadline as well
+(`still_wanted`). A change that has not passed the second check of whether it is wanted then writes
+nothing, and a retry with the key lands or gets what the first one did.
+
 The working sets of an update give a record change four things more: the record that a set holds
 as the zone wrote it, whether an add would replace a record of its set, the lifetime of a whole
 set, and a serial that moves for a change of the records turned off alone, where the caller says so.
@@ -2227,14 +2247,16 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       `Retry-After`, `IdsTaken` as `503` and `Refused` as `500` through `store_answer`, the content
       type of a stored `200` and a stored `500`, and the scope of an admin, an operator and the
       socket.
-- [ ] The record change of ADR-095, task 10g: `api`: the handler of `POST /api/zones/{id}/records`
-      (`zone_records.rs`), not yet in the router: the caller, the reading of 10e, a bounded repeat
-      lookup before the admission of writers, a second one where every place is taken (ADR-095
-      Decision 5), and `submit_record_change` on a blocking thread within the write timeout, with
-      `wanted` cleared at the deadline and where the client leaves. Tests on a router of the handler
-      alone: a change that lands with the `ETag` that `GET /api/zones/{id}/records` then gives, a
-      repeat with the same octets, `key-reused`, the kernel's word on the socket with `uid:998` in
-      the audit, and on a TCP door a `401`.
+- [x] The record change of ADR-095, task 10g: `api`: the handler of `POST /api/zones/{id}/records`
+      (`zone_records.rs`), not yet in the router: the caller, the reading of 10e on a blocking
+      thread under a bound of its own (`read_on_a_place`), a bounded repeat lookup before the
+      admission of writers, a second one where every place is taken (ADR-095 Decision 5), no place
+      and no start where the deadline passed before them, and `submit_record_change` on a blocking
+      thread within the write timeout, wanted only until the deadline and while the client waits.
+      Tests on a router of the handler alone: a change that lands with the `ETag` that
+      `GET /api/zones/{id}/records` then gives, a repeat with the same octets, `key-reused`, the
+      kernel's word on the socket with `uid:998` in the audit, and on a TCP door a `401`; and
+      `still_wanted`, which is false once the handler ends and at the deadline.
 - [ ] The record change of ADR-095, task 10h: `api`: tests of the handler: a settled repeat takes
       no place among the writers; with every place taken a settled key answers and a new one is
       `503` `too-many-changes`; a row that does not read, with places free (`500` `row-unread`,
