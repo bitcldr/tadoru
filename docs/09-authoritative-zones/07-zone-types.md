@@ -1859,7 +1859,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       (`record_recovery/decide.rs`). The table of the answers gains `500` `not-in-journal` and
       `500` `unknown`. Tests of each case, and of a chain of two cuts whose first is below the
       place.
-- [ ] The record change of ADR-095, task 8a2d: `config`: tests of the decision of a pending row:
+- [x] The record change of ADR-095, task 8a2d: `config`: tests of the decision of a pending row:
       each stop of ADR-170 points 2 and 5, with a place that the ledger gives to the command in the
       intended journal and in the journal of a cut, and the bytes of the two answers.
 - [ ] The record change of ADR-095, task 8a3: `config`: the check of a settled row against the

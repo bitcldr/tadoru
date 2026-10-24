@@ -2,14 +2,18 @@ use state::JournalPlace;
 use tadoru_core::CommandId;
 use zone::journal::Kind;
 
-use super::super::fixture::{at, chain, command, file, frame, frames_with, row};
+use super::super::fixture::{at, chain, command, file, frame, frames_with, other, row};
 use super::super::reading::{End, FileOf, Reading};
 use super::{DROPPED, Decision, NO_FRAME, OTHER_FRAME, decide};
 use crate::command::updates::command_digest;
-use crate::journal::chain::Chain;
+use crate::journal::chain::{Chain, Recorded};
 
 fn no_holder(_: JournalPlace) -> Result<Option<CommandId>, String> {
     Ok(None)
+}
+
+fn stops(decision: &Decision, part: &str) -> bool {
+    matches!(decision, Decision::Stop(reason) if reason.contains(part) && reason.contains(command().as_str()))
 }
 
 /// Each case of a pending row at sequence 3 of journal 1, against a journal that holds the frames
@@ -154,6 +158,179 @@ fn each_reading_decides_a_pending_row() {
             "{case}"
         );
     }
+}
+
+/// The cases that stop the zone and keep the row pending: a base at or past the place (ADR-170
+/// point 2), in a file that reads or in one that does not (R8A-003), a frame of its command of
+/// another kind, a cut that should keep the place and lacks it, and its frame at a place that the
+/// ledger gives to another command, in the intended journal or in the journal of a cut. A place
+/// that the ledger gives to the command itself, with no frame of it there, stops the zone, in the
+/// intended journal and in the journal of a cut (R8A-004). So does a frame of the command at
+/// another place, where the row would settle `failed` or `unknown` (R8AA-005). A holder that the
+/// ledger cannot give keeps the row pending.
+#[test]
+fn a_reading_that_disagrees_stops_the_zone() {
+    let digest = command_digest(&command());
+    let mine = frame(digest, Kind::Change, 3);
+    let one = [row(1, None, false)];
+    let cut = [row(1, None, false), row(2, Some((1, 3)), false)];
+    let read = |rows: &[Recorded<'_>], file: FileOf| Reading::Read {
+        chain: chain(rows),
+        file,
+    };
+    for (case, base) in [("a base at the place", 3), ("a base past it", 4)] {
+        let decision = decide(
+            &command(),
+            at(1, 3),
+            None,
+            &read(&one, file(1, base, &[], End::Whole)),
+            &no_holder,
+        );
+        assert!(
+            stops(&decision, &format!("the base {base}")),
+            "{case}: {decision:?}"
+        );
+    }
+    let unread = Reading::Unread {
+        chain: chain(&one),
+        why: "the journal ends short".into(),
+        base: Some(4),
+    };
+    let decision = decide(&command(), at(1, 3), None, &unread, &no_holder);
+    assert!(
+        stops(&decision, "the base 4 of journal 01010101") && stops(&decision, "its place 3"),
+        "{decision:?}"
+    );
+    let decision = decide(
+        &command(),
+        at(1, 3),
+        None,
+        &read(
+            &one,
+            file(
+                1,
+                0,
+                &frames_with(Some(frame(digest, Kind::Freeze, 3))),
+                End::Whole,
+            ),
+        ),
+        &no_holder,
+    );
+    assert!(stops(&decision, "of kind freeze"), "{decision:?}");
+    let mine_held = command();
+    let another = frames_with(Some(frame([9; 16], Kind::Change, 3)));
+    for (case, frames) in [("no frame", frames_with(None)), ("another frame", another)] {
+        let decision = decide(
+            &command(),
+            at(1, 3),
+            Some(&mine_held),
+            &read(&one, file(1, 0, &frames, End::Whole)),
+            &no_holder,
+        );
+        assert!(
+            stops(&decision, "gives its place 3 of journal 01010101"),
+            "{case}: {decision:?}"
+        );
+    }
+    let mine_in_cut = |place: JournalPlace| {
+        assert_eq!(place, at(2, 3));
+        Ok(Some(command()))
+    };
+    let decision = decide(
+        &command(),
+        at(1, 3),
+        None,
+        &read(
+            &[row(1, None, false), row(2, Some((1, 4)), false)],
+            file(
+                2,
+                0,
+                &frames_with(Some(frame([9; 16], Kind::Change, 3))),
+                End::Whole,
+            ),
+        ),
+        &mine_in_cut,
+    );
+    assert!(stops(&decision, "gives its place 3"), "{decision:?}");
+    let elsewhere = [
+        frame(digest, Kind::Change, 1),
+        frame([9; 16], Kind::Change, 2),
+    ];
+    for (case, rows) in [
+        ("no frame at its place", &one[..]),
+        (
+            "a cut below its place",
+            &[row(1, None, false), row(2, Some((1, 2)), false)][..],
+        ),
+    ] {
+        let journal = if rows.len() == 1 { 1 } else { 2 };
+        let decision = decide(
+            &command(),
+            at(1, 3),
+            None,
+            &read(rows, file(journal, 0, &elsewhere, End::Whole)),
+            &no_holder,
+        );
+        assert!(
+            stops(&decision, "a frame of it at [1]"),
+            "{case}: {decision:?}"
+        );
+    }
+    let decision = decide(
+        &command(),
+        at(1, 3),
+        None,
+        &read(&cut, file(2, 0, &frames_with(None), End::Whole)),
+        &no_holder,
+    );
+    assert!(stops(&decision, "lacks transaction 3"), "{decision:?}");
+    let held = other();
+    let decision = decide(
+        &command(),
+        at(1, 3),
+        Some(&held),
+        &read(&one, file(1, 0, &frames_with(Some(mine)), End::Whole)),
+        &no_holder,
+    );
+    assert!(
+        stops(&decision, "gives that place to update:7"),
+        "{decision:?}"
+    );
+    let decision = decide(
+        &command(),
+        at(1, 3),
+        Some(&mine_held),
+        &read(&one, file(1, 0, &frames_with(Some(mine)), End::Whole)),
+        &no_holder,
+    );
+    assert!(
+        matches!(decision, Decision::Candidate { .. }),
+        "{decision:?}"
+    );
+    let cut_file = || file(2, 0, &frames_with(Some(mine)), End::Whole);
+    let other_in_cut = |place: JournalPlace| {
+        assert_eq!(place, at(2, 3));
+        Ok(Some(other()))
+    };
+    let decision = decide(
+        &command(),
+        at(1, 3),
+        None,
+        &read(&cut, cut_file()),
+        &other_in_cut,
+    );
+    assert!(
+        stops(&decision, "gives that place to update:7"),
+        "{decision:?}"
+    );
+    let unread = |_: JournalPlace| Err("a ledger that does not answer".to_owned());
+    let decision = decide(&command(), at(1, 3), None, &read(&cut, cut_file()), &unread);
+    assert_eq!(
+        decision,
+        Decision::Pending(
+            "the ledger cannot give the holder of its place: a ledger that does not answer".into()
+        )
+    );
 }
 
 /// The stored answers of a start, in their bytes: `not-in-journal` and `unknown`, each `500` with

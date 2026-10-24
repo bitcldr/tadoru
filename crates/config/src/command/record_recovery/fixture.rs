@@ -15,6 +15,10 @@ pub(super) fn command() -> CommandId {
     CommandId::new(format!("records:{}:{}", "1".repeat(32), "2".repeat(32))).unwrap()
 }
 
+pub(super) fn other() -> CommandId {
+    CommandId::new("update:7").unwrap()
+}
+
 /// A journal of `ZONE` made under revision 1, which replaces `replaces` by a cut at its point, or
 /// by a remake.
 pub(super) fn row(id: u8, replaces: Option<(u8, u64)>, remake: bool) -> Recorded<'static> {
