@@ -801,7 +801,9 @@ triggers hold the rules of ADR-095 Decision 6 in the database:
   value at 1,024 octets, separators included (ADR-160), so a request that passes the route fits the
   row. The value is the visible ASCII of the tags, with a space or a tab between them, and a
   visible octet first and last. The main agent chose this reading of "visible ASCII" in Decision 6
-  on 2026-10-21, because a list of tags as sent holds the spaces between them.
+  on 2026-10-21, because a list of tags as sent holds the spaces between them. The joined lines
+  lose their blanks at both ends, and an `If-Match` that is an empty list, such as an empty field
+  line, is kept as `,` (task 10b), which the bounds of the row take.
 - The row keeps no `ETag`. The tag of an answer is the version as a strong tag, so the row cannot
   hold a tag that names another version.
 - No stored answer is a `429` or a `503`, and no text holds a NUL.
@@ -1063,7 +1065,10 @@ keeps its fields in one order:
 - The gates of step 6 run in the order of Decision 5, so the refusal that a key keeps is the first
   that the zone breaks: turned off, frozen, stopped or unsettled, `If-Match`, listed, and the
   journal. A bare `*` holds for whatever is current and reads no version, so it goes on where the
-  version is not known, as a request with no `If-Match` does. A tag then answers `503`.
+  version is not known, as a request with no `If-Match` does. A tag then answers `503`. An empty
+  list holds for no version (RFC 9110 section 13.1.1, `#entity-tag`), so it is the stored `409`
+  `version-moved` with no read of the version, where the version is not known too (task 10b,
+  review of the plan T10P-003).
 - The listed gate reads the chain of its own zone alone, so a listed zone whose chain the ledger
   cannot give holds back no change of another zone.
 - The steps of the journal, the remake of a missing journal and the read of the held zones, take
@@ -2107,7 +2112,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       target `edit_line` holds the reader to that on any text, and to no name that an origin
       completed, with its seeds, a long line of quoted `;` and a dangling backslash among them, in
       `ci.yml`, `nightly-fuzz.yml` and `08-fuzzing.md`.
-- [ ] The record change of ADR-095, task 10b: `config`: an `If-Match` that is an empty list (RFC
+- [x] The record change of ADR-095, task 10b: `config`: an `If-Match` that is an empty list (RFC
       9110 section 13.1.1, `#entity-tag`) holds for no version, and the row keeps it as `,`: the
       joined field lines with their blanks trimmed at both ends, which the state bounds keep. Under
       the lock it is the stored `409` `version-moved`, not a `400`, after the gates of a stopped

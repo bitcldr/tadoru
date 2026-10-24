@@ -55,6 +55,8 @@ impl IdempotencyKey {
 /// included, so a request that passes it fits the row (ADR-160). The text reads as RFC 9110
 /// section 13.1.1 writes `If-Match`: a bare `*`, or a list of entity tags, so a field that is
 /// neither makes no precondition, and the route answers it `400` with no row (ADR-095 Decision 4).
+/// A list of no tag is a list too (`#entity-tag`), which holds for no version, and the row keeps
+/// it as `,` (task 10b).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Precondition {
     text: String,
@@ -69,6 +71,9 @@ enum Asked {
     /// A list of entity tags, as the opaque text of each strong one. `If-Match` compares tags
     /// strongly, so a weak tag of the list matches nothing, and none is kept.
     Tags(Vec<String>),
+    /// A list of no entity tag, only empty elements, which holds for no version (RFC 9110 section
+    /// 13.1.1 reads `If-Match` as `"*" / #entity-tag`, and `#` takes an empty list).
+    Empty,
 }
 
 /// `bytes` with the optional whitespace of RFC 9110, a space or a tab, taken off its start.
@@ -81,8 +86,8 @@ fn skip_blanks(bytes: &[u8]) -> &[u8] {
 }
 
 /// What `text` asks for, or `None` where it is not a bare `*` or a list of entity tags. The list
-/// takes the empty elements that RFC 9110 section 5.6.1 lets a recipient accept, and `"*"` in its
-/// quotes is a tag like any other.
+/// takes the empty elements that RFC 9110 section 5.6.1 lets a recipient accept, a list of them
+/// alone included, and `"*"` in its quotes is a tag like any other.
 fn asked(text: &str) -> Option<Asked> {
     if text == "*" {
         return Some(Asked::Any);
@@ -123,14 +128,24 @@ fn asked(text: &str) -> Option<Asked> {
             None => return None,
         }
     }
-    (tags > 0).then_some(Asked::Tags(strong))
+    Some(match tags {
+        0 => Asked::Empty,
+        _ => Asked::Tags(strong),
+    })
 }
 
 impl Precondition {
-    /// The precondition of the field lines `lines` of `If-Match`, joined with `, `, or `None`
-    /// where the joined form is one that the row does not keep, or no `If-Match`.
+    /// The precondition of the field lines `lines` of `If-Match`, joined with `, ` and with the
+    /// blanks at both ends trimmed, or `None` where that form is one that the row does not keep,
+    /// or no `If-Match`. Where nothing is left, as for one empty field line or several, it is `,`,
+    /// the empty list, which the row keeps.
     pub fn from_lines(lines: &[&str]) -> Option<Self> {
-        Self::new(lines.join(", "))
+        if lines.is_empty() {
+            return None;
+        }
+        let joined = lines.join(", ");
+        let kept = joined.trim_matches(|letter| matches!(letter, ' ' | '\t'));
+        Self::new(if kept.is_empty() { "," } else { kept })
     }
 
     /// `None` for text that the row does not keep, and for text that is not a bare `*` or a list
@@ -161,6 +176,12 @@ impl Precondition {
         self.asked == Asked::Any
     }
 
+    /// Whether this is a list of no entity tag, which holds for no version, so the gate needs no
+    /// version to refuse it (task 10b).
+    pub fn is_empty_list(&self) -> bool {
+        self.asked == Asked::Empty
+    }
+
     /// Whether this holds for the current version `version` of the records, its 32 hex digits
     /// (ADR-095 Decision 4, ADR-099 point 4): a bare `*`, or a strong tag of the list whose
     /// opaque text is `version`. A weak tag, `"*"` in its quotes and any other tag never match.
@@ -168,6 +189,7 @@ impl Precondition {
         match &self.asked {
             Asked::Any => true,
             Asked::Tags(strong) => strong.iter().any(|opaque| opaque == version),
+            Asked::Empty => false,
         }
     }
 }
@@ -874,8 +896,6 @@ mod tests {
             String::from("\"a b\""),
             String::from("w/\"a\""),
             String::from("W/ \"a\""),
-            String::from(","),
-            String::from(", ,"),
         ] {
             assert_eq!(Precondition::new(refused.clone()), None, "{refused}");
         }
@@ -885,6 +905,56 @@ mod tests {
             Precondition::from_lines(&["*", &tag]),
             None,
             "* beside a tag"
+        );
+    }
+
+    /// A list of no tag is a list (RFC 9110 section 13.1.1, `#entity-tag`) that holds for no
+    /// version, and the row keeps it: an empty field line, two of them, and empty elements alone
+    /// are `,` once the blanks at both ends are trimmed. A tag before an empty line reads, and the
+    /// bound counts the form kept. No field line is no precondition (task 10b).
+    #[test]
+    fn an_empty_list_holds_for_no_version() {
+        let version = "0f".repeat(16);
+        for text in [",", ", ,", ",\t,"] {
+            let empty = Precondition::new(text).expect(text);
+            assert!(empty.is_empty_list() && !empty.is_any(), "{text}");
+            assert!(!empty.holds(&version), "{text}");
+            assert_eq!(empty.as_str(), text, "kept as sent");
+        }
+        for (lines, kept) in [
+            (&[""][..], ","),
+            (&["", ""], ","),
+            (&[" \t"], ","),
+            (&[",", ""], ",,"),
+        ] {
+            let empty = Precondition::from_lines(lines).expect("an empty list");
+            assert_eq!(empty.as_str(), kept, "{lines:?}");
+            assert!(empty.is_empty_list(), "{lines:?}");
+        }
+        assert_eq!(Precondition::from_lines(&[]), None, "no If-Match");
+        let tag = format!("\"{version}\"");
+        let before = Precondition::from_lines(&[&tag, ""]).expect("a tag before an empty line");
+        assert_eq!(before.as_str(), format!("{tag},"));
+        assert!(before.holds(&version) && !before.is_empty_list());
+        let weak = Precondition::new(format!("W/{tag}")).unwrap();
+        assert!(
+            !weak.is_empty_list() && !weak.holds(&version),
+            "a weak tag is a tag"
+        );
+        let long = |octets: usize| format!("\"{}\"", "a".repeat(octets - 2));
+        let fits = Precondition::from_lines(&["", &long(1022)]).expect("1,024 octets kept");
+        assert_eq!(fits.as_str().len(), 1024);
+        assert_eq!(Precondition::from_lines(&["", &long(1023)]), None, "1,025");
+        let trimmed = Precondition::from_lines(&[&long(1023), ""]).expect("the blank goes");
+        assert_eq!(
+            trimmed.as_str().len(),
+            1024,
+            "the bound counts the form kept"
+        );
+        assert_eq!(
+            Precondition::from_lines(&[&long(1024), ""]),
+            None,
+            "1,025 with its comma"
         );
     }
 

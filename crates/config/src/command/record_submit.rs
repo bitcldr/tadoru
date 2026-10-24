@@ -648,22 +648,35 @@ impl ConfigManager {
             )));
         }
         // A bare `*` holds for whatever is current, as no `If-Match` does, so it reads no version.
+        // An empty list holds for no version, so it is stale whatever the version is, and reads
+        // none either: a version that is not known now does not turn it into a `503` (task 10b).
         if let Some(precondition) = submission.precondition()
             && !precondition.is_any()
         {
-            let Some(version) = self.zone_view().and_then(|view| view.records_version(id)) else {
-                return answered(RecordChangeAnswer::again(format!(
-                    "the version of the records of zone {id} is not known now"
-                )));
+            let stale = precondition.is_empty_list() || {
+                let Some(version) = self.zone_view().and_then(|view| view.records_version(id))
+                else {
+                    return answered(RecordChangeAnswer::again(format!(
+                        "the version of the records of zone {id} is not known now"
+                    )));
+                };
+                !precondition.holds(&version)
             };
-            if !precondition.holds(&version) {
-                return store(Refusal {
-                    rule: "version-moved",
-                    status: 409,
-                    detail: format!(
+            if stale {
+                let detail = match precondition.is_empty_list() {
+                    true => format!(
+                        "If-Match is a list of no version, which holds for no version of the \
+                         records of zone {id}. Read them again, and send the ETag of the read"
+                    ),
+                    false => format!(
                         "the records of zone {id} changed since the version that If-Match names. \
                          Read them again"
                     ),
+                };
+                return store(Refusal {
+                    rule: "version-moved",
+                    status: 409,
+                    detail,
                     line: None,
                 });
             }
@@ -1648,6 +1661,55 @@ pub(super) mod tests {
             250,
         );
         assert!(landed(&passes), "{passes:?}");
+    }
+
+    /// An `If-Match` that is an empty list holds for no version: the stored `409`
+    /// `version-moved`, whose row keeps the list as `,`. It reads no version, so a view whose
+    /// states do not read, where a tag answers `503`, stores it all the same, and a repeat gets it
+    /// again (task 10b, review of the plan T10P-003).
+    #[test]
+    fn an_empty_if_match_list_is_a_stored_version_moved() {
+        let (_dir, manager, _live) = serving();
+        let empty = submission("example-test", "k1", Some(","), "alice");
+        let moved = stored(answer(&manager, &empty, 200));
+        assert_eq!(
+            (moved.status, rule_of(&moved)),
+            (409, String::from("version-moved"))
+        );
+        let row = manager
+            .control
+            .stored_record_change(&empty.key(), 210)
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.precondition(), Some(","));
+        let id = zone::ZoneId::new("example-test").unwrap();
+        let tag = format!(
+            "\"{}\"",
+            manager.zone_view().unwrap().records_version(&id).unwrap()
+        );
+        manager.lose_view();
+        let unknown = answer(
+            &manager,
+            &submission("example-test", "k2", Some(&tag), "alice"),
+            220,
+        );
+        assert!(
+            matches!(&unknown, RecordChangeAnswer::Again { status: 503, detail, .. }
+                if detail.contains("is not known now")),
+            "{unknown:?}"
+        );
+        manager.lose_view();
+        let lost = submission("example-test", "k3", Some(","), "alice");
+        let first = stored(answer(&manager, &lost, 230));
+        assert_eq!(
+            (first.status, rule_of(&first)),
+            (409, String::from("version-moved"))
+        );
+        assert_eq!(
+            stored(answer(&manager, &lost, 240)),
+            first,
+            "a repeat gets it again"
+        );
     }
 
     /// A row of 1,000 lines answers a repeat with its body byte for byte and its entity tag. A
