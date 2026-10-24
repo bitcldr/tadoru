@@ -1840,7 +1840,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       the zone, the journal and the sequence. Each row is decoded whole, by the decoder of the read
       of one row, with whether its command is at `received`, its one zone and the command that holds
       its place. Tests: each result, and the order.
-- [ ] The record change of ADR-095, task 8a1b: `state`: a row that does not read is an error of its
+- [x] The record change of ADR-095, task 8a1b: `state`: a row that does not read is an error of its
       own in its place in the list: a key id that is not 16 octets, a column past its bound, an era
       or a flag that a row does not keep, a rule of migration 10 that it breaks, any column that
       does not decode, and a result that names no place with a place. An era that does not read
