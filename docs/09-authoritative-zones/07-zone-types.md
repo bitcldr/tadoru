@@ -1928,7 +1928,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       (`record_recovery/settle.rs`). A row gone, a row settled otherwise and a place that another
       command holds stop the zone, and two failures keep the row pending until the next start.
       Tests: a row gone before its settlement, and a settlement that fails twice.
-- [ ] The record change of ADR-095, task 8a5d: `config`: two pending rows in one zone stop it, and
+- [x] The record change of ADR-095, task 8a5d: `config`: two pending rows in one zone stop it, and
       both stay pending, with a reason that names both commands, unless each settles `unknown`
       (ADR-170 point 5). `manual/troubleshooting.md`. Tests: two rows with no frame, and two rows
       where one has its frame.
