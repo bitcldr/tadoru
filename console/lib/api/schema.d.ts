@@ -465,7 +465,12 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * The session of the cookie, read back, so a page that reloads keeps its session.
+         * @description Role: any role, with a session cookie. The read does not move the end of the session. A bearer
+         *     token is refused, because it has no session, and the socket proves nobody here (ADR-091).
+         */
+        get: operations["read_session"];
         put?: never;
         /**
          * Log in, and get a session cookie.
@@ -490,7 +495,14 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Whether this server still needs its first administrator, and whether the setup token in the
+         *     state root still works. A token that expired is not usable, and a restart of the server writes
+         *     a new one.
+         * @description Open: it needs no credential, and it ignores one that the request carries. The answer names
+         *     no token and no path.
+         */
+        get: operations["setup_state"];
         put?: never;
         /**
          * Create the first administrator, once, with the setup token (ADR-008).
@@ -680,7 +692,9 @@ export interface paths {
         /**
          * The zone at its head as a master file.
          * @description The text is the one that BIND and Knot read, with every record turned off as its `;off` line.
-         *     ANAME lines are the exception: only this server reads them, and another server refuses them.
+         *     A record with a refresh time ends its line with its `;refreshed=` mark, which another server
+         *     reads as a comment. ANAME lines are the exception: only this server reads them, and another
+         *     server refuses them.
          *
          *     Role: any role, or the server's own uid or root on the socket.
          */
@@ -1013,6 +1027,11 @@ export interface components {
         };
         /** @description One value the cache holds at the name, for one type. */
         CacheEntry: {
+            /**
+             * @description The suffix of the validating `[[forward]]` whose part of the cache holds this value, at the
+             *     trust epoch of the forward. Absent for every other part, and where `store_names` is off.
+             */
+            forward?: string | null;
             kind: components["schemas"]["EntryKind"];
             /**
              * @description The records, one master file line each, with the time to live that is left. Only for
@@ -1060,6 +1079,12 @@ export interface components {
             does_not_exist?: null | components["schemas"]["NameDenied"];
             /** @description One per type. */
             entries: components["schemas"]["CacheEntry"][];
+            /**
+             * @description The suffix of the validating `[[forward]]` whose part of the cache holds the name, where one
+             *     routes it, at the trust epoch of the forward. Absent for every other part, and where
+             *     `store_names` is off.
+             */
+            forward?: string | null;
             /** @description The `after` of the next page, or `null` on the last page. */
             more?: string | null;
             name: string;
@@ -1628,6 +1653,12 @@ export interface components {
              */
             csrf?: string | null;
             /**
+             * Format: int64
+             * @description When the session ends, in seconds since the Unix epoch: eight hours after the login. A read
+             *     of the session does not move it. Absent where no session started.
+             */
+            expires_at?: number | null;
+            /**
              * @description The account's immutable identifier, which is what a change to this account
              *     names.
              */
@@ -1967,7 +1998,7 @@ export interface components {
              *     with a port after it, or without one to default to 8443. The rules of `listen` apply, and
              *     an address and port of another TCP listener cannot also be here. Empty by default. A
              *     non-empty list needs `tls_certificate_file` and `tls_private_key_file`, or `acme_names`.
-             *     Refused today, whatever it says, until this server serves the console.
+             *     A binary built without the console refuses a non-empty list.
              */
             console_listen?: string[] | null;
             /**
@@ -3237,6 +3268,27 @@ export interface components {
              *     `-` `_` `.`, at most 64 characters.
              */
             user: string;
+        };
+        /**
+         * @description Whether this server still needs its first administrator, and whether its setup token works.
+         *
+         *     The answer of `GET /api/setup`. Only `setup::status` builds one, so `token_usable` is there
+         *     exactly while `needed` is true. It names no token and no path, because a stranger calls this
+         *     route.
+         */
+        SetupState: {
+            /**
+             * @description True while no account with the role `admin` can log in. That is when a start writes a
+             *     setup token.
+             */
+            needed: boolean;
+            /**
+             * @description Whether a start would keep the setup token in the state root. There while `needed` is
+             *     true. False means that the next start writes a new token: the file is missing, does not
+             *     read, or no longer matches its row, its row expired, or, on Unix, its mode is wider than
+             *     0600. Until that start, a token copied before can still redeem.
+             */
+            token_usable?: boolean | null;
         };
         /**
          * @description What the reader made of one body.
@@ -6458,6 +6510,74 @@ export interface operations {
             };
         };
     };
+    read_session: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description The session cookie, as `tadoru_session=<id>.<secret>`. This route is for a cookie only */
+                cookie: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The session of the cookie, with its forgery token and its end. The answer carries `Cache-Control: no-store` and `Vary: Cookie` */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "csrf": "3635e66ffa341ec61f379781d219408e302da11d0c9731cbd10b6ba83dd74309",
+                     *       "expires_at": 1789166216,
+                     *       "id": "b470dfe3a6d01b92",
+                     *       "role": "admin",
+                     *       "user": "alice"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Identity"];
+                };
+            };
+            /** @description A bearer token was sent, and this route reads a cookie's session. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No session: no cookie, a cookie this server does not know, or a session that ended. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Reading the store failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     log_in: {
         parameters: {
             query?: never;
@@ -6477,7 +6597,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Logged in, with the cookie set */
+            /** @description Logged in, with the cookie set. The answer carries `Cache-Control: no-store` and `Vary: Cookie` */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -6486,6 +6606,7 @@ export interface operations {
                     /**
                      * @example {
                      *       "csrf": "3635e66ffa341ec61f379781d219408e302da11d0c9731cbd10b6ba83dd74309",
+                     *       "expires_at": 1789166216,
                      *       "id": "b470dfe3a6d01b92",
                      *       "role": "admin",
                      *       "user": "alice"
@@ -6654,6 +6775,44 @@ export interface operations {
             };
             /** @description The bodies in flight filled their budget for 5 seconds (`busy`). */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    setup_state: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Where setup stands. `token_usable` is there while `needed` is true */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SetupState"];
+                };
+            };
+            /** @description On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Reading the store failed */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
