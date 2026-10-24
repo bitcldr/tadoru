@@ -1,0 +1,223 @@
+//! The recovery of the rows of the changes of records at a start (plan 3 of tasks 8a and 8b,
+//! sections 2 to 4): one read of every row with a place, the reading of each zone with rows, the
+//! check of every settled row, and the hold of each command that waits.
+
+use std::collections::BTreeMap;
+
+use state::PlacedRecordChange;
+use tadoru_core::CommandId;
+
+use super::super::{ConfigManager, Owed};
+use super::check::{Check, Settled, check};
+
+/// What the recovery of the rows of the changes of records did at a start.
+#[derive(Debug, Default)]
+pub(in crate::command) struct RecordsRecovered {
+    /// The commands that stay at `received`, each holding its zone, or every zone.
+    pub(in crate::command) held: Vec<CommandId>,
+    /// The zones that the start stops, each with the reason.
+    pub(in crate::command) stopped: Vec<(zone::ZoneId, String)>,
+}
+
+impl RecordsRecovered {
+    /// Whether the recovery read the row of `command` and settled what it could of it.
+    pub(in crate::command) fn handled(&self, command: &CommandId) -> bool {
+        self.held.contains(command)
+    }
+}
+
+impl ConfigManager {
+    /// The recovery of every row of a change of records with a place, read once
+    /// (`placed_record_changes`), by the zones of the rows (R8P-001, R8P-012, R8Q-001):
+    /// - The list does not read: the commands that rows name are held, by `recover`, as before.
+    /// - A row does not read, names no zone id, or names a journal of another zone: nothing says
+    ///   which journal it can change, so every zone is held.
+    /// - Every settled row is checked against the journal of its zone. A row that disagrees stops
+    ///   its zone. A command of a row that agrees and stayed at `received` waits for a later build,
+    ///   which moves it on (task 8a4d). A row whose check does not run holds its zone.
+    /// - Each pending row holds its zone until a later build decides it.
+    pub(super) fn recover_records(
+        &self,
+        unfinished: &BTreeMap<zone::ZoneId, String>,
+    ) -> RecordsRecovered {
+        let mut recovered = RecordsRecovered::default();
+        let rows = match self.control.placed_record_changes() {
+            Ok(rows) => rows,
+            Err(error) => {
+                tracing::error!(%error, "the ledger cannot list the changes of records, so their commands wait");
+                return recovered;
+            }
+        };
+        let mut zones: BTreeMap<String, Vec<PlacedRecordChange>> = BTreeMap::new();
+        for row in rows {
+            match row {
+                Ok(row) => zones.entry(row.zone().to_owned()).or_default().push(row),
+                Err(error) => {
+                    let named = match &error {
+                        state::StoreError::Unreadable { id, .. } => id.clone(),
+                        other => other.to_string(),
+                    };
+                    tracing::error!(row = %named, %error, "a row of a change of records does not read, so every zone waits");
+                    self.owed
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .entry(None)
+                        .or_insert(Owed::Unread { row: named });
+                }
+            }
+        }
+        let running = self.running_record();
+        for (zone, rows) in &zones {
+            let at = Zone {
+                name: zone,
+                rows,
+                running: running.as_ref(),
+                unfinished,
+            };
+            self.recover_zone(&at, &mut recovered);
+        }
+        recovered
+    }
+
+    /// The recovery of the rows of `zone`. A settled row that agrees and whose command stayed at
+    /// `received` holds its zone, and so does each pending row.
+    fn recover_zone(&self, zone: &Zone<'_>, recovered: &mut RecordsRecovered) {
+        let rows = zone.rows;
+        let Ok(id) = zone::ZoneId::new(zone.name) else {
+            tracing::error!(
+                zone = zone.name,
+                "the ledger gives a change of records a zone that is no zone id, so every zone waits"
+            );
+            self.hold_rows(None, rows.iter(), recovered);
+            return;
+        };
+        // Whether each journal of the rows is of the zone, once each (R8AA-010). A ledger that
+        // cannot say stops the zone until the next start, whatever the state of the commands of
+        // its rows, because no row of it is checked, and each command at `received` holds it
+        // (R8C-001).
+        let of_zone = match self.journals_of(&id, rows) {
+            Ok(of_zone) => of_zone,
+            Err(error) => {
+                let reason = format!(
+                    "the ledger cannot say whether a journal of a change of records is a journal \
+                     of zone {id}, so the start checks no change of the zone: {error}. The zone \
+                     answers SERVFAIL and takes no change until the server stops, and the next \
+                     start reads it again"
+                );
+                self.stop_at_start(&id, &reason);
+                recovered.stopped.push((id.clone(), reason));
+                self.hold_rows(Some(&id), rows.iter(), recovered);
+                return;
+            }
+        };
+        // A row whose journal the ledger does not give as of its zone can change another journal,
+        // which no row names, so it holds every zone, as before.
+        let (rows, stray): (Vec<&PlacedRecordChange>, Vec<&PlacedRecordChange>) = rows
+            .iter()
+            .partition(|row| of_zone.get(&row.place().journal) == Some(&true));
+        self.hold_rows(None, stray, recovered);
+        // No running record: the replay of the start refuses to run, so nothing is checked,
+        // stopped or repaired, and each row whose command waits holds its zone.
+        let Some(running) = zone.running else {
+            self.hold_rows(Some(&id), rows.iter().copied(), recovered);
+            return;
+        };
+        let reading = self.read_zone(&id, running, zone.unfinished.get(&id));
+        let (settled, pending): (Vec<&PlacedRecordChange>, Vec<&PlacedRecordChange>) = rows
+            .iter()
+            .partition(|row| Settled::of(row.result()).is_some());
+        for row in settled {
+            let Some(settled) = Settled::of(row.result()) else {
+                continue;
+            };
+            match check(row.command(), settled, row.place(), &reading) {
+                Check::Agrees if row.received() => {
+                    self.hold_at_start(Some(id.clone()), row.command());
+                    recovered.held.push(row.command().clone());
+                }
+                Check::Agrees => {}
+                Check::Unread(why) => {
+                    if row.received() {
+                        tracing::warn!(command = %row.command(), zone = %id, %why, "the start cannot check a settled change of records against its journal, so its command waits");
+                    }
+                    self.hold_rows(Some(&id), [row], recovered);
+                }
+                Check::Stop(reason) => {
+                    self.stop_at_start(&id, &reason);
+                    recovered.stopped.push((id.clone(), reason));
+                    self.hold_rows(Some(&id), [row], recovered);
+                }
+            }
+        }
+        // A later build decides each pending row from the journal (task 8a5a).
+        for row in pending {
+            self.hold_at_start(Some(id.clone()), row.command());
+            recovered.held.push(row.command().clone());
+        }
+    }
+
+    /// Whether each journal of `rows` is a journal of zone `id`, read once per journal.
+    pub(super) fn journals_of<'a>(
+        &self,
+        id: &zone::ZoneId,
+        rows: impl IntoIterator<Item = &'a PlacedRecordChange>,
+    ) -> Result<BTreeMap<[u8; 16], bool>, state::StoreError> {
+        #[cfg(test)]
+        if FAIL_JOURNALS_OF.with(|fail| fail.replace(false)) {
+            return Err(state::StoreError::Refused {
+                problem: String::from("a read of the journals fails, for a test"),
+            });
+        }
+        let mut of_zone = BTreeMap::new();
+        for row in rows {
+            let journal = row.place().journal;
+            if let std::collections::btree_map::Entry::Vacant(vacant) = of_zone.entry(journal) {
+                vacant.insert(self.journal_of_zone(journal, id)?);
+            }
+        }
+        Ok(of_zone)
+    }
+
+    /// Hold the zone `zone`, or every zone for `None`, for each of `rows` whose command stayed at
+    /// `received`, for a later build.
+    fn hold_rows<'a>(
+        &self,
+        zone: Option<&zone::ZoneId>,
+        rows: impl IntoIterator<Item = &'a PlacedRecordChange>,
+        recovered: &mut RecordsRecovered,
+    ) {
+        for row in rows.into_iter().filter(|row| row.received()) {
+            self.hold_at_start(zone.cloned(), row.command());
+            recovered.held.push(row.command().clone());
+        }
+    }
+
+    /// Hold the zone `zone`, or every zone for `None`, as owing the result of `command`, which
+    /// stays at `received` for the recovery of a later build. A zone that owes a result already
+    /// keeps it.
+    pub(super) fn hold_at_start(&self, zone: Option<zone::ZoneId>, command: &CommandId) {
+        tracing::warn!(%command, zone = ?zone, "a change of records waits for the recovery of a later build, and its zone takes no change of its journal until then");
+        self.owed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(zone)
+            .or_insert_with(|| Owed::Started {
+                command: command.clone(),
+            });
+    }
+}
+
+/// The rows of one zone, and what the start reads them with.
+struct Zone<'a> {
+    name: &'a str,
+    rows: &'a [PlacedRecordChange],
+    running: Option<&'a (u64, crate::ConfigGeneration)>,
+    unfinished: &'a BTreeMap<zone::ZoneId, String>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whether the next read of whose journal each row names fails, for a test.
+    pub(in crate::command) static FAIL_JOURNALS_OF: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}

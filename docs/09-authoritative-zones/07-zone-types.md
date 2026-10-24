@@ -1887,7 +1887,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       (`unheld_by_file`), and the lost rule of the replay (R8AA-001). Tests: a zone that serves its
       journal, a zone that a rollback lists, a missing file, and a file that lost a frame that the
       ledger knows.
-- [ ] The record change of ADR-095, task 8a4d: `config`: every settled row with a place is checked
+- [x] The record change of ADR-095, task 8a4d: `config`: every settled row with a place is checked
       against the journal of its zone (`record_recovery/rows.rs`), and a row that disagrees stops
       its zone. Whether a journal is of its zone is read once per journal, and a ledger that cannot
       say stops that zone. A zone whose new journal does not finish stops where it has a settled

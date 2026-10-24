@@ -5,26 +5,31 @@ use std::sync::Arc;
 
 use zone::journal::Header;
 
+use tadoru_core::{CommandId, CommandState};
+
 use crate::command::ConfigManager;
+use crate::command::record_change::RecordSubmission;
 use crate::command::record_submit::tests::{landed, submission};
-use crate::command::record_submit::{RecordChangeAnswer, RecordChangeOutcome};
+use crate::command::record_submit::{
+    CRASH_AFTER, LandStep, RecordChangeAnswer, RecordChangeOutcome,
+};
 use crate::command::updates::tests::{
     add, add_room_zone, command as update, generation, journal, note, other_command,
-    restarted_with, serving,
+    restarted_recovered, restarted_with, serving,
 };
 use crate::journal::{Journal, new_id};
 use crate::live::Live;
 
-fn id() -> zone::ZoneId {
+pub(super) fn id() -> zone::ZoneId {
     zone::ZoneId::new("example-test").unwrap()
 }
 
-fn other_id() -> zone::ZoneId {
+pub(super) fn other_id() -> zone::ZoneId {
     zone::ZoneId::new("other-test").unwrap()
 }
 
 /// The reason that the published snapshot of `live` stops zone `zone` for, where it does.
-fn stop_of(live: &Live, zone: &zone::ZoneId) -> Option<String> {
+pub(super) fn stop_of(live: &Live, zone: &zone::ZoneId) -> Option<String> {
     live.load()
         .zones
         .iter()
@@ -32,9 +37,9 @@ fn stop_of(live: &Live, zone: &zone::ZoneId) -> Option<String> {
         .and_then(|served| served.stopped().map(str::to_owned))
 }
 
-fn answer(
+pub(super) fn answer(
     manager: &ConfigManager,
-    sent: &crate::command::record_change::RecordSubmission,
+    sent: &RecordSubmission,
     now: i64,
 ) -> RecordChangeAnswer {
     match manager.submit_record_change(sent, &|| now, &|| true, &|| now) {
@@ -44,14 +49,14 @@ fn answer(
 }
 
 /// The manager of `dir` opened again, with nothing recovered or replayed yet.
-fn reopened(dir: &tempfile::TempDir) -> ConfigManager {
+pub(super) fn reopened(dir: &tempfile::TempDir) -> ConfigManager {
     ConfigManager::open(&crate::command::tests::roots_of(dir))
         .unwrap()
         .with_live(Arc::new(Live::starting()))
 }
 
 /// The id of the journal that the file of example-test holds.
-fn file_journal(dir: &tempfile::TempDir) -> [u8; 16] {
+pub(super) fn file_journal(dir: &tempfile::TempDir) -> [u8; 16] {
     let bytes = std::fs::read(journal(dir)).unwrap();
     zone::journal::read(&bytes).unwrap().header.id.octets()
 }
@@ -275,4 +280,228 @@ pub(super) fn two_zones() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
         .unwrap();
     manager.submit_update(other_command("o1", 6), 101).unwrap();
     (dir, manager, live)
+}
+
+/// A change of records of example-test under `key` whose landing crashed right after its whole
+/// frame, at sequence 2: the row is pending, and its command at `received`.
+pub(super) fn crashed_after_its_frame(
+    manager: &ConfigManager,
+    key: &str,
+) -> (state::RecordKey, CommandId) {
+    let sent = submission("example-test", key, None, "op");
+    CRASH_AFTER.with(|crash| crash.set(Some(LandStep::Append)));
+    answer(manager, &sent, 200);
+    let row = manager
+        .control
+        .record_change_of(&sent.key())
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(row.result(), state::RecordResult::Pending { .. }),
+        "{:?}",
+        row.result()
+    );
+    (sent.key(), row.command().clone())
+}
+
+/// Settle the row of `key` and `command` as `settlement`, as another build or a hand would.
+pub(super) fn settled_by_another(
+    manager: &ConfigManager,
+    key: &state::RecordKey,
+    command: &CommandId,
+    settlement: state::RecordSettlement,
+) {
+    let settled = manager
+        .control
+        .settle_record_change(key, command, 150, |_| settlement)
+        .unwrap();
+    assert!(
+        matches!(settled, state::SettledRecordChange::Now(_)),
+        "{settled:?}"
+    );
+}
+
+/// Put `command` back at `received`, past the trigger that holds the state of a command to its
+/// result, as a settlement that broke the order leaves it, and put the trigger back.
+pub(super) fn left_received(manager: &ConfigManager, command: &CommandId) {
+    let connection = manager.control.lock_for_tests();
+    let trigger: String = connection
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE name = 'record_change_state_follows_result'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    connection
+        .execute_batch("DROP TRIGGER record_change_state_follows_result")
+        .unwrap();
+    connection
+        .execute(
+            "UPDATE commands SET state = 'received', problem = NULL, finished_at = NULL
+             WHERE id = ?1",
+            [command.as_str()],
+        )
+        .unwrap();
+    connection.execute_batch(&trigger).unwrap();
+}
+
+pub(super) fn state_of(manager: &ConfigManager, command: &CommandId) -> CommandState {
+    manager.control.get(command).unwrap().unwrap().state
+}
+
+/// A settled row whose frame the journal holds, `failed` or `unknown` as another build settled
+/// it, stops its zone at the start: it answers SERVFAIL with the reason, which names the command,
+/// and the other zone serves. Where its command stayed at `received`, it is not moved on, and the
+/// zone owes it (R8P-001).
+#[test]
+fn a_settled_row_whose_frame_is_served_stops_its_zone() {
+    for (case, received) in [
+        ("failed", false),
+        ("unknown", false),
+        ("failed, at received", true),
+    ] {
+        let (dir, manager, _live) = two_zones();
+        let (key, command) = crashed_after_its_frame(&manager, "k1");
+        let settlement = match case {
+            "unknown" => super::decide::unknown(&command, "a test settles it").unwrap(),
+            _ => super::decide::not_in_journal(&command, "a test settles it").unwrap(),
+        };
+        settled_by_another(&manager, &key, &command, settlement);
+        if received {
+            left_received(&manager, &command);
+        }
+        drop(manager);
+        let (manager, live, replayed, recovered) = restarted_recovered(&dir);
+        let label = case.split(',').next().unwrap();
+        let reason = stop_of(&live, &id()).unwrap_or_else(|| panic!("{case}: not stopped"));
+        assert!(
+            reason.contains(command.as_str())
+                && reason.contains(&format!("the ledger holds it {label} at sequence 2"))
+                && reason.contains("a frame of it at [2]"),
+            "{case}: {reason}"
+        );
+        assert_eq!(recovered.stopped, [(id(), reason.clone())], "{case}");
+        assert!(replayed.stopped.contains(&(id(), reason)), "{case}");
+        assert_eq!(stop_of(&live, &other_id()), None, "{case}");
+        match received {
+            true => {
+                assert_eq!(
+                    state_of(&manager, &command),
+                    CommandState::Received,
+                    "{case}"
+                );
+                assert_eq!(
+                    recovered.owed_records,
+                    std::slice::from_ref(&command),
+                    "{case}"
+                );
+            }
+            false => {
+                assert_eq!(state_of(&manager, &command), CommandState::Failed, "{case}");
+                assert!(recovered.owed_records.is_empty(), "{case}");
+            }
+        }
+        manager.submit_update(other_command("o2", 7), 300).unwrap();
+    }
+}
+
+/// A `failed` row whose zone the running revision gives no chain, as a rollback that lists the
+/// zone gives it, is no agreement where the file of the zone holds its frame: a later revision can
+/// bind that journal again and serve the change. The zone stops, and stays stopped through a
+/// generation (R8B-001).
+#[test]
+fn a_failed_row_whose_frame_waits_in_an_unread_journal_stops_its_zone() {
+    let (dir, manager, _live) = two_zones();
+    let (key, command) = crashed_after_its_frame(&manager, "k1");
+    let failed = super::decide::not_in_journal(&command, "a test").unwrap();
+    settled_by_another(&manager, &key, &command, failed);
+    generation(&manager, "back", crate::Payload::Rollback { to: 1 }, 250);
+    drop(manager);
+    let (manager, live, _replayed, recovered) = restarted_recovered(&dir);
+    let reason = stop_of(&live, &id()).expect("stopped");
+    assert!(
+        reason.contains("which a later revision can read again")
+            && reason.contains(command.as_str()),
+        "{reason}"
+    );
+    assert!(recovered.stopped.contains(&(id(), reason.clone())));
+    generation(&manager, "note", note(), 300);
+    assert_eq!(stop_of(&live, &id()), Some(reason));
+}
+
+/// Where the ledger cannot say whether the journal of a row is a journal of its zone, the start
+/// stops that zone until the next start, whatever the state of its commands: a `failed` row whose
+/// frame the journal holds cannot be checked, so the zone answers SERVFAIL, and the other zone
+/// serves. The next start, whose read does not fail, checks the row and stops the zone for it
+/// (R8C-001).
+#[test]
+fn a_ledger_that_cannot_say_whose_journal_stops_its_zone() {
+    let (dir, manager, _live) = two_zones();
+    let (key, command) = crashed_after_its_frame(&manager, "k1");
+    let failed = super::decide::not_in_journal(&command, "a test").unwrap();
+    settled_by_another(&manager, &key, &command, failed);
+    drop(manager);
+    super::rows::FAIL_JOURNALS_OF.with(|fail| fail.set(true));
+    let (manager, live, _replayed, recovered) = restarted_recovered(&dir);
+    let reason = stop_of(&live, &id()).expect("stopped");
+    assert!(reason.contains("cannot say whether a journal"), "{reason}");
+    assert!(recovered.stopped.iter().any(|(zone, _)| *zone == id()));
+    assert_eq!(stop_of(&live, &other_id()), None);
+    drop((manager, live));
+    let (_manager, live, _replayed, _recovered) = restarted_recovered(&dir);
+    let reason = stop_of(&live, &id()).expect("stopped");
+    assert!(
+        reason.contains(command.as_str()) && reason.contains("a frame of it at [2]"),
+        "{reason}"
+    );
+}
+
+/// A generation between the recovery and the replay of the start, as the reconcile of the start
+/// runs one, publishes the zone that the recovery stopped as stopped, and the replay keeps the
+/// stop.
+#[test]
+fn a_generation_before_the_replay_keeps_the_stop_of_the_start() {
+    let (dir, manager, _live) = serving();
+    let (key, command) = crashed_after_its_frame(&manager, "k1");
+    settled_by_another(
+        &manager,
+        &key,
+        &command,
+        super::decide::not_in_journal(&command, "a test settles it").unwrap(),
+    );
+    drop(manager);
+    let seen = std::cell::RefCell::new(None);
+    let (_manager, live, replayed) = restarted_with(&dir, |manager| {
+        add_room_zone(manager);
+        let live = manager.live.as_ref().unwrap();
+        *seen.borrow_mut() = Some(stop_of(live, &id()));
+    });
+    let between = seen.into_inner().unwrap();
+    assert!(
+        between
+            .as_deref()
+            .is_some_and(|reason| reason.contains(command.as_str())),
+        "{between:?}"
+    );
+    assert_eq!(stop_of(&live, &id()), between);
+    assert!(replayed.stopped.iter().any(|(zone, _)| *zone == id()));
+}
+
+/// A new journal of a zone with a settled row that does not finish stops the zone: the check of
+/// the row cannot run on the journal that the zone serves (R8Q-006).
+#[test]
+fn a_finish_that_fails_stops_a_zone_with_a_settled_row() {
+    let (dir, manager, _live) = two_zones();
+    let sent = submission("example-test", "k1", None, "op");
+    assert!(landed(&answer(&manager, &sent, 200)));
+    drop(manager);
+    super::FAIL_FINISH.with(|fail| fail.set(true));
+    let (_manager, live, _replayed, recovered) = restarted_recovered(&dir);
+    let reason = stop_of(&live, &id()).expect("stopped");
+    assert!(
+        reason.contains("cannot check it: the new journal of the zone does not finish"),
+        "{reason}"
+    );
+    assert_eq!(recovered.stopped, [(id(), reason)]);
+    assert_eq!(stop_of(&live, &other_id()), None);
 }

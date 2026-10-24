@@ -19,6 +19,8 @@ mod settle;
 pub(in crate::command) use settle::Barrier;
 
 pub(in crate::command) use settle::OwedResult;
+#[cfg(test)]
+pub(in crate::command) use settle::{CRASH_AFTER, LandStep};
 
 use super::ConfigManager;
 use super::record_answer::{self, Repeat, Stored};
@@ -339,7 +341,7 @@ impl ConfigManager {
     /// `503`, as the maintainer chose, because bases that read too little would let a pinned
     /// command go. One zone whose journal does not read holds every change of records back, so
     /// the answer names that zone and its way out.
-    pub(super) fn journal_bases(
+    pub(in crate::command) fn journal_bases(
         &self,
         revision: u64,
     ) -> Result<state::JournalBases, RecordChangeAnswer> {
@@ -1313,7 +1315,7 @@ pub(super) mod tests {
     use dns_proto::{Name, RData};
 
     /// `count` adds of `h<n>.example.test.`, each a line of its own.
-    pub(super) fn adds(count: usize) -> zone::Lists {
+    pub(in crate::command) fn adds(count: usize) -> zone::Lists {
         zone::Lists {
             add: (0..count)
                 .map(|at| zone::Sent {
@@ -1340,7 +1342,7 @@ pub(super) mod tests {
         submission_of(zone, key, precondition, user, adds(1))
     }
 
-    pub(super) fn submission_of(
+    pub(in crate::command) fn submission_of(
         zone: &str,
         key: &str,
         precondition: Option<&str>,
@@ -1475,7 +1477,7 @@ pub(super) mod tests {
     }
 
     /// The start of a pending row: one add that acted, at a place of a journal.
-    pub(super) fn pending() -> state::RecordStart {
+    pub(in crate::command) fn pending() -> state::RecordStart {
         let place = state::RecordPlace::new(state::JournalPlace {
             journal: [7; 16],
             sequence: 1,
@@ -3869,8 +3871,8 @@ pub(super) mod tests {
         held(&manager, &live);
     }
 
-    /// A pending command whose zone the ledger does not give holds every zone: a client update of
-    /// its zone is refused with no row.
+    /// A pending command whose zone the ledger does not give is a row that does not read, which
+    /// holds every zone (task 8a4d): a client update of its zone is refused with no row.
     #[test]
     fn a_pending_command_with_no_zone_holds_every_zone() {
         use crate::command::updates::tests::{add, command as update};
@@ -3893,7 +3895,7 @@ pub(super) mod tests {
         let refused = manager
             .submit_update(update("u1", add("a", 1)), 300)
             .expect_err("every zone is held");
-        assert!(refused.to_string().contains("owes the result"), "{refused}");
+        assert!(refused.to_string().contains("does not read"), "{refused}");
         let u1 = tadoru_core::CommandId::new("u1").unwrap();
         assert!(manager.control.get(&u1).unwrap().is_none(), "no row");
     }
@@ -3943,9 +3945,17 @@ pub(super) mod tests {
                 }
             };
             let sent = submission("example-test", "k1", None, "op");
-            let state::RecordStarted::New(command) =
-                start(&manager, &sent, 110, |_| pending_at(journal))
-            else {
+            let state::RecordStart::Pending { outcomes, .. } = pending() else {
+                unreachable!("pending() is pending");
+            };
+            let place = state::RecordPlace::new(state::JournalPlace {
+                journal,
+                sequence: 3,
+            })
+            .unwrap();
+            let state::RecordStarted::New(command) = start(&manager, &sent, 110, |_| {
+                state::RecordStart::Pending { place, outcomes }
+            }) else {
                 panic!("a new row");
             };
             drop(manager);
@@ -3962,18 +3972,24 @@ pub(super) mod tests {
         }
     }
 
-    /// An owed row whose zone the ledger gives wrong holds every zone, and so does one whose
-    /// command the ledger gives two zones, which `state` reads as a row that does not read: an
-    /// update of the zone of its journal is refused with no row, and so is a change of another
-    /// zone.
+    /// An owed row whose zone the ledger gives wrong holds every zone, as owing its result, and so
+    /// does one whose command the ledger gives two zones, which `state` reads as a row that does
+    /// not read, and which holds every zone as such (task 8a4d): an update of the zone of its
+    /// journal is refused with no row, and so is a change of another zone.
     #[test]
     fn an_owed_row_whose_zone_the_ledger_gives_wrong_holds_every_zone() {
         use crate::command::updates::tests::{add, command as update};
-        for damage in [
-            "DROP TRIGGER record_change_zone_stays_on_update;
-             UPDATE command_zones SET zone = 'other-test' WHERE command = '{command}';",
-            "DROP TRIGGER record_change_zone_stays_on_insert;
-             INSERT INTO command_zones (command, zone) VALUES ('{command}', 'other-test');",
+        for (damage, held) in [
+            (
+                "DROP TRIGGER record_change_zone_stays_on_update;
+                 UPDATE command_zones SET zone = 'other-test' WHERE command = '{command}';",
+                "owes the result",
+            ),
+            (
+                "DROP TRIGGER record_change_zone_stays_on_insert;
+                 INSERT INTO command_zones (command, zone) VALUES ('{command}', 'other-test');",
+                "does not read",
+            ),
         ] {
             let (dir, manager, _live) = serving();
             let (first, _) = first_journal(&manager);
@@ -3994,7 +4010,7 @@ pub(super) mod tests {
             let refused = manager
                 .submit_update(update("u2", add("b", 2)), 300)
                 .expect_err("every zone is held");
-            assert!(refused.to_string().contains("owes the result"), "{refused}");
+            assert!(refused.to_string().contains(held), "{refused}");
             let u2 = tadoru_core::CommandId::new("u2").unwrap();
             assert!(manager.control.get(&u2).unwrap().is_none(), "no row");
             let other = answer(&manager, &submission("no-zone", "k3", None, "op"), 300);
