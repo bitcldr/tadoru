@@ -64,7 +64,7 @@ impl ControlStore {
 
 /// The octets that each column of a row can hold at most, by the bounds of migration 9. Each is
 /// measured without the value being read.
-const BOUNDED: &str = "coalesce(octet_length(r.command), 0) <= 73
+pub(super) const BOUNDED: &str = "coalesce(octet_length(r.command), 0) <= 73
     AND coalesce(octet_length(r.caller), 0) <= 255
     AND coalesce(octet_length(r.fingerprint), 0) <= 32
     AND coalesce(octet_length(r.precondition), 0) <= 1024
@@ -90,7 +90,7 @@ const BOUNDED: &str = "coalesce(octet_length(r.command), 0) <= 73
 /// the repair moves it on. A result that writes no journal settles its command in the transaction
 /// of its row, so it is never at `received`. A problem is text of 4,096 octets at most, as the
 /// store cuts it. Every other state, problem or pairing is unreadable.
-const RELATED: &str = "EXISTS (SELECT 1 FROM commands c
+pub(super) const RELATED: &str = "EXISTS (SELECT 1 FROM commands c
                   WHERE c.id = r.command AND c.origin = 'api'
                     AND c.revision IS NULL AND c.generation IS NULL
                     AND typeof(c.problem) IN ('null', 'text')
