@@ -488,7 +488,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
     taller than its input.
   - A form other than the settings forms stays one column.
 
-## ADR-026: The running revision and the revisions that a rollback can reach (point 2 superseded by ADR-029)
+## ADR-026: The running revision and the revisions that a rollback can reach (point 2 superseded by ADR-029, point 1 by ADR-034)
 
 - **Context:** The History page rolls the settings back to an older revision. A rollback needs
   the running revision in `If-Match`. `GET /api/revisions` gives the newest 200 rows with no
@@ -721,3 +721,28 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - A conflict after a 409 is on the whole list, not on one entry. The user picks one list.
   - A new member of an entry in a later server stays as it was, and has no input until the
     console adds it.
+
+## ADR-034: The server marks the running revision, and the History page reads the list in pages (supersedes ADR-026.1)
+
+- **Context:** ADR-026.1 guessed the running revision: the newest `activated` row of the list.
+  `GET /api/revisions` gave only the newest 200 rows, so an older row could not be reached (C8).
+  The server now marks the row of the revision that runs with `running`, and gives the list in
+  pages: `before` asks for the rows with a smaller revision, and `limit` takes 1 to 1000.
+- **Decision:**
+  1. The running revision is the row with `running`. With no such row in the rows loaded, no row
+     offers a rollback. If no row carries the field at all, as from an older server of contract
+     2, the console keeps the guess of ADR-026.1: the newest `activated` row.
+  2. The History page reads 200 rows at a time. "Load older revisions" reads the page below the
+     smallest revision loaded. Only an empty page, or a page with no new row, ends the list,
+     because the server promises no more. A server with no `running` field has no pages, so the
+     page offers no older rows there.
+  3. "Read again" and a rollback read the first page again, and the older pages go. So the
+     running row and the rows that offer a rollback come from the rows loaded since the last read
+     of the first page.
+  4. Points 3 to 5 of ADR-026 stay. The 10 generations that a rollback can reach are still a
+     guess from the rows loaded, with a 422 of the server as the fallback.
+- **Consequences:**
+  - `runningRevision` in `lib/revisions/view.ts` reads `running`. The rules of the pages are in
+    `lib/revisions/paging.ts`.
+  - The server added `running` without a new contract number, so the fallback keeps an older
+    server of contract 2 working.

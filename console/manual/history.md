@@ -9,13 +9,13 @@ made it, what changed and whether the server applied it. An operator or an admin
 also roll the settings back to an older revision. To open the page, click "History" in the
 sidebar, under "Settings".
 
-The page reads the list at three times: on open, after a click on "Read again", and after a
-rollback. It does not read again by itself.
+The page reads the newest 200 revisions at three times: on open, after a click on "Read again",
+and after a rollback. It does not read again by itself. "Load older revisions" under the table
+adds the 200 revisions before them.
 
 ## The header
 
-The header says "History" and "Every change of the settings files, newest first. The newest 200."
-The server gives at most the 200 newest revisions. An older revision is not on the page.
+The header says "History" and "Every change of the settings files, newest first."
 
 On the right is "Read again". Click it to read the list again, for example after somebody saved a
 form in another tab.
@@ -34,7 +34,8 @@ The table has one row for each revision:
 - "What": what changed, in the words of the server, such as "set max_retries to 4 in
   server.toml".
 - "State": what the server did with the revision.
-  - "Running" in green: the server uses this revision now. It is the newest applied revision.
+  - "Running" in green: the server uses this revision now. The server says which revision runs.
+    An older server does not say it. Then the running revision is the newest applied revision.
   - "Applied" in green: the server applied this revision, and a newer one came after it.
   - "Refused" in red: the server refused this revision. Under the row, the words of the server
     say why. The settings did not change.
@@ -48,13 +49,30 @@ the top row.
 On a phone, each row has two lines. The first line gives the revision, the state and the time. The
 second line gives who and what changed.
 
+## Older revisions
+
+The page shows the newest 200 revisions first. To see older ones, click "Load older revisions"
+under the table. The page adds up to 200 revisions before the oldest row that it shows. Click
+again to go further back. When no older revision is left, the button goes, and the line "No
+older revisions." shows in its place.
+
+An older Tadoru server does not give the list in parts. With such a server, the page shows only
+the newest 200 revisions, and there is no "Load older revisions".
+
+If the older revisions do not load, the words of the server show above the button. The rows that
+the page shows stay. Click "Load older revisions" again to try again.
+
+"Read again" and a rollback read the newest 200 revisions again. The older rows go from the page.
+
 ## The link from a save
 
 After you save a settings form, the message "Changes saved as revision 42" has the button "Show in
 History". The button opens this page with that revision marked with a gray background. The page
 scrolls to the row.
 
-If the revision is not in the list, a line says "Revision 42 is not in the newest 200".
+If the revision is not in the rows that the page shows, a line says "Revision 42 is not in the
+revisions shown". Click "Load older revisions" to look further back. When the row comes, the page
+marks it.
 
 ## Roll back to a revision
 

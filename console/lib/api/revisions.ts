@@ -3,15 +3,28 @@
 // writes a new revision with the content of every settings file of the older
 // one. Tests give their own fetch as the last parameter.
 import { type Result, request } from "./client.ts"
-import type { components } from "./schema.d.ts"
+import { withQuery } from "./query-string.ts"
+import type { components, operations } from "./schema.d.ts"
 import type { Applied, Guard } from "./settings.ts"
 
 export type Revision = components["schemas"]["Revision"]
 
-// The newest first, at most 200. The answer has no ETag. Each row that made
-// a generation carries its tag in `tag`.
-export function readRevisions(signal?: AbortSignal, send?: typeof fetch): Promise<Result<Revision[]>> {
-  return request<Revision[]>("GET", "/api/revisions", { signal }, send)
+// One page of the list, as the query of the route. `before` asks for the
+// rows with a smaller revision, and no `before` starts at the newest row.
+// `limit` is from 1 to 1000, and the server takes 200 without it.
+export type RevisionsPage = NonNullable<operations["revisions"]["parameters"]["query"]>
+
+// One page, the newest first. An empty page is the end of the list. The
+// answer has no ETag. Each row that made a generation carries its tag in
+// `tag`, and the row of the revision that runs says `running`.
+export function readRevisions(
+  page: RevisionsPage,
+  signal?: AbortSignal,
+  send?: typeof fetch,
+): Promise<Result<Revision[]>> {
+  // A null asks for nothing, as an absent value does.
+  const path = withQuery("/api/revisions", { before: page.before ?? undefined, limit: page.limit ?? undefined })
+  return request<Revision[]>("GET", path, { signal }, send)
 }
 
 // A rollback has no body. request sends the forgery token.

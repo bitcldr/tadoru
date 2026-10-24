@@ -55,6 +55,8 @@ test("the page and the table use the keys of the table", () => {
     "revisions.what",
     "revisions.state",
     "revisions.rollBackTo",
+    "revisions.older",
+    "revisions.oldest",
   ]
   for (const key of used) {
     assert.ok(source.includes(`"${key}"`), `the page does not use ${key}`)
@@ -70,6 +72,7 @@ function revision(parts: Partial<Revision>): Revision {
     actor: "dana",
     state: "activated",
     at: 1,
+    running: false,
     ...parts,
   }
 }
@@ -80,7 +83,7 @@ test("each key that the helpers give has a text", () => {
     revision({ revision: 46, state: "received", origin: "cluster" }),
     revision({ revision: 45, state: "staged", origin: "filesystem" }),
     revision({ revision: 44, state: "failed", origin: "replica" }),
-    revision({ revision: 43 }),
+    revision({ revision: 43, running: true }),
     revision({ revision: 42 }),
   ])
   const question = rollBackQuestion(38)

@@ -21,14 +21,18 @@ who changed what, and cannot go back to a revision that worked.
 | `GET /api/revisions`                      | Any role              | Shows the rows                     |
 | `POST /api/revisions/{revision}/rollback` | `operator` or `admin` | Rolls back, then reads the list    |
 
-- `lib/api/revisions.ts` holds `readRevisions(signal?, send?)` and
-  `rollBack(revision, guard, send?)`. `guard` is the one of `01-forms.md`:
-  `{ ifMatch, idempotencyKey, signal? }`. The revision goes in the path with
-  `encodeURIComponent`.
-- `GET /api/revisions` gives the newest first, at most 200, with no `ETag`. A `Revision` is
-  `{ revision, command, summary, origin, actor?, state, problem?, at, tag? }`. `tag` is the entity
-  tag of the revision, as a read of it carries in `ETag`. A change that made no generation, such
-  as a refused one, has no `tag` (ADR-029).
+- `lib/api/revisions.ts` holds `readRevisions(page, signal?, send?)` and
+  `rollBack(revision, guard, send?)`. `page` is the query of the route in the API types,
+  `{ before?, limit? }`. `guard` is the one of `01-forms.md`: `{ ifMatch, idempotencyKey,
+signal? }`. The revision goes in the path with `encodeURIComponent`.
+- `GET /api/revisions` gives one page, the newest first, with no `ETag`. `before` asks for the
+  rows with a smaller revision. `limit` is from 1 to 1000, and 200 without it. An empty page is
+  the end of the list. A bad `before` or `limit` answers 400 `/problems/bad-request`.
+- A `Revision` is `{ revision, command, summary, origin, actor?, state, problem?, at, tag?,
+running }`. `tag` is the entity tag of the revision, as a read of it carries in `ETag`. A
+  change that made no generation, such as a refused one, has no `tag` (ADR-029). `running` is
+  true only on the row of the revision that runs now. A page that does not hold that row has no
+  row with `running`.
 - `origin` is `api`, `filesystem` or `cluster`. `state` is `activated`, `failed`, `staged` or
   `received`. `summary` is the words of the server, such as "set max_retries to 4 in
   server.toml".
@@ -39,17 +43,17 @@ who changed what, and cannot go back to a revision that worked.
   and the running one answer 422. The 409 and 503 answers are the ones of a `PATCH`
   (`01-forms.md`).
 
-C8: the server gives no paging of the revisions, no file text and no difference. No route lists
-the revisions that a rollback can reach. So the page guesses the 10 generations from the list,
-and a 422 of the server stays the fallback. Task 26 asks the server for that list in
-`docs/99-reference/server-requests.md`.
+C8: the server gives the pages of the list and marks the running row, but no file text and no
+difference. No route lists the revisions that a rollback can reach. So the page guesses the 10
+generations from the rows loaded, and a 422 of the server stays the fallback. Task 26 asks the
+server for that list in `docs/99-reference/server-requests.md`.
 
 ## Design
 
 ```
 +----------------------------------------------------------------------------+
 | History                                                        [Read again] |
-| Every change of the settings files, newest first. The newest 200.          |
+| Every change of the settings files, newest first.                          |
 +----------------------------------------------------------------------------+
 | Revision  When            Who              What                    State   |
 | 43        10-18 21:40:12  dana             roll back to rev...     Running |
@@ -58,6 +62,7 @@ and a 422 of the server stays the fallback. Task 26 asks the server for that lis
 | 41        10-18 21:02:44  On the server    replace server.toml    Refused  |
 |           The configuration would not be valid: ...                        |
 +----------------------------------------------------------------------------+
+[Load older revisions]
 ```
 
 The design stays small, so a change after the review is cheap.
@@ -72,11 +77,34 @@ The design stays small, so a change after the review is cheap.
 - The state: `activated` is "Applied" in `pine`, and `failed` is "Refused" in `crimson`. `staged`
   and `received` are "Interrupted" in `ochre`. Another state shows the word of the server in
   `ochre`.
-- `runningRevision(revisions)` gives the newest `activated` row, or `null`. Its state says
-  "Running" (ADR-026, written in task 17).
+- `runningRevision(revisions)` gives the row that the server marks `running`, or `null`. Its
+  state says "Running" (ADR-034, which supersedes ADR-026.1).
+- If no row carries `running` at all, as from an older server of contract 2, `runningRevision`
+  keeps the old guess: the newest `activated` row. When any row carries the field, only the
+  field counts.
 - A `failed` row shows its `problem` under it, in the words of the server.
 - The table uses TanStack Table. On a phone, each row stacks in two lines: the revision, the state
   and the time, then who and the summary.
+
+### The pages
+
+- The page reads the first page with `limit=200` (`FIRST_PAGE` in `lib/revisions/paging.ts`).
+- "Load older revisions" under the table reads the page below the smallest revision loaded, with
+  `before` and `limit=200` (`olderPage`). `afterOlder` puts its rows under the rows loaded, and a
+  row that is there already does not come twice.
+- Only an empty page ends the list, because the contract of the server promises no more. A short
+  page leaves the button, and the next click gives the empty page. A page with no new row ends
+  the list too, because a new click would give the same rows. Then the button goes, and the line
+  "No older revisions." takes the focus, so a keyboard user does not lose it.
+- A server that marks no row `running` is an older server of contract 2. It has no pages and
+  gives only the newest 200 rows, so the page offers no "Load older revisions" (`loaded`).
+- A failed page keeps the rows loaded. The problem of the server shows above the button, and the
+  button reads the same page again.
+- "Read again" and a rollback read the first page, and the older pages go (`loaded`). So the
+  running row and the rows that offer a rollback come from the rows loaded since the last read
+  of the first page. The page does not poll.
+- The rollback works on every row loaded. The running row is on the first page unless more than
+  200 newer changes failed. Without it in the rows loaded, no row offers a rollback.
 
 ### The rollback
 
@@ -104,8 +132,9 @@ The design stays small, so a change after the review is cheap.
 ### The link from a save
 
 - After a save, the toast of a form links to `/settings/history/?revision=42`.
-- `?revision=42` marks that row and scrolls to it. If the row is not in the answer, a line says
-  "Revision 42 is not in the newest 200".
+- `?revision=42` marks that row and scrolls to it. If the row is not in the rows loaded, a line
+  says "Revision 42 is not in the revisions shown". A row that "Load older revisions" brings is
+  marked too.
 - The page reads the query string with `useSearchParams` inside a `Suspense` boundary, as the
   static export needs.
 
@@ -120,7 +149,7 @@ The design stays small, so a change after the review is cheap.
 | Key                               | Text                                                                                                                                               |
 | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `revisions.title`                 | History                                                                                                                                            |
-| `revisions.intro`                 | Every change of the settings files, newest first. The newest 200.                                                                                  |
+| `revisions.intro`                 | Every change of the settings files, newest first.                                                                                                  |
 | `revisions.readAgain`             | Read again                                                                                                                                         |
 | `revisions.empty`                 | No revisions yet.                                                                                                                                  |
 | `revisions.revision`              | Revision                                                                                                                                           |
@@ -142,7 +171,9 @@ The design stays small, so a change after the review is cheap.
 | `revisions.askAction`             | Roll back                                                                                                                                          |
 | `revisions.rolledBack`            | Rolled back to revision {{revision}} as revision {{created}}                                                                                       |
 | `revisions.stale`                 | Another change came first. Look at the list again before you roll back.                                                                            |
-| `revisions.notInList`             | Revision {{revision}} is not in the newest 200                                                                                                     |
+| `revisions.notInList`             | Revision {{revision}} is not in the revisions shown                                                                                                |
+| `revisions.older`                 | Load older revisions                                                                                                                               |
+| `revisions.oldest`                | No older revisions.                                                                                                                                |
 
 ## Tasks
 
@@ -154,6 +185,12 @@ The design stays small, so a change after the review is cheap.
       `manual/history.md` (task 18).
 - [x] Check the page in Chrome against a scratch Tadoru, and write what the check found under
       Testing (task 24).
+- [x] Take the API types of the pages of `GET /api/revisions` and of `running`. Give
+      `readRevisions` its page, with its tests.
+- [x] Mark the running revision from `running`, in place of the guess from the states. Write
+      ADR-034, with the tests of `runningRevision`.
+- [x] Write `pageEnds`, `olderPage`, `afterOlder` and `loaded` in `lib/revisions/paging.ts`, with
+      their tests. Add "Load older revisions" to the page, and update `manual/history.md`.
 
 ## Testing
 
@@ -161,12 +198,21 @@ The design stays small, so a change after the review is cheap.
   rows. `rollBack` sends `POST` to the path with the revision, with `If-Match`,
   `Idempotency-Key`, the forgery token and no body. A 409, a 422 and a 503 each give the problem
   of the server.
+- `tests/lib/api/revisions.test.ts` also: `readRevisions` sends `before` and `limit` in the query
+  string, and a 400 of a bad page gives the problem of the server.
 - `tests/lib/revisions/view.test.ts`: who and the state of each origin and each state, with the word
-  of the server for an unknown one. `runningRevision` picks the newest `activated` row over a newer
-  `failed` row, and gives `null` with no `activated` row. `rollBackTag` gives the `tag` of the
+  of the server for an unknown one. `runningRevision` gives the row that the server marks
+  `running`, not a newer `activated` row, and gives `null` when no row loaded runs. Then no row
+  offers a rollback. With no `running` field on any row, it gives the newest `activated` row, and
+  the rollback works from it. `rollBackTag` gives the `tag` of the
   running row, and `null` without one. `canRollBack` of each role, the running row, a `failed` row
   and a running row with no `tag`. The 10th `activated` row below the running one gives true, and
   the 11th gives false. Each time inside `withZone("America/New_York", ...)`.
+- `tests/lib/revisions/paging.test.ts`: the first page asks for 200. A short page leaves the list
+  open, and an empty page or a page with no new row ends it. `olderPage` asks below the smallest
+  revision. An older page goes under the rows loaded, with no row twice. A server that marks no
+  row `running` gets no "Load older revisions". A failed page keeps the rows and its problem. A
+  new first page leaves the older pages.
 - `tests/lib/revisions/words.test.ts`: holds `common.json` to the table above.
 - By hand: a rollback, a stale rollback from a second tab, a row of `?revision=` in the list and
   out of it, and a `viewer` with no "Roll back to this". The page at 360 px and wide, in both
@@ -175,3 +221,10 @@ The design stays small, so a change after the review is cheap.
   both themes, with no sideways scroll. "Show in History" after a save marked the row of the
   revision. A rollback asked first, sent one `POST` with `If-Match` and a key, and gave the toast
   with both revisions. A `viewer` saw no "Roll back to this".
+- The check of the pages read 234 revisions of a scratch Tadoru in headless Chrome. The first page
+  asked `limit=200` and held 200 rows. "Load older revisions" asked `before=35&limit=200` and got 34
+  rows, and the focus stayed on the button. A second click asked `before=1`, got an empty page, and
+  the button gave way to "No older revisions." with the focus on it. `?revision=20` showed the line
+  first and marked the row after the older page. "Read again" went back to 200 rows. A rollback
+  marked the new revision "Running" from `running`. No sideways scroll at 1280 px and 360 px, in
+  both themes.

@@ -13,6 +13,7 @@ import { useRead } from "@/hooks/use-read"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import { readRevisions, rollBack } from "@/lib/api/revisions"
 import { notify } from "@/lib/feedback/toast"
+import { afterOlder, FIRST_PAGE, loaded, type Older, olderPage } from "@/lib/revisions/paging"
 import {
   afterRollBack,
   canRollBack,
@@ -26,20 +27,41 @@ import {
 import { keyFor } from "@/lib/settings/key"
 import { sendGuarded } from "@/lib/settings/save"
 
+// The first page of the list, the newest rows. It keeps its identity across
+// renders, as useRead needs.
+const readFirst = (signal: AbortSignal) => readRevisions(FIRST_PAGE, signal)
+
 // The History page: every revision of the settings files, newest first,
 // and "Roll back to this" for an operator and an admin. The design is a
 // draft in docs/04-server/04-history.md. The page does not poll (ADR-009).
-// It reads on open, on "Read again", and after each rollback. ?revision=
-// marks a row, which the toast of a save links to. The page that holds
-// this component gives the Suspense boundary that useSearchParams needs.
+// It reads the first page on open, on "Read again", and after each
+// rollback. "Load older revisions" adds the page below. ?revision= marks a
+// row, which the toast of a save links to. The page that holds this
+// component gives the Suspense boundary that useSearchParams needs.
 export function History() {
   const { t } = useTranslation()
   const session = useSession()
   const role = session?.identity.role ?? null
   const marked = markedRevision(useSearchParams().get("revision"))
   // A failed read keeps the rows that the page had, with its problem.
-  const { panel, reading, readAgain } = useRead(readRevisions)
-  const revisions = panel.data
+  const { panel, reading, readAgain } = useRead(readFirst)
+  const first = panel.data
+  // The older pages belong to the first page that they were loaded under. A
+  // new read of the first page starts the list again at the top.
+  const [older, setOlder] = useState<Older | null>(null)
+  const [loadingOlder, setLoadingOlder] = useState(false)
+  const list = useMemo(() => (first ? loaded(first, older) : null), [first, older])
+  // When the button goes at the end of the list, the focus moves to the line
+  // that says so, and a keyboard user does not lose it.
+  const endLine = useRef<HTMLParagraphElement | null>(null)
+  const focusEnd = useRef(false)
+  const oldest = list?.oldest ?? false
+  useEffect(() => {
+    if (!oldest || !focusEnd.current) return
+    focusEnd.current = false
+    endLine.current?.focus()
+  }, [oldest])
+  const revisions = list?.revisions ?? null
   const rows = useMemo(() => (revisions ? revisionRows(revisions) : null), [revisions])
 
   // The revision that the question asks about, and the one whose rollback
@@ -84,8 +106,23 @@ export function History() {
     readAgain()
   }
 
+  // Adds the page below the smallest revision loaded. Leaving the page
+  // stops the read.
+  const loadOlder = async () => {
+    const page = list ? olderPage(list.revisions) : null
+    if (loadingOlder || first === null || list === null || page === null) return
+    setLoadingOlder(true)
+    const signal = alive()
+    const result = await readRevisions(page, signal)
+    if (signal.aborted) return
+    const next = afterOlder(first, list, result)
+    focusEnd.current = next.oldest
+    setOlder(next)
+    setLoadingOlder(false)
+  }
+
   let body: React.ReactNode
-  if (rows === null || revisions === null) {
+  if (rows === null || revisions === null || list === null) {
     body =
       panel.problem && !reading ? (
         <Failure problem={panel.problem} onRetry={readAgain} busy={reading} />
@@ -95,7 +132,7 @@ export function History() {
   } else if (rows.length === 0) {
     body = <Empty title={t("revisions.empty")} />
   } else {
-    // The line when the marked revision is not in the newest 200.
+    // The line when the marked revision is not in the rows loaded.
     const missing = marked !== null && !rows.some((row) => row.revision === marked) ? notInListPhrase(marked) : null
     const byNumber = new Map(revisions.map((revision) => [revision.revision, revision]))
     body = (
@@ -129,6 +166,26 @@ export function History() {
             )
           }}
         />
+        <StaleProblem problem={list.problem} />
+        {list.more ? (
+          <div>
+            {/* aria-disabled, not disabled: a disabled button drops the focus
+                of a keyboard user while the page loads. */}
+            <Button
+              variant="outline"
+              className="aria-disabled:opacity-50"
+              aria-disabled={loadingOlder}
+              onClick={() => void loadOlder()}
+            >
+              {t("revisions.older")}
+            </Button>
+          </div>
+        ) : null}
+        {list.oldest ? (
+          <p ref={endLine} tabIndex={-1} className="text-muted-foreground text-sm">
+            {t("revisions.oldest")}
+          </p>
+        ) : null}
       </>
     )
   }
