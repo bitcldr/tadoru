@@ -1834,7 +1834,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       until its journal no longer holds it. Until then, an append that did not settle holds its
       zone until 8a and 8b let a start recover it. The plan, the code and the reviews are on the
       branches `lanec-7b` and `lanec-7b-r1fix`.)
-- [ ] The record change of ADR-095, task 8a1a: `state`: the rows that a start checks, in one
+- [x] The record change of ADR-095, task 8a1a: `state`: the rows that a start checks, in one
       read. `placed_record_changes` gives each row of `record_changes` whose result can name a
       place, and each row that holds a place whatever its result, by one statement in the order of
       the zone, the journal and the sequence. Each row is decoded whole, by the decoder of the read
