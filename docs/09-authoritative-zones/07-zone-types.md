@@ -2197,12 +2197,14 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       `set_ttl` item, `aname` and `signer-type`, and the refusals of `zone::Edit::new`. Each refusal
       is a `400`, `413`, `415` or `422`, with its line where one caused it. Tests: a request that
       reads into its submission, and each body of another form.
-- [ ] The record change of ADR-095, task 10e3: `api`: tests of the reading of the body: a line or an
+- [x] The record change of ADR-095, task 10e3: `api`: tests of the reading of the body: a line or an
       item of another form names its list, its index and its text; the excerpt of a long line and of
-      a line with a NUL; more than 1,000 lines in one list, across lists and in a list of 50,000
-      items; `aname`, `signer-type` and the rules of `zone::Edit::new` with their line, after every
-      line reads; and a property test that no body or header makes the reader panic,
-      and that every refusal is of the closed set of statuses and types.
+      a line with a NUL; a `set_ttl` string of 100 KiB, whose detail stays at 1,024 octets at most
+      (review of task 10, R10BA-006); more than 1,000 lines in one list, across lists and in a list
+      of 50,000 items; `aname`, `signer-type` and the rules of `zone::Edit::new` with their line,
+      after every line reads; and a property test that no body or header makes the reader panic,
+      each header missing, sent twice or of octets of any kind, and that every refusal is of the
+      closed set of statuses and types.
 - [ ] The record change of ADR-095, task 10f: `api`: the answers of a change
       (`zone_records/answer.rs`): each `RecordChangeAnswer` as its status, type, title, body, `ETag`
       and `Retry-After`, and the quota scope of a caller. `OverQuota` is `429` with `Retry-After`,
