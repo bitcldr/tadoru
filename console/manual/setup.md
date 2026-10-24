@@ -12,7 +12,8 @@ The setup token is a one-time secret. When the server starts with no account, it
   `./data/state/setup-token`.
 - Only the user that runs the server can read the file.
 - The token works once. When you use the token, the server deletes the file.
-- The token lasts one day. If it expired, restart the server, and it writes a new token.
+- The token lasts one day. If it expired, restart the server, and it writes a new token. The
+  "Set up Tadoru" page tells you when the token in the file no longer works.
 
 Read the token on the machine that runs the server:
 
@@ -23,7 +24,8 @@ cat ./data/state/setup-token
 ## Make the administrator
 
 1. Open the console in your browser.
-2. On the "Log in to Tadoru" page, click "First time here? Set up the first administrator".
+2. On the "Log in to Tadoru" page, the note "This server has no administrator yet" shows above the
+   form. Click "Set up Tadoru".
 3. In "Setup token", paste the token from the file.
 4. In "User name", type the name of the new account. Use lower case letters, digits, and the
    characters `-`, `_` and `.`, with 64 characters at most.
@@ -39,7 +41,10 @@ The console shows "Administrator made. Log in with the new name and password." a
 The form shows the words of the server above the fields, or under the field that the server names.
 
 - If the token is wrong, spent or expired, the server refuses it. Get a new token, then try again.
-- If the server has an account, it writes no new token. Log in with that account instead.
+- If the server has an administrator, the "Set up Tadoru" page shows no form. It says "This server
+  has an administrator". Log in with an account of the server instead.
+- If the page says "The setup token in the state folder no longer works", restart the server. Then
+  read the new token from the file.
 - If an account with that name exists, the server refuses the name. Choose another name.
 - If the name or the password does not follow the rules above, the server refuses it. Change the
   field, then try again.

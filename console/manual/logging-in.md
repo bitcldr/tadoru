@@ -18,8 +18,8 @@ If the name or the password is wrong, the form shows the words of the server, an
 open. Type them again. After too many wrong passwords, the server refuses for some time, and its
 message says how long to wait.
 
-If the server has no account yet, make the first administrator first, as
-[Setting Up the First Administrator](setup.md) tells.
+If the server has no administrator yet, a note above the form says so. Click "Set up Tadoru", and
+make the first administrator as [Setting Up the First Administrator](setup.md) tells.
 
 ## Log out
 

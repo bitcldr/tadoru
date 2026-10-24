@@ -25,10 +25,9 @@ any page of the console, and a new server has no administrator.
 `viewer`. `POST /api/setup` answers `{ id, user, role }`. It sets no cookie and sends no `csrf`, so
 it does not start a session. After a setup, the setup page opens the login page.
 
-One route does not exist yet:
-
-- An open answer that says whether setup is still needed (E5). Without it, the login page always
-  links to setup. If an administrator exists, setup shows the refusal of the server.
+`GET /api/setup` is open. It answers `{ needed, token_usable }` (E5). `needed` is true while no
+administrator can log in. `token_usable` is there while `needed` is true. False means that the
+next start of the server writes a new setup token.
 
 ## Design
 
@@ -174,10 +173,16 @@ the login page opens, and after the login the same address opens again.
 ### The pages
 
 - Log in (`/login/`): the user name, the password, and the button. After login, the page opens
-  `next`. A link opens setup. The form reads `next` with `useSearchParams` inside a `<Suspense>`
+  `next`. The page reads `GET /api/setup` once. While setup is needed, a note above the form
+  leads to setup. When an administrator exists, the page does not link to setup. If the read
+  fails, or the server is older than the route, the link to setup stays under the form. The form reads `next` with `useSearchParams` inside a `<Suspense>`
   boundary, because the static export needs it.
 - Setup (`/setup/`): the setup token, the user name and the password of the first administrator.
-  A refusal shows the `title` and the `detail` of the problem of the server.
+  A refusal shows the `title` and the `detail` of the problem of the server. The page reads
+  `GET /api/setup` once, and shows gray bars until the answer comes. When an administrator
+  exists, the page says so in place of the form. When the next start writes a new token, an ochre
+  note above the form says to restart the server. A token that the user copied before can still
+  work, so the form stays. If the read fails, the page shows the form.
 - Log out is the last item of the user menu of `01-shell.md`. It calls `logOut`. When the store
   becomes empty, the dashboard layout opens the login page. A refusal shows a toast, and the user
   stays logged in.
@@ -197,23 +202,27 @@ the login page opens, and after the login the same address opens again.
 
 ### Words on the screen
 
-| Key                  | Text                                                                                 |
-| -------------------- | ------------------------------------------------------------------------------------ |
-| `login.title`        | Log in to Tadoru                                                                     |
-| `login.user`         | User name                                                                            |
-| `login.password`     | Password                                                                             |
-| `login.submit`       | Log in                                                                               |
-| `login.setupLink`    | First time here? Set up the first administrator                                      |
-| `setup.title`        | Set up Tadoru                                                                        |
-| `setup.token`        | Setup token                                                                          |
-| `setup.tokenHelp`    | The server writes this token to a file in its state folder                           |
-| `setup.user`         | User name                                                                            |
-| `setup.password`     | Password                                                                             |
-| `setup.passwordHelp` | At least 12 characters                                                               |
-| `setup.submit`       | Make the administrator                                                               |
-| `setup.userHelp`     | Use lower case letters, digits, and the characters - _ and . (64 characters at most) |
-| `setup.done`         | Administrator made. Log in with the new name and password.                           |
-| `setup.loginLink`    | Have an account? Log in                                                              |
+| Key                  | Text                                                                                              |
+| -------------------- | ------------------------------------------------------------------------------------------------- |
+| `login.title`        | Log in to Tadoru                                                                                  |
+| `login.user`         | User name                                                                                         |
+| `login.password`     | Password                                                                                          |
+| `login.submit`       | Log in                                                                                            |
+| `login.setupLink`    | First time here? Set up the first administrator                                                   |
+| `login.noAdmin`      | This server has no administrator yet. Make one with the setup token first.                        |
+| `login.setUpNow`     | Set up Tadoru                                                                                     |
+| `setup.title`        | Set up Tadoru                                                                                     |
+| `setup.token`        | Setup token                                                                                       |
+| `setup.tokenHelp`    | The server writes this token to a file in its state folder                                        |
+| `setup.user`         | User name                                                                                         |
+| `setup.password`     | Password                                                                                          |
+| `setup.passwordHelp` | At least 12 characters                                                                            |
+| `setup.submit`       | Make the administrator                                                                            |
+| `setup.userHelp`     | Use lower case letters, digits, and the characters - _ and . (64 characters at most)              |
+| `setup.done`         | Administrator made. Log in with the new name and password.                                        |
+| `setup.loginLink`    | Have an account? Log in                                                                           |
+| `setup.exists`       | This server has an administrator. Log in with an account that it has.                             |
+| `setup.newToken`     | The setup token in the state folder no longer works. Restart the server, and it writes a new one. |
 
 ## Tasks
 
@@ -230,6 +239,7 @@ the login page opens, and after the login the same address opens again.
 - [x] Show the contract line on the login and setup pages.
 - [x] Read the session back with `GET /api/session` when the page loads (ADR-030).
 - [x] Show the end of the session in the user menu.
+- [x] Read `GET /api/setup` on the login and setup pages, and show setup only while it is needed.
 
 ## Testing
 
@@ -260,6 +270,10 @@ the login page opens, and after the login the same address opens again.
   one runs sends no request. A logout that answers after a newer login keeps the newer session. A login or setup clears a
   stored session before its request goes out, so a stopped or failed login leaves the store
   empty. `logOut` takes a 403 that refuses the forgery token as done.
+- `tests/lib/api/setup.test.ts`: `readSetup` sends `GET /api/setup` and gives the state. It drops
+  a `token_usable` that is not a boolean, and refuses a body without a boolean `needed`.
+- `tests/lib/session/setup-view.test.ts`: each answer gives its view, and a failed read gives
+  `unknown`.
 - `tests/lib/session/login-address.test.ts`: the address holds the current path and query string
   in `next`, and has no `next` after a logout. For each page, with and without a query string,
   `next` comes back through `nextPath` as the same page.

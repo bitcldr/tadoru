@@ -56,8 +56,7 @@ on to the socket, so the console and the server meet as they do in a release.
 
 - A reload keeps your session, because the console reads it back from the server. A server older
   than `GET /api/session` cannot give it back, and then the console asks you to log in again.
-- If the server has no account yet, open "First time here? Set up the first administrator" on the
-  login page. Read [Setting Up the First Administrator](setup.md).
+- If the server has no administrator yet, click "Set up Tadoru" on the login page. Read [Setting Up the First Administrator](setup.md).
 - If `socat` stops, or the server stops, each read of the console fails with a network error. Start
   them again, then use "Try again" or "Read again".
 - Port 8080 must be free. If another program uses it, choose another port in the `socat` command and
