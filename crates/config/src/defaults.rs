@@ -83,6 +83,20 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 #: Node-local. Nothing here travels to another server in a cluster, because
 #: every setting in this file is about this machine's own network.
 
+#: Name {{{
+
+#: The name of this node, as a person reads it: a label for the console and
+#: for a list of nodes. It is not an identity, so a rename changes this alone.
+#: 1 to 63 characters, of ASCII letters, digits, a hyphen, an underscore and a
+#: dot, such as dns1 or dns1.example.net. None by default, so this file has no
+#: line for it, and the console shows the host name of the machine. A first
+#: change through the API writes the key at the top of the file. To set it by
+#: hand, add a line like this one:
+#:
+#:     name = "dns1"
+
+#: }}}
+
 #: Listening {{{
 
 #: The addresses to answer DNS on, each with its port. Both UDP and TCP are
@@ -1636,6 +1650,30 @@ mod tests {
         assert!(
             ConfigFile::Server.default_text().contains("root_hints = ["),
             "server.toml documents root_hints"
+        );
+    }
+
+    /// `node.toml` documents `name` in prose, with no setting line, because it has no default.
+    /// The example it gives is one the server takes.
+    #[test]
+    fn the_node_file_documents_its_name() {
+        use crate::{Node, node, raw};
+
+        let text = ConfigFile::Node.default_text();
+        let example = text
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("#:")
+                    .map(str::trim_start)
+                    .and_then(|line| line.strip_prefix("name = "))
+            })
+            .expect("node.toml gives an example of name");
+        let written: raw::Node = toml::from_str(&format!("name = {example}")).expect("valid TOML");
+        let checked = Node::validate(written, Path::new(node::FILE)).expect("a name it takes");
+        assert_eq!(checked.name(), Some("dns1"));
+        assert!(
+            !keys(&uncomment(text)).contains(&String::from("name")),
+            "node.toml sets name when uncommented"
         );
     }
 

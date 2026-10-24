@@ -7746,6 +7746,51 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
     }
 
+    /// `name` of `node.toml` has no default in the file, so a read answers null for it, as for
+    /// `root_hints`. A write through the command path names the node, and a name that breaks the
+    /// rule is refused with the setting named.
+    #[tokio::test]
+    async fn the_name_of_the_node_reads_null_until_a_write_names_it() {
+        let (_dir, mut state, _manager, _) = crate::testing::served();
+        state.info = Some(std::sync::Arc::new(crate::info::Process {
+            version: "0.1.0",
+            build: None,
+            started: crate::info::Started::now(),
+            host_name: Some("host-a".to_owned()),
+        }));
+        let router = crate::testing::router(state, crate::Door::Socket);
+        let node = |body: &str| {
+            signed()
+                .method("PATCH")
+                .uri("/api/node")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_owned()))
+                .unwrap()
+        };
+        let (status, body) = call(&router, get("/api/node")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let read: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(read.get("name"), Some(&serde_json::Value::Null), "{body}");
+
+        let (status, body) = call(&router, node(r#"{"name": "dns 1"}"#)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        let problem: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let detail = problem["detail"].as_str().unwrap_or_default();
+        assert!(detail.contains("is not a name of a node"), "{body}");
+        let (_, body) = call(&router, get("/api/info")).await;
+        let read: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(read["node"], "host-a", "{body}");
+
+        let (status, body) = call(&router, node(r#"{"name": "dns1"}"#)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, body) = call(&router, get("/api/node")).await;
+        let read: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(read["name"], "dns1", "{body}");
+        let (_, body) = call(&router, get("/api/info")).await;
+        let read: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(read["node"], "dns1", "{body}");
+    }
+
     /// The row of the running revision in `/api/revisions` carries the tag that a read of the
     /// configuration carries, and a change against it applies. A refused change has no tag
     /// (ADR-099, ETN1-07).
