@@ -1009,7 +1009,8 @@ keeps its fields in one order:
   a `500` that stores nothing, and never a body that is not JSON.
 - An answer that stores nothing carries a rule token where the route answers it by name: `503`
   `unsettled` for a pending row of the key, `503` `recovery-owed` for a row that waits for the
-  recovery, with the detail that task 10 gives it, and `503` `ids-taken` where each id drawn names
+  recovery, with a detail that follows what decides the change, the next start or a later build
+  (task 10c), and `503` `ids-taken` where each id drawn names
   a command already. A `500` is `ledger-unread`, `key-collision` for a row of another caller,
   `start-refused` for a start that the store refuses, or `internal`. The tokens `ledger-unread`,
   `key-collision`, `internal`, `ids-taken` and `start-refused` wait for the maintainer to accept
@@ -2064,22 +2065,115 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       at debug of target `tadoru::start`. `manual/observability.md`. Tests of the start after the
       recovery and the replay, of the order of the steps of a real start, of 30 days of rows, of
       the counters, of the warning, and of the lines of a tick.
-- [ ] The record change of ADR-095, task 10 (needs 8a and 8b): `api`: the route, its problems, `If-Match`, the quotas
-      with `Retry-After`, and the socket rule. `manual/api.md` and `manual/troubleshooting.md`.
-      `manual/api.md` says, with the route, that a large correction of the clock can end the
+- [ ] The record change of ADR-095, task 10a1: `zone`: the reader of one line of the record route
+      (`read_line`, `read_owner`, `master/line.rs`). A line is one record on one line: its owner,
+      an optional lifetime, an optional class `IN`, its type and its data, with every name
+      absolute. A read against two origins finds a relative name or `@` wherever it is. An escaped
+      byte stays in its word, and an unescaped comment, parenthesis or directive is refused. An
+      ANAME and a type that a signer makes are named apart. Tests: each form that reads, the escapes
+      `\;`, `\(`, `\)`, `\@` and `\$` in an owner and in a name of the data, and the owner of a
+      `set_ttl` item.
+- [ ] The record change of ADR-095, task 10a1b: `zone`: tests of the reader of a line: each
+      refusal, the names of each held type relative and absolute, and an ANAME and a type that a
+      signer makes named apart.
+- [ ] The record change of ADR-095, task 10a2: `zone`: a line of `Zone::master_line` of each record
+      of a zone of every held type, served or turned off, reads back to its record, and the fuzz
+      target `edit_line` holds the reader to that on any text, with its seeds, in `ci.yml`,
+      `nightly-fuzz.yml` and `08-fuzzing.md`.
+- [ ] The record change of ADR-095, task 10b: `config`: an `If-Match` that is an empty list (RFC
+      9110 section 13.1.1, `#entity-tag`) holds for no version, and the row keeps it as `,`: the
+      joined field lines with their blanks trimmed at both ends, which the state bounds keep. Under
+      the lock it is the stored `409` `version-moved`, not a `400`, after the gates of a stopped
+      zone and an unsettled head, with no read of the version. Tests: an empty field, two empty
+      fields, `, ,`, a tag before an empty field, the bound on the kept form, the stored `409` whose
+      row reads back `,`, and a view whose states do not read, where a tag answers `503` and the
+      empty list the stored `409` that a repeat gets again.
+- [ ] The record change of ADR-095, task 10c: `config`: the answers that the route takes.
+      `record_repeat` gives a settled answer of the key or `Continue`, and holds nothing.
+      `store_answer` gives the answer of a `StoreError` of a start: `IdsTaken` is `503`
+      `ids-taken` by name, and `Refused` is `500` `start-refused`, because the route checks the
+      request first. The closed applier answers `stopping`, a quota `over-quota`, and a row that
+      does not read `row-unread`. The table of titles gains `aname`. `RecoveryOwed` is `503`
+      `recovery-owed` with no `Retry-After`, and its detail follows what decides the change. Where
+      the next start decides it, the detail is "An earlier change with this key waits for the
+      server to start again. Restart the server, then send the change again with the same key."
+      Where only a later build decides it (ADR-170 point 1), the detail says that a restart of
+      this build does not clear it, and names `tadoru health` and `manual/troubleshooting.md`.
+      `manual/troubleshooting.md` names `row-unread` and the case of a later build. Tests: the
+      lookup of a settled row, a reused key, a pending row, a row that does not read and none; each
+      `StoreError` through `store_answer`; and both details.
+- [ ] The record change of ADR-095, task 10d: `config`: a panic inside a change of records holds
+      its zone before the answer (review of the plan, T10P-001). The change runs inside
+      `catch_unwind`. After a panic it takes the lock again, reads the row of its key, and holds the
+      zone of a pending row until the next start, or every zone where the row does not read, and
+      then answers `500` `internal`. Tests: a panic right after the pending row, after which
+      another key makes no row and appends no frame, and the next start settles the row `failed`;
+      a panic before the row, which holds nothing; and a row that does not read after the panic,
+      which holds every zone.
+- [ ] The record change of ADR-095, task 10e: `api`: the reading of a request alone
+      (`zone_records/request.rs`): `Idempotency-Key`, `If-Match`, the JSON body with each list
+      bounded at 1,001 items as it reads, each line through `zone::read_line`, each `set_ttl` item,
+      `aname` and `signer-type`, and the refusals of `zone::Edit::new`. Each refusal is a `400`,
+      `413`, `415` or `422` with its line where one caused it. Tests: each refusal and their order,
+      the excerpt of a long line and of a line with a NUL, a list of 1,001 items, and a property
+      test that no body or header makes the reader panic, and that every refusal is of the closed
+      set of statuses and types.
+- [ ] The record change of ADR-095, task 10f: `api`: the answers of a change
+      (`zone_records/answer.rs`): each `RecordChangeAnswer` as its status, type, title, body, `ETag`
+      and `Retry-After`, and the quota scope of a caller. `OverQuota` is `429` with `Retry-After`,
+      one day where none is known. `AuditFull`, `PinnedZone` and `PinnedServer` are `503`
+      `audit-full`, each with `Retry-After`, one tick of 60 seconds where none is known.
+      `manual/troubleshooting.md` gains the answers of a change of records through the API and the
+      way on after each. Tests: each kind of answer, `429` with no time as a day and with a time as
+      that time and at least 1, `audit-full` with no time as 60, `recovery-owed` with no
+      `Retry-After`, `IdsTaken` as `503` and `Refused` as `500` through `store_answer`, the content
+      type of a stored `200` and a stored `500`, and the scope of an admin, an operator and the
+      socket.
+- [ ] The record change of ADR-095, task 10g: `api`: the handler of `POST /api/zones/{id}/records`
+      (`zone_records.rs`), not yet in the router: the caller, the reading of 10e, a bounded repeat
+      lookup before the admission of writers, a second one where every place is taken (ADR-095
+      Decision 5), and `submit_record_change` on a blocking thread within the write timeout, with
+      `wanted` cleared at the deadline and where the client leaves. Tests on a router of the handler
+      alone: a change that lands with the `ETag` that `GET /api/zones/{id}/records` then gives, a
+      repeat with the same octets, `key-reused`, the kernel's word on the socket with `uid:998` in
+      the audit, and on a TCP door a `401`.
+- [ ] The record change of ADR-095, task 10h: `api`: tests of the handler: a settled repeat takes
+      no place among the writers; with every place taken a settled key answers and a new one is
+      `503` `too-many-changes`; a row that does not read, with places free (`500` `row-unread`,
+      every zone held) and with every place taken (`503`, nothing held); a stale `If-Match` and an
+      empty list each stored as `409` and kept for a repeat with another `If-Match`; `*`; a pending
+      row of the key that another writer started (`503` `unsettled` with its command); and a change
+      held past its deadline that answers `still-writing`, writes no row, and lands at a retry with
+      its key.
+- [ ] The record change of ADR-095, task 10i1 (needs the checkpoint route
+      `/api/zones/{id}/checkpoint` on main, which the way out of `zone-listed` names): `api`: the
+      route. Its row in `ROUTES` (operator, the socket, 1 MiB), the router, the schema and
+      `manual/api.md`, which says, with the route, that a large correction of the clock can end the
       window of a key early, and that a repeat after it is guarded only by a concrete `If-Match`
-      (ADR-161, moved here from 9b: the page is generated from the routes, and the route comes
-      here). Per RFC 9110 `#entity-tag`, an `If-Match` field that is present but an empty list matches
-      no version, so it is a stored `409` `version-moved`, not a `400`. The state bounds must keep
-      that joined value. The route answers `StoreError::IdsTaken` of `start_record_change` with `503` by name, and a
-      `Refused` of the start with `500`, because the route checks the request first. A test holds
-      both. It maps `OverQuota` to `429` with `Retry-After`, one day where none is known.
-      It maps `AuditFull` to `503` `audit-full`, and `PinnedZone` and `PinnedServer` to `503`,
-      each with `Retry-After`, one tick of 60 seconds where none is known. It maps `RecoveryOwed` to `503` `recovery-owed` with no
-      `Retry-After`, and the detail "An earlier change with this key waits for the server to start
-      again. Restart the server, then send the change again with the same key." Needs the checkpoint route `/api/zones/{id}/checkpoint` on main, which the way out of
-      `zone-listed` names. `manual/backup.md` then says what a retry of a key of an archive
-      answers, by its status.
+      (ADR-161, moved here from 9b). `manual/zones.md` (the route beside RFC 2136 updates),
+      `manual/backup.md` (what a retry of a key of an archive answers, by its status),
+      `manual/accounts.md`, the socket list of `09-http-api.md`, and the RFC index. Tests through
+      the guard, each with a body that never arrives: no credential is `401`; a bearer viewer and a
+      viewer on the socket are `403`; a credential on the socket that does not read, or is dead, is
+      `401`; a session without its forgery token is `403`; each before any byte of the body, with
+      nothing written and the version as it was. A body past 1 MiB is `413` before the handler, and
+      the text of the key is in no answer and no line of the log.
+- [ ] The record change of ADR-095, task 10i2: `api`: the reference of the route. The guard keeps
+      a problem document that a handler declares, so `manual/api.md` names the problem of the route
+      for each of its answers, and a schema with `first` for its `422`. Each call of the page sends
+      the headers that its route requires, and the call of this route sends a body. Tests: the
+      schema of each answer of the route, the members of a real `key-reused` and `400`, and the
+      headers of each call.
+- [ ] The configuration routes read an `If-Match` that is an empty list as the record route reads
+      it (RFC 9110 section 13.1.1, ADR-099 point 4), or a new ADR records why they differ. Today
+      they answer it `400`, and the record route stores `409` `version-moved`. Until then the doc
+      comment of the record route, and so `manual/api.md`, names the difference. Not part of task
+      10 (review of the plan of task 10, T10P-010).
+- [ ] The reader of a zone file refuses a backslash at the very end of a file that has no line
+      end, as it refuses one before a line end (`EscapedLineEnd`). Today `bare` in `master.rs` drops
+      that backslash with no word. A file that loads today would be refused, so the change waits
+      for the maintainer. The reader of a line of the record route refuses it already (task 10a1).
+      Not part of task 10 (review of task 10, R10AA-003).
 - [x] `ZoneView::records_version` gives no version to a zone that the snapshot stops. A zone that
       `zone.toml` turns off and the start stops for its journal is named `Off` in its state, which
       hides the stop, and gets the version of its files while the snapshot holds an empty zone in
