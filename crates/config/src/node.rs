@@ -124,6 +124,7 @@ impl TlsFiles {
 /// and the metrics address cannot be moved on top of a DNS listener.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Node {
+    name: Option<String>,
     listen: Vec<SocketAddr>,
     tls_listen: Vec<SocketAddr>,
     tls_files: Option<TlsFiles>,
@@ -164,6 +165,12 @@ pub struct Node {
 }
 
 impl Node {
+    /// The name of this node as a person reads it, where the file names one. Not an identity: a
+    /// rename changes this alone (`10-web-console/02-session-and-node.md`).
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
     /// How much the server logs, for every part of it. `TADORU_LOG` wins where it is set.
     pub fn log_level(&self) -> crate::LogLevel {
         self.log_level
@@ -537,6 +544,10 @@ impl Node {
     pub fn validate(raw: raw::Node, file: &Path) -> Result<Self, ConfigError> {
         let defaults = Self::default();
 
+        let name = match raw.name {
+            None => defaults.name,
+            Some(text) => Some(node_name(file, text)?),
+        };
         let listen = match raw.listen {
             None => defaults.listen,
             Some(entries) => {
@@ -986,6 +997,7 @@ impl Node {
         };
 
         Ok(Self {
+            name,
             listen,
             tls_listen,
             tls_files,
@@ -1036,6 +1048,8 @@ impl Default for Node {
     /// `defaults.rs` compares the two so they cannot drift apart.
     fn default() -> Self {
         Self {
+            // The host name of the machine stands in, which the start reads.
+            name: None,
             listen: vec![SocketAddr::from(([127, 0, 0, 1], DEVELOPMENT_PORT))],
             // No DNS over TLS until the operator names an address and a certificate.
             tls_listen: Vec::new(),
@@ -1355,6 +1369,34 @@ fn url_path(file: &Path, path: String) -> Result<String, ConfigError> {
     Ok(path)
 }
 
+/// Whether `text` is a name of a node: 1 to 63 characters, of ASCII letters, digits, `-`, `_` and
+/// `.`. The rule of `name`, which the start also holds the host name of the machine to, so that a
+/// control character or a long line reaches no log line and no top bar of the console.
+pub fn is_node_name(text: &str) -> bool {
+    (1..=63).contains(&text.len())
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+}
+
+/// `name`, held to [`is_node_name`]. The refusal echoes at most the first 64 characters, with a
+/// control character escaped, so a long line is not copied into a message.
+fn node_name(file: &Path, text: String) -> Result<String, ConfigError> {
+    if !is_node_name(&text) {
+        let head: String = text.chars().take(64).collect();
+        let more = if head.len() < text.len() { "..." } else { "" };
+        return Err(ConfigError::invalid(
+            file,
+            "name",
+            format!(
+                "{head:?}{more} is not a name of a node. Write 1 to 63 characters, of ASCII \
+                 letters, digits, \"-\", \"_\" and \".\", such as \"dns1\""
+            ),
+        ));
+    }
+    Ok(text)
+}
+
 /// A header name for `setting`, checked: a name as RFC 9110 section 5.1 writes one, a token of
 /// the characters it lists.
 fn header_name(file: &Path, setting: &str, name: String) -> Result<String, ConfigError> {
@@ -1633,6 +1675,8 @@ pub(crate) fn client_ranges(
 impl From<&Node> for raw::Node {
     fn from(node: &Node) -> Self {
         Self {
+            // No default, so the default file names it in prose and writes no key.
+            name: node.name.clone(),
             listen: Some(node.listen.iter().map(ToString::to_string).collect()),
             tls_listen: Some(node.tls_listen.iter().map(ToString::to_string).collect()),
             // No default, so the default file names the pair in prose and writes no key.
@@ -1768,6 +1812,59 @@ mod tests {
     fn parse(text: &str) -> Result<Node, ConfigError> {
         let raw: raw::Node = toml::from_str(text).expect("the test wrote valid TOML");
         Node::validate(raw, Path::new("node.toml"))
+    }
+
+    /// `name` takes 1 to 63 characters of ASCII letters, digits, `-`, `_` and `.`, and refuses
+    /// anything else with the setting named. Left out, there is none.
+    #[test]
+    fn the_name_of_a_node_is_held_to_its_rule() {
+        // Built rather than parsed, so a control character needs no TOML escape.
+        let named = |name: &str| {
+            let raw = raw::Node {
+                name: Some(name.to_owned()),
+                ..raw::Node::default()
+            };
+            Node::validate(raw, Path::new("node.toml"))
+        };
+        assert_eq!(parse("").unwrap().name(), None);
+        assert_eq!(parse("name = \"dns1\"").unwrap().name(), Some("dns1"));
+        let longest = "a".repeat(63);
+        for good in ["d", "dns_1", "dns1.example.net", "dns-1.lab_2", &longest] {
+            assert_eq!(named(good).unwrap().name(), Some(good), "{good}");
+        }
+        let too_long = "a".repeat(64);
+        for bad in [
+            "",
+            &too_long,
+            "dns 1",
+            "dns\u{7}1",
+            "dns\t1",
+            "dn\u{e9}1",
+            "dns1/x",
+        ] {
+            let error = named(bad).unwrap_err();
+            assert_eq!(
+                error.setting.as_deref(),
+                Some("name"),
+                "{bad:?}: {}",
+                error.problem
+            );
+            assert!(!is_node_name(bad), "{bad:?}");
+        }
+    }
+
+    /// The refusal of a long name echoes the start of it, so the message stays short, and a
+    /// control character in what it echoes is escaped.
+    #[test]
+    fn the_refusal_of_a_long_name_stays_short() {
+        let raw = raw::Node {
+            name: Some(format!("\u{7}{}", "a".repeat(10_000))),
+            ..raw::Node::default()
+        };
+        let error = Node::validate(raw, Path::new("node.toml")).unwrap_err();
+        assert!(error.problem.len() < 300, "{}", error.problem.len());
+        assert!(error.problem.contains("\\u{7}aaa"), "{}", error.problem);
+        assert!(error.problem.contains("\"..."), "{}", error.problem);
     }
 
     /// `tls_server_name` reads a host name in any case, and refuses everything else by name.
@@ -2913,6 +3010,7 @@ mod tests {
             api_listen = ["10.0.0.2:8453", "2001:db8::2"]
             api_trust = ["10.0.0.9", "2001:db8::/64"]
             api_client_header = "X-Real-IP"
+            name = "dns1.example.net"
             {CERTIFICATE}"#
         );
 

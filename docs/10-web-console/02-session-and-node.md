@@ -299,9 +299,9 @@ of nodes. It is not an identity. Phase 14 gives each node an identifier that doe
 - The raw field: `name: Option<String>` in `config::raw::Node`, with a doc comment that states the
   rule and the default.
 - The rule: 1 to 63 characters, of ASCII letters, digits, `-`, `_` and `.`. Anything else is
-  refused with the setting named, through `check`. A name of a DNS host fits, and so does a name
-  such as `dns_1`. The rule keeps a control character and a long line out of a log line and out of
-  the top bar.
+  refused with the setting named, through `Node::validate` and `node_name`. A name of a DNS host
+  fits, and so does a name such as `dns_1`. The rule keeps a control character and a long line out
+  of a log line and out of the top bar.
 - The default: none. `config::Node::name()` gives `Option<&str>`. `GET /api/node` answers `"name":
   null` where the file leaves it out, the same as `root_hints` of `server.toml`, because the value
   that applies comes from the machine and not from the file.
@@ -311,11 +311,25 @@ of nodes. It is not an identity. Phase 14 gives each node an identifier that doe
   does not cover.
 - `node.toml` is the file of the node, so the name never travels to another node (ADR-013). A
   change applies at the next read of `GET /api/info`, with no restart.
-- The default file of `node.toml` (`config::defaults`) documents `name` as a commented line, and
-  `manual/configuration.md` names it, or the test of that page fails.
+- The default file of `node.toml` (`config::defaults`) documents `name` in prose, with an example
+  and no setting line, and `manual/configuration.md` names it, or the test of that page fails.
 
 A container has a host name that the runtime makes up, such as `3f2a9c1d7b44`. An operator sets
 `name`, or gives the container a host name.
+
+As built: the rule is `config::node::is_node_name`, public, so that `validate` and the start hold
+the file and the host name to one rule. A refusal echoes the first 64 characters of the text, so a
+long line is not copied into a message.
+
+The start reads the host name in `process` of `tadoru/src/main.rs`. `read_host_name` takes the
+path, and `host_name` takes the text, so a test hands either in. `Process::info` takes the `name`
+of the running snapshot as an argument, and the route passes `snapshot.node.name()` at each read.
+
+The default file documents `name` in a section of its own at the top, `Name`, as a prose example
+with no setting line, as it does for `tls_server_name`. A commented `# name = "dns1"` line would
+break two tests, because the file with every comment removed must set nothing and must equal the
+defaults. So the first `PATCH` of `name` on a fresh `node.toml` has no line to bring to life, and
+the command path writes the key above the banner of the file, as it does for any such setting.
 
 ### What a reload does in the console
 
@@ -356,7 +370,7 @@ changes a type.
 - [x] The image build: `ARG TADORU_COMMIT` in `packaging/Dockerfile`, and the build argument in
       `nightly-images.yml` and `packaging.yml`, whose check of `--version` then finds the hash.
       `manual/building.md` names the variable.
-- [ ] `name` in `node.toml`: the raw field, the check, the default file, `Node::name`, the host
+- [x] `name` in `node.toml`: the raw field, the check, the default file, `Node::name`, the host
       name that the start reads, `node` in `GET /api/info`, and `manual/configuration.md`. (#327)
 - [ ] The 500 of `POST /api/setup` names no store error, as the 500 of `GET /api/setup` does,
       because a stranger reads it. The cause goes to the log.

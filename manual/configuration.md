@@ -24,6 +24,7 @@ because every setting in it is about this machine's own network.
 
 | Setting              | Default              | Range              | What it does                                                   |
 | -------------------- | -------------------- | ------------------ | -------------------------------------------------------------- |
+| `name`               | none                 | 1 to 63 characters | Shown in the console. Without it, the host name of the machine |
 | `listen`             | `["127.0.0.1:5300"]` | Addresses          | Where to answer DNS, on UDP and TCP for every entry            |
 | `metrics_listen`     | `"127.0.0.1:9153"`   | One address        | Where Prometheus reads, or an empty string for off             |
 | `console_listen`     | `[]`                 | Addresses          | Where to serve the web console and the API, over TLS. Needs a build with the console |
@@ -58,6 +59,14 @@ client discards that reply. An IPv4 address written as an IPv6 address is refuse
 `allow_recursion` holds none of them. Port zero gives every worker a different port, and a client
 knows none of them. The same address twice can be bound once, and the second failure names the
 wrong listener. An empty list is a server that answers nothing.
+
+`name` is a label for a person, such as `dns1` or `dns1.example.net`, and not an identity: a rename
+changes this setting alone. It takes ASCII letters, digits, `-`, `_` and `.`, and refuses anything
+else. Without it, `GET /api/info` names the host name of the machine, where the server can read
+one: `/proc/sys/kernel/hostname` on Linux, read once at the start. A host name that breaks the same
+rule is left out. A container has a host name that the runtime makes up, such as `3f2a9c1d7b44`, so
+set `name` there, or give the container a host name. A new value applies at the next read, with no
+restart.
 
 ### The doors of the API
 

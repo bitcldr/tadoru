@@ -190,7 +190,7 @@ This takes no parameters and no body.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | [`Info`](#schema-info) as `application/json` | What runs. `build` is absent where the build did not know its commit |
+| 200 | [`Info`](#schema-info) as `application/json` | What runs. `build` is absent where the build did not know its commit. `node` is `name` of `node.toml`, or the host name of the machine, and absent with neither |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
@@ -206,6 +206,7 @@ curl -s --unix-socket $S -H "$A" \
 {
   "build": "c1847881",
   "contract": "2",
+  "node": "dns1",
   "started_at": 1789137416,
   "uptime_seconds": 3600,
   "version": "0.1.0"
@@ -506,6 +507,7 @@ Role: `operator` or `admin`.
 | body | `log_format` | string | no | How the server writes a log line: `"text"` for a person, or `"json"` for one JSON object to a line, for a log collector. The default is `"text"`. The environment variable `TADORU_LOG_FORMAT` wins where it is set. A new value takes effect at once. |
 | body | `log_level` | string | no | How much the server logs: `"error"`, `"warn"`, `"info"`, `"debug"` or `"trace"`, for every part of the server. The default is `"info"`. The environment variable `TADORU_LOG` wins where it is set, and it also takes a level for each part. A new value takes effect at once. |
 | body | `metrics_listen` | string | no | Where Prometheus reads, as one address, or an empty string to turn it off. The default is `127.0.0.1:9153`. Turning it on takes effect at once, and an address that cannot be bound is logged rather than refused: the revision still stands. Moving it and turning it off take effect at the next start, because the exporter installs a process-wide recorder that keeps one address for the life of the process. |
+| body | `name` | string | no | The name of this node, as a person reads it, such as `dns1`: a label for the console and a list of nodes, and not an identity. 1 to 63 characters, of ASCII letters, digits, `-`, `_` and `.`. None by default, and then `GET /api/info` names the host name of the machine. |
 | body | `outbound_addresses` | array of string | no | The addresses of this machine that queries go out from, chosen at random for each query among those of the destination's family. One address per entry, up to 64. Empty by default, and then the operating system picks. A family with no entry is left to the operating system. An address this machine does not hold is refused where the revision becomes active. |
 | body | `proxy_protocol_from` | array of string | no | Load balancers that put a PROXY protocol header in front of what they relay, to name the client behind them. A source in the list must send the header on every DNS listener, and a source outside it never has one read. An address or a subnet per entry, up to 64, and empty by default. Entries that together hold every address of a family, such as `0.0.0.0/0`, are refused. |
 | body | `quic_backlog` | integer | no | How many connection attempts wait for a QUIC listener to take them. Past it, a new attempt is dropped with no answer, and the client sends it again. 16 to 4096, and 256 by default. |
@@ -2831,6 +2833,7 @@ What runs: the version of the binary and of the API, the build, and since when.
 | --- | --- | --- | --- |
 | `build` | string | no | The commit of the build, absent where the build did not know it. |
 | `contract` | string | yes | The version of the API, the same as `info.version` of the OpenAPI document. |
+| `node` | string | no | The name of the node: `name` of `node.toml`, or else the host name of the machine. Absent with neither. |
 | `started_at` | integer | yes | The wall clock at the start of the process, in seconds since the Unix epoch. |
 | `uptime_seconds` | integer | yes | The seconds since the start, by the monotonic clock. A move of the wall clock leaves it alone. |
 | `version` | string | yes | The version of the binary. |
@@ -3023,6 +3026,7 @@ One of `primary`, `stub`.
 | `log_format` | string | no | How the server writes a log line: `"text"` for a person, or `"json"` for one JSON object to a line, for a log collector. The default is `"text"`. The environment variable `TADORU_LOG_FORMAT` wins where it is set. A new value takes effect at once. |
 | `log_level` | string | no | How much the server logs: `"error"`, `"warn"`, `"info"`, `"debug"` or `"trace"`, for every part of the server. The default is `"info"`. The environment variable `TADORU_LOG` wins where it is set, and it also takes a level for each part. A new value takes effect at once. |
 | `metrics_listen` | string | no | Where Prometheus reads, as one address, or an empty string to turn it off. The default is `127.0.0.1:9153`. Turning it on takes effect at once, and an address that cannot be bound is logged rather than refused: the revision still stands. Moving it and turning it off take effect at the next start, because the exporter installs a process-wide recorder that keeps one address for the life of the process. |
+| `name` | string | no | The name of this node, as a person reads it, such as `dns1`: a label for the console and a list of nodes, and not an identity. 1 to 63 characters, of ASCII letters, digits, `-`, `_` and `.`. None by default, and then `GET /api/info` names the host name of the machine. |
 | `outbound_addresses` | array of string | no | The addresses of this machine that queries go out from, chosen at random for each query among those of the destination's family. One address per entry, up to 64. Empty by default, and then the operating system picks. A family with no entry is left to the operating system. An address this machine does not hold is refused where the revision becomes active. |
 | `proxy_protocol_from` | array of string | no | Load balancers that put a PROXY protocol header in front of what they relay, to name the client behind them. A source in the list must send the header on every DNS listener, and a source outside it never has one read. An address or a subnet per entry, up to 64, and empty by default. Entries that together hold every address of a family, such as `0.0.0.0/0`, are refused. |
 | `quic_backlog` | integer | no | How many connection attempts wait for a QUIC listener to take them. Past it, a new attempt is dropped with no answer, and the client sends it again. 16 to 4096, and 256 by default. |
