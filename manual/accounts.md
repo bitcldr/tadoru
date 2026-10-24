@@ -7,19 +7,21 @@ sessions have one lifecycle, so they live in one place.
 
 ## The three roles
 
-| Role       | Can do                                                                                                           |
-| ---------- | ---------------------------------------------------------------------------------------------------------------- |
-| `admin`    | Anything, including the accounts and setting somebody else's password                                             |
-| `operator` | Changes settings, rolls back, reads the configuration, the query log and the statistics, clears the query log, and flushes the cache |
-| `viewer`   | Reads the configuration, the query log, the statistics and the cache                                             |
+| Role       | Can do                                                                                                                                                                |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `admin`    | Anything, including the accounts and setting somebody else's password                                                                                                 |
+| `operator` | Changes settings, rolls back, changes zones and their records, reads the configuration, the query log and the statistics, clears the query log, and flushes the cache |
+| `viewer`   | Reads the configuration, the zones and their records, the query log, the statistics and the cache                                                                     |
 
 There will not be a fourth.
 
 Some routes need no account on the machine itself. That is for a caller on the management socket
 whose user is the one the server runs as, or root. The server takes the operating system's word for who
 connected and treats that caller as an operator. That holds for the configuration and revision
-routes, the blocking routes, and the two cache routes, `GET /api/cache` and
-`POST /api/cache/flush`. Every other route wants a token or a session. Only an administrator reads the account list, so "reads" for an
+routes, the blocking routes, the two cache routes, `GET /api/cache` and `POST /api/cache/flush`,
+and the zone routes: the list, a zone, its records and its export, making, changing and deleting a
+zone, its import, its freeze, its thaw, its checkpoint, and a change of its records. Every other
+route wants a token or a session. Only an administrator reads the account list, so "reads" for an
 operator and a viewer does not include who exists.
 
 ## The first administrator

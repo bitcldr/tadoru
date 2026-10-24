@@ -220,7 +220,7 @@ pub struct Route {
     /// What the caller needs.
     pub needs: Needs,
     /// Whether the kernel's word on the socket counts for this route: ADR-025, ADR-031, ADR-032,
-    /// ADR-041, ADR-087 and ADR-150, with ADR-093 to come. Over TCP only the role counts. A row
+    /// ADR-041, ADR-087, ADR-095, ADR-098 and ADR-150, with ADR-093 to come. Over TCP only the role counts. A row
     /// changes with the check of its handler, in the same commit.
     pub socket: bool,
     /// The most body, in bytes, that the route reads. Zero for a route that reads none.
@@ -235,6 +235,10 @@ pub(crate) const SMALL_BODY: usize = 16 * 1024;
 
 /// The most body of the import of a zone: one master file (ADR-150).
 const IMPORT_BODY: usize = crate::IMPORT_BODY;
+
+/// The most body of a change of records: 1 MiB, past which the route answers 413 before it reads a
+/// line (ADR-095 Decision 3).
+const RECORDS_BODY: usize = 1024 * 1024;
 
 const fn read(path: &'static str, needs: Needs, socket: bool) -> Route {
     Route {
@@ -396,6 +400,13 @@ pub const ROUTES: &[Route] = &[
         Needs::Operator,
         true,
         IMPORT_BODY,
+    ),
+    change(
+        Method::POST,
+        "/api/zones/{id}/records",
+        Needs::Operator,
+        true,
+        RECORDS_BODY,
     ),
     change(
         Method::POST,

@@ -3,7 +3,7 @@ name = "api"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "The management API: HTTP over a Unix socket, and the TLS handshake for its TCP listeners. With the feature `console`, a door of console_listen also serves the files of the web console. Every configuration change is a command, and the OpenAPI document comes from the handlers. Actions that change no configuration, such as the blocking switch and a cache flush, go to the task that owns them."
+description = "The management API: HTTP over a Unix socket, and the TLS handshake for its TCP listeners. With the feature `console`, a door of console_listen also serves the files of the web console. Every change of the configuration or of the records of a zone is a command, and the OpenAPI document comes from the handlers. Actions that change no configuration, such as the blocking switch and a cache flush, go to the task that owns them."
 
 # Rule: maps requests to control-plane commands and never writes a file or a
 # database row itself (`docs/00-project/01-architecture.md`).
