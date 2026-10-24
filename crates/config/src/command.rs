@@ -116,6 +116,17 @@ pub enum Payload {
         /// The value, as TOML text.
         value: String,
     },
+    /// Take one setting out of a file, so its default applies, and leave the rest of the file
+    /// exactly as it is: the comment lines above the setting stay where they were. A file that
+    /// does not hold the setting stays as it is, so the change is the configuration that runs.
+    ///
+    /// The `null` of a `PATCH` body (RFC 7396 section 2), and a change like any other: it goes
+    /// through the command write path as a [`Payload::Set`] does, and can be a member of a batch.
+    Unset {
+        path: PathBuf,
+        /// The setting's name, as it appears in the file.
+        setting: String,
+    },
     /// Replace one file with this content, which is what a hand edit produces:
     /// a person editing a file has already made the whole content, and there is
     /// no smaller change to describe.
@@ -2820,13 +2831,21 @@ fn validate(
 /// server, such as a rollback or an update of a zone, warns of no serial: the warning is about
 /// what a person wrote, and the server moves the serials of its own changes.
 fn is_hand_edit(payload: &Payload) -> bool {
+    // Every variant is named, so a new one says here whether a person makes it.
     match payload {
         Payload::ReplaceFile { .. }
         | Payload::CreateFile { .. }
         | Payload::DeleteFile { .. }
-        | Payload::Set { .. } => true,
+        | Payload::Set { .. }
+        | Payload::Unset { .. } => true,
         Payload::Batch(members) => members.iter().all(is_hand_edit),
-        _ => false,
+        Payload::Rollback { .. }
+        | Payload::Checkpoint { .. }
+        | Payload::Thaw { .. }
+        | Payload::Adopt
+        | Payload::ZoneUpdate { .. }
+        | Payload::AcmeRecord(_)
+        | Payload::RecordChange(_) => false,
     }
 }
 
@@ -2875,6 +2894,7 @@ fn touched_paths(payload: &Payload, paths: &mut BTreeSet<PathBuf>) {
     match payload {
         Payload::ReplaceFile { path, .. }
         | Payload::Set { path, .. }
+        | Payload::Unset { path, .. }
         | Payload::CreateFile { path, .. }
         | Payload::DeleteFile { path } => {
             paths.insert(path.clone());
@@ -2925,6 +2945,20 @@ fn apply_payload(
                 ))
             })?;
             let changed = set_in_text(&roots.config.path.join(path), text, setting, value)?;
+            files.insert(path.clone(), (changed.into_bytes(), *scope));
+        }
+        Payload::Unset { path, setting } => {
+            let Some((current, scope)) = files.get(path) else {
+                return Err(missing(roots, path, "changed"));
+            };
+            let text = std::str::from_utf8(current).map_err(|_| {
+                CommandError::Invalid(ConfigError::invalid(
+                    &roots.config.path.join(path),
+                    "content",
+                    "is not text, so a setting cannot be taken out of it",
+                ))
+            })?;
+            let changed = unset_in_text(&roots.config.path.join(path), text, setting)?;
             files.insert(path.clone(), (changed.into_bytes(), *scope));
         }
         Payload::CreateFile { path, content } => {
@@ -3249,6 +3283,82 @@ fn set_in_text(
     }
 
     Ok(document.to_string())
+}
+
+/// One setting taken out of a file's text, with everything else left alone, so its default
+/// applies.
+///
+/// The lines of the setting go, from the start of its key to the end of the line where its value
+/// ends, with the comment after the value. The comment lines above it stay, because they are lines
+/// of their own: the text is cut by the place that the parser gives the key and the value, rather
+/// than written out again from a document, whose comment above a key goes with the key. A file
+/// that does not hold the setting at its top comes back as it is. A dotted setting, and a setting
+/// that is a table itself, are refused: this takes out one value of the top of the file.
+fn unset_in_text(file: &Path, text: &str, setting: &str) -> Result<String, CommandError> {
+    let document = toml_edit::Document::parse(text)
+        .map_err(|error| ConfigError::invalid(file, "content", error.to_string()))?;
+    let path = toml_edit::Key::parse(setting).map_err(|error| {
+        ConfigError::invalid(
+            file,
+            setting,
+            format!("is not a setting this file can hold: {error}"),
+        )
+    })?;
+    let [key] = path.as_slice() else {
+        return Err(ConfigError::invalid(
+            file,
+            setting,
+            "names a key of a table, and only a setting at the top of a file can be put back to \
+             its default",
+        )
+        .into());
+    };
+    let Some((found, item)) = document.as_table().get_key_value(key.get()) else {
+        return Ok(text.to_string());
+    };
+    let refused = |why: &str| -> CommandError { ConfigError::invalid(file, setting, why).into() };
+    if !item.is_value() {
+        return Err(refused(
+            "is a table, and only a value can be put back to its default",
+        ));
+    }
+    let (Some(key_span), Some(value_span)) = (found.span(), item.span()) else {
+        return Err(refused("has no place in the file that the parser gave"));
+    };
+    // From the start of the line of the key. Nothing but blanks stands before a key at the top of
+    // a file, which the check says rather than trusts.
+    let mut start = text[..key_span.start].rfind('\n').map_or(0, |at| at + 1);
+    // To the end of the line where the value ends. Nothing but blanks and a comment stands after a
+    // value.
+    let end = text[value_span.end..]
+        .find('\n')
+        .map_or(text.len(), |at| value_span.end + at + 1);
+    // A byte order mark in front of the first line belongs to the file, not to the line, so it
+    // stays.
+    if start == 0 && text.starts_with('\u{feff}') {
+        start = '\u{feff}'.len_utf8();
+    }
+    let before = &text[start..key_span.start];
+    let after = text[value_span.end..end].trim();
+    if !before.chars().all(|c| c == ' ' || c == '\t')
+        || !(after.is_empty() || after.starts_with('#'))
+    {
+        return Err(refused(
+            "shares its line with something else, so it cannot be taken out alone",
+        ));
+    }
+    let changed = format!("{}{}", &text[..start], &text[end..]);
+    // What is left reads, and holds every other setting and none of this one.
+    let left = toml_edit::Document::parse(changed.as_str())
+        .map_err(|error| ConfigError::invalid(file, "content", error.to_string()))?;
+    if left.as_table().contains_key(key.get())
+        || left.as_table().len() + 1 != document.as_table().len()
+    {
+        return Err(refused(
+            "could not be taken out alone, and the file is left as it is",
+        ));
+    }
+    Ok(changed)
 }
 
 /// What a repeat of the command of `recorded` answers.
@@ -3656,6 +3766,13 @@ fn hash_payload(payload: &Payload, hasher: &mut sha2::Sha256) {
             field(setting.as_bytes(), hasher);
             field(value.as_bytes(), hasher);
         }
+        // Its own tag, which no other tag starts with or is the start of, so an `Unset` is never
+        // the same command as a `Set` or any other change.
+        Payload::Unset { path, setting } => {
+            hasher.update(b"unset");
+            field(path.as_os_str().as_encoded_bytes(), hasher);
+            field(setting.as_bytes(), hasher);
+        }
         Payload::ReplaceFile { path, content } => {
             hasher.update(b"replace");
             field(path.as_os_str().as_encoded_bytes(), hasher);
@@ -3829,6 +3946,9 @@ fn summarize(payload: &Payload) -> String {
             setting,
             value,
         } => format!("set {setting} to {value} in {}", path.display()),
+        Payload::Unset { path, setting } => {
+            format!("put {setting} back to its default in {}", path.display())
+        }
         Payload::ReplaceFile { path, .. } => format!("replace {}", path.display()),
         Payload::CreateFile { path, .. } => format!("create {}", path.display()),
         Payload::DeleteFile { path } => format!("delete {}", path.display()),
@@ -7897,6 +8017,10 @@ mod tests {
             setting: "max_retries".into(),
             value: value.into(),
         };
+        let unset = |path: &str, setting: &str| Payload::Unset {
+            path: PathBuf::from(path),
+            setting: setting.into(),
+        };
         let note = |content: &str| Payload::CreateFile {
             path: PathBuf::from("notes/a.md"),
             content: content.into(),
@@ -7910,6 +8034,10 @@ mod tests {
             replace("missing.toml", "x\n"),
             set("2"),
             set("3"),
+            unset("server.toml", "max_retries"),
+            unset("server.toml", "minimum_ttl"),
+            unset("missing.toml", "max_retries"),
+            Payload::Batch(vec![set("3"), unset("server.toml", "max_retries")]),
             note("# a\n"),
             delete("notes/a.md"),
             delete("server.toml"),
@@ -9486,6 +9614,295 @@ mod tests {
         )
         .unwrap();
         assert_eq!(after, "max_retries = 4");
+    }
+
+    /// `unset_in_text` takes the lines of the setting out and nothing else: the comment lines
+    /// above it stay, the comment after its value goes with it, and a value over several lines
+    /// goes whole. A setting at the top and at the bottom of a file, and a file of CRLF or with no
+    /// last newline, keep every other byte.
+    #[test]
+    fn an_unset_takes_out_the_lines_of_the_setting_alone() {
+        let file = std::path::Path::new("server.toml");
+        let unset = |text: &str, setting: &str| unset_in_text(file, text, setting).unwrap();
+        // Comments above, and a comment after the value.
+        assert_eq!(
+            unset(
+                "#: prose\n# why four\nmax_retries = 4 # tuned\nminimum_ttl = 60\n",
+                "max_retries"
+            ),
+            "#: prose\n# why four\nminimum_ttl = 60\n"
+        );
+        // At the top of the file.
+        assert_eq!(
+            unset(
+                "max_retries = 4\n# a note\nminimum_ttl = 60\n",
+                "max_retries"
+            ),
+            "# a note\nminimum_ttl = 60\n"
+        );
+        // At the bottom, with and without a last newline, and before a table.
+        assert_eq!(
+            unset("# a note\nmax_retries = 4\n", "max_retries"),
+            "# a note\n"
+        );
+        assert_eq!(
+            unset("# a note\nmax_retries = 4", "max_retries"),
+            "# a note\n"
+        );
+        assert_eq!(
+            unset("max_retries = 4\n\n[zones]\nretry = 60\n", "max_retries"),
+            "\n[zones]\nretry = 60\n"
+        );
+        // A value over several lines, CRLF, and a quoted key.
+        assert_eq!(
+            unset(
+                "forwarders = [\n  \"1.1.1.1\", # one\n]\nmax_retries = 4\n",
+                "forwarders"
+            ),
+            "max_retries = 4\n"
+        );
+        assert_eq!(
+            unset("# c\r\n\"max_retries\" = 4\r\nb = 1\r\n", "max_retries"),
+            "# c\r\nb = 1\r\n"
+        );
+        // A byte order mark in front of the first key stays.
+        assert_eq!(
+            unset("\u{feff}max_retries = 4\nb = 1\n", "max_retries"),
+            "\u{feff}b = 1\n"
+        );
+        // A key of the same name in a table is not the key at the top, and stays.
+        assert_eq!(unset("a = 1\n[x]\na = 2\n", "a"), "[x]\na = 2\n");
+    }
+
+    /// A file that does not hold the setting comes back byte for byte, also where a comment names
+    /// the setting: the default applies already, so the change is the configuration that runs. A
+    /// key of a table, a setting that is a table, and a file that does not read are refused, and
+    /// the file is not touched.
+    #[test]
+    fn an_unset_of_a_setting_that_is_not_there_or_not_a_value() {
+        let file = std::path::Path::new("server.toml");
+        for text in [
+            "",
+            "#: prose\n\n# max_retries = 2\n",
+            "[zones]\nmax_retries = 4\n",
+            "t = { max_retries = 4 }\n",
+        ] {
+            assert_eq!(unset_in_text(file, text, "max_retries").unwrap(), text);
+        }
+        for (text, setting, why) in [
+            ("[zones]\nretry = 60\n", "zones.retry", "key of a table"),
+            ("[zones]\nretry = 60\n", "zones", "is a table"),
+            ("[[forward]]\nsuffix = \"lan\"\n", "forward", "is a table"),
+            ("zones.retry = 60\n", "zones", "is a table"),
+            ("max_retries = \n", "max_retries", "content"),
+        ] {
+            let error = unset_in_text(file, text, setting).expect_err(setting);
+            assert!(error.to_string().contains(why), "{setting}: {error}");
+        }
+    }
+
+    /// The property of `unset_in_text` over many files made from a seed: lines of prose, comments,
+    /// blanks and settings, values on one line and on several, comments after values, CRLF or LF,
+    /// with and without a last newline, a byte order mark, and a table at the end. Taking out each
+    /// setting gives the text with the lines of that setting cut out, which reads as the old file
+    /// without that one setting, and taking out a setting the file never held changes nothing.
+    #[test]
+    fn an_unset_of_any_setting_cuts_its_lines_and_nothing_else() {
+        let file = std::path::Path::new("server.toml");
+        let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = move |below: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % below
+        };
+        let values = [
+            "4",
+            "\"a # not a comment\"",
+            "true",
+            "[1, 2]",
+            "{ a = 1, b = \"x\" }",
+            "[{nl}\t\"1.1.1.1\", # one{nl}\t\"9.9.9.9\",{nl}]",
+            "\"\"\"{nl}two{nl}lines\"\"\"",
+            "2026-10-21T08:00:00Z",
+        ];
+        for _ in 0..500 {
+            let nl = if next(2) == 0 { "\n" } else { "\r\n" };
+            let mut text = String::new();
+            if next(5) == 0 {
+                text.push('\u{feff}');
+            }
+            // Each setting with the byte range of its lines.
+            let mut settings: Vec<(String, std::ops::Range<usize>)> = Vec::new();
+            for line in 0..next(8) + 1 {
+                match next(4) {
+                    0 => text.push_str(&format!("# note {line}{nl}")),
+                    1 => text.push_str(&format!("#: prose {line}{nl}")),
+                    2 => text.push_str(nl),
+                    _ => {
+                        let key = format!("k{line}");
+                        let start = text.len();
+                        let value = values[next(values.len() as u64) as usize].replace("{nl}", nl);
+                        let indent = if next(3) == 0 { "  " } else { "" };
+                        let after = if next(2) == 0 { " # why" } else { "" };
+                        text.push_str(&format!("{indent}{key} = {value}{after}{nl}"));
+                        settings.push((key, start..text.len()));
+                    }
+                }
+            }
+            if next(3) == 0 {
+                text.push_str(&format!("{nl}[zones]{nl}retry = 60{nl}"));
+            } else if next(2) == 0
+                && let Some(last) = settings.last_mut()
+                && last.1.end == text.len()
+            {
+                // No last newline after the last setting: the cut keeps the line end before it.
+                text.truncate(text.len() - nl.len());
+                last.1.end = text.len();
+            }
+            let before: toml::Table = toml::from_str(&text).unwrap();
+            for (key, range) in &settings {
+                let expected = format!("{}{}", &text[..range.start], &text[range.end..]);
+                let after = unset_in_text(file, &text, key).unwrap();
+                assert_eq!(after, expected, "{key} of {text:?}");
+                let mut left = before.clone();
+                left.remove(key);
+                assert_eq!(
+                    toml::from_str::<toml::Table>(&after).unwrap(),
+                    left,
+                    "{text:?}"
+                );
+            }
+            assert_eq!(unset_in_text(file, &text, "never_held").unwrap(), text);
+        }
+    }
+
+    /// An `Unset` is another command than every other change, on any input: its tag starts no other
+    /// tag, so no `Set` of any value, no change of a whole file and no batch hashes as it does. Its
+    /// path and its setting both go into its identifier, and its audit row says what it does.
+    #[test]
+    fn an_unset_is_its_own_command() {
+        let unset = |path: &str, setting: &str| Payload::Unset {
+            path: PathBuf::from(path),
+            setting: setting.into(),
+        };
+        let one = unset("server.toml", "max_retries");
+        let id = |payload: &Payload| command_id("api", payload, 4);
+        let mut others = vec![
+            unset("node.toml", "max_retries"),
+            unset("server.toml", "minimum_ttl"),
+            unset("server.tomlmax_retries", ""),
+            Payload::Batch(vec![one.clone()]),
+            Payload::DeleteFile {
+                path: PathBuf::from("server.toml"),
+            },
+        ];
+        for value in ["", "max_retries", "2", "\"\""] {
+            others.push(Payload::Set {
+                path: PathBuf::from("server.toml"),
+                setting: "max_retries".into(),
+                value: value.into(),
+            });
+            others.push(replace("server.toml", value));
+            others.push(Payload::CreateFile {
+                path: PathBuf::from("server.toml"),
+                content: value.into(),
+            });
+        }
+        for other in &others {
+            assert_ne!(id(&one), id(other), "{other:?}");
+        }
+        assert_eq!(id(&one), id(&one.clone()));
+        assert_eq!(
+            summarize(&one),
+            "put max_retries back to its default in server.toml"
+        );
+        // A person makes it, and it edits its file, so the checks of a zone read its path.
+        assert!(is_hand_edit(&one));
+        assert!(is_hand_edit(&Payload::Batch(vec![one.clone()])));
+        let mut paths = BTreeSet::new();
+        touched_paths(&one, &mut paths);
+        assert_eq!(paths, BTreeSet::from([PathBuf::from("server.toml")]));
+    }
+
+    /// An `Unset` through a command takes the setting out of the running file and keeps the
+    /// comment lines above it, and the default runs. A second one finds no setting, so
+    /// `submit_if_changed` answers that it runs already and spends no revision.
+    #[test]
+    fn an_unset_through_a_command_puts_the_default_back() {
+        let (_dir, manager) = manager();
+        let set = Payload::Set {
+            path: PathBuf::from("server.toml"),
+            setting: "max_retries".into(),
+            value: "4".into(),
+        };
+        let shipped =
+            std::fs::read_to_string(manager.roots.config.path.join("server.toml")).unwrap();
+        manager.submit(command("set", set), 100).unwrap();
+        let unset = Payload::Unset {
+            path: PathBuf::from("server.toml"),
+            setting: "max_retries".into(),
+        };
+        let applied = manager
+            .submit(command("unset", unset.clone()), 110)
+            .unwrap();
+        let text = running(&manager, "server.toml");
+        assert_eq!(text, shipped.replace("# max_retries = 2\n", ""));
+        assert!(
+            text.contains("#: Between 0 and 10.\n\n\n#: How far"),
+            "{text}"
+        );
+        let snapshot = manager.snapshot_of(applied.revision).unwrap();
+        assert_eq!(snapshot.server.max_retries(), 2);
+        let again = manager
+            .submit_if_changed(command("again", unset), 120)
+            .expect_err("nothing to take out");
+        assert!(
+            matches!(&again, CommandError::AlreadyApplied(at) if at.revision == applied.revision),
+            "{again:?}"
+        );
+        assert_eq!(
+            manager.generations.current().unwrap(),
+            Some(applied.revision)
+        );
+    }
+
+    /// An `Unset` is a member of a batch like any other change: a `Set` of one setting and an
+    /// `Unset` of another make one revision. Where the `Set` is refused, neither lands, and the
+    /// file stays as it was.
+    #[test]
+    fn an_unset_in_a_batch_is_one_revision_with_the_rest() {
+        let (_dir, manager) = manager();
+        let set = |setting: &str, value: &str| Payload::Set {
+            path: PathBuf::from("server.toml"),
+            setting: setting.into(),
+            value: value.into(),
+        };
+        manager
+            .submit(command("ttl", set("minimum_ttl", "60")), 100)
+            .unwrap();
+        let unset = Payload::Unset {
+            path: PathBuf::from("server.toml"),
+            setting: "minimum_ttl".into(),
+        };
+        let before = running(&manager, "server.toml");
+        assert!(before.contains("\nminimum_ttl = 60\n"), "{before}");
+        let refused = Payload::Batch(vec![set("max_retries", "99"), unset.clone()]);
+        manager
+            .submit(command("refused", refused), 110)
+            .expect_err("max_retries is out of its range");
+        assert_eq!(running(&manager, "server.toml"), before);
+        let batch = Payload::Batch(vec![set("max_retries", "4"), unset]);
+        let applied = manager.submit(command("batch", batch), 120).unwrap();
+        let text = running(&manager, "server.toml");
+        assert!(text.contains("\nmax_retries = 4\n"), "{text}");
+        assert!(!text.contains("\nminimum_ttl = "), "{text}");
+        let snapshot = manager.snapshot_of(applied.revision).unwrap();
+        assert_eq!(snapshot.server.max_retries(), 4);
+        assert_eq!(
+            manager.generations.current().unwrap(),
+            Some(applied.revision)
+        );
     }
 
     /// A dotted setting writes the table it names and no empty header above it.
