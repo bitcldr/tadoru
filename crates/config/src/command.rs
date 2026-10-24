@@ -2958,7 +2958,24 @@ fn apply_payload(
                     "is not text, so a setting cannot be taken out of it",
                 ))
             })?;
-            let changed = unset_in_text(&roots.config.path.join(path), text, setting)?;
+            let file = roots.config.path.join(path);
+            if names_a_table(path, setting) {
+                return Err(CommandError::Invalid(ConfigError::invalid(
+                    &file,
+                    setting,
+                    "is a table of this file, and a table is not put back to its default whole. \
+                     Send each key of it by its dotted name, or the whole file",
+                )));
+            }
+            // The default text of a file that a first boot writes, where its settings are named.
+            let documented = crate::defaults::ConfigFile::ALL
+                .iter()
+                .find(|known| known.names_its_settings() && Path::new(known.name()) == path)
+                .map(|known| known.default_text());
+            let changed = unset_in_text(&file, text, setting, documented)?;
+            if changed == text {
+                check_known(&file, path, setting)?;
+            }
             files.insert(path.clone(), (changed.into_bytes(), *scope));
         }
         Payload::CreateFile { path, content } => {
@@ -3291,10 +3308,21 @@ fn set_in_text(
 /// The lines of the setting go, from the start of its key to the end of the line where its value
 /// ends, with the comment after the value. The comment lines above it stay, because they are lines
 /// of their own: the text is cut by the place that the parser gives the key and the value, rather
-/// than written out again from a document, whose comment above a key goes with the key. A file
-/// that does not hold the setting at its top comes back as it is. A dotted setting, and a setting
-/// that is a table itself, are refused: this takes out one value of the top of the file.
-fn unset_in_text(file: &Path, text: &str, setting: &str) -> Result<String, CommandError> {
+/// than written out again from a document, whose comment above a key goes with the key. Where
+/// `documented`, the default text of the file, comments out the setting in one line, that line
+/// comes back in the place of the setting, unless the file still holds such a line of its own.
+///
+/// A setting at the top of the file, or a key of one `[table]` by its dotted name. The header of
+/// the table stays, also where the table is then empty. A file that does not hold the setting
+/// comes back as it is. A setting that is a table itself, a key of a table that the file writes
+/// as dotted keys, as an inline table or as an array of tables, and a key deeper than one table
+/// are refused.
+fn unset_in_text(
+    file: &Path,
+    text: &str,
+    setting: &str,
+    documented: Option<&str>,
+) -> Result<String, CommandError> {
     let document = toml_edit::Document::parse(text)
         .map_err(|error| ConfigError::invalid(file, "content", error.to_string()))?;
     let path = toml_edit::Key::parse(setting).map_err(|error| {
@@ -3304,19 +3332,30 @@ fn unset_in_text(file: &Path, text: &str, setting: &str) -> Result<String, Comma
             format!("is not a setting this file can hold: {error}"),
         )
     })?;
-    let [key] = path.as_slice() else {
-        return Err(ConfigError::invalid(
-            file,
-            setting,
-            "names a key of a table, and only a setting at the top of a file can be put back to \
-             its default",
-        )
-        .into());
+    let names: Vec<&str> = path.iter().map(toml_edit::Key::get).collect();
+    let refused = |why: &str| -> CommandError { ConfigError::invalid(file, setting, why).into() };
+    let (table, key) = match names.as_slice() {
+        [key] => (document.as_table(), *key),
+        [parent, key] => match document.as_table().get(parent) {
+            None => return Ok(text.to_string()),
+            Some(toml_edit::Item::Table(table)) if !table.is_dotted() => (table, *key),
+            Some(_) => {
+                return Err(refused(&format!(
+                    "names a key of {parent}, which this file does not write as one [{parent}] \
+                     table, so the key cannot be taken out alone"
+                )));
+            }
+        },
+        _ => {
+            return Err(refused(
+                "names a key deeper than one table, and only a setting at the top of a file or of \
+                 one table can be put back to its default",
+            ));
+        }
     };
-    let Some((found, item)) = document.as_table().get_key_value(key.get()) else {
+    let Some((found, item)) = table.get_key_value(key) else {
         return Ok(text.to_string());
     };
-    let refused = |why: &str| -> CommandError { ConfigError::invalid(file, setting, why).into() };
     if !item.is_value() {
         return Err(refused(
             "is a table, and only a value can be put back to its default",
@@ -3325,8 +3364,8 @@ fn unset_in_text(file: &Path, text: &str, setting: &str) -> Result<String, Comma
     let (Some(key_span), Some(value_span)) = (found.span(), item.span()) else {
         return Err(refused("has no place in the file that the parser gave"));
     };
-    // From the start of the line of the key. Nothing but blanks stands before a key at the top of
-    // a file, which the check says rather than trusts.
+    // From the start of the line of the key. Nothing but blanks stands before a key of a table,
+    // which the check says rather than trusts.
     let mut start = text[..key_span.start].rfind('\n').map_or(0, |at| at + 1);
     // To the end of the line where the value ends. Nothing but blanks and a comment stands after a
     // value.
@@ -3347,18 +3386,179 @@ fn unset_in_text(file: &Path, text: &str, setting: &str) -> Result<String, Comma
             "shares its line with something else, so it cannot be taken out alone",
         ));
     }
-    let changed = format!("{}{}", &text[..start], &text[end..]);
-    // What is left reads, and holds every other setting and none of this one.
+    let line_end = if text[..end].ends_with("\r\n") {
+        "\r\n"
+    } else if text[..end].ends_with('\n') {
+        "\n"
+    } else {
+        ""
+    };
+    let mut changed = format!("{}{}", &text[..start], &text[end..]);
+    // The commented lines of the default file, a value over several lines whole, where the file
+    // does not hold such a line of its own: two would leave the next `Set` no one line to bring to
+    // life. A file with no line end after the setting takes the one it has elsewhere.
+    if let Some(documented) = documented
+        && let [Some(block)] = commented_blocks(documented, &names).as_slice()
+        && commented_blocks(&changed, &names).is_empty()
+    {
+        let between = match (line_end, text.contains("\r\n")) {
+            ("", true) => "\r\n",
+            ("", false) => "\n",
+            (end, _) => end,
+        };
+        changed.insert_str(start, &format!("{}{line_end}", block.join(between)));
+    }
+    // What is left reads, and its table holds every other setting and none of this one.
     let left = toml_edit::Document::parse(changed.as_str())
         .map_err(|error| ConfigError::invalid(file, "content", error.to_string()))?;
-    if left.as_table().contains_key(key.get())
-        || left.as_table().len() + 1 != document.as_table().len()
+    let left_table = match names.as_slice() {
+        [_] => Some(left.as_table()),
+        [parent, _] => left.get(parent).and_then(toml_edit::Item::as_table),
+        _ => None,
+    };
+    if !left_table.is_some_and(|left| !left.contains_key(key) && left.len() + 1 == table.len())
+        || left.as_table().len() + usize::from(names.len() == 1) != document.as_table().len()
     {
         return Err(refused(
             "could not be taken out alone, and the file is left as it is",
         ));
     }
     Ok(changed)
+}
+
+/// Each place in `text` that comments out the setting at `path` as a default file writes it,
+/// `# key = value`: at the top of the file, before the first header, for one key, and under the
+/// header of the table, live or commented, for a key of a table. A key under `[[name]]` belongs to
+/// no table. Each place is the block of its lines, a value over several lines whole, or `None`
+/// where the commented value does not end in a value that reads.
+fn commented_blocks<'t>(text: &'t str, path: &[&str]) -> Vec<Option<Vec<&'t str>>> {
+    let (table, key) = match path {
+        [key] => (None, *key),
+        [table, key] => (Some(*table), *key),
+        _ => return Vec::new(),
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    let mut under: Option<&str> = None;
+    let mut found = Vec::new();
+    for (at, line) in lines.iter().enumerate() {
+        if let Some(name) = header_of(line) {
+            under = Some(name);
+            continue;
+        }
+        if under == table && comments_out(line, key) {
+            found.push(commented_block(&lines[at..], key));
+        }
+    }
+    found
+}
+
+/// The lines from the first of `lines` that hold the commented value of `key`, up to the line
+/// where the value, with the `#` of each line taken off, reads as TOML. `None` where a line on the
+/// way is not a comment, or where 64 lines do not end it.
+fn commented_block<'t>(lines: &[&'t str], key: &str) -> Option<Vec<&'t str>> {
+    let mut value = String::new();
+    for (count, line) in lines.iter().take(64).enumerate() {
+        let bare = line.trim_start_matches('\u{feff}').trim_start();
+        value.push_str(bare.strip_prefix('#')?);
+        value.push('\n');
+        if toml_edit::Document::parse(value.as_str()).is_ok_and(|read| read.contains_key(key)) {
+            return Some(lines[..=count].to_vec());
+        }
+    }
+    None
+}
+
+/// Whether `line` comments out `key` as a default file writes it: `#`, blanks, the key, blanks
+/// and `=`. The prose of a default file starts with `#:`, so it never does.
+fn comments_out(line: &str, key: &str) -> bool {
+    line.trim_start_matches('\u{feff}')
+        .trim_start()
+        .strip_prefix('#')
+        .and_then(|rest| rest.trim_start().strip_prefix(key))
+        .is_some_and(|after| after.trim_start().starts_with('='))
+}
+
+/// The table that `line` heads, live or commented: `zones` for `[zones]` and for `# [zones]`, and
+/// `[forward]` for `[[forward]]`. A line of a list, such as `[1, 2]`, heads none.
+fn header_of(line: &str) -> Option<&str> {
+    let bare = line.trim_start_matches('\u{feff}').trim();
+    let bare = bare.strip_prefix('#').map_or(bare, str::trim_start);
+    let name = bare.strip_prefix('[')?.strip_suffix(']')?;
+    let inner = name.trim_matches(['[', ']']);
+    (!inner.is_empty()
+        && inner
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ' ' | '"' | '\'')))
+    .then_some(name)
+}
+
+/// Whether `setting` is a table or an array of tables of the file at `path`, whatever the file
+/// holds: a setting whose rule is `Limit::Tables`, such as `forward`, or one whose rules name keys
+/// under it, such as `zones` of `server.toml`, and `update` of `zone.toml`, which has no rules.
+fn names_a_table(path: &Path, setting: &str) -> bool {
+    let Ok(keys) = toml_edit::Key::parse(setting) else {
+        return false;
+    };
+    let name = keys
+        .iter()
+        .map(toml_edit::Key::get)
+        .collect::<Vec<_>>()
+        .join(".");
+    let rules: &[&[crate::rules::Rule]] = match path.file_name().and_then(std::ffi::OsStr::to_str) {
+        Some(crate::server::FILE) => &[crate::server::Server::RULES, crate::zone_defaults::RULES],
+        Some(crate::node::FILE) => &[crate::node::Node::RULES],
+        Some(crate::blocking::FILE) => &[crate::blocking::Blocking::RULES],
+        // The `[update]` table of `raw::Zone`, with its `[[update.allow]]`.
+        Some(crate::zones::META) => return name == "update" || name.starts_with("update."),
+        _ => return false,
+    };
+    let under = format!("{name}.");
+    rules.iter().flat_map(|rules| rules.iter()).any(|rule| {
+        rule.setting.starts_with(&under)
+            || (rule.setting == name
+                && rule
+                    .limits
+                    .iter()
+                    .any(|limit| matches!(limit, crate::rules::Limit::Tables(_))))
+    })
+}
+
+/// Refuse an `Unset` of `setting` that the file at `path` does not hold, where the file is one
+/// whose settings this build reads and `setting` is none of them: the refusal that a `Set` of it
+/// meets when the file is checked. The file is read with the setting alone in it, through the
+/// same `deny_unknown_fields`, and only that refusal counts. A value of another type says the
+/// setting is known.
+fn check_known(file: &Path, path: &Path, setting: &str) -> Result<(), CommandError> {
+    let Ok(keys) = toml_edit::Key::parse(setting) else {
+        return Ok(());
+    };
+    let mut probe = toml_edit::Table::new();
+    probe.set_implicit(true);
+    let mut item = toml_edit::value(0);
+    for key in keys.iter().skip(1).rev() {
+        let mut table = toml_edit::Table::new();
+        table.insert(key.get(), item);
+        item = toml_edit::Item::Table(table);
+    }
+    if let Some(first) = keys.first() {
+        probe.insert(first.get(), item);
+    }
+    let text = toml_edit::DocumentMut::from(probe).to_string();
+    let name = path.file_name().and_then(std::ffi::OsStr::to_str);
+    let refused = match name {
+        Some(crate::node::FILE) => toml::from_str::<crate::raw::Node>(&text).err(),
+        Some(crate::server::FILE) => toml::from_str::<crate::raw::Server>(&text).err(),
+        Some(crate::blocking::FILE) => toml::from_str::<crate::raw::Blocking>(&text).err(),
+        Some(crate::zones::META) => toml::from_str::<crate::raw::Zone>(&text).err(),
+        _ => None,
+    };
+    match refused {
+        // The words of serde's refusal of a key that `deny_unknown_fields` does not know.
+        Some(error) if error.message().starts_with("unknown field") => {
+            Err(ConfigError::invalid(file, setting, error.message()).into())
+        }
+        _ => Ok(()),
+    }
 }
 
 /// What a repeat of the command of `recorded` answers.
@@ -3423,19 +3623,13 @@ fn deletions_in(payload: &Payload) -> Vec<PathBuf> {
 fn uncomment_default(text: &str, setting: &str, value: &str) -> Option<String> {
     let mut found = None;
     for (number, line) in text.split_inclusive('\n').enumerate() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with('[') {
+        // A header, live or commented, ends the top of the file.
+        if header_of(line).is_some() {
             break;
         }
         // `#:` is a default file's prose, and `# key = ...` is a setting it wrote
         // out commented. Only the second is a line to bring to life.
-        let Some(rest) = trimmed.strip_prefix('#') else {
-            continue;
-        };
-        let Some(after) = rest.trim_start().strip_prefix(setting) else {
-            continue;
-        };
-        if !after.trim_start().starts_with('=') {
+        if !comments_out(line, setting) {
             continue;
         }
         if found.is_some() {
@@ -3493,17 +3687,10 @@ fn uncomment_table_default(
     }
     let mut found = None;
     for (number, line) in lines.iter().enumerate().skip(at + 1) {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with('[') || commented(line).is_some_and(|rest| rest.starts_with('[')) {
+        if header_of(line).is_some() {
             break;
         }
-        let Some(rest) = commented(line) else {
-            continue;
-        };
-        let Some(after) = rest.strip_prefix(key) else {
-            continue;
-        };
-        if !after.trim_start().starts_with('=') {
+        if !comments_out(line, key) {
             continue;
         }
         if found.is_some() {
@@ -9623,7 +9810,7 @@ mod tests {
     #[test]
     fn an_unset_takes_out_the_lines_of_the_setting_alone() {
         let file = std::path::Path::new("server.toml");
-        let unset = |text: &str, setting: &str| unset_in_text(file, text, setting).unwrap();
+        let unset = |text: &str, setting: &str| unset_in_text(file, text, setting, None).unwrap();
         // Comments above, and a comment after the value.
         assert_eq!(
             unset(
@@ -9670,6 +9857,23 @@ mod tests {
             unset("\u{feff}max_retries = 4\nb = 1\n", "max_retries"),
             "\u{feff}b = 1\n"
         );
+        // A documented value over several lines comes back whole, and a commented line of the
+        // file's own, spelt `#key =`, keeps the documented one out.
+        let file_of = |text: &str, setting: &str, documented: &str| {
+            unset_in_text(file, text, setting, Some(documented)).unwrap()
+        };
+        assert_eq!(
+            file_of("a = [2]\n", "a", "# a = [\n#   1,\n# ]\n"),
+            "# a = [\n#   1,\n# ]\n"
+        );
+        assert_eq!(
+            file_of(
+                "#max_retries = 2\nmax_retries = 4\n",
+                "max_retries",
+                "# max_retries = 2\n"
+            ),
+            "#max_retries = 2\n"
+        );
         // A key of the same name in a table is not the key at the top, and stays.
         assert_eq!(unset("a = 1\n[x]\na = 2\n", "a"), "[x]\na = 2\n");
     }
@@ -9687,25 +9891,41 @@ mod tests {
             "[zones]\nmax_retries = 4\n",
             "t = { max_retries = 4 }\n",
         ] {
-            assert_eq!(unset_in_text(file, text, "max_retries").unwrap(), text);
+            assert_eq!(
+                unset_in_text(file, text, "max_retries", None).unwrap(),
+                text
+            );
         }
         for (text, setting, why) in [
-            ("[zones]\nretry = 60\n", "zones.retry", "key of a table"),
+            (
+                "zones = { retry = 60 }\n",
+                "zones.retry",
+                "one [zones] table",
+            ),
+            ("zones.retry = 60\n", "zones.retry", "one [zones] table"),
+            (
+                "[[zones]]\nretry = 60\n",
+                "zones.retry",
+                "one [zones] table",
+            ),
+            ("[a.b]\nc = 1\n", "a.b.c", "deeper than one table"),
             ("[zones]\nretry = 60\n", "zones", "is a table"),
             ("[[forward]]\nsuffix = \"lan\"\n", "forward", "is a table"),
             ("zones.retry = 60\n", "zones", "is a table"),
             ("max_retries = \n", "max_retries", "content"),
         ] {
-            let error = unset_in_text(file, text, setting).expect_err(setting);
+            let error = unset_in_text(file, text, setting, None).expect_err(setting);
             assert!(error.to_string().contains(why), "{setting}: {error}");
         }
     }
 
     /// The property of `unset_in_text` over many files made from a seed: lines of prose, comments,
     /// blanks and settings, values on one line and on several, comments after values, CRLF or LF,
-    /// with and without a last newline, a byte order mark, and a table at the end. Taking out each
-    /// setting gives the text with the lines of that setting cut out, which reads as the old file
-    /// without that one setting, and taking out a setting the file never held changes nothing.
+    /// with and without a last newline, a byte order mark, and a `[t]` table at the end, with a
+    /// default text that comments out some of the settings. Taking out each setting gives the text
+    /// with the lines of that setting cut out, and the commented line of the default text in their
+    /// place where the file has none of its own. It reads as the old file without that one setting,
+    /// and taking out a setting the file never held changes nothing.
     #[test]
     fn an_unset_of_any_setting_cuts_its_lines_and_nothing_else() {
         let file = std::path::Path::new("server.toml");
@@ -9726,54 +9946,124 @@ mod tests {
             "\"\"\"{nl}two{nl}lines\"\"\"",
             "2026-10-21T08:00:00Z",
         ];
-        for _ in 0..500 {
+        // A setting: its key path, the byte range of its lines, and whether the default text
+        // comments it out where the file does not.
+        struct Setting {
+            path: Vec<String>,
+            range: std::ops::Range<usize>,
+            put_back: Option<Vec<String>>,
+        }
+        for _ in 0..800 {
             let nl = if next(2) == 0 { "\n" } else { "\r\n" };
             let mut text = String::new();
             if next(5) == 0 {
                 text.push('\u{feff}');
             }
-            // Each setting with the byte range of its lines.
-            let mut settings: Vec<(String, std::ops::Range<usize>)> = Vec::new();
-            for line in 0..next(8) + 1 {
-                match next(4) {
-                    0 => text.push_str(&format!("# note {line}{nl}")),
-                    1 => text.push_str(&format!("#: prose {line}{nl}")),
-                    2 => text.push_str(nl),
-                    _ => {
-                        let key = format!("k{line}");
-                        let start = text.len();
-                        let value = values[next(values.len() as u64) as usize].replace("{nl}", nl);
-                        let indent = if next(3) == 0 { "  " } else { "" };
-                        let after = if next(2) == 0 { " # why" } else { "" };
-                        text.push_str(&format!("{indent}{key} = {value}{after}{nl}"));
-                        settings.push((key, start..text.len()));
+            let (mut documented, mut documented_table) =
+                (String::from("#: prose\n"), String::new());
+            let mut settings: Vec<Setting> = Vec::new();
+            let table = next(3) == 0;
+            for part in [None, Some("t")].into_iter().take(1 + usize::from(table)) {
+                if let Some(name) = part {
+                    text.push_str(&format!("{nl}[{name}]{nl}"));
+                }
+                for line in 0..next(8) + 1 {
+                    match next(4) {
+                        0 => text.push_str(&format!("# note {line}{nl}")),
+                        1 => text.push_str(&format!("#: prose {line}{nl}")),
+                        2 => text.push_str(nl),
+                        _ => {
+                            let key = format!("{}{line}", part.unwrap_or("k"));
+                            let own = next(4) == 0;
+                            if own {
+                                text.push_str(&format!("# {key} = 9{nl}"));
+                            }
+                            let commented = next(2) == 0;
+                            // One line, or a list over three.
+                            let block = match next(2) {
+                                0 => vec![format!("# {key} = 0")],
+                                _ => vec![
+                                    format!("# {key} = ["),
+                                    String::from("#\t1,"),
+                                    String::from("# ]"),
+                                ],
+                            };
+                            if commented {
+                                let into = if part.is_some() {
+                                    &mut documented_table
+                                } else {
+                                    &mut documented
+                                };
+                                into.push_str(&format!("#: why\n{}\n", block.join("\n")));
+                            }
+                            let start = text.len();
+                            let value =
+                                values[next(values.len() as u64) as usize].replace("{nl}", nl);
+                            let indent = if next(3) == 0 { "  " } else { "" };
+                            let after = if next(2) == 0 { " # why" } else { "" };
+                            text.push_str(&format!("{indent}{key} = {value}{after}{nl}"));
+                            let path = part.map(String::from).into_iter().chain([key]).collect();
+                            settings.push(Setting {
+                                path,
+                                range: start..text.len(),
+                                put_back: (commented && !own).then_some(block),
+                            });
+                        }
                     }
                 }
             }
-            if next(3) == 0 {
-                text.push_str(&format!("{nl}[zones]{nl}retry = 60{nl}"));
-            } else if next(2) == 0
+            if next(2) == 0
                 && let Some(last) = settings.last_mut()
-                && last.1.end == text.len()
+                && last.range.end == text.len()
             {
                 // No last newline after the last setting: the cut keeps the line end before it.
                 text.truncate(text.len() - nl.len());
-                last.1.end = text.len();
+                last.range.end = text.len();
             }
+            let documented = format!("{documented}\n# [t]\n\n{documented_table}");
             let before: toml::Table = toml::from_str(&text).unwrap();
-            for (key, range) in &settings {
-                let expected = format!("{}{}", &text[..range.start], &text[range.end..]);
-                let after = unset_in_text(file, &text, key).unwrap();
-                assert_eq!(after, expected, "{key} of {text:?}");
+            for setting in &settings {
+                let name = setting.path.join(".");
+                let line_end = if setting.range.end == text.len() && !text.ends_with('\n') {
+                    ""
+                } else {
+                    nl
+                };
+                let between = match (line_end, text.contains("\r\n")) {
+                    ("", true) => "\r\n",
+                    ("", false) => "\n",
+                    (end, _) => end,
+                };
+                let back = setting
+                    .put_back
+                    .as_ref()
+                    .map(|block| format!("{}{line_end}", block.join(between)))
+                    .unwrap_or_default();
+                let expected = format!(
+                    "{}{back}{}",
+                    &text[..setting.range.start],
+                    &text[setting.range.end..]
+                );
+                let after = unset_in_text(file, &text, &name, Some(&documented)).unwrap();
+                assert_eq!(after, expected, "{name} of {text:?}");
                 let mut left = before.clone();
-                left.remove(key);
+                match setting.path.as_slice() {
+                    [key] => left.remove(key),
+                    [table, key] => left[table].as_table_mut().unwrap().remove(key),
+                    _ => unreachable!(),
+                };
                 assert_eq!(
                     toml::from_str::<toml::Table>(&after).unwrap(),
                     left,
                     "{text:?}"
                 );
             }
-            assert_eq!(unset_in_text(file, &text, "never_held").unwrap(), text);
+            for absent in ["never_held", "t.never_held", "never.held"] {
+                assert_eq!(
+                    unset_in_text(file, &text, absent, Some(&documented)).unwrap(),
+                    text
+                );
+            }
         }
     }
 
@@ -9825,9 +10115,10 @@ mod tests {
         assert_eq!(paths, BTreeSet::from([PathBuf::from("server.toml")]));
     }
 
-    /// An `Unset` through a command takes the setting out of the running file and keeps the
-    /// comment lines above it, and the default runs. A second one finds no setting, so
-    /// `submit_if_changed` answers that it runs already and spends no revision.
+    /// An `Unset` through a command takes the setting out of the running file, keeps the comment
+    /// lines above it, and puts the commented line of the default file back, and the default runs.
+    /// A second one finds no setting, so `submit_if_changed` answers that it runs already and
+    /// spends no revision.
     #[test]
     fn an_unset_through_a_command_puts_the_default_back() {
         let (_dir, manager) = manager();
@@ -9847,11 +10138,8 @@ mod tests {
             .submit(command("unset", unset.clone()), 110)
             .unwrap();
         let text = running(&manager, "server.toml");
-        assert_eq!(text, shipped.replace("# max_retries = 2\n", ""));
-        assert!(
-            text.contains("#: Between 0 and 10.\n\n\n#: How far"),
-            "{text}"
-        );
+        // The documented line is back where the setting was, so the file is the one that shipped.
+        assert_eq!(text, shipped);
         let snapshot = manager.snapshot_of(applied.revision).unwrap();
         assert_eq!(snapshot.server.max_retries(), 2);
         let again = manager
@@ -9864,6 +10152,57 @@ mod tests {
         assert_eq!(
             manager.generations.current().unwrap(),
             Some(applied.revision)
+        );
+    }
+
+    /// An `Unset` of a key of `[zones]` takes the key out of the table and puts its commented line
+    /// back under the header, which stays. An `Unset` of a setting that the file does not hold and
+    /// that `server.toml` cannot hold meets the refusal of a `Set` of it, and one that the file can
+    /// hold is no change. An `Unset` of a table of the file is refused, whether the file holds it
+    /// or not.
+    #[test]
+    fn an_unset_reaches_a_key_of_a_table_and_refuses_an_unknown_key() {
+        let (_dir, manager) = manager();
+        let path = PathBuf::from("server.toml");
+        let set = Payload::Set {
+            path: path.clone(),
+            setting: "zones.retry".into(),
+            value: "60".into(),
+        };
+        manager.submit(command("set", set), 100).unwrap();
+        let unset = |setting: &str| Payload::Unset {
+            path: path.clone(),
+            setting: setting.into(),
+        };
+        let applied = manager
+            .submit(command("unset", unset("zones.retry")), 110)
+            .unwrap();
+        let text = running(&manager, "server.toml");
+        assert!(text.contains("\n[zones]\n"), "{text}");
+        assert!(text.contains("\n# retry = 900\n"), "{text}");
+        assert!(!text.contains("retry = 60"), "{text}");
+        let snapshot = manager.snapshot_of(applied.revision).unwrap();
+        assert_eq!(snapshot.server.zone_defaults().soa_times()[2], 900);
+        for setting in ["nosuch", "zones.nosuch"] {
+            let error = manager
+                .submit_if_changed(command(setting, unset(setting)), 120)
+                .expect_err("not a setting of server.toml");
+            assert!(matches!(&error, CommandError::Invalid(_)), "{error}");
+            assert!(error.to_string().contains("unknown field"), "{error}");
+        }
+        // A table of the file, held or not, is refused whole.
+        for setting in ["forward", "zones", "negative_trust_anchor"] {
+            let error = manager
+                .submit_if_changed(command(setting, unset(setting)), 125)
+                .expect_err("a table of server.toml");
+            assert!(error.to_string().contains("is a table"), "{error}");
+        }
+        let again = manager
+            .submit_if_changed(command("again", unset("zones.expire")), 130)
+            .expect_err("nothing to take out");
+        assert!(
+            matches!(again, CommandError::AlreadyApplied(_)),
+            "{again:?}"
         );
     }
 
