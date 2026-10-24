@@ -6,13 +6,15 @@ import type { Info } from "../../../lib/api/info.ts"
 import { lineProblems } from "../../../lib/overview/health.ts"
 import { restartProblem, runningPhrase } from "../../../lib/overview/info.ts"
 
-// 2026-10-24 08:11:00 UTC. The tests run with TZ=UTC.
-const STARTED = 1792829460
+// 2026-10-24 08:12:00 UTC, one minute after the start. The tests run with
+// TZ=UTC.
+const READ_AT = 1792829520000
 
-const INFO: Info = { version: "0.1.0", contract: "2", started_at: STARTED, uptime_seconds: 60 }
+// started_at says 1970, as on a machine whose clock was wrong at the start.
+const INFO: Info = { version: "0.1.0", contract: "2", started_at: 0, uptime_seconds: 60 }
 
-test("runningPhrase gives the version and the start, with no build", () => {
-  assert.deepEqual(runningPhrase(INFO), {
+test("runningPhrase gives the version and the start from the uptime, with no build", () => {
+  assert.deepEqual(runningPhrase(INFO, READ_AT), {
     key: "overview.running",
     values: { version: "0.1.0", since: "2026-10-24 08:11" },
   })
@@ -20,7 +22,7 @@ test("runningPhrase gives the version and the start, with no build", () => {
 
 test("runningPhrase gives the first 8 characters of the build", () => {
   const info = { ...INFO, build: "c1847881d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7" }
-  assert.deepEqual(runningPhrase(info), {
+  assert.deepEqual(runningPhrase(info, READ_AT), {
     key: "overview.runningBuild",
     values: { version: "0.1.0", build: "c1847881", since: "2026-10-24 08:11" },
   })

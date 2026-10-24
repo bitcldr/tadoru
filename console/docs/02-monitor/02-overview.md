@@ -56,6 +56,7 @@ leaves out an `undefined` value and encodes the rest.
   `lib/api/stats.ts`. `readTop` takes `list` as `names` or `devices`, and sends it as `domains`
   or `clients`.
 - `readBlocklists(signal?, send?)` in `lib/api/blocklists.ts`.
+- `readInfo(signal?, send?)` in `lib/api/info.ts`.
 
 ### The format helpers
 
@@ -134,13 +135,16 @@ the browser. It gives the end time of a timed disable, and the days left of a ce
 
 ### What runs
 
-`GET /api/info` gives the version, the build, the start time and the node name (D6). The
-overview reads it with the health answer, and keeps it in `HealthRead` as `info`. A failed read,
-such as on an older server, gives `null`, and the line shows no more than before.
+`GET /api/info` gives the version, the build, the start time and the node name. The
+overview reads it with the health answer, and keeps it in `HealthRead` as `info`. A failed read
+keeps the info of the read before, so a short failure does not hide a restart that waits. On an
+older server with no route, `info` stays `null`, and the line shows no more than before.
 
-- `runningPhrase(info)` in `lib/overview/info.ts` gives the small line under the problems:
-  "Tadoru 0.1.0 (build c1847881), running since 2026-10-24 08:11.". The build is the first 8
-  characters of the commit. A server that did not know its commit gives no build.
+- `runningPhrase(info, readAt)` in `lib/overview/info.ts` gives the small line under the
+  problems: "Tadoru 0.1.0 (build c1847881), running since 2026-10-24 08:11.". The build is the
+  first 8 characters of the commit. A server that did not know its commit gives no build. The
+  start is the time of the read minus `uptime_seconds`, not `started_at`. A machine with no clock
+  of its own can start at a wrong time, and the uptime does not move with a clock correction.
 - `restartProblem(info)` gives one degraded problem when `waits_for_restart` is not empty: "1
   saved setting waits for a restart of the server", with a link to `/settings/node/`.
   `lineProblems` puts it last.
@@ -328,10 +332,13 @@ its field is not known. The first panel that draws content adds it to `WaitingPa
 ## Testing
 
 - `tests/lib/format.test.ts` and `tests/lib/api/query-string.test.ts`.
-- `tests/lib/api/health.test.ts`, `stats.test.ts` and `blocklists.test.ts`: each function calls
+- `tests/lib/api/health.test.ts`, `stats.test.ts`, `blocklists.test.ts` and `info.test.ts`: each
+  function calls
   its method and path, and gives the data or the problem of the answer.
 - `tests/lib/api/capabilities.test.ts` and `tests/lib/overview/waiting.test.ts`: each probe
   answers "waiting" for the fixture, and "ready" for a copy of the fixture with its probe added.
+- `tests/lib/overview/info.test.ts`: the line with and without a build, the start from the
+  uptime, and the restart problem with settings, with none and with no info.
 - `tests/lib/overview/`: the problems, the range, the cards, the series, the top rows and the
   donut parts. One test sets `process.env.TZ` to `Asia/Kolkata`, and checks that `from` and each
   point still meet the buckets of the server. It sets the old zone back at the end.

@@ -11,9 +11,12 @@ import type { HealthProblem } from "./health.ts"
 const SHORT_BUILD = 8
 
 // "Tadoru 0.1.0 (build c1847881), running since 2026-10-24 08:11." A
-// server that did not know its commit gives no build.
-export function runningPhrase(info: Info): Phrase {
-  const since = formatHourOfDate(info.started_at * 1000)
+// server that did not know its commit gives no build. The start comes from
+// the uptime and the time of the read, not from started_at: a machine with
+// no clock of its own can start at a wrong time, and the uptime counts on a
+// clock that a correction does not move.
+export function runningPhrase(info: Info, readAt: number): Phrase {
+  const since = formatHourOfDate(readAt - info.uptime_seconds * 1000)
   const { version, build } = info
   return build
     ? { key: "overview.runningBuild", values: { version, build: build.slice(0, SHORT_BUILD), since } }

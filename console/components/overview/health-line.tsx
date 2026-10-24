@@ -42,7 +42,7 @@ export function HealthLine({ panel, retry }: HealthLineProps) {
   const problems = lineProblems(panel.data, clock, current)
   const look = LOOK[healthLevel(problems)]
   const Icon = look.icon
-  const running = panel.data.info ? runningPhrase(panel.data.info) : null
+  const running = panel.data.info ? runningPhrase(panel.data.info, panel.data.readAt) : null
 
   return (
     <section className={cn("flex items-start gap-3 rounded-lg border p-4", look.border)}>

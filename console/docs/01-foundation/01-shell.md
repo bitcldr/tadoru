@@ -14,7 +14,8 @@ phase puts its pages inside this frame.
 
 ## Routes
 
-The shell calls no route of its own. It reads two things that other features supply:
+The shell calls one route of its own, `GET /api/info`, for the node name of the sidebar. It
+also reads two things that other features supply:
 
 - The session context of `03-session.md`. It gives the identity and the role of the user.
 - The schema that the `ApiProvider` of `02-api-client.md` reads from `GET /api/openapi.json`. The
@@ -53,7 +54,9 @@ Your account (`/account/`) is in the user menu, not in the sidebar.
   it. After a 401, `next` holds the current page. After Log out, the login page opens
   with no `next`. `03-session.md` has the details.
 - The sidebar is the shadcn `sidebar` primitive, in the style of the shadcn example. At the top, it
-  shows the Tadoru mark and the name of the console. The mark and the browser icons come from
+  shows the Tadoru mark, the name of the console, and the node name, such as "DNS server dns1".
+  `useNodeName` reads `GET /api/info` at each move to another page. A failed read keeps the last
+  name, and with no name the line says "DNS server". The mark and the browser icons come from
   `site/assets/` of the server repository. Each page has an icon, and the sidebar marks the
   current page. At the bottom, it holds the user menu.
 - On a wide screen, the sidebar folds to a row of icons. Each icon shows its page name on hover.
