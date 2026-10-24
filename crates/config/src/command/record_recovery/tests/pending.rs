@@ -652,21 +652,46 @@ pub(super) fn pending_in(
     (sent.key(), command)
 }
 
-/// Two pending rows of one zone are decided neither, though neither has its frame: one entry of
-/// the barrier holds one result, so a settlement of one would free the zone while the other waits.
+/// Two pending rows of one zone stop it, whatever the journal holds of either: a zone owes one
+/// result at most, so this build makes no such state (the maintainer's decision D2). The zone
+/// answers SERVFAIL with a reason that names both commands, both rows stay pending, and both
+/// commands stay at `received`. It holds where neither row has its frame, and where one has its
+/// whole frame, a candidate of its own (R8B-002, R8A-008).
 #[test]
-fn two_pending_rows_of_one_zone_are_decided_neither() {
-    let (dir, manager, live) = two_zones();
-    let (first, _) = crashed(&manager, "k1", LandStep::Row);
-    let (second, _) = pending_at(&manager, &dir, &live, "k2", 3);
-    drop((manager, live));
-    let (manager, _live, _replayed, recovered) = restarted_recovered(&dir);
-    assert!(recovered.settled.is_empty());
-    assert_eq!(recovered.owed_records.len(), 2);
-    for key in [first, second] {
-        assert!(matches!(
-            row(&manager, &key).result(),
-            state::RecordResult::Pending { .. }
-        ));
+fn two_pending_rows_of_one_zone_stop_it() {
+    for case in ["no frame", "a frame of the first"] {
+        let (dir, manager, live) = two_zones();
+        let step = match case {
+            "no frame" => LandStep::Row,
+            _ => LandStep::Append,
+        };
+        let (first, one) = crashed(&manager, "k1", step);
+        let (second, two) = pending_at(&manager, &dir, &live, "k2", 2);
+        drop((manager, live));
+        let (manager, live, _replayed, recovered) = restarted_recovered(&dir);
+        assert!(recovered.settled.is_empty(), "{case}");
+        let reason = stop_of(&live, &id()).unwrap_or_else(|| panic!("{case}: served"));
+        assert!(
+            reason.contains("2 pending changes of records")
+                && reason.contains(one.as_str())
+                && reason.contains(two.as_str()),
+            "{case}: {reason}"
+        );
+        assert_eq!(stop_of(&live, &super::other_id()), None, "{case}");
+        assert!(recovered.stopped.contains(&(id(), reason)), "{case}");
+        for (key, command) in [(first, one), (second, two)] {
+            assert!(
+                matches!(
+                    row(&manager, &key).result(),
+                    state::RecordResult::Pending { .. }
+                ),
+                "{case}"
+            );
+            assert_eq!(
+                state_of(&manager, &command),
+                CommandState::Received,
+                "{case}"
+            );
+        }
     }
 }

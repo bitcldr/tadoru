@@ -13,8 +13,10 @@ use super::settle::StartSettled;
 
 impl ConfigManager {
     /// The decision of the pending rows `rows` of zone `id` from `reading`, at `now`. One row is
-    /// decided alone. Two or more decide neither: one entry of the barrier holds one result, so a
-    /// settlement of one would free the zone while the other waits. They wait for a later build.
+    /// decided alone. Two or more are no state of this build, because a zone owes one result at
+    /// most: they settle only where every one of them settles `unknown`, as after a cut below the
+    /// first place or a remake, and else the zone stops, with every command named (the
+    /// maintainer's decision D2).
     pub(super) fn decide_pending(
         &self,
         now: i64,
@@ -23,15 +25,31 @@ impl ConfigManager {
         reading: &Reading,
         recovered: &mut RecordsRecovered,
     ) {
-        match rows {
-            [] => {}
-            [row] => self.decide_at_start(now, id, row, reading, recovered),
-            _ => {
-                for row in rows {
-                    self.hold_at_start(Some(id.clone()), row.command(), Until::LaterBuild);
-                    recovered.held.push(row.command().clone());
-                }
+        let [row, ..] = rows else {
+            return;
+        };
+        if rows.len() == 1 {
+            return self.decide_at_start(now, id, row, reading, recovered);
+        }
+        let decisions: Vec<Decision> = rows
+            .iter()
+            .map(|row| self.decision_of(row, reading))
+            .collect();
+        if decisions
+            .iter()
+            .all(|decision| matches!(decision, Decision::Unknown(_)))
+        {
+            for (row, decision) in rows.iter().zip(decisions) {
+                self.settle_decided(now, id, row, decision, recovered);
             }
+            return;
+        }
+        let reason = two_pending(id, rows);
+        self.stop_at_start(id, &reason);
+        recovered.stopped.push((id.clone(), reason));
+        for row in rows {
+            self.hold_at_start(Some(id.clone()), row.command(), Until::NextStart);
+            recovered.held.push(row.command().clone());
         }
     }
 
@@ -125,4 +143,19 @@ impl ConfigManager {
             }
         }
     }
+}
+
+/// Why two or more pending rows `rows` of zone `id` stop it: a zone owes one result at most, so
+/// this build does not make the state (the maintainer's decision D2). The reason names every
+/// command, and the way out.
+fn two_pending(id: &zone::ZoneId, rows: &[&PlacedRecordChange]) -> String {
+    let commands: Vec<String> = rows.iter().map(|row| row.command().to_string()).collect();
+    format!(
+        "zone {id} has {} pending changes of records, {}, and a zone owes one result at most. \
+         The zone answers SERVFAIL and takes no change until the server stops. A cut below the \
+         first of their places or a remake of the journal, with the server stopped, settles them \
+         at the next start",
+        rows.len(),
+        commands.join(" and ")
+    )
 }
