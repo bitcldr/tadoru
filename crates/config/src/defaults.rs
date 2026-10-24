@@ -1743,7 +1743,6 @@ mod tests {
     #[test]
     fn the_prose_states_the_range_the_code_enforces() {
         use crate::rules::{Limit, Rule};
-        use crate::zone_defaults::{LIFETIME, REFRESH};
         use crate::{Node, Server};
 
         /// The `Range` limits of a table of rules. A key of `[zones]` is found by the part after
@@ -1771,23 +1770,34 @@ mod tests {
         }
 
         let mut server = ranges(Server::RULES);
-        // The times of `[zones]`, until `zone_defaults::RULES` holds them (task 2 of
-        // `10-web-console/03-settings-forms.md`). `expire` has a floor that moves with `refresh`
-        // and `retry`, so the prose states it in words rather than as a number.
-        server.extend(
-            [
-                ("default_ttl", LIFETIME),
-                ("soa_ttl", LIFETIME),
-                ("refresh", REFRESH),
-                ("retry", LIFETIME),
-                ("minimum", LIFETIME),
-            ]
-            .map(|(setting, (low, high))| (setting, i64::from(low), i64::from(high))),
-        );
-        assert!(
-            server.iter().any(|(setting, ..)| *setting == "max_retries"),
-            "the rules of server.toml give no range"
-        );
+        // `expire` is at least `refresh` plus `retry`, so its prose states the floor in words
+        // rather than as a number. Its top is a number, and stays under test.
+        let mut floor_in_words = Vec::new();
+        for (setting, low, high) in ranges(crate::zone_defaults::RULES) {
+            match setting {
+                "expire" => floor_in_words.push((setting, high)),
+                _ => server.push((setting, low, high)),
+            }
+        }
+        assert_eq!(floor_in_words.len(), 1, "[zones] has no range of expire");
+        for (setting, high) in floor_in_words {
+            let prose = prose_above(ConfigFile::Server.default_text(), setting)
+                .unwrap_or_else(|| panic!("server.toml: {setting} has no prose"));
+            assert!(
+                prose.contains(&high.to_string()),
+                "server.toml: the prose for {setting} never says its highest value {high}\n{prose}"
+            );
+            assert!(
+                prose.contains("refresh plus retry"),
+                "server.toml: the prose for {setting} never says its floor\n{prose}"
+            );
+        }
+        for setting in ["max_retries", "retry"] {
+            assert!(
+                server.iter().any(|(ranged, ..)| *ranged == setting),
+                "the rules of server.toml give no range of {setting}"
+            );
+        }
 
         let files = [
             (ConfigFile::Node, documented(Node::DOCUMENTED_RANGES)),
