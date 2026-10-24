@@ -40,6 +40,8 @@ pub fn title(rule: &str) -> Option<&'static str> {
         "replaces-itself" => "Two lines of the request replace each other",
         "key-reused" => "The key names another request",
         "append-refused" => "The journal took no change",
+        "not-in-journal" => "The journal holds no change",
+        "unknown" => "The outcome of the change is not known",
         _ => return None,
     })
 }
@@ -354,7 +356,9 @@ signer-type A signer makes records of this type
 named-twice The request names one record or one set in two lines
 replaces-itself Two lines of the request replace each other
 key-reused The key names another request
-append-refused The journal took no change";
+append-refused The journal took no change
+not-in-journal The journal holds no change
+unknown The outcome of the change is not known";
 
     /// The title of `rule` in [`TITLES`].
     fn written(rule: &str) -> &'static str {
@@ -371,7 +375,7 @@ append-refused The journal took no change";
             let (rule, title_of) = line.split_once(' ').unwrap();
             assert_eq!(title(rule), Some(title_of), "{rule}");
         }
-        assert_eq!(TITLES.lines().count(), 27);
+        assert_eq!(TITLES.lines().count(), 29);
         assert_eq!(title("no-such-rule"), None);
     }
 
@@ -470,6 +474,8 @@ append-refused The journal took no change";
             ("broken", 422),
             ("unreplayable", 500),
             ("append-refused", 500),
+            ("not-in-journal", 500),
+            ("unknown", 500),
         ] {
             let title_of = written(rule);
             let body = problem_body(rule, status, "why", &id, None).unwrap();

@@ -1854,7 +1854,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       (`record_recovery/reading.rs`): the chain under the running revision, and the whole frames of
       the current file by sequence and by command, with its end. A zone with no chain keeps its
       file, and a file that does not read keeps its base. Tests of the reading.
-- [ ] The record change of ADR-095, task 8a2c: `config`: the decision of a pending row against
+- [x] The record change of ADR-095, task 8a2c: `config`: the decision of a pending row against
       the reading of its zone, by ADR-095 Decision 6 as ADR-170 amends it, with no write
       (`record_recovery/decide.rs`). The table of the answers gains `500` `not-in-journal` and
       `500` `unknown`. Tests of each case, and of a chain of two cuts whose first is below the

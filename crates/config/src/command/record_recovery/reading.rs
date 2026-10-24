@@ -2,8 +2,8 @@
 //! of the zone (ADR-095 Decision 6, step 1, as ADR-170 amends it): the chain under the running
 //! revision, and the file of its current journal by sequence and by command.
 
-// The decision of a pending row reads these from task 8a2c on, and `recover` from task 8a4c on.
-#![allow(dead_code)]
+// The recovery of `recover` reads these from task 8a4c on.
+#![cfg_attr(not(test), allow(dead_code))]
 
 use std::collections::{BTreeMap, HashMap};
 
