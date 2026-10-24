@@ -1,0 +1,1 @@
+home.arpa. 300 IN HTTPS 1 . alpn=h3,h2 ipv4hint=192.0.2.1
