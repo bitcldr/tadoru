@@ -272,3 +272,258 @@ fn each_body_of_another_form_is_refused() {
         assert_eq!(problem.list, None, "{body}");
     }
 }
+
+/// A line or an item of another form is a `400` that names its list, its index and its text, and
+/// the first in the order of the lists answers.
+#[test]
+fn a_line_of_another_form_names_its_line() {
+    for (body, list, index, text, words) in [
+        (
+            r#"{"add": ["a.example.test. A 192.0.2.1", "b A 192.0.2.2"]}"#,
+            "add",
+            1,
+            "b A 192.0.2.2",
+            "absolute",
+        ),
+        (
+            r#"{"remove": ["a.example.test. A 192.0.2.1 ; a note"], "set_ttl": [{"owner": "x", "type": "A", "ttl": 1}]}"#,
+            "remove",
+            0,
+            "a.example.test. A 192.0.2.1 ; a note",
+            "comment",
+        ),
+        (
+            r#"{"set_ttl": [{"owner": "x.example.test.", "type": "FOO", "ttl": 60}]}"#,
+            "set_ttl",
+            0,
+            "x.example.test. FOO 60",
+            "is not a record type",
+        ),
+        (
+            r#"{"set_ttl": [{"owner": "x.example.test.", "type": "A", "ttl": 2147483648}]}"#,
+            "set_ttl",
+            0,
+            "x.example.test. A 2147483648",
+            "is not a lifetime",
+        ),
+        (
+            r#"{"set_ttl": [{"owner": "x", "type": "A", "ttl": 60}]}"#,
+            "set_ttl",
+            0,
+            "x A 60",
+            "absolute",
+        ),
+    ] {
+        let problem = refused(body);
+        assert_eq!(
+            (problem.status, problem.rule.as_deref()),
+            (400, None),
+            "{body}"
+        );
+        assert_eq!(problem.list.as_deref(), Some(list), "{body}");
+        assert_eq!(problem.index, Some(index), "{body}");
+        assert_eq!(problem.excerpt.as_deref(), Some(text), "{body}");
+        assert!(problem.detail.contains(words), "{body}: {}", problem.detail);
+    }
+}
+
+/// The excerpt of a long line is cut at the last character boundary at or before octet 200, and a
+/// line with a NUL is quoted with it, which the JSON of the answer escapes.
+#[test]
+fn the_excerpt_of_a_line_is_cut_and_escaped() {
+    let long = format!("www TXT \"{}\"", "ÃŠ".repeat(150));
+    let problem = refused(&serde_json::json!({ "add": [long] }).to_string());
+    let excerpt = problem.excerpt.clone().unwrap();
+    assert_eq!(excerpt.len(), 199, "9 octets and 95 characters of two");
+    assert!(long.starts_with(&excerpt));
+    let nul = "n.example.test. TXT \"a\u{0}b\"";
+    let problem = refused(&serde_json::json!({ "add": [nul] }).to_string());
+    assert_eq!(
+        (problem.status, problem.excerpt.as_deref()),
+        (400, Some(nul))
+    );
+    assert!(
+        serde_json::to_string(&problem)
+            .unwrap()
+            .contains(r"a\u0000b")
+    );
+}
+
+/// A `set_ttl` item of 100 KiB of text, which the JSON reader quotes in its error, is a `400`
+/// whose detail is 1,024 octets at most (review of task 10, R10BA-006).
+#[test]
+fn a_long_string_of_the_wrong_type_keeps_the_detail_short() {
+    let text = "x".repeat(100 * 1024);
+    let problem = refused(&serde_json::json!({ "set_ttl": [text] }).to_string());
+    assert_eq!(problem.status, 400);
+    assert!(problem.detail.len() <= 1024, "{}", problem.detail.len());
+    assert!(
+        problem.detail.contains("xxx"),
+        "the detail quotes the start"
+    );
+}
+
+/// More than 1,000 lines and items together are a `413`, in one list or across lists, and a list
+/// of many more is bounded as it reads.
+#[test]
+fn more_than_1000_lines_are_too_many() {
+    let line = |at: usize| format!("h{at}.example.test. A 192.0.2.1");
+    let in_one: Vec<String> = (0..1001).map(line).collect();
+    let across = serde_json::json!({
+        "add": (0..600).map(line).collect::<Vec<_>>(),
+        "remove": (600..1001).map(line).collect::<Vec<_>>(),
+    });
+    for body in [
+        serde_json::json!({ "add": in_one }).to_string(),
+        across.to_string(),
+        serde_json::json!({ "add": vec!["x"; 50_000] }).to_string(),
+    ] {
+        let problem = refused(&body);
+        assert_eq!(
+            (problem.status, problem.kind.as_str()),
+            (413, "/problems/too-many-lines")
+        );
+    }
+    let at_most: Vec<String> = (0..1000).map(line).collect();
+    assert!(sent(&serde_json::json!({ "add": at_most }).to_string()).is_ok());
+}
+
+/// An ANAME line, an ANAME `set_ttl` item and a line of a type that a signer makes are a `422`
+/// with their rule and their line, after every line reads, so a line of another form answers
+/// first. The rules of the request alone are `422` too, with the line that `zone::Edit::new` names.
+#[test]
+fn a_line_that_no_change_takes_is_its_rule() {
+    for (body, rule, list, index) in [
+        (
+            r#"{"turn_on": ["x.example.test. ANAME lb.example.net."]}"#,
+            "aname",
+            "turn_on",
+            0,
+        ),
+        (
+            r#"{"set_ttl": [{"owner": "x.example.test.", "type": "aname", "ttl": 60}]}"#,
+            "aname",
+            "set_ttl",
+            0,
+        ),
+        (
+            r#"{"add": ["a.example.test. A 192.0.2.1", "x.example.test. TYPE46 \\# 0"]}"#,
+            "signer-type",
+            "add",
+            1,
+        ),
+        (
+            r#"{"add": ["a.example.test. A 192.0.2.1", "a.example.test. A 192.0.2.1"]}"#,
+            "named-twice",
+            "add",
+            1,
+        ),
+        (
+            r#"{"add": ["example.test. SOA ns.example.test. h.example.test. 1 2 3 4 5"]}"#,
+            "soa",
+            "add",
+            0,
+        ),
+    ] {
+        let problem = refused(body);
+        assert_eq!(
+            (
+                problem.status,
+                problem.rule.as_deref(),
+                problem.kind.clone()
+            ),
+            (422, Some(rule), format!("/problems/{rule}")),
+            "{body}"
+        );
+        assert_eq!(
+            (problem.list.as_deref(), problem.index),
+            (Some(list), Some(index)),
+            "{body}"
+        );
+        assert_eq!(Some(problem.title.as_str()), title(rule), "{body}");
+    }
+    let first = refused(
+        r#"{"add": ["x.example.test. ANAME lb.example.net."], "set_ttl": [{"owner": "x", "type": "A", "ttl": 1}]}"#,
+    );
+    assert_eq!(
+        (first.status, first.list.as_deref()),
+        (400, Some("set_ttl"))
+    );
+}
+
+/// No body and no header makes the reader panic, and each refusal is one of the closed set of
+/// statuses and types: thousands of mutations of a request with lines of every kind, each with its
+/// key, its type and its `If-Match` missing, sent twice, or of octets of any kind.
+#[test]
+fn no_body_or_header_makes_the_reader_panic() {
+    let closed = [
+        "/problems/bad-request",
+        "/problems/unreadable-body",
+        "/problems/wrong-content-type",
+        "/problems/too-many-lines",
+        "/problems/named-twice",
+        "/problems/two-lifetimes",
+        "/problems/soa",
+        "/problems/aname",
+        "/problems/signer-type",
+        "/problems/replaces-itself",
+    ];
+    let body = br#"{"add": ["w.example.test. 300 IN A 192.0.2.1", "c.example.test. CNAME t.example.test."], "remove": ["o.example.test. MX 10 m.example.test."], "turn_off": ["x.example.test. TXT \"a;b\""], "turn_on": ["y.example.test. ANAME z.example.net."], "set_ttl": [{"owner": "w.example.test.", "type": "A", "ttl": 60}]}"#.to_vec();
+    let alphabet: &[u8] = b"\"\\[]{},:; ()@$.\x00\xc3\xa9aA0 \t\n";
+    let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut next = || {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from(seed >> 33).unwrap()
+    };
+    for _ in 0..20_000 {
+        let mut bytes = body.clone();
+        for _ in 0..(1 + next() % 3) {
+            let at = next() % bytes.len();
+            let with = alphabet[next() % alphabet.len()];
+            match next() % 3 {
+                0 => bytes[at] = with,
+                1 => bytes.insert(at, with),
+                _ => {
+                    bytes.remove(at);
+                }
+            }
+        }
+        // Each of the three headers is missing, sent once or twice, or holds octets of the
+        // alphabet, octets outside visible ASCII among them (review of task 10, R10B-5).
+        let mut sent = HeaderMap::new();
+        for (name, usual) in [
+            (
+                header::HeaderName::from_static("idempotency-key"),
+                &b"k1"[..],
+            ),
+            (header::CONTENT_TYPE, &b"application/json"[..]),
+            (header::IF_MATCH, &b"*"[..]),
+        ] {
+            let lines = match next() % 6 {
+                0 => vec![],
+                1 => vec![usual.to_vec(), usual.to_vec()],
+                2 | 3 => vec![usual.to_vec()],
+                _ => vec![
+                    (0..next() % 8)
+                        .map(|_| alphabet[next() % alphabet.len()])
+                        .collect(),
+                ],
+            };
+            for line in lines {
+                if let Ok(value) = HeaderValue::from_bytes(&line) {
+                    sent.append(name.clone(), value);
+                }
+            }
+        }
+        let zone = zone::ZoneId::new("example-test").unwrap();
+        if let Err(problem) = read(zone, &sent, &bytes, &operator()) {
+            assert!(
+                [400, 413, 415, 422].contains(&problem.status),
+                "{problem:?}"
+            );
+            assert!(closed.contains(&problem.kind.as_str()), "{problem:?}");
+        }
+    }
+}
