@@ -169,6 +169,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [RFC 8246](https://datatracker.ietf.org/doc/html/rfc8246)                     | HTTP Immutable Responses                            | 10     | partial |
 | [CSP Level 3](https://www.w3.org/TR/CSP3/)                                    | Content Security Policy Level 3                     | 10     | partial |
 | [RFC 3986](https://datatracker.ietf.org/doc/html/rfc3986)                     | Uniform Resource Identifier (URI): Generic Syntax   | 10     | partial |
+| [RFC 7396](https://datatracker.ietf.org/doc/html/rfc7396)                     | JSON Merge Patch                                    | 10     | partial |
 | [RFC 9000](https://datatracker.ietf.org/doc/html/rfc9000)                     | QUIC: A UDP-Based Multiplexed and Secure Transport  | 08     | partial |
 | [RFC 9001](https://datatracker.ietf.org/doc/html/rfc9001)                     | Using TLS to Secure QUIC                            | 08     | partial |
 | [RFC 9114](https://datatracker.ietf.org/doc/html/rfc9114)                     | HTTP/3                                              | 08     | partial |
