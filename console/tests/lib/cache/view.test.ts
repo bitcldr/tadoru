@@ -9,6 +9,7 @@ import {
   cacheHref,
   childName,
   crumbsOf,
+  entryForward,
   entryWhat,
   flushQuestion,
   flushSummary,
@@ -294,4 +295,12 @@ test("flushedMessage gives one part alone, and joins three parts in a list", () 
 
 test("flushedMessage says that nothing was flushed when each part is 0", () => {
   assert.equal(flushedMessage(counts({}), stubT, "en"), "cache.flushedNone")
+})
+
+test("entryForward names the forwarder of an entry only where the name has another one", () => {
+  assert.equal(entryForward({}, {}), null)
+  assert.equal(entryForward({ forward: "corp.example." }, {}), "corp.example.")
+  assert.equal(entryForward({ forward: "corp.example." }, { forward: "corp.example." }), null)
+  assert.equal(entryForward({ forward: "lab.example." }, { forward: "corp.example." }), "lab.example.")
+  assert.equal(entryForward({ forward: null }, { forward: "corp.example." }), null)
 })

@@ -24,7 +24,9 @@ and to remove it. Without this page, the user must wait for the time to live to 
 - `GET /api/cache?name&limit&after`: `name` is ASCII, and the root `.` by default. `limit` is 1
   to 1,000, and 100 by default. `after` is the `more` of the page before.
 - It answers `CacheView`: `name`, `entries`, `does_not_exist`, `denied_by`, `tailored`,
-  `delegation`, `below`, `more`, `names_hidden` and `totals`.
+  `delegation`, `below`, `more`, `names_hidden`, `totals` and `forward`. `forward` is the suffix of
+  the validating forwarder whose part of the cache holds the name. Each entry can carry its own
+  `forward`. Both are absent for the other parts of the cache, and where `store_names` is off.
 - A second browse while one runs answers 429.
 - `POST /api/cache/flush` takes `x-csrf-token`. The body is `{ name }`, `{ name, below: true }`
   or `{ all: true }`. It answers `{ flushed: { answers, tailored, delegations, links, spans } }`.
@@ -97,6 +99,8 @@ The design stays small, so a change after the review is cheap.
 - On a narrow screen, the entries table scrolls sideways inside its box, and the page does not.
 - A stale entry shows "Stale" in `ochre`. DNSSEC shows Secure in `pine`, Bogus in `crimson`, and
   the other states as words.
+- A name in the part of a forwarder shows a line with the suffix of that forwarder, above the
+  entries. An entry in the part of another forwarder names it under its kind, in small text.
 - A denial of the whole name, `denied_by`, the answers for client networks, and the zone cut are
   short sections. The page shows only the sections that the answer holds.
 - "Below this name" lists each label with its count. A click opens that name. "Show more" reads
@@ -164,6 +168,8 @@ The design stays small, so a change after the review is cheap.
 | `cache.stale`                    | Stale                                                             |
 | `cache.doesNotExist`             | The name does not exist, for any type.                            |
 | `cache.deniedBy`                 | The cache holds a denial of {{name}}, which covers this name too. |
+| `cache.forward`                  | The forwarder for {{name}} keeps this name in its own cache.      |
+| `cache.entryForward`             | Forwarder for {{name}}                                            |
 | `cache.tailored`                 | Answers for client networks                                       |
 | `cache.network`                  | Network                                                           |
 | `cache.delegation`               | Zone cut                                                          |
@@ -200,13 +206,14 @@ in the form of the language, such as "4,120".
 - [x] Build the page with the name field, the breadcrumb, the totals line, the entries and "Below
       this name". Write `manual/cache.md`.
 - [x] Write the flush, with its question, its toast and its errors.
+- [x] Show the forwarder whose part of the cache holds the name, and an entry of another forwarder.
 
 ## Testing
 
 - `tests/lib/api/cache.test.ts`: the parameters of a browse, the three bodies of a flush with the
   forgery token, and the problem of a 429 and of a 500 of type `snapshot-not-removed`.
 - `tests/lib/cache/view.test.ts`: `toAsciiName` with each edge above, a name of 253 and of 254
-  octets, `serverName`, `crumbsOf`, the keys of each entry kind and validation state,
+  octets, `serverName`, `crumbsOf`, `entryForward`, the keys of each entry kind and validation state,
   `flushQuestion` for each target, `flushSummary` without the parts of 0, `flushedMessage` with
   one, two and three parts, `appendBelow`, and `busyRetryMs`.
 - By hand: the page at 360 px and wide, in both themes, and with the keyboard only. Check the
