@@ -4620,6 +4620,10 @@ pub struct Recovered {
     /// no revision goes to `waiting` instead, as [`Owed::Undecided`], and holds every zone until a
     /// start reads the ledger.
     pub owed_records: Vec<CommandId>,
+    /// Commands of changes of records whose row settled and which stayed at `received`, now moved
+    /// to the state that follows the result, where the journal of the zone agrees with the row
+    /// (ADR-095 Decision 6, task 8a4e).
+    pub repaired: Vec<CommandId>,
     /// Zones that the start stops, each with the reason, where a row of a change of records and
     /// the journal of its zone disagree (tasks 8a4d and 8a5a). They answer SERVFAIL until the
     /// process ends.
@@ -4630,8 +4634,9 @@ pub struct Recovered {
 /// from every writer of its journal (ADR-095 Decision 6).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::command) enum Owed {
-    /// A pending row that a start left. Only the recovery of a start of a later build decides it.
-    Started { command: CommandId },
+    /// A pending row that a start left, or that another writer of the ledger started. A start
+    /// decides it: the next one once its cause is gone, or a later build, as `until` says.
+    Started { command: CommandId, until: Until },
     /// A command at `received` that the start could not tell from a change of records, because
     /// the ledger did not say which commands its rows name. A start that reads the ledger decides
     /// it.
@@ -4646,11 +4651,36 @@ pub(in crate::command) enum Owed {
     Unread { row: String },
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Whether the next read of the commands that rows of changes of records name fails in
+    /// `recover`, for a test.
+    pub(in crate::command) static FAIL_RECORD_COMMANDS: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+/// What decides a pending row of a change of records that a start leaves owed (R8BA-002).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::command) enum Until {
+    /// The next start of this build decides it, once its cause is gone: a ledger that failed for a
+    /// moment, a journal that does not read, a cut that failed, or a stop of its zone that a cut
+    /// or a remake clears.
+    NextStart,
+    /// Only the recovery of a later build decides it, because the running revision does not read
+    /// its journal (ADR-170 point 1).
+    LaterBuild,
+}
+
 impl Owed {
+    /// A pending row that a start left, which `until` decides.
+    pub(in crate::command) fn started(command: CommandId, until: Until) -> Self {
+        Owed::Started { command, until }
+    }
+
     /// The command whose result is owed, where it is known.
     pub(in crate::command) fn command(&self) -> Option<&CommandId> {
         match self {
-            Owed::Started { command } | Owed::Undecided { command } => Some(command),
+            Owed::Started { command, .. } | Owed::Undecided { command } => Some(command),
             Owed::Result(result) => Some(result.command()),
             Owed::Unread { .. } => None,
         }
@@ -4682,7 +4712,18 @@ impl ConfigManager {
                  nothing says which journal it can change, so the zone takes no change of its \
                  journal until a start reads the ledger"
             ),
-            Owed::Started { .. } => format!(
+            Owed::Started {
+                until: Until::NextStart,
+                ..
+            } => format!(
+                "zone {id} owes the result of the change of records {command_text}, which the next \
+                 start decides once its cause is gone, so the zone takes no change of its journal \
+                 until then"
+            ),
+            Owed::Started {
+                until: Until::LaterBuild,
+                ..
+            } => format!(
                 "zone {id} owes the result of the change of records {command_text}, which waits for \
                  the recovery of a later build, so the zone takes no change of its journal until \
                  then"
@@ -4872,6 +4913,7 @@ impl ConfigManager {
 impl Recovered {
     pub fn is_empty(&self) -> bool {
         self.owed_records.is_empty()
+            && self.repaired.is_empty()
             && self.stopped.is_empty()
             && self.finished.is_empty()
             && self.discarded.is_empty()
@@ -4919,7 +4961,15 @@ impl ConfigManager {
             .filter(|command| command.revision.is_none() && command.state == CommandState::Received)
             .map(|command| command.id.clone())
             .collect();
-        let (records, undecided) = match self.control.record_change_commands(&without) {
+        let read = self.control.record_change_commands(&without);
+        #[cfg(test)]
+        let read = match FAIL_RECORD_COMMANDS.with(|fail| fail.replace(false)) {
+            true => Err(StoreError::Refused {
+                problem: String::from("the commands of the rows do not read, for a test"),
+            }),
+            false => read,
+        };
+        let (records, undecided) = match read {
             Ok(records) => (records, std::collections::HashSet::new()),
             Err(error) => {
                 tracing::error!(
@@ -4950,11 +5000,13 @@ impl ConfigManager {
         // section 1): the running generation is read again, the thaws that it commits go into
         // the journals, a new journal of each zone of a change of records is finished, and every
         // row of a change of records with a place is checked or held. So the scan and the rows
-        // read the journals as the start serves them.
+        // read the journals as the start serves them. A settled row is repaired only where the
+        // ledger said which commands rows name.
+        let decides = undecided.is_empty();
         let mut between: Option<(Vec<zone::ZoneId>, record_recovery::RecordsRecovered)> = None;
         for command in unfinished {
             if command.revision.is_none() && between.is_none() {
-                between = Some(self.between_passes());
+                between = Some(self.between_passes(now, decides));
             }
             match command.state {
                 CommandState::Staged => match self.finish(&command) {
@@ -5030,7 +5082,7 @@ impl ConfigManager {
                 // names none: a discard would deny a change that can be on disk. It waits for a
                 // start whose scan is complete. Then a transaction in a journal is its commit,
                 // which the design in `09-authoritative-zones/05-dynamic-updates.md` sets out.
-                // The recovery of the rows checked or held each command of a row that
+                // The recovery of the rows checked, repaired or held each command of a row that
                 // reads (`between_passes`). A command whose row it could not read holds every
                 // zone.
                 CommandState::Received
@@ -5042,12 +5094,11 @@ impl ConfigManager {
                     if !handled {
                         tracing::warn!(
                             command = %command.id,
-                            "a change of records waits for the recovery of a later build, and \
-                             its zone takes no change of its journal until then"
+                            "a change of records waits for the next start, and its zone takes \
+                             no change of its journal until then"
                         );
-                        let owed = Owed::Started {
-                            command: command.id.clone(),
-                        };
+                        // A start that reads its row decides it.
+                        let owed = Owed::started(command.id.clone(), Until::NextStart);
                         self.owe_from_start(&command.id, owed, None);
                         recovered.owed_records.push(command.id);
                     }
@@ -5188,9 +5239,10 @@ impl ConfigManager {
 
         let (thawed, rows) = match between {
             Some(between) => between,
-            None => self.between_passes(),
+            None => self.between_passes(now, decides),
         };
         recovered.thawed = thawed;
+        recovered.repaired = rows.repaired;
         recovered.owed_records.extend(rows.held);
         recovered.stopped.extend(rows.stopped);
 

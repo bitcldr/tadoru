@@ -1907,9 +1907,15 @@ mod tests {
             }
             let command = row.command.clone();
             let (key, entry) = match case {
-                "started" => (Some(row.id.clone()), Owed::Started { command }),
+                "started" => (
+                    Some(row.id.clone()),
+                    Owed::started(command, crate::command::Until::LaterBuild),
+                ),
                 "undecided" => (Some(row.id.clone()), Owed::Undecided { command }),
-                "every" | "own and every" => (None, Owed::Started { command }),
+                "every" | "own and every" => (
+                    None,
+                    Owed::started(command, crate::command::Until::LaterBuild),
+                ),
                 "unread" => (
                     None,
                     Owed::Unread {
