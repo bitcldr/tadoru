@@ -94,7 +94,8 @@
     "themeLight": "Light",
     "themeDark": "Dark",
     "themeSystem": "System",
-    "logOut": "Log out"
+    "logOut": "Log out",
+    "until": "Logged in until {{time}}"
   },
   "unsaved": {
     "title": "Leave this page?",

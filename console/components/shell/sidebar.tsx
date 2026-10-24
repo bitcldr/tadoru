@@ -33,7 +33,7 @@ import {
 } from "@/components/ui/sidebar"
 import { useLeaveGuard } from "@/contexts/unsaved"
 import { isCurrentItem, isCurrentPage, type PagePath, visibleNavigation } from "@/lib/navigation"
-import type { Identity } from "@/lib/session/store"
+import type { Session } from "@/lib/session/store"
 
 import { LogoMark } from "./logo"
 import { UserMenu } from "./user-menu"
@@ -59,7 +59,8 @@ const ICONS: Record<PagePath, RemixiconComponentType> = {
 // folds to a row of icons, and each icon shows its page name on hover. On a
 // narrow screen it opens as a sheet, and a click on a page closes the sheet.
 // Each link asks first while the page holds changes that are not saved.
-export function ShellSidebar({ identity }: { identity: Identity }) {
+export function ShellSidebar({ session }: { session: Session }) {
+  const { identity } = session
   const { t } = useTranslation()
   const pathname = usePathname()
   const { isMobile, setOpenMobile } = useSidebar()
@@ -122,7 +123,7 @@ export function ShellSidebar({ identity }: { identity: Identity }) {
         ))}
       </SidebarContent>
       <SidebarFooter>
-        <UserMenu identity={identity} />
+        <UserMenu session={session} />
       </SidebarFooter>
       <SidebarRail />
     </Sidebar>

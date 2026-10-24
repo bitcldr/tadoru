@@ -46,8 +46,8 @@ Your account (`/account/`) is in the user menu, not in the sidebar.
 ### The layout
 
 - `app/(dashboard)/layout.tsx` holds the sidebar and the top bar around each page.
-- If the visitor has no session, the layout opens `/login/`. A reload clears the session, because
-  the server has no `GET /api/session` yet (E3 in `docs/99-reference/server-requests.md`).
+- While the console reads the session back after a load, the layout shows nothing (ADR-030). If
+  the visitor has no session, the layout opens `/login/`.
 - When a session ends, the layout opens the login page with `router.replace`. No other place opens
   it. After a 401, `next` holds the current page. After Log out, the login page opens
   with no `next`. `03-session.md` has the details.
@@ -64,6 +64,8 @@ Your account (`/account/`) is in the user menu, not in the sidebar.
   `lib/sidebar-state.ts`, and gives the result to `SidebarProvider` as `defaultOpen`. The
   sidebar shows only with a session, so the static HTML never holds it, and there is no flash.
 - The user menu is a shadcn `dropdown-menu` with three items: Your account, the theme, and Log out.
+  Above them, a line says when the server ends the session, as "Logged in until 16:32" (ADR-030).
+  If the server gives no end, the line is not there.
   Its button shows the first letter of the user name, the name and the role. On a wide screen, the
   theme is a submenu at the side. On a phone, the menu fills the sheet, and a submenu at its side
   has no room. So there the three themes show in the menu itself, under the label "Theme".
@@ -161,6 +163,7 @@ shows nothing while it opens `/login/` for a visitor without a session.
 | `userMenu.themeDark`   | Dark                                                                                            |
 | `userMenu.themeSystem` | System                                                                                          |
 | `userMenu.logOut`      | Log out                                                                                         |
+| `userMenu.until`       | Logged in until {{time}}                                                                        |
 | `contract.mismatch`    | This console supports API contract {{supported}}. The server sends contract {{actual}}.         |
 | `contract.missing`     | This console supports API contract {{supported}}. The server sends no contract number.          |
 | `contract.unreadable`  | The console cannot read the API contract of the server. It reads it again after the next login. |

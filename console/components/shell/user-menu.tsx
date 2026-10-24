@@ -25,8 +25,9 @@ import { useLeaveGuard } from "@/contexts/unsaved"
 import { SUPERSEDED_PROBLEM_TYPE } from "@/lib/api/problem"
 import { logOut } from "@/lib/api/session"
 import { failed } from "@/lib/feedback/toast"
+import { formatHour } from "@/lib/format"
 import { ACCOUNT_PATH } from "@/lib/navigation"
-import type { Identity } from "@/lib/session/store"
+import type { Session } from "@/lib/session/store"
 
 const THEMES = [
   { value: "light", label: "userMenu.themeLight" },
@@ -36,8 +37,9 @@ const THEMES = [
 
 // The menu of the user, at the bottom of the sidebar: Your account, the
 // theme, and Log out. The button shows the first letter of the user name,
-// the name and the role.
-export function UserMenu({ identity }: { identity: Identity }) {
+// the name and the role. The menu says when the server ends the session.
+export function UserMenu({ session }: { session: Session }) {
+  const { identity, expiresAt } = session
   const { t } = useTranslation()
   const { isMobile, setOpenMobile } = useSidebar()
   const { theme, setTheme } = useTheme()
@@ -81,6 +83,16 @@ export function UserMenu({ identity }: { identity: Identity }) {
             <RiExpandUpDownLine aria-hidden="true" className="ml-auto" />
           </DropdownMenuTrigger>
           <DropdownMenuContent side={isMobile ? "bottom" : "right"} align="end" className="w-56">
+            {expiresAt === undefined ? null : (
+              <>
+                {/* Plain text, because a menu label of Base UI must sit in a
+                    group, and this line labels nothing. */}
+                <p className="text-muted-foreground px-1.5 py-1 text-xs">
+                  {t("userMenu.until", { time: formatHour(expiresAt * 1000) })}
+                </p>
+                <DropdownMenuSeparator />
+              </>
+            )}
             {/* On a phone, the sidebar is a sheet over the page. It closes when
                 the move goes ahead, so the account page shows, and "Cancel" in
                 the leave question keeps it open. */}

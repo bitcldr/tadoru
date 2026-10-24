@@ -52,5 +52,6 @@ restore of a backup.
 After you log in again, the console opens the page that you were on, with the same range, filters
 or name. If that page is not a page of the console, it opens the overview.
 
-A reload of the page also opens the login page. The console keeps your session in the open page
-only, and the server cannot give it back yet. So after each reload, you must log in again.
+A reload of the page, a link and a new tab keep your session. When a page loads, the console asks the server for your session. The server ends each session eight hours after its login. To see
+when, click your user name at the bottom of the sidebar. The menu says, for example, "Logged in
+until 16:32".
