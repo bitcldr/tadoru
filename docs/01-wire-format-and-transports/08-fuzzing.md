@@ -81,10 +81,11 @@ poisons whatever caches the value downstream.
 | `plan_denial` | The planner of NSEC and NSEC3 proofs, with the claim from the first byte and the evidence from a reply. It never panics, names three sets at most, and never passes the hash bound (`07-dnssec-validation/03-denial-of-existence.md`) | done |
 | `order_step` | The ACME order machine, fed any list of answers: status, nonce, location, `Retry-After` and body. It never panics, never waits past a minute, asks to serve only a base64url token for a name of the order, and fails every step after it ended (`08-encrypted-transports/06-acme.md`) | done |
 | `certificate_read` | The reader of an issued certificate in `acme`: the serial number, the two dates and the Authority Key Identifier. It never panics, a date it reads lies between 1950 and 9999, and a field it reads is a slice of the input (`08-encrypted-transports/06-acme.md`) | done |
+| `setting_write` | `config::edit_text`, the edit of one setting of the write path, on a text, a setting and a TOML value or none, with the file chosen by the first byte, modulo 8 with the spare slots read as the last file: `server.toml`, `node.toml`, `blocking.toml` or a `zone.toml`. It never panics. A text it gives reads as TOML. A `Set` reads back the value sent at the setting, and an `Unset` leaves no such key. An array of tables that changes holds one block per entry sent, each key as sent, and a key sent and left out at the default of its rule. Every other value of the file is as it was. Its seeds come from `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p config seeds` (`10-web-console/03-settings-forms.md`) | done |
 
 The targets live with the crate they fuzz: `crates/dns-proto/fuzz/` for the
 targets of the wire format, then `crates/pipeline/fuzz/`, `crates/server/fuzz/`, `crates/blocklist/fuzz/`,
-`crates/cache/fuzz/`, `crates/zone/fuzz/`, `crates/resolver/fuzz/` and `crates/acme/fuzz/`. The table says
+`crates/cache/fuzz/`, `crates/zone/fuzz/`, `crates/resolver/fuzz/`, `crates/acme/fuzz/` and `crates/config/fuzz/`. The table says
 which crate each target reads. Each is its own cargo workspace. They are split because the
 crate map forbids `dns-proto` from depending on `pipeline`, and a fuzz crate that
 reached across would invert that.

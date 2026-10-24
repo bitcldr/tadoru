@@ -1,0 +1,28 @@
+[package]
+name = "config-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+# Its own workspace root: the fuzz crate needs nightly and a different profile
+# from the rest of the tree, so it stays out of the main workspace.
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+# The target reads the text that the edit gives, and the key of the setting, as `config` does.
+toml = "0.9"
+toml_edit = "0.23"
+
+[dependencies.config]
+path = ".."
+
+[[bin]]
+name = "setting_write"
+path = "fuzz_targets/setting_write.rs"
+test = false
+doc = false
+bench = false

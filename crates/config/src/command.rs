@@ -2930,11 +2930,7 @@ fn apply_payload(
             let scope = scope_of(path);
             files.insert(path.clone(), (content.clone().into_bytes(), scope));
         }
-        Payload::Set {
-            path,
-            setting,
-            value,
-        } => {
+        Payload::Set { path, .. } => {
             let Some((current, scope)) = files.get(path) else {
                 return Err(missing(roots, path, "changed"));
             };
@@ -2945,15 +2941,10 @@ fn apply_payload(
                     "is not text, so a setting cannot be changed in it",
                 ))
             })?;
-            let file = roots.config.path.join(path);
-            // A list of tables replaces every block of an array of tables (ADR-092).
-            let changed = match blocks::array_of(path, setting) {
-                Some(array) => blocks::replace_blocks(&file, text, array, Some(value))?,
-                None => set_in_text(&file, text, setting, value)?,
-            };
+            let changed = edit_text(&roots.config.path.join(path), text, payload)?;
             files.insert(path.clone(), (changed.into_bytes(), *scope));
         }
-        Payload::Unset { path, setting } => {
+        Payload::Unset { path, .. } => {
             let Some((current, scope)) = files.get(path) else {
                 return Err(missing(roots, path, "changed"));
             };
@@ -2964,30 +2955,7 @@ fn apply_payload(
                     "is not text, so a setting cannot be taken out of it",
                 ))
             })?;
-            let file = roots.config.path.join(path);
-            // An array of tables goes whole: every block of it leaves the file (ADR-092).
-            if let Some(array) = blocks::array_of(path, setting) {
-                let changed = blocks::replace_blocks(&file, text, array, None)?;
-                files.insert(path.clone(), (changed.into_bytes(), *scope));
-                return Ok(());
-            }
-            if names_a_table(path, setting) {
-                return Err(CommandError::Invalid(ConfigError::invalid(
-                    &file,
-                    setting,
-                    "is a table of this file, and a table is not put back to its default whole. \
-                     Send each key of it by its dotted name, or the whole file",
-                )));
-            }
-            // The default text of a file that a first boot writes, where its settings are named.
-            let documented = crate::defaults::ConfigFile::ALL
-                .iter()
-                .find(|known| known.names_its_settings() && Path::new(known.name()) == path)
-                .map(|known| known.default_text());
-            let changed = unset_in_text(&file, text, setting, documented)?;
-            if changed == text {
-                check_known(&file, path, setting)?;
-            }
+            let changed = edit_text(&roots.config.path.join(path), text, payload)?;
             files.insert(path.clone(), (changed.into_bytes(), *scope));
         }
         Payload::CreateFile { path, content } => {
@@ -3143,6 +3111,120 @@ fn apply_payload(
         }
     }
     Ok(())
+}
+
+/// The most parts of the dotted name of a setting of any file: `update.aging.refresh_interval` of
+/// `zone.toml`. `edit_text` refuses a deeper name before any edit, because a `Set` makes one table
+/// per part, and `toml_edit` writes and drops a document by recursion per level. Its parser stops
+/// a key at 81 parts today, and a name of 100 000 parts fits in a body of 8 MiB, so the bound is
+/// ours rather than a limit of a dependency. A test holds it to the raw types.
+const MOST_SETTING_PARTS: usize = 3;
+
+/// The number of parts of the dotted name `setting`: one more than its dots outside quotes. It
+/// counts before `toml_edit::Key::parse`, which refuses 81 parts or more with words that echo the
+/// whole name. A name that does not read as a key is refused later, by the edit.
+fn parts_of(setting: &str) -> usize {
+    let mut parts = 1;
+    let mut quote = None;
+    let mut escaped = false;
+    for c in setting.chars() {
+        match quote {
+            Some('"') if escaped => escaped = false,
+            Some('"') if c == '\\' => escaped = true,
+            Some(open) if c == open => quote = None,
+            Some(_) => {}
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c == '.' => parts += 1,
+            None => {}
+        }
+    }
+    parts
+}
+
+/// The refusal of a setting of `parts` parts, which names its start alone, so a long name is not
+/// sent back whole.
+fn too_deep(file: &Path, setting: &str, parts: usize) -> CommandError {
+    let mut end = setting.len().min(64);
+    while !setting.is_char_boundary(end) {
+        end -= 1;
+    }
+    let shown = if end < setting.len() {
+        format!("{}...", &setting[..end])
+    } else {
+        setting.to_string()
+    };
+    CommandError::Invalid(ConfigError::invalid(
+        file,
+        &shown,
+        format!(
+            "has {parts} parts, and no setting of a file has more than {MOST_SETTING_PARTS}, so it \
+             is not a setting this file can hold"
+        ),
+    ))
+}
+
+/// The text of a file after a change of one setting, a [`Payload::Set`] or a [`Payload::Unset`],
+/// with the rest of the text left alone. `apply_payload` writes each of the two with it, and the
+/// fuzz target `setting_write` runs it. The path of the payload, inside the config root, chooses
+/// the rules of the file, and `file` names the file in a refusal. Any other payload is refused,
+/// because it is not a change of one setting.
+pub fn edit_text(file: &Path, text: &str, payload: &Payload) -> Result<String, CommandError> {
+    if let Payload::Set { setting, .. } | Payload::Unset { setting, .. } = payload {
+        let parts = parts_of(setting);
+        if parts > MOST_SETTING_PARTS {
+            return Err(too_deep(file, setting, parts));
+        }
+    }
+    match payload {
+        Payload::Set {
+            path,
+            setting,
+            value,
+        } => match blocks::array_of(path, setting) {
+            // A list of tables replaces every block of an array of tables (ADR-092).
+            Some(array) => blocks::replace_blocks(file, text, array, Some(value)),
+            None => set_in_text(file, text, setting, value),
+        },
+        Payload::Unset { path, setting } => {
+            // An array of tables goes whole: every block of it leaves the file (ADR-092).
+            if let Some(array) = blocks::array_of(path, setting) {
+                return blocks::replace_blocks(file, text, array, None);
+            }
+            if names_a_table(path, setting) {
+                return Err(CommandError::Invalid(ConfigError::invalid(
+                    file,
+                    setting,
+                    "is a table of this file, and a table is not put back to its default whole. \
+                     Send each key of it by its dotted name, or the whole file",
+                )));
+            }
+            // The default text of a file that a first boot writes, where its settings are named.
+            let documented = crate::defaults::ConfigFile::ALL
+                .iter()
+                .find(|known| known.names_its_settings() && Path::new(known.name()) == path)
+                .map(|known| known.default_text());
+            let changed = unset_in_text(file, text, setting, documented)?;
+            if changed == text {
+                check_known(file, path, setting)?;
+            }
+            Ok(changed)
+        }
+        Payload::ReplaceFile { .. }
+        | Payload::CreateFile { .. }
+        | Payload::DeleteFile { .. }
+        | Payload::Batch(_)
+        | Payload::Rollback { .. }
+        | Payload::Checkpoint { .. }
+        | Payload::Thaw { .. }
+        | Payload::Adopt
+        | Payload::ZoneUpdate { .. }
+        | Payload::AcmeRecord(_)
+        | Payload::RecordChange(_) => Err(CommandError::Invalid(ConfigError::invalid(
+            file,
+            "payload",
+            "is not a change of one setting, so it does not edit the text of a file",
+        ))),
+    }
 }
 
 /// One setting changed in a file's text, with everything else left alone.
@@ -9814,6 +9896,156 @@ mod tests {
         )
         .unwrap();
         assert_eq!(after, "max_retries = 4");
+    }
+
+    /// `edit_text` edits the text for a `Set` and an `Unset` alone, by the rules of the path of
+    /// the payload, and names `file` in a refusal.
+    #[test]
+    fn edit_text_takes_a_change_of_one_setting_alone() {
+        let file = std::path::Path::new("/root/server.toml");
+        let set = |setting: &str, value: &str| Payload::Set {
+            path: PathBuf::from("server.toml"),
+            setting: setting.to_string(),
+            value: value.to_string(),
+        };
+        let text = "# max_retries = 2\n";
+        assert_eq!(
+            edit_text(file, text, &set("max_retries", "4")).unwrap(),
+            "max_retries = 4\n"
+        );
+        let forward = set("forward", "[{ suffix = \"lan\", to = [\"192.168.1.1\"] }]");
+        assert_eq!(
+            edit_text(file, text, &forward).unwrap(),
+            "# max_retries = 2\n\n[[forward]]\nsuffix = \"lan\"\nto = [\"192.168.1.1\"]\n"
+        );
+        let unset = Payload::Unset {
+            path: PathBuf::from("server.toml"),
+            setting: "zones".to_string(),
+        };
+        let why = edit_text(file, text, &unset).unwrap_err().to_string();
+        assert!(why.contains("is a table of this file"), "{why}");
+        let whole = Payload::ReplaceFile {
+            path: PathBuf::from("server.toml"),
+            content: String::new(),
+        };
+        let why = edit_text(file, text, &whole).unwrap_err().to_string();
+        assert!(
+            why.contains("/root/server.toml") && why.contains("not a change of one setting"),
+            "{why}"
+        );
+    }
+
+    /// A setting of more parts than any file has is refused before the edit, for a `Set` and an
+    /// `Unset`, with its number of parts and the start of its name alone, on a stack of 2 MiB.
+    /// Without the refusal, the parser of `toml_edit` refuses a name of 81 parts or more with the
+    /// whole name in its words, and a `Set` of 80 parts writes 80 nested tables.
+    #[test]
+    fn a_setting_deeper_than_any_file_is_refused_before_the_edit() {
+        let setting = vec!["a"; 100_000].join(".");
+        let refusals = std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || {
+                let file = std::path::Path::new("server.toml");
+                let path = PathBuf::from("server.toml");
+                [
+                    Payload::Set {
+                        path: path.clone(),
+                        setting: setting.clone(),
+                        value: "1".to_string(),
+                    },
+                    Payload::Unset { path, setting },
+                ]
+                .map(|payload| edit_text(file, "", &payload).unwrap_err().to_string())
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        for why in refusals {
+            assert!(why.contains("has 100000 parts"), "{why}");
+            assert!(
+                why.len() < 400,
+                "the whole name is sent back: {} bytes",
+                why.len()
+            );
+        }
+        assert_eq!(parts_of("zones.retry"), 2);
+        assert_eq!(parts_of("user.\"first.last\".role"), 3);
+        assert_eq!(parts_of("'a.b'.c"), 2);
+        assert_eq!(parts_of("\"a\\\".b\".c"), 2);
+        let three = Payload::Set {
+            path: PathBuf::from("zones/home/zone.toml"),
+            setting: "update.aging.refresh_interval".to_string(),
+            value: "\"7d\"".to_string(),
+        };
+        let file = std::path::Path::new("zones/home/zone.toml");
+        let text = "name = \"home.arpa\"\n";
+        assert!(edit_text(file, text, &three).is_ok());
+    }
+
+    /// `MOST_SETTING_PARTS` is the most parts of a setting that a raw type of a file holds, by
+    /// its schema, nested tables followed and arrays not, and the rules hold none deeper. So a
+    /// deeper key that a file gains fails here rather than being refused at run time.
+    #[test]
+    fn most_setting_parts_is_the_deepest_setting_of_a_file() {
+        use std::collections::BTreeMap;
+        type Schemas = BTreeMap<String, serde_json::Value>;
+        fn inner(value: &serde_json::Value, all: &Schemas) -> usize {
+            if value.get("properties").is_some() {
+                return depth(value, all);
+            }
+            if let Some(name) = value.get("$ref").and_then(serde_json::Value::as_str) {
+                let name = name.trim_start_matches("#/components/schemas/");
+                return all.get(name).map_or(0, |schema| depth(schema, all));
+            }
+            ["oneOf", "anyOf", "allOf"]
+                .iter()
+                .filter_map(|key| value.get(key).and_then(serde_json::Value::as_array))
+                .flatten()
+                .map(|value| inner(value, all))
+                .max()
+                .unwrap_or(0)
+        }
+        fn depth(schema: &serde_json::Value, all: &Schemas) -> usize {
+            schema["properties"]
+                .as_object()
+                .into_iter()
+                .flat_map(|properties| properties.values())
+                .map(|property| 1 + inner(property, all))
+                .max()
+                .unwrap_or(0)
+        }
+        fn deepest<T: utoipa::ToSchema>() -> usize {
+            let mut found = Vec::new();
+            T::schemas(&mut found);
+            let all: Schemas = found
+                .into_iter()
+                .map(|(name, schema)| (name, serde_json::to_value(schema).unwrap()))
+                .collect();
+            depth(&serde_json::to_value(T::schema()).unwrap(), &all)
+        }
+        let deepest = [
+            deepest::<crate::raw::Server>(),
+            deepest::<crate::raw::Node>(),
+            deepest::<crate::raw::Blocking>(),
+            deepest::<crate::raw::Zone>(),
+            deepest::<crate::raw::Clients>(),
+        ];
+        assert_eq!(
+            deepest.iter().max(),
+            Some(&MOST_SETTING_PARTS),
+            "{deepest:?}"
+        );
+        for rules in [
+            crate::server::Server::RULES,
+            crate::zone_defaults::RULES,
+            crate::node::Node::RULES,
+            crate::blocking::Blocking::RULES,
+        ] {
+            for rule in rules {
+                let parts = toml_edit::Key::parse(rule.setting).unwrap().len();
+                assert!(parts <= MOST_SETTING_PARTS, "{}", rule.setting);
+            }
+        }
     }
 
     /// `unset_in_text` takes the lines of the setting out and nothing else: the comment lines
