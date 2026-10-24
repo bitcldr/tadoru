@@ -76,6 +76,13 @@ impl FileOf {
         }
     }
 
+    /// The header of the file.
+    // The version of a settlement reads it from task 8b1c on, and the settlement from task 8b1d.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn header(&self) -> &zone::journal::Header {
+        &self.header
+    }
+
     /// The id of the journal that the file holds.
     pub(super) fn journal(&self) -> [u8; 16] {
         self.header.id.octets()
