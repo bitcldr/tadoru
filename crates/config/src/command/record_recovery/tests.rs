@@ -383,6 +383,7 @@ fn a_settled_row_whose_frame_is_served_stops_its_zone() {
         assert_eq!(recovered.stopped, [(id(), reason.clone())], "{case}");
         assert!(replayed.stopped.contains(&(id(), reason)), "{case}");
         assert_eq!(stop_of(&live, &other_id()), None, "{case}");
+        assert!(recovered.repaired.is_empty(), "{case}");
         match received {
             true => {
                 assert_eq!(
@@ -403,6 +404,93 @@ fn a_settled_row_whose_frame_is_served_stops_its_zone() {
         }
         manager.submit_update(other_command("o2", 7), 300).unwrap();
     }
+}
+
+/// A settled row whose command stayed at `received` is moved on where its journal agrees: an
+/// `applied` row at its frame. Its zone owes nothing and takes changes. Where the journal does not
+/// read, the check does not run: the command stays at `received` and the zone owes it.
+#[test]
+fn a_settled_row_that_agrees_is_repaired() {
+    for case in ["agrees", "a journal that does not read"] {
+        let (dir, manager, _live) = two_zones();
+        let sent = submission("example-test", "k1", None, "op");
+        assert!(landed(&answer(&manager, &sent, 200)), "{case}");
+        let command = manager
+            .control
+            .record_change_of(&sent.key())
+            .unwrap()
+            .unwrap()
+            .command()
+            .clone();
+        left_received(&manager, &command);
+        drop(manager);
+        if case != "agrees" {
+            let mut bytes = std::fs::read(journal(&dir)).unwrap();
+            bytes[10] ^= 0xff;
+            std::fs::write(journal(&dir), bytes).unwrap();
+        }
+        let (manager, _live, _replayed, recovered) = restarted_recovered(&dir);
+        match case {
+            "agrees" => {
+                assert_eq!(recovered.repaired, std::slice::from_ref(&command));
+                assert_eq!(state_of(&manager, &command), CommandState::Activated);
+                assert!(recovered.owed_records.is_empty());
+                assert!(manager.owed_barrier(&id()).is_none());
+                manager
+                    .submit_update(update("u2", add("b", 2)), 300)
+                    .unwrap();
+            }
+            _ => {
+                assert!(recovered.repaired.is_empty());
+                assert_eq!(state_of(&manager, &command), CommandState::Received);
+                assert_eq!(recovered.owed_records, std::slice::from_ref(&command));
+                assert!(manager.owed_barrier(&id()).is_some());
+            }
+        }
+    }
+}
+
+/// A settled row that agrees with its journal and stayed at `received` is not moved on where the
+/// start stops its zone for another row: every row is checked before any repair, and a stop holds
+/// the zone (R8AA-006 b). The command stays at `received`, and its zone owes it.
+#[test]
+fn a_zone_that_the_start_stops_repairs_no_row() {
+    let (dir, manager, _live) = two_zones();
+    let sent = submission("example-test", "k1", None, "op");
+    assert!(landed(&answer(&manager, &sent, 200)));
+    let command = manager
+        .control
+        .record_change_of(&sent.key())
+        .unwrap()
+        .unwrap()
+        .command()
+        .clone();
+    // A second change of example-test, which adds a name more than the first, so it appends.
+    let other = crate::command::record_submit::tests::submission_of(
+        "example-test",
+        "k2",
+        None,
+        "op",
+        crate::command::record_submit::tests::adds(2),
+    );
+    CRASH_AFTER.with(|crash| crash.set(Some(LandStep::Append)));
+    answer(&manager, &other, 210);
+    let failed_command = manager
+        .control
+        .record_change_of(&other.key())
+        .unwrap()
+        .unwrap()
+        .command()
+        .clone();
+    let failed = super::decide::not_in_journal(&failed_command, "a test").unwrap();
+    settled_by_another(&manager, &other.key(), &failed_command, failed);
+    left_received(&manager, &command);
+    drop(manager);
+    let (manager, live, _replayed, recovered) = restarted_recovered(&dir);
+    assert!(stop_of(&live, &id()).is_some());
+    assert!(recovered.repaired.is_empty(), "{:?}", recovered.repaired);
+    assert_eq!(state_of(&manager, &command), CommandState::Received);
+    assert!(manager.owed_barrier(&id()).is_some());
 }
 
 /// A `failed` row whose zone the running revision gives no chain, as a rollback that lists the
@@ -427,6 +515,31 @@ fn a_failed_row_whose_frame_waits_in_an_unread_journal_stops_its_zone() {
     assert!(recovered.stopped.contains(&(id(), reason.clone())));
     generation(&manager, "note", note(), 300);
     assert_eq!(stop_of(&live, &id()), Some(reason));
+}
+
+/// Where the ledger cannot say which commands rows name, the start moves no command on: a settled
+/// row that agrees with its journal and stayed at `received` stays there, and its zone owes it
+/// (R8AA-009, R8AA-006 h).
+#[test]
+fn a_ledger_that_cannot_name_the_commands_of_rows_repairs_nothing() {
+    let (dir, manager, _live) = two_zones();
+    let sent = submission("example-test", "k1", None, "op");
+    assert!(landed(&answer(&manager, &sent, 200)));
+    let command = manager
+        .control
+        .record_change_of(&sent.key())
+        .unwrap()
+        .unwrap()
+        .command()
+        .clone();
+    left_received(&manager, &command);
+    drop(manager);
+    crate::command::FAIL_RECORD_COMMANDS.with(|fail| fail.set(true));
+    let (manager, _live, _replayed, recovered) = restarted_recovered(&dir);
+    assert!(recovered.repaired.is_empty(), "{:?}", recovered.repaired);
+    assert_eq!(state_of(&manager, &command), CommandState::Received);
+    assert!(recovered.waiting.contains(&command), "{recovered:?}");
+    assert!(manager.owed_barrier(&id()).is_some());
 }
 
 /// Where the ledger cannot say whether the journal of a row is a journal of its zone, the start

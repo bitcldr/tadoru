@@ -3720,9 +3720,10 @@ pub(super) mod tests {
         );
         manager.owed.lock().unwrap().insert(
             Some(id.clone()),
-            crate::command::Owed::Started {
-                command: CommandId::new("rc-1").unwrap(),
-            },
+            crate::command::Owed::started(
+                CommandId::new("rc-1").unwrap(),
+                crate::command::Until::LaterBuild,
+            ),
         );
         manager.note_due_for_tests(&id);
         let ticked = manager.run_one_due_checkpoint(310, std::time::Instant::now(), false);
@@ -3745,9 +3746,7 @@ pub(super) mod tests {
         let command = CommandId::new("rc-1").unwrap();
         manager.owed.lock().unwrap().insert(
             Some(id.clone()),
-            crate::command::Owed::Started {
-                command: command.clone(),
-            },
+            crate::command::Owed::started(command.clone(), crate::command::Until::LaterBuild),
         );
         let owes = format!("owes the result of the change of records {command}");
         let state_of = |manager: &ConfigManager| {
@@ -4327,9 +4326,7 @@ pub(super) mod tests {
         let owed = CommandId::new("rc-1").unwrap();
         manager.owed.lock().unwrap().insert(
             Some(id),
-            crate::command::Owed::Started {
-                command: owed.clone(),
-            },
+            crate::command::Owed::started(owed.clone(), crate::command::Until::LaterBuild),
         );
         let samples = std::sync::atomic::AtomicUsize::new(0);
         let clock = || {

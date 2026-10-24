@@ -1896,7 +1896,7 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       `failed` row whose frame waits in a journal that the running revision does not read, a
       generation between the recovery and the replay, a finish that fails, and a ledger that
       cannot say whose journal a row names.
-- [ ] The record change of ADR-095, task 8a4e: `config`: after every row is checked, a command that
+- [x] The record change of ADR-095, task 8a4e: `config`: after every row is checked, a command that
       stayed at `received` is moved on where its row agrees and its zone does not stop. Where the
       ledger cannot say which commands rows name, nothing is moved on. A row that waits says what
       decides it (`Owed::Started` with `Until`): the next start once its cause is gone, or a later

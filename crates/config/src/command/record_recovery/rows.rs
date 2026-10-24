@@ -1,18 +1,20 @@
 //! The recovery of the rows of the changes of records at a start (plan 3 of tasks 8a and 8b,
 //! sections 2 to 4): one read of every row with a place, the reading of each zone with rows, the
-//! check of every settled row, and the hold of each command that waits.
+//! check of every settled row before any repair, and the hold of each command that waits.
 
 use std::collections::BTreeMap;
 
 use state::PlacedRecordChange;
 use tadoru_core::CommandId;
 
-use super::super::{ConfigManager, Owed};
+use super::super::{ConfigManager, Owed, Until};
 use super::check::{Check, Settled, check};
 
 /// What the recovery of the rows of the changes of records did at a start.
 #[derive(Debug, Default)]
 pub(in crate::command) struct RecordsRecovered {
+    /// The commands of settled rows that stayed at `received`, now moved on.
+    pub(in crate::command) repaired: Vec<CommandId>,
     /// The commands that stay at `received`, each holding its zone, or every zone.
     pub(in crate::command) held: Vec<CommandId>,
     /// The zones that the start stops, each with the reason.
@@ -22,23 +24,36 @@ pub(in crate::command) struct RecordsRecovered {
 impl RecordsRecovered {
     /// Whether the recovery read the row of `command` and settled what it could of it.
     pub(in crate::command) fn handled(&self, command: &CommandId) -> bool {
-        self.held.contains(command)
+        self.repaired.contains(command) || self.held.contains(command)
     }
 }
 
+/// A settled row whose check agreed, and whose command waits for its repair.
+struct Repair {
+    zone: zone::ZoneId,
+    key: state::RecordKey,
+    command: CommandId,
+}
+
 impl ConfigManager {
-    /// The recovery of every row of a change of records with a place, read once
+    /// The recovery of every row of a change of records with a place, at `now`, read once
     /// (`placed_record_changes`), by the zones of the rows (R8P-001, R8P-012, R8Q-001):
     /// - The list does not read: the commands that rows name are held, by `recover`, as before.
     /// - A row does not read, names no zone id, or names a journal of another zone: nothing says
     ///   which journal it can change, so every zone is held.
     /// - Every settled row is checked against the journal of its zone. A row that disagrees stops
-    ///   its zone. A command of a row that agrees and stayed at `received` waits for a later build,
-    ///   which moves it on (task 8a4d). A row whose check does not run holds its zone.
+    ///   its zone. Only after every row is checked, a command of a row that agrees and stayed at
+    ///   `received` is repaired, where its zone does not stop and `decides` holds. A row whose
+    ///   check does not run, or whose repair fails, holds its zone.
     /// - Each pending row holds its zone until a later build decides it.
+    ///
+    /// `decides` is false where the start could not tell which commands rows name: every command
+    /// at `received` then waits, so the start repairs nothing (R8AA-009).
     pub(super) fn recover_records(
         &self,
+        now: i64,
         unfinished: &BTreeMap<zone::ZoneId, String>,
+        decides: bool,
     ) -> RecordsRecovered {
         let mut recovered = RecordsRecovered::default();
         let rows = match self.control.placed_record_changes() {
@@ -67,6 +82,7 @@ impl ConfigManager {
             }
         }
         let running = self.running_record();
+        let mut repair = Vec::new();
         for (zone, rows) in &zones {
             let at = Zone {
                 name: zone,
@@ -74,14 +90,43 @@ impl ConfigManager {
                 running: running.as_ref(),
                 unfinished,
             };
-            self.recover_zone(&at, &mut recovered);
+            self.recover_zone(&at, &mut recovered, &mut repair);
+        }
+        let stopped = |id: &zone::ZoneId| recovered.stopped.iter().any(|(zone, _)| zone == id);
+        let mut held = Vec::new();
+        let mut repaired = Vec::new();
+        for Repair { zone, key, command } in repair {
+            if !decides || stopped(&zone) {
+                held.push((Some(zone), command));
+                continue;
+            }
+            match self.control.repair_record_change(&key, &command, now) {
+                Ok(()) => {
+                    tracing::warn!(%command, %zone, "the start moved on the command of a settled change of records, which agrees with its journal");
+                    repaired.push(command);
+                }
+                Err(error) => {
+                    tracing::error!(%command, %zone, %error, "the command of a settled change of records cannot be moved on");
+                    held.push((Some(zone), command));
+                }
+            }
+        }
+        recovered.repaired = repaired;
+        for (zone, command) in held {
+            self.hold_at_start(zone, &command, Until::NextStart);
+            recovered.held.push(command);
         }
         recovered
     }
 
     /// The recovery of the rows of `zone`. A settled row that agrees and whose command stayed at
-    /// `received` holds its zone, and so does each pending row.
-    fn recover_zone(&self, zone: &Zone<'_>, recovered: &mut RecordsRecovered) {
+    /// `received` goes to `repair`. Each pending row holds its zone.
+    fn recover_zone(
+        &self,
+        zone: &Zone<'_>,
+        recovered: &mut RecordsRecovered,
+        repair: &mut Vec<Repair>,
+    ) {
         let rows = zone.rows;
         let Ok(id) = zone::ZoneId::new(zone.name) else {
             tracing::error!(
@@ -131,10 +176,11 @@ impl ConfigManager {
                 continue;
             };
             match check(row.command(), settled, row.place(), &reading) {
-                Check::Agrees if row.received() => {
-                    self.hold_at_start(Some(id.clone()), row.command());
-                    recovered.held.push(row.command().clone());
-                }
+                Check::Agrees if row.received() => repair.push(Repair {
+                    zone: id.clone(),
+                    key: row.key(),
+                    command: row.command().clone(),
+                }),
                 Check::Agrees => {}
                 Check::Unread(why) => {
                     if row.received() {
@@ -151,7 +197,7 @@ impl ConfigManager {
         }
         // A later build decides each pending row from the journal (task 8a5a).
         for row in pending {
-            self.hold_at_start(Some(id.clone()), row.command());
+            self.hold_at_start(Some(id.clone()), row.command(), Until::LaterBuild);
             recovered.held.push(row.command().clone());
         }
     }
@@ -179,7 +225,7 @@ impl ConfigManager {
     }
 
     /// Hold the zone `zone`, or every zone for `None`, for each of `rows` whose command stayed at
-    /// `received`, for a later build.
+    /// `received`, until the next start.
     fn hold_rows<'a>(
         &self,
         zone: Option<&zone::ZoneId>,
@@ -187,23 +233,34 @@ impl ConfigManager {
         recovered: &mut RecordsRecovered,
     ) {
         for row in rows.into_iter().filter(|row| row.received()) {
-            self.hold_at_start(zone.cloned(), row.command());
+            self.hold_at_start(zone.cloned(), row.command(), Until::NextStart);
             recovered.held.push(row.command().clone());
         }
     }
 
     /// Hold the zone `zone`, or every zone for `None`, as owing the result of `command`, which
-    /// stays at `received` for the recovery of a later build. A zone that owes a result already
+    /// stays at `received` for the start that `until` names. A zone that owes a result already
     /// keeps it.
-    pub(super) fn hold_at_start(&self, zone: Option<zone::ZoneId>, command: &CommandId) {
-        tracing::warn!(%command, zone = ?zone, "a change of records waits for the recovery of a later build, and its zone takes no change of its journal until then");
-        self.owed
+    pub(super) fn hold_at_start(
+        &self,
+        zone: Option<zone::ZoneId>,
+        command: &CommandId,
+        until: Until,
+    ) {
+        match until {
+            Until::NextStart => {
+                tracing::warn!(%command, zone = ?zone, "a change of records waits for the next start, and its zone takes no change of its journal until then")
+            }
+            Until::LaterBuild => {
+                tracing::warn!(%command, zone = ?zone, "a change of records waits for the recovery of a later build, and its zone takes no change of its journal until then")
+            }
+        }
+        let mut owed = self
+            .owed
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entry(zone)
-            .or_insert_with(|| Owed::Started {
-                command: command.clone(),
-            });
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        owed.entry(zone)
+            .or_insert_with(|| Owed::started(command.clone(), until));
     }
 }
 

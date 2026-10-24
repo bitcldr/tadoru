@@ -1,7 +1,8 @@
 //! The steps of `recover` for the changes of records (plan 3 of tasks 8a and 8b, section 1): after
 //! the commands with a revision, the running generation is read again, its thaws go into the
 //! journals, a new journal of each zone of a row with a place is finished, and then every row with
-//! a place is read once, checked against the journal of its zone, and its command held.
+//! a place is read once, checked or decided against the journal of its zone, and its command
+//! repaired or held.
 
 use std::collections::BTreeMap;
 use std::io::Read as _;
@@ -11,17 +12,23 @@ use super::reading::{FileOf, Reading};
 use super::rows::RecordsRecovered;
 
 impl ConfigManager {
-    /// The steps between the commands with a revision and the rest, which `recover` runs once: the
-    /// thaws that the running generation commits ([`ConfigManager::finish_running_thaws`]), the
-    /// finish of each new journal of a zone of a row with a place
+    /// The steps between the commands with a revision and the rest, which `recover` runs once at
+    /// `now`: the thaws that the running generation commits ([`ConfigManager::finish_running_thaws`]),
+    /// the finish of each new journal of a zone of a row with a place
     /// ([`ConfigManager::finish_row_journals`]), and the recovery of the rows
     /// ([`ConfigManager::recover_records`]). Each reads the pointer and the record of the running
-    /// generation again, after the commands with a revision moved it. Gives the zones whose thaw
-    /// went in, and what the recovery of the rows did.
-    pub(in crate::command) fn between_passes(&self) -> (Vec<zone::ZoneId>, RecordsRecovered) {
+    /// generation again, after the commands with a revision moved it. `decides` says whether the
+    /// start decides pending rows and moves the commands of settled rows on: not where it could not
+    /// tell which commands rows name. Gives the zones whose thaw went in, and what the recovery of
+    /// the rows did.
+    pub(in crate::command) fn between_passes(
+        &self,
+        now: i64,
+        decides: bool,
+    ) -> (Vec<zone::ZoneId>, RecordsRecovered) {
         let thawed = self.finish_running_thaws();
         let unfinished = self.finish_row_journals();
-        let records = self.recover_records(&unfinished);
+        let records = self.recover_records(now, &unfinished, decides);
         (thawed, records)
     }
 
