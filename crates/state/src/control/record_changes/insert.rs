@@ -274,6 +274,17 @@ impl ControlStore {
         now: i64,
         start: impl FnOnce(&CommandId) -> RecordStart,
     ) -> Result<RecordStarted, StoreError> {
+        #[cfg(feature = "test-support")]
+        if let Some(octets) = crate::control::testing::drawn() {
+            return self.start_record_change_drawing(
+                request,
+                limits,
+                bases,
+                now,
+                &mut || octets,
+                start,
+            );
+        }
         self.start_record_change_drawing(request, limits, bases, now, &mut rand::random, start)
     }
 

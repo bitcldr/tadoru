@@ -33,9 +33,11 @@ rustix.workspace = true
 
 [features]
 # The stops of the files of a restore and an old ledger, for the tests of `tadoru` that crash a
-# restore partway and restore an archive of an older build, and a broken table, for the tests
-# of `api` that need a store which fails. Off in an ordinary build of the
-# binary. A build with `--all-targets` turns it on, because it builds the tests of `tadoru` too.
+# restore partway and restore an archive of an older build, a broken table, for the tests of
+# `api` that need a store which fails, and a fixed draw of the id of a change of records, for the
+# tests of `config` that start one change in two copies of a root. Off in an ordinary build of
+# the binary. A build with `--all-targets` turns it on, because it builds the tests of `tadoru`
+# too.
 test-support = []
 
 [dev-dependencies]
