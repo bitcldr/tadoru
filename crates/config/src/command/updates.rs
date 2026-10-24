@@ -706,7 +706,7 @@ impl Scan {
 }
 
 /// A whole frame of a journal, with its checksum, as `zone::journal::read` gives it.
-type Frame = (Transaction, [u8; 32]);
+pub(super) type Frame = (Transaction, [u8; 32]);
 
 /// The judge of a zone in the scan of the journals: why the scan of the zone is incomplete, from
 /// its name, what its file holds and the whole frames of the file, or `None`.
@@ -718,7 +718,7 @@ type Judge<'a> = dyn Fn(&str, FileReading<'_>, &[Frame]) -> Option<String> + 'a;
 /// `frame` gives the checksum of a whole frame of the file. The start, the check of a generation
 /// and the recovery read a file by this one rule, so a command waits where the start stops its
 /// zone. Review found the recovery reading a file that a prune raised by its end alone.
-fn unheld_by_file(
+pub(super) fn unheld_by_file(
     chain: &Chain,
     row: Option<(u64, [u8; 32])>,
     header: &Header,
@@ -762,7 +762,7 @@ fn broken_base(row: Option<(u64, [u8; 32])>, header: &Header) -> Option<String> 
 }
 
 /// The checksum of the whole frame at a sequence of `frames`, as [`Chain::holds`] reads it.
-fn frame_in(frames: &[Frame]) -> impl Fn(u64) -> Option<[u8; 32]> + '_ {
+pub(super) fn frame_in(frames: &[Frame]) -> impl Fn(u64) -> Option<[u8; 32]> + '_ {
     move |sequence| {
         frames
             .iter()

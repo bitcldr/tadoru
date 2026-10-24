@@ -193,6 +193,55 @@ fn a_stop_of_the_start_holds_for_a_zone_made_again() {
     assert_eq!(stop_of(&live, &id()), None);
 }
 
+/// The start reads the journal of a zone once, by its rules (task 8a4c): a zone that serves its
+/// journal reads whole, a zone that a rollback lists has no chain and keeps its file, a missing
+/// file does not read, and a file that lost a frame that the ledger knows is lost (R8AA-001).
+#[test]
+fn the_start_reads_the_journal_of_a_zone_by_its_rules() {
+    for case in ["whole", "listed", "missing", "lost"] {
+        let (dir, manager, _live) = two_zones();
+        manager
+            .submit_update(update("u2", add("b", 2)), 110)
+            .unwrap();
+        if case == "listed" {
+            generation(&manager, "back", crate::Payload::Rollback { to: 1 }, 150);
+        }
+        drop(manager);
+        let path = journal(&dir);
+        match case {
+            "missing" => std::fs::remove_file(&path).unwrap(),
+            "lost" => {
+                let reading = zone::journal::read(&std::fs::read(&path).unwrap()).unwrap();
+                let mut older = Vec::new();
+                reading.header.write(&mut older);
+                reading.transactions[0].0.write(&mut older).unwrap();
+                std::fs::write(&path, older).unwrap();
+            }
+            _ => {}
+        }
+        let manager = reopened(&dir);
+        let running = manager.running_record().unwrap();
+        let reading = manager.read_zone(&id(), &running, None);
+        let read = match (case, &reading) {
+            ("whole", super::reading::Reading::Read { file, .. }) => file.last() == 2,
+            (
+                "listed",
+                super::reading::Reading::NoChain {
+                    file: Ok(Some(file)),
+                },
+            ) => file.last() == 2,
+            ("missing", super::reading::Reading::Unread { why, .. }) => {
+                why.contains("the journal is missing")
+            }
+            ("lost", super::reading::Reading::Unread { why, .. }) => {
+                why.contains("the journal is lost")
+            }
+            _ => false,
+        };
+        assert!(read, "{case}: {reading:?}");
+    }
+}
+
 /// A zone that the recovery of the start stops, and that the replay of the start stops for its
 /// journal too, publishes both reasons: the reason of the start first, and then the replay's
 /// (ADR-170 point 8, R8C-002). Every generation after keeps that reason.

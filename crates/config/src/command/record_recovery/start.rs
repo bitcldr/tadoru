@@ -1,9 +1,13 @@
 //! The steps of `recover` for the changes of records (plan 3 of tasks 8a and 8b, section 1): after
 //! the commands with a revision, the running generation is read again, its thaws go into the
 //! journals, and a new journal of each zone of a row with a place is finished, before any row is
-//! read for its decision.
+//! read for its decision. The journal of each zone with rows is read once, by the rules of the
+//! start (`read_zone`).
+
+use std::io::Read as _;
 
 use super::super::ConfigManager;
+use super::reading::{FileOf, Reading};
 
 impl ConfigManager {
     /// The steps between the commands with a revision and the rest, which `recover` runs once:
@@ -16,6 +20,16 @@ impl ConfigManager {
         let thawed = self.finish_running_thaws();
         self.finish_row_journals();
         thawed
+    }
+
+    /// The running revision and its record, or `None` where the pointer or the record does not
+    /// read, or nothing runs.
+    // The recovery of the rows reads it from task 8a4d on.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn running_record(&self) -> Option<(u64, crate::ConfigGeneration)> {
+        let revision = self.generations.current().ok()??;
+        let record = self.recorded_generation(revision).ok()??;
+        Some((revision, record))
     }
 
     /// Finish the `updates.jnl.new` that a cut or a remake left in each zone of a row of a change
@@ -52,6 +66,167 @@ impl ConfigManager {
             }
         }
     }
+
+    /// What the start reads of zone `id` under `running`: the chain, with the header of the file of
+    /// its current journal, and that file, synced and read once, by the rules of the start: the
+    /// base, the marks and the floor (`unheld_by_file`), and the lost rule (`known_pairs`,
+    /// `lost`), as the scan of the commands that wait reads it (R8AA-001). A new journal of the
+    /// zone that did not finish (`unfinished`), and a ledger that cannot give the chain, make the
+    /// zone one that the start cannot read. A zone with no chain keeps its file, where it is a
+    /// journal of the zone (R8B-001).
+    // The recovery of the rows reads it from task 8a4d on.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn read_zone(
+        &self,
+        id: &zone::ZoneId,
+        (revision, record): &(u64, crate::ConfigGeneration),
+        unfinished: Option<&String>,
+    ) -> Reading {
+        if let Some(failure) = unfinished {
+            return Reading::Unsure(format!(
+                "the new journal of the zone does not finish: {failure}"
+            ));
+        }
+        let marks = record
+            .journals
+            .iter()
+            .find(|marks| marks.zone == id.as_str());
+        let listed = record.unmarked.iter().any(|zone| zone == id.as_str());
+        let path = self
+            .roots
+            .state
+            .path
+            .join(crate::zones::DIR)
+            .join(id.as_str())
+            .join(crate::journal::FILE);
+        let bytes = read_synced(&path);
+        let reading = match &bytes {
+            Ok(Some(bytes)) => Some(zone::journal::read(bytes)),
+            _ => None,
+        };
+        let header = reading
+            .as_ref()
+            .and_then(|reading| reading.as_ref().ok())
+            .map(|reading| &reading.header);
+        let (chain, journals) = match self.chain_of_zone(id, *revision, marks, listed, header) {
+            Ok(Some(anchored)) => anchored,
+            Ok(None) => {
+                let file = match (bytes, reading) {
+                    (Err(error), _) => Err(format!("the journal does not read: {error}")),
+                    (Ok(None), _) => Ok(None),
+                    (Ok(Some(_)), Some(Ok(reading))) if reading.header.zone == *id => {
+                        Ok(Some(FileOf::of(&reading)))
+                    }
+                    (Ok(Some(_)), Some(Ok(_))) => Ok(None),
+                    (Ok(Some(_)), _) => Err("the header of the journal does not read".to_owned()),
+                };
+                return Reading::NoChain { file };
+            }
+            Err(error) => {
+                return Reading::Unsure(format!(
+                    "the ledger cannot give the chain of the zone: {error}"
+                ));
+            }
+        };
+        let unread = |why: String, base: Option<u64>| Reading::Unread {
+            chain: chain.clone(),
+            why,
+            base,
+        };
+        let reading = match (bytes, reading) {
+            (Err(error), _) => return unread(format!("the journal does not read: {error}"), None),
+            (Ok(None), _) => return unread("the journal is missing".to_owned(), None),
+            (Ok(Some(_)), Some(Err(error))) => {
+                return unread(
+                    format!("the header of the journal does not read: {error}"),
+                    None,
+                );
+            }
+            (Ok(Some(_)), Some(Ok(reading))) => reading,
+            (Ok(Some(_)), None) => return unread("the journal does not read".to_owned(), None),
+        };
+        if reading.header.zone != *id {
+            return unread(
+                format!("the header names zone {}", reading.header.zone),
+                None,
+            );
+        }
+        if reading.header.id.octets() != chain.current() {
+            return unread(
+                "the file holds a journal that is not the current journal of the zone".to_owned(),
+                None,
+            );
+        }
+        let base = Some(reading.header.base);
+        let row = journals
+            .iter()
+            .find(|journal| journal.journal == chain.current())
+            .map(|journal| (journal.row.base, journal.row.base_checksum));
+        if let Some(why) = super::super::updates::unheld_by_file(
+            &chain,
+            row,
+            &reading.header,
+            marks,
+            super::super::updates::frame_in(&reading.transactions),
+        ) {
+            return unread(why, base);
+        }
+        // The lost rule: a sequence that the ledger, the marks or this process knows past the end
+        // of the file means that the file lost answered transactions (R8AA-001).
+        let pairs = match self.known_pairs(id, &chain, &journals, marks) {
+            Ok(pairs) => pairs,
+            Err(error) => {
+                return Reading::Unsure(format!(
+                    "the ledger cannot say where the journal ends: {error}"
+                ));
+            }
+        };
+        let last = reading
+            .transactions
+            .last()
+            .map_or(reading.header.base, |(transaction, _)| transaction.sequence);
+        let file = crate::journal::lost::FileReading::Holds {
+            header: &reading.header,
+            end: last,
+        };
+        let known = crate::journal::lost::Known {
+            in_place: journals
+                .iter()
+                .any(|journal| journal.journal == chain.current() && journal.row.in_place),
+            waiting: self.waiting_names(id),
+        };
+        if let Some(lost) = crate::journal::lost::lost(&chain, file, pairs, known) {
+            return unread(format!("the journal is lost: {lost}"), base);
+        }
+        Reading::Read {
+            file: FileOf::of(&reading),
+            chain,
+        }
+    }
+}
+
+/// The octets of the file at `path`, synced with its directory before the read, so a frame that
+/// the last run wrote and did not sync is not read from the cache alone, as the scan of the start
+/// reads it. `None` where no file is there.
+#[cfg_attr(not(test), allow(dead_code))]
+fn read_synced(path: &std::path::Path) -> Result<Option<Vec<u8>>, std::io::Error> {
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                && std::fs::symlink_metadata(path).is_err() =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
+    file.sync_all()?;
+    if let Some(directory) = path.parent() {
+        std::fs::File::open(directory)?.sync_all()?;
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
 }
 
 /// Whether `record` holds zone `id`: its marks name the zone, it lists the zone as unmarked, or it
