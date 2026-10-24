@@ -99,8 +99,11 @@ The design stays small, so a change after the review is cheap.
 - On a narrow screen, the entries table scrolls sideways inside its box, and the page does not.
 - A stale entry shows "Stale" in `ochre`. DNSSEC shows Secure in `pine`, Bogus in `crimson`, and
   the other states as words.
-- A name in the part of a forwarder shows a line with the suffix of that forwarder, above the
-  entries. An entry in the part of another forwarder names it under its kind, in small text.
+- A name under a validating forwarder shows a line with the suffix of that forwarder, above the
+  entries. If the cache holds nothing for the name, the line still shows, because it says where
+  the answers go, not what the cache holds. An entry in another part of the cache than the name
+  names that part under its kind, in small text: the suffix of its forwarder, or the main cache.
+  Each suffix is in the mono face.
 - A denial of the whole name, `denied_by`, the answers for client networks, and the zone cut are
   short sections. The page shows only the sections that the answer holds.
 - "Below this name" lists each label with its count. A click opens that name. "Show more" reads
@@ -168,8 +171,9 @@ The design stays small, so a change after the review is cheap.
 | `cache.stale`                    | Stale                                                             |
 | `cache.doesNotExist`             | The name does not exist, for any type.                            |
 | `cache.deniedBy`                 | The cache holds a denial of {{name}}, which covers this name too. |
-| `cache.forward`                  | The forwarder for {{name}} keeps this name in its own cache.      |
-| `cache.entryForward`             | Forwarder for {{name}}                                            |
+| `cache.forward`                  | The cache keeps names under <name>{{name}}</name> apart.          |
+| `cache.entryForward`             | Kept for <name>{{name}}</name>                                    |
+| `cache.entryMain`                | Kept in the main cache                                            |
 | `cache.tailored`                 | Answers for client networks                                       |
 | `cache.network`                  | Network                                                           |
 | `cache.delegation`               | Zone cut                                                          |
@@ -213,7 +217,7 @@ in the form of the language, such as "4,120".
 - `tests/lib/api/cache.test.ts`: the parameters of a browse, the three bodies of a flush with the
   forgery token, and the problem of a 429 and of a 500 of type `snapshot-not-removed`.
 - `tests/lib/cache/view.test.ts`: `toAsciiName` with each edge above, a name of 253 and of 254
-  octets, `serverName`, `crumbsOf`, `entryForward`, the keys of each entry kind and validation state,
+  octets, `serverName`, `crumbsOf`, `entryPart`, the keys of each entry kind and validation state,
   `flushQuestion` for each target, `flushSummary` without the parts of 0, `flushedMessage` with
   one, two and three parts, `appendBelow`, and `busyRetryMs`.
 - By hand: the page at 360 px and wide, in both themes, and with the keyboard only. Check the

@@ -101,12 +101,15 @@ export function entryWhat(kind: EntryKind): Phrase {
   return key ? { key, values: {} } : { key: "cache.kindOther", values: { kind } }
 }
 
-// The forwarder whose part of the cache holds an entry, when it is not the
-// one that holds the whole name. The server names a validating forwarder by
-// its suffix, and names none for the other parts of the cache.
-export function entryForward(entry: { forward?: string | null }, name: { forward?: string | null }): string | null {
-  const forward = entry.forward ?? null
-  return forward !== null && forward !== (name.forward ?? null) ? forward : null
+// The part of the cache that holds an entry, when it is not the part of the
+// whole name. The server names the part of a validating forwarder by its
+// suffix, and names none for the main part of the cache.
+export type EntryPart = { kind: "forward"; name: string } | { kind: "main" }
+
+export function entryPart(entry: { forward?: string | null }, name: { forward?: string | null }): EntryPart | null {
+  const own = entry.forward || null
+  if (own === (name.forward || null)) return null
+  return own ? { kind: "forward", name: own } : { kind: "main" }
 }
 
 const VALIDATION_COLORS: Readonly<Record<string, ValidationWord["color"]>> = {

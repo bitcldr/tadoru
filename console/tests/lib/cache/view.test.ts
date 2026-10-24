@@ -9,7 +9,7 @@ import {
   cacheHref,
   childName,
   crumbsOf,
-  entryForward,
+  entryPart,
   entryWhat,
   flushQuestion,
   flushSummary,
@@ -297,10 +297,15 @@ test("flushedMessage says that nothing was flushed when each part is 0", () => {
   assert.equal(flushedMessage(counts({}), stubT, "en"), "cache.flushedNone")
 })
 
-test("entryForward names the forwarder of an entry only where the name has another one", () => {
-  assert.equal(entryForward({}, {}), null)
-  assert.equal(entryForward({ forward: "corp.example." }, {}), "corp.example.")
-  assert.equal(entryForward({ forward: "corp.example." }, { forward: "corp.example." }), null)
-  assert.equal(entryForward({ forward: "lab.example." }, { forward: "corp.example." }), "lab.example.")
-  assert.equal(entryForward({ forward: null }, { forward: "corp.example." }), null)
+test("entryPart names the part of an entry only where the name is in another part", () => {
+  assert.equal(entryPart({}, {}), null)
+  assert.equal(entryPart({ forward: "" }, {}), null)
+  assert.deepEqual(entryPart({ forward: "corp.example." }, {}), { kind: "forward", name: "corp.example." })
+  assert.equal(entryPart({ forward: "corp.example." }, { forward: "corp.example." }), null)
+  assert.deepEqual(entryPart({ forward: "lab.example." }, { forward: "corp.example." }), {
+    kind: "forward",
+    name: "lab.example.",
+  })
+  assert.deepEqual(entryPart({ forward: null }, { forward: "corp.example." }), { kind: "main" })
+  assert.deepEqual(entryPart({}, { forward: "corp.example." }), { kind: "main" })
 })
