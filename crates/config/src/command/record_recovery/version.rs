@@ -27,7 +27,15 @@ impl ConfigManager {
         place: JournalPlace,
         file: &FileOf,
     ) -> Result<Option<String>, String> {
-        let record = match self.recorded_generation(revision) {
+        let read = self.recorded_generation(revision);
+        #[cfg(test)]
+        let read = match RECORD_FAILS.with(|fails| fails.replace(false)) {
+            true => Err(CommandError::Storage(state::StoreError::Refused {
+                problem: String::from("a read of the record fails, for a test"),
+            })),
+            false => read,
+        };
+        let record = match read {
             Ok(Some(record)) => record,
             Ok(None) | Err(CommandError::Invalid(_)) => return Ok(None),
             Err(error) => {
@@ -100,4 +108,11 @@ fn history_through(header: &Header, file: &FileOf, sequence: u64) -> Result<[u8;
         history = crate::journal::history_step(history, at, &frame.checksum);
     }
     Ok(history)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whether the next read of a record for the version of a settlement fails, for a test.
+    pub(in crate::command) static RECORD_FAILS: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
 }
