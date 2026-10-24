@@ -32,6 +32,7 @@ use crate::{ApiState, Blocking, WRITE_TIMEOUT, auth, setup as setup_token};
 pub fn router() -> Router<ApiState> {
     let router = Router::new()
         .route("/health", get(health))
+        .route("/info", get(crate::info::read))
         .route("/openapi.json", get(openapi))
         .route(
             "/server",
@@ -107,6 +108,7 @@ pub fn router() -> Router<ApiState> {
 /// What the paths are, for the test that asserts the schema covers them.
 pub const PATHS: &[&str] = &[
     "/api/health",
+    "/api/info",
     "/api/openapi.json",
     "/api/server",
     "/api/node",
@@ -5613,6 +5615,7 @@ pub(crate) fn now_seconds() -> i64 {
         redact,
         hourly,
         top,
+        crate::info::read,
         crate::cache::browse,
         crate::cache::flush,
         crate::zones::list,
@@ -5658,6 +5661,7 @@ pub(crate) fn now_seconds() -> i64 {
         Created,
         NewPassword,
         TopKind,
+        crate::info::Info,
         crate::cache::CacheView,
         crate::cache::CacheEntry,
         crate::cache::EntryKind,

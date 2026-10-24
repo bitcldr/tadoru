@@ -1,0 +1,236 @@
+//! `GET /api/info`: what runs, and since when (`docs/10-web-console/02-session-and-node.md`).
+//!
+//! The binary hands the API what only the binary knows, as one [`Process`] at the start. The
+//! version is read there, because `CARGO_PKG_VERSION` here is the version of this library.
+
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use axum::Json;
+use axum::extract::State;
+use axum::http::HeaderMap;
+use axum::response::IntoResponse;
+use serde::Serialize;
+
+use crate::problem::Problem;
+use crate::{ApiState, auth};
+
+/// When the process started, by the wall clock and by the monotonic clock.
+///
+/// Two clocks, because the wall clock can move after the start. `started_at` is the wall clock,
+/// and the uptime counts on the monotonic one.
+#[derive(Debug, Clone, Copy)]
+pub struct Started {
+    wall: SystemTime,
+    monotonic: Instant,
+}
+
+impl Started {
+    /// The start, as both clocks read it now.
+    pub fn now() -> Self {
+        Self::at(SystemTime::now(), Instant::now())
+    }
+
+    /// A start at the two readings given.
+    pub fn at(wall: SystemTime, monotonic: Instant) -> Self {
+        Self { wall, monotonic }
+    }
+}
+
+/// What the binary knows about itself, handed to the API once at the start.
+#[derive(Debug, Clone)]
+pub struct Process {
+    /// The version of the binary.
+    pub version: &'static str,
+    /// The commit of the build, where the build knew it.
+    pub build: Option<&'static str>,
+    /// When the process started.
+    pub started: Started,
+}
+
+impl Process {
+    /// The answer of `GET /api/info` at `now`, a reading of the monotonic clock.
+    pub fn info(&self, now: Instant) -> Info {
+        Info {
+            version: self.version.to_string(),
+            build: self.build.map(str::to_string),
+            contract: crate::routes::CONTRACT_VERSION.to_string(),
+            started_at: self
+                .started
+                .wall
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |since| {
+                    i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+                }),
+            uptime_seconds: now
+                .saturating_duration_since(self.started.monotonic)
+                .as_secs(),
+        }
+    }
+}
+
+/// What runs: the version of the binary and of the API, the build, and since when.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct Info {
+    /// The version of the binary.
+    pub version: String,
+    /// The commit of the build, absent where the build did not know it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub build: Option<String>,
+    /// The version of the API, the same as `info.version` of the OpenAPI document.
+    pub contract: String,
+    /// The wall clock at the start of the process, in seconds since the Unix epoch.
+    pub started_at: i64,
+    /// The seconds since the start, by the monotonic clock. A move of the wall clock leaves it
+    /// alone.
+    pub uptime_seconds: u64,
+}
+
+/// What runs, and since when.
+///
+/// Role: any role. Not open, because the version and the build tell an attacker which known
+/// defects apply. The socket proves nobody here, as for `GET /api/session`.
+#[utoipa::path(
+    get,
+    path = "/api/info",
+    tag = "health",
+    responses(
+        (status = 200, body = Info, description = "What runs. `build` is absent where the build did not know its commit", example = json!({"version": "0.1.0", "build": "c1847881", "contract": "2", "started_at": 1789137416, "uptime_seconds": 3600})),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or credentials this server does not accept"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the store failed"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "Nothing handed the API what runs, as in an API mounted without the server behind it"),
+    ),
+)]
+pub(crate) async fn read(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    client: crate::guard::Client,
+) -> axum::response::Response {
+    if let Err(problem) = auth::reader(&state, &headers, client, crate::routes::now_seconds()) {
+        return problem.into_response();
+    }
+    let Some(process) = state.info.as_deref() else {
+        return Problem::unavailable("nothing handed the API what runs").into_response();
+    };
+    Json(process.info(Instant::now())).into_response()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt as _;
+
+    use super::*;
+
+    /// A start at 1789137416 by the wall clock, an hour ago by the monotonic one.
+    fn an_hour_ago() -> Process {
+        Process {
+            version: "0.1.0",
+            build: Some("c1847881"),
+            started: Started::at(
+                UNIX_EPOCH + Duration::from_secs(1_789_137_416),
+                Instant::now()
+                    .checked_sub(Duration::from_secs(3600))
+                    .expect("this clock reads an hour back"),
+            ),
+        }
+    }
+
+    async fn ask(
+        state: ApiState,
+        door: crate::Door,
+        credential: Option<String>,
+    ) -> (StatusCode, serde_json::Value) {
+        let router = crate::testing::router(state, door);
+        let mut request = Request::builder().uri("/api/info");
+        if let Some(credential) = credential {
+            request = request.header("authorization", credential);
+        }
+        let mut request = request.body(Body::empty()).unwrap();
+        request.extensions_mut().insert(crate::Local {
+            uid: 998,
+            pid: None,
+        });
+        let answer = router.oneshot(request).await.unwrap();
+        let status = answer.status();
+        let bytes = axum::body::to_bytes(answer.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    /// A viewer reads what runs, on every door. The uptime is the hour of the monotonic clock,
+    /// and not the months between the wall clock of the start and now.
+    #[tokio::test]
+    async fn a_reader_gets_what_runs() {
+        let (_dir, mut state, _manager, token) =
+            crate::testing::served_as(tadoru_core::Role::Viewer);
+        state.info = Some(Arc::new(an_hour_ago()));
+        for door in [crate::Door::Socket, crate::Door::Api, crate::Door::Console] {
+            let (status, body) = ask(state.clone(), door, Some(format!("Bearer {token}"))).await;
+            assert_eq!(status, StatusCode::OK, "{door:?} {body}");
+            assert_eq!(body["version"], "0.1.0", "{body}");
+            assert_eq!(body["build"], "c1847881", "{body}");
+            assert_eq!(body["contract"], "2", "{body}");
+            assert_eq!(body["started_at"], 1_789_137_416_i64, "{body}");
+            let uptime = body["uptime_seconds"].as_u64().unwrap();
+            assert!((3600..3660).contains(&uptime), "{body}");
+        }
+    }
+
+    /// A build that did not know its commit says nothing about it.
+    #[test]
+    fn no_commit_is_no_build() {
+        let process = Process {
+            build: None,
+            ..an_hour_ago()
+        };
+        let later = process.started.monotonic + Duration::from_secs(90);
+        let answer = serde_json::to_value(process.info(later)).unwrap();
+        assert!(answer.get("build").is_none(), "{answer}");
+        assert_eq!(answer["uptime_seconds"], 90, "{answer}");
+    }
+
+    /// No credential is a 401, before the 503 of a state with nothing in it. The socket proves
+    /// nobody here, and the control shows that it proves somebody for a read of the settings.
+    #[tokio::test]
+    async fn no_credential_and_the_socket_are_refused() {
+        let (_dir, mut state, _manager, _token) = crate::testing::served();
+        for info in [Some(Arc::new(an_hour_ago())), None] {
+            state.info = info;
+            for door in [crate::Door::Socket, crate::Door::Api, crate::Door::Console] {
+                let (status, body) = ask(state.clone(), door, None).await;
+                assert_eq!(status, StatusCode::UNAUTHORIZED, "{door:?} {body}");
+            }
+        }
+        let router = crate::testing::router(state, crate::Door::Socket);
+        let mut request = Request::builder()
+            .uri("/api/server")
+            .body(Body::empty())
+            .unwrap();
+        request.extensions_mut().insert(crate::Local {
+            uid: 998,
+            pid: None,
+        });
+        let answer = router.oneshot(request).await.unwrap();
+        assert_eq!(answer.status(), StatusCode::OK);
+    }
+
+    /// A state built by hand has no `Process`, and the route says that part is not running.
+    #[tokio::test]
+    async fn no_process_is_unavailable() {
+        let (_dir, state, _manager, token) = crate::testing::served_as(tadoru_core::Role::Viewer);
+        assert!(state.info.is_none());
+        let (status, body) = ask(state, crate::Door::Api, Some(format!("Bearer {token}"))).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(body["type"], "/problems/unavailable", "{body}");
+    }
+}
