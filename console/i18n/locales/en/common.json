@@ -136,7 +136,6 @@
     "off": "Off",
     "otherSettings": "Other settings",
     "otherHelp": "The console does not know these settings yet. Edit them in the file on the server.",
-    "tableReadOnly": "Edit these in {{file}} on the server. The console cannot change them yet.",
     "wholeNumber": "Enter a whole number",
     "wholeTooLarge": "This number is too large",
     "limits": {
@@ -215,6 +214,31 @@
     "node": {
       "title": "This node",
       "file": "node.toml of this node"
+    },
+    "table": {
+      "empty": "No entries.",
+      "add": {
+        "forward": "Add a forward",
+        "negative_trust_anchor": "Add a suffix"
+      },
+      "editTitle": {
+        "forward": "Edit the forward of {{suffix}}",
+        "negative_trust_anchor": "Edit the checks of {{suffix}}"
+      },
+      "about": {
+        "forward": "The names under the suffix go to these servers instead of the forwarders.",
+        "negative_trust_anchor": "The server does not check the signatures of names under the suffix until the end time."
+      },
+      "edit": "Edit",
+      "remove": "Remove",
+      "editLabel": "Edit {{suffix}}",
+      "removeLabel": "Remove {{suffix}}",
+      "done": "Done",
+      "required": "Fill this in.",
+      "forwardTo": "To {{to}}",
+      "forwardInsecure": "To {{to}}, not validated",
+      "until": "No checks until {{time}}",
+      "untilUnknown": "No end time"
     }
   },
   "settingsSections": {
@@ -1366,5 +1390,47 @@
     "replaced": "Records of {{name}} replaced",
     "replaceStale": "{{name}} changed after the page read it. Look at its records, then click \"Replace records\" again.",
     "replaceUnknown": "The server did not say whether it replaced the records. Click \"Replace records\" to ask again. The same request cannot apply twice."
+  },
+  "settingsTableMembers": {
+    "forward": {
+      "suffix": {
+        "label": "Suffix",
+        "help": "This name and every name under it, such as home.lan."
+      },
+      "to": {
+        "label": "Servers",
+        "help": "One server on each line, such as 192.168.1.1 or 192.168.1.1:5353. A tls://, https:// or quic:// server works too. Up to 8 addresses."
+      },
+      "dnssec": {
+        "label": "DNSSEC",
+        "help": "validate checks the signatures. insecure is for a local zone with no chain to the root, such as the names of a router."
+      },
+      "note": {
+        "label": "Note",
+        "help": "Why this suffix is not validated, in your own words. It shows in the file and in the log. 255 bytes at most."
+      },
+      "rebind_protection": {
+        "label": "Rebinding protection",
+        "help": "Refuse an answer that points at a private address. Turn it off for a router on your network that answers the names it handed out."
+      }
+    },
+    "negative_trust_anchor": {
+      "suffix": {
+        "label": "Suffix",
+        "help": "This name and every name under it, such as broken.example."
+      },
+      "until": {
+        "label": "Ends at",
+        "help": "In the time of this browser. At most 7 days from now."
+      },
+      "note": {
+        "label": "Note",
+        "help": "Why, in your own words. Every client that asks for a name under the suffix gets this text, so write nothing private. 255 bytes at most."
+      },
+      "probe": {
+        "label": "Ask again",
+        "help": "A later release asks the suffix again and ends the entry early once its answers validate. This release does nothing with it."
+      }
+    }
   }
 }

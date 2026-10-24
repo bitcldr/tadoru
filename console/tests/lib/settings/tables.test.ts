@@ -1,0 +1,148 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+
+import {
+  entriesOf,
+  entryInputs,
+  entryOf,
+  entrySummary,
+  isTableKey,
+  type MemberKind,
+  TABLE_MEMBERS,
+  type TableKey,
+} from "../../../lib/settings/tables.ts"
+import { readFixture } from "../../helpers.ts"
+
+type Property = { type?: string | string[]; enum?: unknown[]; default?: unknown; items?: unknown }
+
+const SCHEMAS: Record<TableKey, string> = { forward: "Forward", negative_trust_anchor: "NegativeTrustAnchor" }
+
+function propertiesOf(table: TableKey): Record<string, Property> {
+  const schema = readFixture().components?.schemas?.[SCHEMAS[table]]
+  return (schema?.properties ?? {}) as Record<string, Property>
+}
+
+const TYPE_OF_KIND: Record<MemberKind, string> = {
+  text: "string",
+  time: "string",
+  choice: "string",
+  list: "array",
+  switch: "boolean",
+}
+
+function typeOf(property: Property): string {
+  const types = Array.isArray(property.type) ? property.type : [property.type]
+  return types.find((name) => name !== "null") ?? ""
+}
+
+for (const table of Object.keys(TABLE_MEMBERS) as TableKey[]) {
+  test(`each member of ${table} is a property of its schema, of the same type, and each property a member`, () => {
+    const properties = propertiesOf(table)
+    const members = TABLE_MEMBERS[table]
+    assert.deepEqual(members.map((member) => member.key).sort(), Object.keys(properties).sort())
+    for (const member of members) {
+      const property = properties[member.key]
+      assert.ok(property, member.key)
+      assert.equal(typeOf(property), TYPE_OF_KIND[member.kind], member.key)
+      if (member.fallback !== undefined) assert.equal(property.default, member.fallback, member.key)
+      if (member.choices)
+        assert.deepEqual(
+          property.enum?.filter((word) => word !== null),
+          member.choices,
+          member.key,
+        )
+    }
+  })
+}
+
+test("isTableKey knows the two tables", () => {
+  assert.equal(isTableKey("forward"), true)
+  assert.equal(isTableKey("negative_trust_anchor"), true)
+  assert.equal(isTableKey("forwarders"), false)
+})
+
+test("entriesOf keeps the objects of a list", () => {
+  assert.deepEqual(entriesOf([{ suffix: "a" }, 1, null, ["x"]]), [{ suffix: "a" }])
+  assert.deepEqual(entriesOf(null), [])
+})
+
+test("entryInputs of a new forward gives the defaults of the server", () => {
+  assert.deepEqual(entryInputs("forward"), {
+    suffix: "",
+    to: "",
+    dnssec: "validate",
+    note: "",
+    rebind_protection: true,
+  })
+})
+
+test("entryInputs of a forward joins its destinations with a line break", () => {
+  const entry = { suffix: "home.lan", to: ["192.168.1.1", "192.168.1.2:5353"], rebind_protection: false }
+  assert.deepEqual(entryInputs("forward", entry), {
+    suffix: "home.lan",
+    to: "192.168.1.1\n192.168.1.2:5353",
+    dnssec: "validate",
+    note: "",
+    rebind_protection: false,
+  })
+})
+
+test("entryOf of a new forward leaves out the members at the value of the server", () => {
+  const inputs = { ...entryInputs("forward"), suffix: " home.lan ", to: "192.168.1.1\n\n 10.0.0.1 " }
+  assert.deepEqual(entryOf("forward", inputs), {
+    ok: true,
+    entry: { suffix: "home.lan", to: ["192.168.1.1", "10.0.0.1"] },
+  })
+})
+
+test("entryOf keeps a member that the entry held, and one that the console does not know", () => {
+  const before = { suffix: "home.lan", to: ["192.168.1.1"], dnssec: "validate", later: 1 }
+  const built = entryOf("forward", entryInputs("forward", before), before)
+  assert.deepEqual(built, { ok: true, entry: before })
+})
+
+test("entryOf takes out a member that the user emptied", () => {
+  const before = { suffix: "home.lan", to: ["192.168.1.1"], dnssec: "insecure", note: "router zone" }
+  const built = entryOf("forward", { ...entryInputs("forward", before), note: "" }, before)
+  assert.deepEqual(built, { ok: true, entry: { suffix: "home.lan", to: ["192.168.1.1"], dnssec: "insecure" } })
+})
+
+test("entryOf gives an error for each required member that is empty", () => {
+  assert.deepEqual(entryOf("forward", entryInputs("forward")), {
+    ok: false,
+    errors: {
+      suffix: { key: "settings.table.required", values: {} },
+      to: { key: "settings.table.required", values: {} },
+    },
+  })
+})
+
+test("an anchor takes its end as a time of the browser and gives it in UTC", () => {
+  // The tests run with TZ=UTC, so the time of the browser is UTC.
+  const before = { suffix: "broken.example", until: "2026-10-25T18:00:00Z" }
+  assert.equal(entryInputs("negative_trust_anchor", before).until, "2026-10-25T18:00")
+  const inputs = { ...entryInputs("negative_trust_anchor"), suffix: "broken.example", until: "2026-10-26T09:30" }
+  assert.deepEqual(entryOf("negative_trust_anchor", inputs), {
+    ok: true,
+    entry: { suffix: "broken.example", until: "2026-10-26T09:30:00Z" },
+  })
+})
+
+test("entrySummary says where a forward goes, and when an anchor ends", () => {
+  assert.deepEqual(entrySummary("forward", { suffix: "a", to: ["192.168.1.1", "10.0.0.1"] }), {
+    key: "settings.table.forwardTo",
+    values: { to: "192.168.1.1, 10.0.0.1" },
+  })
+  assert.deepEqual(entrySummary("forward", { suffix: "a", to: ["192.168.1.1"], dnssec: "insecure" }), {
+    key: "settings.table.forwardInsecure",
+    values: { to: "192.168.1.1" },
+  })
+  assert.deepEqual(entrySummary("negative_trust_anchor", { suffix: "b", until: "2026-10-25T18:00:00Z" }), {
+    key: "settings.table.until",
+    values: { time: "2026-10-25 18:00" },
+  })
+  assert.deepEqual(entrySummary("negative_trust_anchor", { suffix: "b" }), {
+    key: "settings.table.untilUnknown",
+    values: {},
+  })
+})

@@ -1,0 +1,268 @@
+"use client"
+
+import { type FormEvent, useId, useState } from "react"
+import { useTranslation } from "react-i18next"
+
+import { Button } from "@/components/ui/button"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
+import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
+import { Input as TextInput } from "@/components/ui/input"
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
+import { Switch } from "@/components/ui/switch"
+import { Textarea } from "@/components/ui/textarea"
+import type { Phrase } from "@/lib/phrase"
+import type { Field as SettingField } from "@/lib/settings/fields"
+import {
+  type Entry,
+  type EntryInputs,
+  entriesOf,
+  entryInputs,
+  entryOf,
+  entrySummary,
+  isTableKey,
+  type Member,
+  TABLE_MEMBERS,
+  type TableKey,
+} from "@/lib/settings/tables"
+import { inputOf } from "@/lib/settings/values"
+
+type TableFieldProps = {
+  field: SettingField
+  // The value of the server, for a viewer.
+  value: unknown
+  // The JSON text of the entries in the form, for a writer.
+  input: string
+  writer: boolean
+  onInput: (key: string, input: string) => void
+}
+
+// A list of tables, such as the forwards of a suffix (C3). Each entry is a
+// row with its suffix in the mono face and one line that says what it does.
+// A writer edits an entry in a dialog, removes it, or adds one. The change
+// goes into the draft as the whole list, and "Review and save" sends it.
+export function TableField({ field, value, input, writer, onInput }: TableFieldProps) {
+  const { t } = useTranslation()
+  // The dialog: the index of the entry that it edits, or "new".
+  const [open, setOpen] = useState<number | "new" | null>(null)
+  if (!isTableKey(field.key)) return null
+  const table = field.key
+  const entries = writer ? entriesOf(parse(input)) : entriesOf(value)
+  const put = (next: readonly Entry[]) => onInput(field.key, JSON.stringify(next))
+
+  return (
+    <div className="flex w-full max-w-xl flex-col items-start gap-3 @4xl:max-w-none">
+      {entries.length === 0 ? (
+        <p className="text-muted-foreground text-sm">{t("settings.table.empty")}</p>
+      ) : (
+        <ul className="w-full divide-y rounded-lg border">
+          {entries.map((entry, index) => {
+            const suffix = String(entry.suffix ?? "")
+            const summary = entrySummary(table, entry)
+            return (
+              <li key={`${suffix}-${index}`} className="flex flex-wrap items-center gap-x-4 gap-y-1 px-3 py-2">
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="font-mono text-sm break-all">{suffix}</span>
+                  <span className="text-muted-foreground text-sm break-words">{t(summary.key, summary.values)}</span>
+                </span>
+                {writer ? (
+                  <span className="flex gap-1">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      aria-label={t("settings.table.editLabel", { suffix })}
+                      onClick={() => setOpen(index)}
+                    >
+                      {t("settings.table.edit")}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      aria-label={t("settings.table.removeLabel", { suffix })}
+                      onClick={() => put(entries.filter((_, other) => other !== index))}
+                    >
+                      {t("settings.table.remove")}
+                    </Button>
+                  </span>
+                ) : null}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+      {writer ? (
+        <Button variant="outline" size="sm" onClick={() => setOpen("new")}>
+          {t(`settings.table.add.${table}`)}
+        </Button>
+      ) : null}
+      {open !== null ? (
+        <EntryDialog
+          table={table}
+          entry={open === "new" ? undefined : entries[open]}
+          onClose={() => setOpen(null)}
+          onDone={(entry) => {
+            put(open === "new" ? [...entries, entry] : entries.map((old, index) => (index === open ? entry : old)))
+            setOpen(null)
+          }}
+        />
+      ) : null}
+    </div>
+  )
+}
+
+// The input of a table field: the JSON text of the draft, or of the value.
+export function tableInput(field: SettingField, value: unknown, input: string | boolean): string {
+  return typeof input === "string" ? input : String(inputOf(field, value))
+}
+
+type EntryDialogProps = {
+  table: TableKey
+  // The entry to edit, or none for a new entry.
+  entry: Entry | undefined
+  onClose: () => void
+  onDone: (entry: Entry) => void
+}
+
+// One entry of a list of tables, in a dialog. "Done" puts it in the list of
+// the form, and the save of the form sends it.
+function EntryDialog({ table, entry, onClose, onDone }: EntryDialogProps) {
+  const { t } = useTranslation()
+  const id = useId()
+  const [inputs, setInputs] = useState<EntryInputs>(() => entryInputs(table, entry))
+  const [errors, setErrors] = useState<Record<string, Phrase>>({})
+  const set = (key: string, input: string | boolean) => setInputs((old) => ({ ...old, [key]: input }))
+  // A note of a forward goes only with an entry that is not validated.
+  const shown = TABLE_MEMBERS[table].filter(
+    (member) => !(table === "forward" && member.key === "note" && inputs.dnssec !== "insecure"),
+  )
+
+  function onSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const sent = table === "forward" && inputs.dnssec !== "insecure" ? { ...inputs, note: "" } : inputs
+    const built = entryOf(table, sent, entry)
+    if (built.ok) onDone(built.entry)
+    else setErrors(built.errors)
+  }
+
+  const suffix = String(entry?.suffix ?? "")
+  return (
+    <Dialog open onOpenChange={(next) => (next ? undefined : onClose())}>
+      <DialogContent className="sm:max-w-lg">
+        <form onSubmit={onSubmit} className="flex flex-col gap-4" noValidate>
+          <DialogHeader>
+            <DialogTitle>
+              {entry ? t(`settings.table.editTitle.${table}`, { suffix }) : t(`settings.table.add.${table}`)}
+            </DialogTitle>
+            <DialogDescription>{t(`settings.table.about.${table}`)}</DialogDescription>
+          </DialogHeader>
+          {shown.map((member) => (
+            <MemberField
+              key={member.key}
+              id={`${id}-${member.key}`}
+              table={table}
+              member={member}
+              input={inputs[member.key] ?? ""}
+              error={errors[member.key]}
+              onInput={set}
+            />
+          ))}
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={onClose}>
+              {t("feedback.cancel")}
+            </Button>
+            <Button type="submit">{t("settings.table.done")}</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+type MemberFieldProps = {
+  id: string
+  table: TableKey
+  member: Member
+  input: string | boolean
+  error: Phrase | undefined
+  onInput: (key: string, input: string | boolean) => void
+}
+
+function MemberField({ id, table, member, input, error, onInput }: MemberFieldProps) {
+  const { t } = useTranslation()
+  const names = `settingsTableMembers.${table}.${member.key}`
+  const help = `${id}-help`
+  const common = { id, "aria-invalid": error ? true : undefined, "aria-describedby": help }
+  const text = String(input)
+  let control: React.ReactNode
+  switch (member.kind) {
+    case "switch":
+      control = <Switch {...common} checked={input === true} onCheckedChange={(on) => onInput(member.key, on)} />
+      break
+    case "choice":
+      control = (
+        <NativeSelect {...common} value={text} onChange={(event) => onInput(member.key, event.target.value)}>
+          {(member.choices ?? []).map((word) => (
+            <NativeSelectOption key={word} value={word}>
+              {word}
+            </NativeSelectOption>
+          ))}
+        </NativeSelect>
+      )
+      break
+    case "list":
+      control = (
+        <Textarea
+          {...common}
+          className="font-mono"
+          rows={Math.max(3, text.split("\n").length + 1)}
+          spellCheck={false}
+          value={text}
+          onChange={(event) => onInput(member.key, event.target.value)}
+        />
+      )
+      break
+    case "time":
+      control = (
+        <TextInput
+          {...common}
+          type="datetime-local"
+          className="w-fit"
+          value={text}
+          onChange={(event) => onInput(member.key, event.target.value)}
+        />
+      )
+      break
+    default:
+      control = (
+        <TextInput
+          {...common}
+          className={member.key === "note" ? undefined : "font-mono"}
+          spellCheck={member.key === "note"}
+          value={text}
+          onChange={(event) => onInput(member.key, event.target.value)}
+        />
+      )
+  }
+  return (
+    <Field data-invalid={error ? true : undefined}>
+      <FieldLabel htmlFor={id}>{t(`${names}.label`)}</FieldLabel>
+      {control}
+      <FieldDescription id={help}>{t(`${names}.help`)}</FieldDescription>
+      {error ? <FieldError>{t(error.key, error.values)}</FieldError> : null}
+    </Field>
+  )
+}
+
+function parse(text: string): unknown {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return []
+  }
+}

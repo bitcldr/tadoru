@@ -8,6 +8,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import { fieldsOf, SECTIONS, type SettingsFile } from "../../../lib/settings/fields.ts"
+import { TABLE_MEMBERS } from "../../../lib/settings/tables.ts"
 import { english, wordsTable } from "../../helpers.ts"
 
 const FORMS = "docs/04-server/01-forms.md"
@@ -72,4 +73,16 @@ for (const file of ["server", "node"] as const) {
 test("the empty pages of the DNS and This node settings are gone", () => {
   assert.equal(english("emptyPage.dns"), undefined)
   assert.equal(english("emptyPage.node"), undefined)
+})
+
+test("each member of an entry of a list of tables has a label and a help that are not empty", () => {
+  for (const [table, members] of Object.entries(TABLE_MEMBERS)) {
+    for (const member of members) {
+      for (const part of ["label", "help"]) {
+        const text = english(`settingsTableMembers.${table}.${member.key}.${part}`)
+        assert.equal(typeof text, "string", `${table}.${member.key}.${part}`)
+        assert.notEqual((text as string).trim(), "", `${table}.${member.key}.${part}`)
+      }
+    }
+  }
 })

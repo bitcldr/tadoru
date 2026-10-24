@@ -7,6 +7,7 @@
 import type { SettingValue } from "../api/settings.ts"
 import type { Phrase } from "../phrase.ts"
 import type { Field } from "./fields.ts"
+import { entriesOf } from "./tables.ts"
 
 // The answer of GET /api/server or /api/node, by setting name. A value can be
 // null, and a table is an array of objects.
@@ -37,11 +38,12 @@ export function flatten(answer: Answer): Record<string, unknown> {
 }
 
 // The input of a value. A list joins its entries with a line break. A null
-// gives an empty input, or an off switch. A table shows in its own read-only
-// view, so it has no input.
+// gives an empty input, or an off switch. A table, a list of tables, keeps
+// its entries as JSON text, and the dialog of an entry writes it (C3).
 export function inputOf(field: Field, value: unknown): string | boolean {
   if (field.kind === "switch") return value === true
-  if (value === null || value === undefined || field.kind === "table") return ""
+  if (field.kind === "table") return JSON.stringify(entriesOf(value))
+  if (value === null || value === undefined) return ""
   if (Array.isArray(value)) return value.map(String).join("\n")
   return String(value)
 }
@@ -66,7 +68,7 @@ export function valueOf(field: Field, input: Input): Parsed {
     case "ports":
       return { ok: true, value: linesOf(text).map((line) => (DIGITS.test(line) ? Number(line) : line)) }
     case "table":
-      return { ok: false, problem: { key: "settings.tableReadOnly", values: { file: `${field.file}.toml` } } }
+      return { ok: true, value: tableValue(text) }
     default:
       return { ok: true, value: text }
   }
@@ -106,6 +108,25 @@ export function sameValue(a: unknown, b: unknown): boolean {
   return false
 }
 
+// The entries of the JSON text of a table input. The dialog writes the text,
+// so a text that does not parse gives no entry.
+function tableValue(text: string): SettingValue {
+  try {
+    return entriesOf(JSON.parse(text)) as unknown as SettingValue
+  } catch {
+    return []
+  }
+}
+
+// One entry of a list as text. An entry of a list of tables gives its suffix,
+// then where it goes or when it ends: "home.lan: 192.168.1.1, 10.0.0.1".
+function entryText(entry: unknown): string {
+  if (!isObject(entry)) return String(entry)
+  const head = String(entry.suffix ?? "")
+  const tail = Array.isArray(entry.to) ? entry.to.map(String).join(", ") : String(entry.until ?? "")
+  return tail === "" ? head : `${head}: ${tail}`
+}
+
 // Each line that is not blank, trimmed.
 function linesOf(text: string): string[] {
   return text
@@ -133,7 +154,7 @@ export function valueShape(value: unknown): ValueShape {
   if (typeof value === "boolean") return { kind: "switch", on: value }
   if (value === null || value === undefined || value === "") return { kind: "notSet" }
   if (Array.isArray(value)) {
-    return value.length === 0 ? { kind: "notSet" } : { kind: "list", entries: value.map((entry) => String(entry)) }
+    return value.length === 0 ? { kind: "notSet" } : { kind: "list", entries: value.map(entryText) }
   }
   return { kind: "text", text: String(value) }
 }

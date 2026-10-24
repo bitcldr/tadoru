@@ -87,14 +87,14 @@ test("ports joins numbers and ranges with a line break, both ways", () => {
   assert.deepEqual(valueOf(ports, "53\n8000-8100"), { ok: true, value: [53, "8000-8100"] })
 })
 
-test("a table gives no input and no value", () => {
+test("a table keeps its entries as JSON text, both ways", () => {
   const forward = field("forward")
-  assert.equal(inputOf(forward, [{ zone: "lan", to: ["192.0.2.1"] }]), "")
-  assert.equal(inputOf(forward, null), "")
-  assert.deepEqual(valueOf(forward, ""), {
-    ok: false,
-    problem: { key: "settings.tableReadOnly", values: { file: "server.toml" } },
-  })
+  const entries = [{ suffix: "home.lan", to: ["192.0.2.1"] }]
+  assert.equal(inputOf(forward, entries), JSON.stringify(entries))
+  assert.equal(inputOf(forward, null), "[]")
+  assert.deepEqual(valueOf(forward, JSON.stringify(entries)), { ok: true, value: entries })
+  assert.deepEqual(valueOf(forward, "not json"), { ok: true, value: [] })
+  assert.deepEqual(valueOf(forward, '[1, "x", {"suffix": "a"}]'), { ok: true, value: [{ suffix: "a" }] })
 })
 
 test("a whole field refuses text that is not a whole number", () => {
@@ -205,4 +205,18 @@ test("shownInput shows the default for a null input, and the input otherwise", (
   assert.equal(shownInput(ruled("listen"), null), "127.0.0.1:5300")
   assert.equal(shownInput(ruled("name"), null), "")
   assert.equal(shownInput(ruled("max_retries"), "7"), "7")
+})
+
+test("valueShape gives an entry of a list of tables as its suffix and where it goes or when it ends", () => {
+  assert.deepEqual(
+    valueShape([
+      { suffix: "home.lan", to: ["192.168.1.1", "10.0.0.1"] },
+      { suffix: "broken.example", until: "2026-10-25T18:00:00Z" },
+      { suffix: "bare.lan" },
+    ]),
+    {
+      kind: "list",
+      entries: ["home.lan: 192.168.1.1, 10.0.0.1", "broken.example: 2026-10-25T18:00:00Z", "bare.lan"],
+    },
+  )
 })

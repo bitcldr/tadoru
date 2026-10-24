@@ -11,6 +11,7 @@ import {
   type SettingsFile,
 } from "../../../lib/settings/fields.ts"
 import { rulesOf, withRules } from "../../../lib/settings/rules.ts"
+import { TABLE_MEMBERS } from "../../../lib/settings/tables.ts"
 import { readFixture } from "../../helpers.ts"
 
 type Property = {
@@ -191,13 +192,14 @@ test("fieldsOf gives only the entries of its file", () => {
   assert.equal(fieldsOf("server").length + fieldsOf("node").length, FIELDS.length)
 })
 
-test("readOnly is true only for forward, negative_trust_anchor, api_listen and console_listen", () => {
+test("readOnly is true only for api_listen and console_listen", () => {
   const keys = FIELDS.filter((field) => field.readOnly).map((field) => field.key)
-  assert.deepEqual(keys.sort(), ["api_listen", "console_listen", "forward", "negative_trust_anchor"])
+  assert.deepEqual(keys.sort(), ["api_listen", "console_listen"])
 })
 
-test("each table field is read-only", () => {
-  assert.ok(FIELDS.filter((field) => field.kind === "table").every((field) => field.readOnly))
+test("each table field is a list of tables of lib/settings/tables.ts", () => {
+  const keys = FIELDS.filter((field) => field.kind === "table").map((field) => field.key)
+  assert.deepEqual(keys.sort(), Object.keys(TABLE_MEMBERS).sort())
 })
 
 test("only a whole field has a unit, and its description names that unit", () => {
