@@ -198,6 +198,26 @@ fn head_in(
     }
 }
 
+/// The version of the records of zone `id` that the record `record` of a revision gives, were its
+/// head the place `place` of that revision with the history `history` of its journal and the
+/// header base `header_base` (ADR-095 Decision 7): the version that the view of that revision
+/// gives once the head is there. `listed` says whether the record lists the zone at its files with
+/// no anchor. `None` where the record holds no file of the zone. The recovery of a start builds the
+/// answer of a change from it, with the files of the revision of its row (task 8b1c).
+// The settlement after the replay reads it from task 8b1d on.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) fn version_in_record(
+    record: &crate::ConfigGeneration,
+    id: &zone::ZoneId,
+    listed: bool,
+    (place, history, header_base): (JournalPlace, [u8; 32], u64),
+) -> Option<String> {
+    let inputs = inputs_of(record);
+    let zone = inputs.get(id)?;
+    let head = head_in(Some(zone), listed, place, history, header_base);
+    Some(version_with(id, &zone.files, head))
+}
+
 /// What a view says after a writer that panicked under the lock.
 const LOST: &str = "a writer of the configuration failed while it held the zones, so their state \
                     is not known until the next writer builds it again";
