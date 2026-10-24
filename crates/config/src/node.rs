@@ -437,6 +437,36 @@ impl Node {
         &self.api_client_header
     }
 
+    /// The settings of this revision whose change waits for a restart, given what the process
+    /// serves, in the order of [`Node::RULES`]. Each has `Applies::SometimesAfterRestart` there.
+    ///
+    /// A recorder that runs keeps its address, so another address or none waits. A recorder that
+    /// does not run yet starts at the commit. An address of `listen` that is served keeps its
+    /// sockets, so another count of `udp_workers` for it waits, and a new address takes the count
+    /// at once. The clock gate only shortens its window, so a longer window waits.
+    pub fn waits_for_restart(&self, serving: &tadoru_core::Serving) -> Vec<&'static str> {
+        let mut waiting = Vec::new();
+        if serving
+            .metrics
+            .is_some_and(|running| self.metrics_listen != Some(running))
+        {
+            waiting.push("metrics_listen");
+        }
+        let workers = self.udp_workers.count();
+        if self.listen.iter().any(|address| {
+            serving
+                .udp_workers
+                .get(address)
+                .is_some_and(|served| *served != workers)
+        }) {
+            waiting.push("udp_workers");
+        }
+        if self.clock_grace() > serving.clock_grace {
+            waiting.push("clock_grace_minutes");
+        }
+        waiting
+    }
+
     /// How many UDP workers can be asked for. Past the top the sockets cost
     /// more than the parallelism returns, and a typed-in 10000 is a mistake
     /// either way. Zero is the file's way of writing "one per core".
@@ -3442,5 +3472,246 @@ mod tests {
         assert_eq!(error.setting.as_deref(), Some("exclude_ports[0]"));
         let error = parse("exclude_ports = [\"eight\"]").unwrap_err();
         assert_eq!(error.setting.as_deref(), Some("exclude_ports[0]"));
+    }
+
+    /// What a process that started with `node` serves.
+    fn serving_of(node: &Node) -> tadoru_core::Serving {
+        let workers = node.udp_workers().count();
+        tadoru_core::Serving {
+            metrics: node.metrics_listen(),
+            udp_workers: node.listen().iter().map(|at| (*at, workers)).collect(),
+            clock_grace: node.clock_grace(),
+        }
+    }
+
+    /// What waits for a restart when `after` follows `before`.
+    fn waits(before: &str, after: &str) -> Vec<&'static str> {
+        let before = parse(before).unwrap_or_else(|error| panic!("{before:?}: {error}"));
+        let after = parse(after).unwrap_or_else(|error| panic!("{after:?}: {error}"));
+        after.waits_for_restart(&serving_of(&before))
+    }
+
+    /// A TLS listener with its two files, which several settings need beside them.
+    const TLS: &str = "tls_listen = [\"127.0.0.1:853\"]\n\
+                       tls_certificate_file = \"/etc/tadoru/tls/chain.pem\"\n\
+                       tls_private_key_file = \"/etc/tadoru/tls/key.pem\"\n";
+
+    /// An order of one certificate. A name of a certificate is checked with an order, and an order
+    /// needs the terms, a TLS listener and the place of its challenge.
+    const ACME: &str = "acme_terms_agreed = true\ntls_listen = [\"127.0.0.1:853\"]\n\
+                        acme_http_listen = [\"127.0.0.1:80\"]\nacme_names = [\"dns.example.com\"]\n";
+
+    /// One change of each setting of `node.toml`, as the line that the revision writes. The key of
+    /// the line is the setting. A setting that gains a rule gains a line here, or the test below
+    /// names it.
+    const CHANGES: &[&str] = &[
+        "name = \"dns1\"",
+        "listen = [\"127.0.0.1:5301\"]",
+        "tls_listen = [\"127.0.0.1:854\"]",
+        "tls_certificate_file = \"/etc/tadoru/tls/other.pem\"",
+        "tls_private_key_file = \"/etc/tadoru/tls/other.pem\"",
+        "acme_names = [\"doh.example.com\"]",
+        "acme_directory = \"letsencrypt-staging\"",
+        "acme_terms_agreed = true",
+        "acme_contact = [\"mailto:ops@example.com\"]",
+        "acme_challenge = \"dns-01\"",
+        "acme_http_listen = [\"127.0.0.1:80\"]",
+        "acme_dns01_skip = [\"192.0.2.1\"]",
+        "https_listen = [\"127.0.0.1:443\"]",
+        "http_listen = [\"127.0.0.1:8080\"]",
+        "http_socket = true",
+        "http_path = \"/query\"",
+        "http_trust = [\"10.0.0.0/8\"]",
+        "http_client_header = \"X-Real-IP\"",
+        "quic_listen = [\"127.0.0.1:853\"]",
+        "http3_listen = [\"127.0.0.1:443\"]",
+        "quic_idle_timeout_seconds = 60",
+        "quic_max_streams = 200",
+        "quic_backlog = 512",
+        "tls_server_name = \"dns.example.net\"",
+        "advertise_encrypted = false",
+        "allow_recursion = [\"10.0.0.0/8\"]",
+        "encrypted_allow_recursion = [\"10.0.0.0/8\"]",
+        "rate_bypass = [\"10.0.0.0/8\"]",
+        "ecs_trust = [\"10.0.0.0/8\"]",
+        "proxy_protocol_from = [\"10.0.0.1\"]",
+        "metrics_listen = \"\"",
+        "console_listen = [\"127.0.0.1:9443\"]",
+        "api_listen = [\"127.0.0.1:8053\"]",
+        "api_trust = [\"10.0.0.1\"]",
+        "api_client_header = \"X-Real-IP\"",
+        "udp_workers = 3",
+        "exclude_ports = [8080]",
+        "outbound_addresses = [\"192.0.2.1\"]",
+        "cache_snapshot_minutes = 7",
+        "clock_grace_names = [\"time.example\"]",
+        "clock_grace_minutes = 20",
+        "clock_synchronized_file = \"/run/synchronized\"",
+        "log_level = \"debug\"",
+        "log_format = \"json\"",
+    ];
+
+    /// The lines that the check of `setting` needs beside it, before the change.
+    fn beside(setting: &str) -> &'static str {
+        match setting {
+            "tls_listen"
+            | "tls_certificate_file"
+            | "tls_private_key_file"
+            | "https_listen"
+            | "quic_listen"
+            | "http3_listen"
+            | "tls_server_name"
+            | "console_listen"
+            | "api_listen" => TLS,
+            "acme_names" | "acme_directory" | "acme_contact" => ACME,
+            "acme_dns01_skip" => "acme_challenge = \"dns-01\"\n",
+            "udp_workers" => "udp_workers = 2\n",
+            _ => "",
+        }
+    }
+
+    /// The key of a line of `node.toml`.
+    fn key(line: &str) -> &str {
+        line.split(" = ").next().unwrap_or(line)
+    }
+
+    /// `waits_for_restart` and `Node::RULES` cannot drift. The change of each setting, against what
+    /// a process of the revision before it serves, names that setting alone where its rule has
+    /// `SometimesAfterRestart`, and names nothing where it has not. So a rule that loses its
+    /// restart or gains one fails here, and so does a name that no such rule gives.
+    #[test]
+    fn the_settings_that_wait_are_the_rules_that_say_so() {
+        let mut changed: Vec<&str> = CHANGES.iter().map(|line| key(line)).collect();
+        let mut ruled: Vec<&str> = Node::RULES.iter().map(|rule| rule.setting).collect();
+        changed.sort_unstable();
+        ruled.sort_unstable();
+        assert_eq!(
+            changed, ruled,
+            "each rule has one change, and each change a rule"
+        );
+
+        for rule in Node::RULES {
+            let setting = rule.setting;
+            let line = CHANGES
+                .iter()
+                .find(|line| key(line) == setting)
+                .expect("each rule has a change");
+            let before = beside(setting);
+            // The line takes the place of the line of the same key, where `before` has one.
+            let mut after: String = before
+                .lines()
+                .filter(|kept| key(kept) != setting)
+                .map(|kept| format!("{kept}\n"))
+                .collect();
+            after.push_str(line);
+            let old = parse(before).unwrap_or_else(|error| panic!("{before:?}: {error}"));
+            let new = parse(&after).unwrap_or_else(|error| panic!("{after:?}: {error}"));
+            assert_ne!(old, new, "{setting}: the change changes nothing");
+            let expected: &[&str] = match rule.applies {
+                Applies::SometimesAfterRestart => &[setting],
+                Applies::AtOnce => &[],
+            };
+            let named = new.waits_for_restart(&serving_of(&old));
+            assert_eq!(named, expected, "{setting}: {after:?}");
+        }
+    }
+
+    /// Each of the three settings names a restart where the process cannot follow the revision,
+    /// and nothing where it can.
+    #[test]
+    fn a_restart_is_named_where_it_is_due() {
+        let on = "metrics_listen = \"127.0.0.1:9153\"\n";
+        assert_eq!(waits(on, "metrics_listen = \"\""), ["metrics_listen"]);
+        assert_eq!(
+            waits(on, "metrics_listen = \"127.0.0.1:9154\""),
+            ["metrics_listen"]
+        );
+        assert!(waits(on, on).is_empty(), "the same address");
+        let off = "metrics_listen = \"\"\n";
+        assert!(waits(off, on).is_empty(), "a recorder starts at the commit");
+
+        let served = "listen = [\"127.0.0.1:5300\"]\nudp_workers = 2\n";
+        assert_eq!(
+            waits(served, "listen = [\"127.0.0.1:5300\"]\nudp_workers = 3\n"),
+            ["udp_workers"]
+        );
+        assert!(
+            waits(served, "listen = [\"127.0.0.1:5301\"]\nudp_workers = 3\n").is_empty(),
+            "a new address takes the new count"
+        );
+        assert!(
+            waits(
+                served,
+                "listen = [\"127.0.0.1:5300\", \"127.0.0.1:5301\"]\nudp_workers = 2\n"
+            )
+            .is_empty(),
+            "a new address with the count that runs"
+        );
+
+        let ten = "clock_grace_minutes = 10\n";
+        assert_eq!(
+            waits(ten, "clock_grace_minutes = 11"),
+            ["clock_grace_minutes"]
+        );
+        assert!(waits(ten, "clock_grace_minutes = 9").is_empty(), "shorter");
+        assert!(waits(ten, ten).is_empty(), "the same window");
+    }
+
+    /// The same, against what runs rather than what a revision asked for: the counts that each
+    /// bind took, a recorder that did not install, and a bind that failed.
+    #[test]
+    fn a_restart_is_named_against_what_runs() {
+        let a = SocketAddr::from(([127, 0, 0, 1], 5300));
+        let b = SocketAddr::from(([127, 0, 0, 1], 5301));
+        let running = |metrics: Option<SocketAddr>, udp_workers: &[(SocketAddr, usize)]| {
+            tadoru_core::Serving {
+                metrics,
+                udp_workers: udp_workers.iter().copied().collect(),
+                clock_grace: std::time::Duration::from_secs(600),
+            }
+        };
+        let both = "listen = [\"127.0.0.1:5300\", \"127.0.0.1:5301\"]\n";
+        let three = parse(&format!(
+            "{both}udp_workers = 3\nmetrics_listen = \"127.0.0.1:9153\""
+        ))
+        .unwrap();
+        assert_eq!(
+            three.waits_for_restart(&running(None, &[(a, 2), (b, 3)])),
+            ["udp_workers"],
+            "one of two addresses runs another count"
+        );
+        assert!(
+            three
+                .waits_for_restart(&running(None, &[(b, 3)]))
+                .is_empty(),
+            "an address whose bind failed is bound at the next commit"
+        );
+        assert!(
+            three.waits_for_restart(&running(None, &[])).is_empty(),
+            "a recorder that did not install starts at the next commit"
+        );
+
+        // The count of cores moved since the bind, and a restart takes the new one.
+        let cores = Workers::PerCore.count();
+        let per_core = parse(&format!("{both}udp_workers = 0")).unwrap();
+        assert_eq!(
+            per_core.waits_for_restart(&running(None, &[(a, cores + 1)])),
+            ["udp_workers"]
+        );
+        assert!(
+            per_core
+                .waits_for_restart(&running(None, &[(a, cores)]))
+                .is_empty()
+        );
+
+        let all = parse(&format!(
+            "{both}udp_workers = 3\nmetrics_listen = \"\"\nclock_grace_minutes = 11"
+        ))
+        .unwrap();
+        let on = Some(SocketAddr::from(([127, 0, 0, 1], 9153)));
+        assert_eq!(
+            all.waits_for_restart(&running(on, &[(a, 2)])),
+            ["metrics_listen", "udp_workers", "clock_grace_minutes"]
+        );
     }
 }
