@@ -353,7 +353,7 @@ changes a type.
       with no `Info`. The OpenAPI entry, `PATHS`, and `manual/api.md` written again.
       `manual/install.md` says that a build from source sets `TADORU_COMMIT` to give the build its
       commit.
-- [ ] The image build: `ARG TADORU_COMMIT` in `packaging/Dockerfile`, and the build argument in
+- [x] The image build: `ARG TADORU_COMMIT` in `packaging/Dockerfile`, and the build argument in
       `nightly-images.yml` and `packaging.yml`, whose check of `--version` then finds the hash.
       `manual/building.md` names the variable.
 - [ ] `name` in `node.toml`: the raw field, the check, the default file, `Node::name`, the host
