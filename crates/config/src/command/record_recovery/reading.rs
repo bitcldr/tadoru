@@ -25,13 +25,11 @@ pub(super) enum End {
     Damaged,
 }
 
-/// What a start read of the file of the current journal of a zone, once for every row of it: the
-/// id and the base of its header, each whole frame by its sequence and by the digest of its
-/// command, and how it ends.
+/// What a start read of the file of the current journal of a zone, once for every row of it: its
+/// header, each whole frame by its sequence and by the digest of its command, and how it ends.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct FileOf {
-    journal: [u8; 16],
-    base: u64,
+    header: zone::journal::Header,
     frames: BTreeMap<u64, Frame>,
     by_digest: HashMap<[u8; 16], Vec<u64>>,
     pub(super) end: End,
@@ -57,14 +55,12 @@ impl FileOf {
             zone::journal::End::Short { .. } => End::Short,
             zone::journal::End::Damaged { .. } => End::Damaged,
         };
-        Self::new(reading.header.id.octets(), reading.header.base, frames, end)
+        Self::new(reading.header.clone(), frames, end)
     }
 
-    /// The file of journal `journal` with the header base `base`, the whole frames `frames` and
-    /// the end `end`.
+    /// The file with the header `header`, the whole frames `frames` and the end `end`.
     pub(super) fn new(
-        journal: [u8; 16],
-        base: u64,
+        header: zone::journal::Header,
         frames: BTreeMap<u64, Frame>,
         end: End,
     ) -> Self {
@@ -73,8 +69,7 @@ impl FileOf {
             by_digest.entry(frame.digest).or_default().push(*sequence);
         }
         Self {
-            journal,
-            base,
+            header,
             frames,
             by_digest,
             end,
@@ -83,12 +78,12 @@ impl FileOf {
 
     /// The id of the journal that the file holds.
     pub(super) fn journal(&self) -> [u8; 16] {
-        self.journal
+        self.header.id.octets()
     }
 
     /// The base of its header.
     pub(super) fn base(&self) -> u64 {
-        self.base
+        self.header.base
     }
 
     /// The whole frame at `sequence`, where the file holds one.
@@ -98,7 +93,11 @@ impl FileOf {
 
     /// The sequence of the last whole frame, or the base where the file holds none.
     pub(super) fn last(&self) -> u64 {
-        self.frames.keys().next_back().copied().unwrap_or(self.base)
+        self.frames
+            .keys()
+            .next_back()
+            .copied()
+            .unwrap_or(self.header.base)
     }
 
     /// The sequences of the whole frames of the command with `digest`, in order.

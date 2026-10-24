@@ -54,7 +54,14 @@ pub(super) fn frame(digest: [u8; 16], kind: Kind, sequence: u64) -> (u64, Frame)
 /// The file of journal `journal`, with the base `base`, the frames `frames` and the end `end`.
 pub(super) fn file(journal: u8, base: u64, frames: &[(u64, Frame)], end: End) -> FileOf {
     let frames: BTreeMap<u64, Frame> = frames.iter().copied().collect();
-    FileOf::new([journal; 16], base, frames, end)
+    let header = zone::journal::Header {
+        zone: zone::ZoneId::new(ZONE).unwrap(),
+        id: zone::journal::JournalId::new([journal; 16]),
+        base,
+        base_checksum: [0; 32],
+        replacement: None,
+    };
+    FileOf::new(header, frames, end)
 }
 
 /// The frames 1 and 2 of another command, and then `last` at 3.

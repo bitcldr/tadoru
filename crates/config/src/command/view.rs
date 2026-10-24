@@ -158,23 +158,44 @@ fn version_head(
     else {
         return None;
     };
-    let marked = listed
-        .inputs
-        .get(id)
+    let listed_here = listed.zones.iter().any(|(listed, _)| listed == id);
+    Some(match at < revision {
+        true => VersionHead::Files,
+        false => head_in(
+            listed.inputs.get(id),
+            listed_here,
+            place,
+            history,
+            header_base,
+        ),
+    })
+}
+
+/// What the version of the records of a zone names of a head at `place` of its revision, with the
+/// history `history` of its journal up to `place` and the base `header_base` of the header of that
+/// journal, where the record of the revision gives the zone `inputs` and `listed` says whether it
+/// lists the zone at its files with no anchor: the files where it lists it, or where its marks are
+/// at the head, and else the journal after the base of the marks where they name the journal, or
+/// after the header base. The view and the recovery of a start read one rule.
+fn head_in(
+    inputs: Option<&Inputs>,
+    listed: bool,
+    place: JournalPlace,
+    history: [u8; 32],
+    header_base: u64,
+) -> VersionHead {
+    let marked = inputs
         .and_then(|inputs| inputs.marked)
         .filter(|(journal, _)| *journal == place.journal)
         .map(|(_, base)| base);
-    let files = at < revision
-        || listed.zones.iter().any(|(listed, _)| listed == id)
-        || marked == Some(place.sequence);
-    Some(match files {
+    match listed || marked == Some(place.sequence) {
         true => VersionHead::Files,
         false => VersionHead::Journal {
             place,
             base: marked.unwrap_or(header_base),
             history,
         },
-    })
+    }
 }
 
 /// What a view says after a writer that panicked under the lock.
@@ -251,40 +272,48 @@ impl ZoneView {
     /// revision and `head`.
     fn version_of(&self, id: &zone::ZoneId, head: VersionHead) -> Option<String> {
         let files = &self.listed.as_ref()?.inputs.get(id)?.files;
-        let field = |hasher: &mut sha2::Sha256, bytes: &[u8]| {
-            hasher.update(u64::try_from(bytes.len()).unwrap_or(u64::MAX).to_le_bytes());
-            hasher.update(bytes);
-        };
-        let mut hasher = sha2::Sha256::new();
-        hasher.update(b"tadoru/records-version/3");
-        field(&mut hasher, id.as_str().as_bytes());
-        hasher.update(u64::try_from(files.len()).unwrap_or(u64::MAX).to_le_bytes());
-        for (path, digest) in files {
-            field(&mut hasher, path.as_os_str().as_encoded_bytes());
-            hasher.update(digest);
-        }
-        match head {
-            VersionHead::Files => hasher.update([0]),
-            VersionHead::Journal {
-                place,
-                base,
-                history,
-            } => {
-                hasher.update([1]);
-                hasher.update(place.journal);
-                hasher.update(base.to_le_bytes());
-                hasher.update(place.sequence.to_le_bytes());
-                hasher.update(history);
-            }
-        }
-        let digest: [u8; 32] = hasher.finalize().into();
-        Some(
-            digest[..16]
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect(),
-        )
+        Some(version_with(id, files, head))
     }
+}
+
+/// The version of the records of zone `id` with the files `files` of its directory, each with its
+/// digest, in the order of the paths, and `head` (ADR-095 Decision 7).
+fn version_with(
+    id: &zone::ZoneId,
+    files: &[(std::path::PathBuf, [u8; 32])],
+    head: VersionHead,
+) -> String {
+    let field = |hasher: &mut sha2::Sha256, bytes: &[u8]| {
+        hasher.update(u64::try_from(bytes.len()).unwrap_or(u64::MAX).to_le_bytes());
+        hasher.update(bytes);
+    };
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(b"tadoru/records-version/3");
+    field(&mut hasher, id.as_str().as_bytes());
+    hasher.update(u64::try_from(files.len()).unwrap_or(u64::MAX).to_le_bytes());
+    for (path, digest) in files {
+        field(&mut hasher, path.as_os_str().as_encoded_bytes());
+        hasher.update(digest);
+    }
+    match head {
+        VersionHead::Files => hasher.update([0]),
+        VersionHead::Journal {
+            place,
+            base,
+            history,
+        } => {
+            hasher.update([1]);
+            hasher.update(place.journal);
+            hasher.update(base.to_le_bytes());
+            hasher.update(place.sequence.to_le_bytes());
+            hasher.update(history);
+        }
+    }
+    let digest: [u8; 32] = hasher.finalize().into();
+    digest[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// The state of one zone of an operator at one moment.
