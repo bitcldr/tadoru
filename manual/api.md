@@ -1504,6 +1504,96 @@ curl -s --unix-socket $S -H "$A" \
 }
 ```
 
+### POST /api/zones/{id}/records
+
+Change the records of a zone: records to add, remove, turn off and turn on, and the lifetime of
+a whole set.
+
+The request states the records that you want. Each line acts where the zone is not yet as it
+says, and is in effect where it is, so the same request again changes nothing. A line is one
+record in the form that `GET /api/zones/{id}/records` gives in `record`, with every name
+absolute: an add with no lifetime takes the lifetime of its set, an add with one must have it,
+and `set_ttl` is the one way to change the lifetime of a set that the zone serves. A removal and
+a turn off or on take a line with or without its lifetime. The change goes into the journal of
+the zone as one transaction, and moves its serial once. It is not an RFC 2136 update: a line
+that an update would pass over is a `422` that names the line, and nothing changes.
+
+Every request needs an `Idempotency-Key` that names the change. A request again with the key
+gets the first answer, its status, its body and its `ETag`, for 24 hours after it settled,
+whatever `If-Match` it sends. A request with other lines under the key is `422` `key-reused`,
+which shows the first answer. A `429` or a `503` keeps nothing, so the same key can still land.
+After a restore, every key is new. A large correction of the clock can end the window of a key
+early, and a request again after that is a new change, which only a concrete `If-Match` guards.
+
+`If-Match` is optional. It takes the `ETag` of `GET /api/zones/{id}/records`, the version of the
+records of the zone, which only a change of that zone moves. A console sends it, because a
+removal with a typo in its data reads as `in_effect`, and only the version says that the
+console read the zone that it changes. A version that moved is a `409` `version-moved`, and so
+is an `If-Match` that is an empty list, which matches no version; the routes of the
+configuration answer an empty list with `400`. `*` means whatever is current. The quiet
+checkpoint of a zone moves its version too, so a console that edits again after it gets one
+`409` and reads again.
+
+Role: `operator` or `admin`, or the server's own uid or root on the socket.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `id` | string | yes | The id of the zone, the name of its directory under `zones/` |
+| header | `idempotency-key` | string | yes | Names this change: 1 to 255 octets of visible ASCII, sent the same way each time. A request again with it gets the first answer |
+| header | `if-match` | string | no | The ETag of `GET /api/zones/{id}/records`, or a list of such tags. The change goes on only where one of them is the version of the records now |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
+| body | `add` | array of string | no | Records to add. A line with no lifetime takes the lifetime of its set; a line with one must have the lifetime of its set. |
+| body | `remove` | array of string | no | Records to remove, with or without their lifetime. |
+| body | `set_ttl` | array of [`SetTtl`](#schema-setttl) | no | The lifetime of a whole set, the one way to change the lifetime of a record that the zone serves. |
+| body | `turn_off` | array of string | no | Records to turn off: the zone keeps each as an `;off` line and serves nothing of it. |
+| body | `turn_on` | array of string | no | Records turned off to serve again, at the lifetime of their set. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`RecordsChanged`](#schema-recordschanged) as `application/json` | The change landed, or every line was in effect already. The ETag is the version of the records after it. Carries `etag`. |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, or the key or `If-Match` does not read (`bad-request`). Or the body is not one this route can use (`unreadable-body`): JSON that does not read, an unknown field, no line, or a line that is not one record with every name absolute, which `list`, `index` and `excerpt` name. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 404 | [`RecordProblem`](#schema-recordproblem) as `application/problem+json` | This server holds no zone with this id (`not-held`), kept under the key |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`RecordProblem`](#schema-recordproblem) as `application/problem+json` | The records moved since the version of `If-Match` (`version-moved`), or the zone is off (`zone-off`), frozen (`zone-frozen`), at its files with nothing that marks its updates (`zone-listed`), or without its journal (`journal-lost`). Each is kept under the key |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | More than 1,000 lines and `set_ttl` items (`too-many-lines`). Or: The body passes the limit of this route, 1 MiB (`body-too-large`). |
+| 415 | [`RecordProblem`](#schema-recordproblem) as `application/problem+json` | The body is not sent as `application/json` (`wrong-content-type`) |
+| 422 | [`RecordProblem`](#schema-recordproblem) as `application/problem+json` | A rule refuses the change, which `rule` names, with the line where one caused it: of the request alone (`named-twice`, `two-lifetimes`, `soa`, `aname`, `signer-type`, `replaces-itself`), kept nowhere, or of the zone (`kind`, `outside-zone`, `turned-off`, `absent`, `two-lifetimes`, `lifetime-differs`, `replaces-record`, `cname-beside-data`, `data-at-cname`, `last-apex-ns`, `broken`, `change-too-large`, `too-large`, `cross-file`), kept under the key. Or the key names other lines (`key-reused`), with the first answer in `first` |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | A quota of changes in 24 hours is full (`over-quota`). `Retry-After` says when its oldest change leaves the window. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Carries `retry-after`. |
+| 500 | [`RecordProblem`](#schema-recordproblem) as `application/problem+json` | The change did not land, or its outcome is not known: `not-in-journal`, `unknown`, `append-refused` and `unreplayable`, kept under the key. Or a defect of this server, kept nowhere: `row-unread`, `key-collision`, `start-refused` or `internal` |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The change cannot go in now, and nothing is kept: an earlier change has not settled (`unsettled`, with its `command`), a change under this key waits for a start (`recovery-owed`), the audit is full (`audit-full`), too many changes wait or are being read (`too-many-changes`), the change did not settle in the write timeout (`still-writing`), no command id was free (`ids-taken`), the server is stopping (`stopping`), or the zone or the server cannot take it now (`unavailable`). Send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Carries `retry-after`. |
+
+```bash
+curl -s -X POST --unix-socket $S -H "$A" \
+  http://localhost/api/zones/{id}/records
+```
+
+```json
+{
+  "command": "records:5f0c6a8d21e94b7a8c3f1d2e4b6a9c0d:0b1c2d3e4f5061728394a5b6c7d8e9f0",
+  "outcomes": {
+    "add": [
+      "applied",
+      "in_effect"
+    ],
+    "remove": [
+      "applied"
+    ],
+    "set_ttl": [
+      "applied"
+    ],
+    "turn_off": [
+      "applied"
+    ],
+    "turn_on": []
+  },
+  "result": "applied",
+  "serial": 2026102001,
+  "version": "9a1b2c3d4e5f60718293a4b5c6d7e8f9"
+}
+```
+
 ### POST /api/zones/{id}/thaw
 
 Thaw a zone: read its files from the configuration root, check them, and serve them as a new
@@ -3128,6 +3218,14 @@ What the last pass over one source did.
 | `stored` | boolean | no | Whether the content that pass made current also reached the disk. False is a full disk or a permission: the set is serving and a restart will not have it. |
 | `succeeded_at` | integer | no | When the source itself last answered, in seconds since the epoch. A 304 counts, because the origin answered. A recompile of the stored body does not: nothing was asked of the source, and counting it would report a host that has been down for a week as fresh. |
 
+<a id="schema-lineoutcome"></a>
+
+### LineOutcome
+
+What one line did: `applied` where it acted, `in_effect` where the zone was as it says.
+
+One of `applied`, `in_effect`.
+
 <a id="schema-liveness"></a>
 
 ### Liveness
@@ -3457,6 +3555,22 @@ One name or client in a top list.
 | `key` | string | yes | The name or the address, or `other` for everything the list left out. That row is what makes the totals add up. |
 | `queries` | integer | yes | How many queries that name or client accounted for in the range. |
 
+<a id="schema-recordchange"></a>
+
+### RecordChange
+
+The body of a change of records: the records that the operator wants, in five lists. Each line
+is one record in the form that `GET /api/zones/{id}/records` gives in `record`, every name
+absolute. An absent list is empty, and any other field is a `400`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `add` | array of string | no | Records to add. A line with no lifetime takes the lifetime of its set; a line with one must have the lifetime of its set. |
+| `remove` | array of string | no | Records to remove, with or without their lifetime. |
+| `set_ttl` | array of [`SetTtl`](#schema-setttl) | no | The lifetime of a whole set, the one way to change the lifetime of a record that the zone serves. |
+| `turn_off` | array of string | no | Records to turn off: the zone keeps each as an `;off` line and serves nothing of it. |
+| `turn_on` | array of string | no | Records turned off to serve again, at the lifetime of their set. |
+
 <a id="schema-recordline"></a>
 
 ### RecordLine
@@ -3467,6 +3581,56 @@ One record of a zone, as a line of the master file.
 | --- | --- | --- | --- |
 | `off` | boolean | yes | Whether an `;off` line turns the record off, so the zone keeps it and serves nothing of it. |
 | `record` | string | yes | The record: owner, lifetime, class, type and data, with every name absolute. The data is in the text form where the reader of a zone file takes it, and in the generic form of RFC 3597 otherwise, so the line reads back into the same record. |
+
+<a id="schema-recordoutcomes"></a>
+
+### RecordOutcomes
+
+The outcome of each line of each list, in the order sent.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `add` | array of [`LineOutcome`](#schema-lineoutcome) | yes |  |
+| `remove` | array of [`LineOutcome`](#schema-lineoutcome) | yes |  |
+| `set_ttl` | array of [`LineOutcome`](#schema-lineoutcome) | yes |  |
+| `turn_off` | array of [`LineOutcome`](#schema-lineoutcome) | yes |  |
+| `turn_on` | array of [`LineOutcome`](#schema-lineoutcome) | yes |  |
+
+<a id="schema-recordproblem"></a>
+
+### RecordProblem
+
+A problem of the record route that no row keeps (RFC 9457): a refusal of the request alone,
+and an answer that says "send it again". It has the members of a problem that a row keeps, so
+a client reads one shape for every refusal of the route: the rule where the problem is a rule of
+the route, the command where the answer names one, and the line where one line caused it.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `command` | string | no | The command that the answer names, such as the change that a zone owes. |
+| `detail` | string | yes | What went wrong with this request, cut at the last character boundary at or before octet 1,024. |
+| `excerpt` | string | no | The line, cut at the last character boundary at or before octet 200. |
+| `index` | integer | no | The index of that line in its list, in the order sent. |
+| `list` | string | no | The list of the line that caused the problem: `add`, `remove`, `turn_off`, `turn_on` or `set_ttl`. |
+| `rule` | string | no | The rule that the request breaks, where the problem is a rule of the route. |
+| `status` | integer | yes | The HTTP status. |
+| `title` | string | yes | The same sentence for every failure of this kind. |
+| `type` | string | yes | A stable identifier for the kind of failure, as a relative reference. |
+
+<a id="schema-recordschanged"></a>
+
+### RecordsChanged
+
+What a change of records answers where it lands, or where every line is in effect already: the
+octets that the row of its key keeps, which a repeat of the key gets again.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `command` | string | yes | The command of the change: `records:`, the hex of the key and the hex of a draw. |
+| `outcomes` | [`RecordOutcomes`](#schema-recordoutcomes) | yes | One outcome for each line, in the order sent, list by list. |
+| `result` | [`ChangeResult`](#schema-changeresult) | yes | `applied` where at least one line acted, and `unchanged` where every line was in effect. |
+| `serial` | integer | yes | The serial of the SOA of the zone after the change. |
+| `version` | string | no | The version of the records after the change, which the `ETag` carries. Absent only where the server settled the change at a start and could not read the configuration it ran. |
 
 <a id="schema-recordspage"></a>
 
@@ -3670,6 +3834,18 @@ unbounded one is worse than a refusal naming the field.
 | --- | --- | --- | --- |
 | `disabled` | boolean | yes | `true` to turn blocking off, `false` to turn it back on. |
 | `seconds` | integer | no | How long to stay off, from 1 to 86400 seconds. Absent means until an `enable`. Refused together with `disabled: false`, because there is no length to turn blocking on for. |
+
+<a id="schema-setttl"></a>
+
+### SetTtl
+
+The lifetime of the set of `owner` and `type`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `owner` | string | yes | The owner of the set, an absolute name. |
+| `ttl` | integer | yes | The lifetime in seconds, at most 2,147,483,647 (RFC 2181 section 8). |
+| `type` | string | yes | The type of the set, such as `A`, or `TYPE65280`. |
 
 <a id="schema-setup"></a>
 
