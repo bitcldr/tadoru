@@ -1,9 +1,6 @@
 //! The decision of a pending change of records against what a start read of the journal of its
 //! zone (ADR-095 Decision 6, step 1, as ADR-170 amends it). It reads no file and no database.
 
-// The recovery of `recover` reads it from task 8a5a on.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use state::JournalPlace;
 use tadoru_core::CommandId;
 use zone::journal::Kind;

@@ -217,7 +217,12 @@ sessions you have now are the ones you keep.
 commands of those changes in the audit. A restore puts back the stored answers of the archive and
 closes them at once, whatever their time: a settled answer of the archive is never sent again for
 its key, and a change of the archive that was still pending never replays its answer. The commands
-of those changes stay in the audit by its own rules. An archive that carries no `control.sqlite`
+of those changes stay in the audit by its own rules. Closing the answer of a key is not the end of
+its change: a change of the archive that was still pending stays pending after the restore. The
+archive carries no journal, so the restored configuration does not read the journal of the change,
+and nothing says whether it landed. Its zone takes no update, no change of records, no checkpoint,
+no freeze and no thaw until a later build of this server settles the change, and `tadoru health`
+names the zone and the change. An archive that carries no `control.sqlite`
 keeps the one in the state root, and the restore closes the stored answers of that one the same
 way. A restore refuses an archive whose stored answers it cannot close, before it replaces
 anything.

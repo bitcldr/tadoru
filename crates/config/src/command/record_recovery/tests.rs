@@ -20,6 +20,8 @@ use crate::command::updates::tests::{
 use crate::journal::{Journal, new_id};
 use crate::live::Live;
 
+mod pending;
+
 pub(super) fn id() -> zone::ZoneId {
     zone::ZoneId::new("example-test").unwrap()
 }

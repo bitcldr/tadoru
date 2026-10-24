@@ -4628,6 +4628,10 @@ pub struct Recovered {
     /// the journal of its zone disagree (tasks 8a4d and 8a5a). They answer SERVFAIL until the
     /// process ends.
     pub stopped: Vec<(zone::ZoneId, String)>,
+    /// Commands of pending changes of records that the start settled from the journal of their
+    /// zone: `failed` where no frame of the change is at its place, and `unknown` where a cut below
+    /// it or a remake replaced its journal (ADR-095 Decision 6, ADR-170, task 8a5a).
+    pub settled: Vec<CommandId>,
     /// Why the start stops every zone, where the ledger cannot say which journal a change of
     /// records can change (task 8a4f). Every zone answers SERVFAIL until the process ends.
     pub stopped_every: Option<String>,
@@ -4918,6 +4922,7 @@ impl Recovered {
         self.owed_records.is_empty()
             && self.repaired.is_empty()
             && self.stopped.is_empty()
+            && self.settled.is_empty()
             && self.stopped_every.is_none()
             && self.finished.is_empty()
             && self.discarded.is_empty()
@@ -5247,6 +5252,7 @@ impl ConfigManager {
         };
         recovered.thawed = thawed;
         recovered.repaired = rows.repaired;
+        recovered.settled = rows.settled;
         recovered.owed_records.extend(rows.held);
         recovered.stopped.extend(rows.stopped);
         recovered.stopped_every = self.every_zone_stopped().map(|reason| reason.to_string());
