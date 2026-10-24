@@ -158,18 +158,44 @@ script.
 +----------------------------------------------------------------------------+
 | Your account                                                               |
 | dana, Administrator                                                        |
+|                                                                            |
+| [Password] [Tokens]                                                        |
 +----------------------------------------------------------------------------+
-| Password                                                                   |
-|   Current password    [            ]                                       |
-|   New password        [            ]   At least 12 characters.            |
-|   New password again  [            ]                                       |
-|   Changing it ends every session of this account. [Change password]        |
+| Current password                                                           |
+| [                                                       ]                  |
+| New password                                                               |
+| [                                                       ]                  |
+| At least 12 characters.                                                    |
+| New password again                                                         |
+| [                                                       ]                  |
+| [Change password] Changing it ends every session of this account.          |
 +----------------------------------------------------------------------------+
-| Your tokens                                               [New token]      |
+
+?tab=tokens
++----------------------------------------------------------------------------+
+|                                                           [New token]      |
 | Token         Label         Made                                           |
 | 7a9282af6cc6  a dashboard   10-18 21:05                     [Revoke]       |
 +----------------------------------------------------------------------------+
 ```
+
+- The page has two tabs, "Password" and "Tokens". The maintainer asked for them on 2026-10-24.
+  "Password" holds the password form, and "Tokens" holds the tokens of the user. The list of
+  tabs has the name "Parts of your account" for a screen reader.
+- The active tab is `?tab=password` or `?tab=tokens` in the address, so a reload or a link keeps
+  it. `ACCOUNT_TABS` and `accountTab(value)` in `lib/accounts/tabs.ts` hold the tabs and the rule.
+  No parameter, and an id that no tab has, give "Password". A click on a tab replaces the address
+  with `replaceState`, so "Back" leaves the page. The settings pages share this code:
+  `useAddressTab(parse)` in `hooks/use-address-tab.ts` reads the tab, `openTab(id)` in
+  `lib/address-tab.ts` writes it, and `PageTab` in `components/shell/page-tab.tsx` draws each tab.
+- Both panels stay mounted. A switch of tab keeps what the user typed, and does not read the
+  tokens again. The page reads the tokens once on open, as before.
+- Neither tab has a heading of its own, because the tab names its panel, and the tab gives the
+  panel its name for a screen reader. In "Tokens", "New token" sits alone at the right, above the
+  table. The maintainer asked for this on 2026-10-24.
+- The password form is one column, as the design system asks for a form. The three fields fill
+  the width of the tab up to 48rem (`max-w-3xl`), the width of a field of a settings form in one
+  column. On a phone they fill the screen.
 
 - Every role opens the page. The name and the role come from the session store.
 - "Change password" checks with `passwordProblem` that the new password holds at least 12
@@ -271,7 +297,9 @@ script.
 | `tokens.revoked`               | Revoked the token {{id}}                                       |
 | `yourAccount.title`            | Your account                                                   |
 | `yourAccount.who`              | {{name}}, {{role}}                                             |
+| `yourAccount.tabs`             | Parts of your account                                          |
 | `yourAccount.password`         | Password                                                       |
+| `yourAccount.tokensTab`        | Tokens                                                         |
 | `yourAccount.current`          | Current password                                               |
 | `yourAccount.new`              | New password                                                   |
 | `yourAccount.newHelp`          | At least 12 characters.                                        |
@@ -279,7 +307,6 @@ script.
 | `yourAccount.endsSessions`     | Changing it ends every session of this account.                |
 | `yourAccount.change`           | Change password                                                |
 | `yourAccount.changed`          | Password changed. Log in with your new password.               |
-| `yourAccount.tokens`           | Your tokens                                                    |
 | `yourAccount.noTokens`         | No tokens yet. A token lets a script use the API as you.       |
 | `yourAccount.newToken`         | New token                                                      |
 | `yourAccount.tokenLabel`       | Label                                                          |
@@ -303,6 +330,11 @@ script.
 - [x] Add the tokens of the user, "New token" and "Revoke" to Your account (task 23).
 - [x] Check both pages in Chrome against a scratch Tadoru, and write what the check found under
       Testing (task 24).
+- [x] Put the password form and the tokens of Your account in two tabs, "Password" and "Tokens",
+      with the tab in `?tab=` and no heading in either tab. Write `accountTab` with its test
+      (maintainer, 2026-10-24).
+- [x] Let the password fields of Your account fill the tab up to the width of a settings field.
+      Update `manual/your-account.md` (maintainer, 2026-10-24).
 
 ## Testing
 
@@ -335,3 +367,11 @@ script.
   on Your account, and changed the password. The login page then opened with no `next`, and the
   new password worked. A `viewer` saw the closed Accounts page. No password or token showed in a
   URL or in the console.
+- `tests/lib/accounts/tabs.test.ts`: `ACCOUNT_TABS` holds "Password" then "Tokens", each label
+  has English text, and `accountTab` gives the tab of `?tab=`. No parameter, an empty one and an
+  unknown id give "Password".
+- The check of the tabs on 2026-10-24, in headless Chrome against a scratch Tadoru: a click on
+  "Tokens" set `?tab=tokens`, and a reload kept the tab. A password typed before a switch of tab
+  was still there after the switch back. The arrow keys moved the focus between the tabs, and
+  Enter opened the tab. `?tab=bogus` opened "Password". No sideways scroll at 1280 px or 360 px,
+  in either theme.

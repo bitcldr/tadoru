@@ -1,7 +1,7 @@
 "use client"
 
 import { RiErrorWarningFill, RiPencilFill, RiQuestionFill, type RemixiconComponentType } from "@remixicon/react"
-import { useRouter, useSearchParams } from "next/navigation"
+import { useRouter } from "next/navigation"
 import { Suspense, useEffect, useRef } from "react"
 import { useTranslation } from "react-i18next"
 
@@ -11,10 +11,13 @@ import { Setting, settingId } from "@/components/settings/field"
 import { Review } from "@/components/settings/review"
 import { SaveBar } from "@/components/settings/save-bar"
 import { Button } from "@/components/ui/button"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { PageTab } from "@/components/shell/page-tab"
+import { Tabs, TabsContent, TabsList } from "@/components/ui/tabs"
 import { useSession } from "@/contexts/session"
 import { useLeaveGuard } from "@/contexts/unsaved"
+import { useAddressTab } from "@/hooks/use-address-tab"
 import { useSettingsForm } from "@/hooks/use-settings-form"
+import { openTab } from "@/lib/address-tab"
 import { problemText } from "@/lib/feedback/problem-message"
 import { canWrite } from "@/lib/session/store"
 import type { Choice, Conflict } from "@/lib/settings/conflicts"
@@ -177,7 +180,7 @@ function FormTabs(props: FormTabsProps) {
   const { t } = useTranslation()
   const others = otherSettings(draft.base, file)
   const tabs = tabsOf(file, others.length > 0)
-  const active = parseTab(file, useSearchParams().get("tab"), others.length > 0)
+  const active = useAddressTab((value) => parseTab(file, value, others.length > 0))
   const errors = Object.keys(changes.errors)
   if (refusal?.field) errors.push(refusal.field)
   const marks = tabMarks(file, draft, { errors, conflicts: waiting })
@@ -214,10 +217,10 @@ function FormTabs(props: FormTabsProps) {
       <div className="-m-1 overflow-x-auto p-1">
         <TabsList aria-label={t("settings.tabs")}>
           {tabs.map((tab) => (
-            <TabsTrigger key={tab.id} value={tab.id} className="flex-none px-2.5">
+            <PageTab key={tab.id} value={tab.id}>
               {t(tab.label)}
               <Mark mark={marks[tab.id]} />
-            </TabsTrigger>
+            </PageTab>
           ))}
         </TabsList>
       </div>
@@ -256,13 +259,6 @@ function FormTabs(props: FormTabsProps) {
       ))}
     </Tabs>
   )
-}
-
-// The tab goes into the address with replaceState, which Next.js keeps in
-// step with useSearchParams. Back then leaves the page, and does not walk
-// through the tabs.
-function openTab(id: string) {
-  window.history.replaceState(null, "", `?tab=${id}`)
 }
 
 // The mark of a tab: an icon in its color, with its words for a screen

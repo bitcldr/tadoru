@@ -1,15 +1,23 @@
 "use client"
 
+import { Suspense } from "react"
 import { useTranslation } from "react-i18next"
 
 import { OwnPassword } from "@/components/accounts/own-password"
 import { OwnTokens } from "@/components/accounts/own-tokens"
+import { Loading } from "@/components/feedback/states"
+import { PageTab } from "@/components/shell/page-tab"
+import { Tabs, TabsContent, TabsList } from "@/components/ui/tabs"
 import { useSession } from "@/contexts/session"
+import { useAddressTab } from "@/hooks/use-address-tab"
+import { openTab } from "@/lib/address-tab"
+import { ACCOUNT_TABS, accountTab } from "@/lib/accounts/tabs"
 import { rolePhrase } from "@/lib/accounts/view"
 
-// Your account: the name and the role of the user, the form that changes
-// the own password, and the tokens of the user. Every role opens it. The
-// design is a draft in docs/04-server/05-accounts.md.
+// Your account: the name and the role of the user, then two tabs. "Password"
+// holds the form that changes the own password, and "Tokens" holds the
+// tokens of the user. Every role opens it. The design is a draft in
+// docs/04-server/05-accounts.md.
 export function YourAccount() {
   const { t } = useTranslation()
   const session = useSession()
@@ -26,13 +34,35 @@ export function YourAccount() {
           {t("yourAccount.who", { name: user, role: t(word.key, word.values) })}
         </p>
       </header>
-      <section className="flex flex-col gap-3" aria-labelledby="your-account-password">
-        <h2 id="your-account-password" className="font-medium">
-          {t("yourAccount.password")}
-        </h2>
-        <OwnPassword id={id} user={user} />
-      </section>
-      <OwnTokens id={id} />
+      {/* The static export needs a Suspense boundary around useSearchParams. */}
+      <Suspense fallback={<Loading rows={3} className="h-12 max-w-3xl" />}>
+        <AccountTabs id={id} user={user} />
+      </Suspense>
     </div>
+  )
+}
+
+// The two tabs. The active tab is ?tab= in the address, so a reload keeps
+// it. Both panels stay mounted, so a switch of tab keeps what the user typed
+// and does not read the tokens again.
+function AccountTabs({ id, user }: { id: string; user: string }) {
+  const { t } = useTranslation()
+  const active = useAddressTab(accountTab)
+  return (
+    <Tabs value={active} onValueChange={(value) => openTab(String(value))} className="gap-6">
+      <TabsList aria-label={t("yourAccount.tabs")}>
+        {ACCOUNT_TABS.map((tab) => (
+          <PageTab key={tab.id} value={tab.id}>
+            {t(tab.label)}
+          </PageTab>
+        ))}
+      </TabsList>
+      <TabsContent value="password" keepMounted>
+        <OwnPassword id={id} user={user} />
+      </TabsContent>
+      <TabsContent value="tokens" keepMounted>
+        <OwnTokens id={id} />
+      </TabsContent>
+    </Tabs>
   )
 }

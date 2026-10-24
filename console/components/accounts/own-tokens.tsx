@@ -11,10 +11,11 @@ import { useRead } from "@/hooks/use-read"
 import { ownTokens, tokenRows } from "@/lib/accounts/view"
 import { readTokens } from "@/lib/api/tokens"
 
-// The tokens part of Your account: the tokens of the user, "New token" and
-// "Revoke". The server gives an admin the tokens of every account, so the
-// list keeps only those of the user. The page reads the tokens on open and
-// after each change, and does not poll (ADR-009).
+// The tab "Tokens" of Your account: the tokens of the user, "New token" and
+// "Revoke". The tab names the panel, so the part has no heading of its own.
+// The server gives an admin the tokens of every account, so the list keeps
+// only those of the user. The page reads the tokens on open and after each
+// change, and does not poll (ADR-009).
 export function OwnTokens({ id }: { id: string }) {
   const { t } = useTranslation()
   const { panel, reading, readAgain } = useRead(readTokens)
@@ -25,11 +26,8 @@ export function OwnTokens({ id }: { id: string }) {
   const revoke = useRevoke(readAgain)
 
   return (
-    <section className="flex flex-col gap-3" aria-labelledby="your-account-tokens">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 id="your-account-tokens" className="font-medium">
-          {t("yourAccount.tokens")}
-        </h2>
+    <div className="flex flex-col gap-3">
+      <div className="flex justify-end">
         <Button size="sm" onClick={() => setMaking(true)}>
           {t("yourAccount.newToken")}
         </Button>
@@ -49,6 +47,6 @@ export function OwnTokens({ id }: { id: string }) {
       </PanelState>
       <NewTokenDialog open={making} onOpenChange={setMaking} onDone={readAgain} />
       {revoke.dialog}
-    </section>
+    </div>
   )
 }
