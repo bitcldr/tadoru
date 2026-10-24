@@ -1,26 +1,17 @@
 "use client"
 
-import { useId, useRef, useState } from "react"
+import { useId, useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog"
+import { Ask } from "@/components/feedback/ask"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { useSession } from "@/contexts/session"
 import { clearColumn, type ClearColumn } from "@/lib/api/queries"
-import { failed, info, saved } from "@/lib/feedback/toast"
-import { clearedPhrases, clearWords, readsAgain } from "@/lib/queries/clear"
+import { failed, failedPhrase, info, saved } from "@/lib/feedback/toast"
+import { clearedPhrases, clearWords, isStillClearing, readsAgain } from "@/lib/queries/clear"
 import { canWrite } from "@/lib/session/store"
 
 const COLUMNS: readonly ClearColumn[] = ["name", "client"]
@@ -39,7 +30,6 @@ export function ClearLog({ onCleared }: { onCleared: () => void }) {
   const [shown, setShown] = useState<ClearColumn>("name")
   const [purge, setPurge] = useState(false)
   const [running, setRunning] = useState(false)
-  const cancelRef = useRef<HTMLButtonElement>(null)
   const purgeId = useId()
 
   if (!session || !canWrite(session.identity.role)) return null
@@ -60,6 +50,8 @@ export function ClearLog({ onCleared }: { onCleared: () => void }) {
       const { message, still } = clearedPhrases(result.data)
       saved(t(message.key, message.values))
       if (still) info(t(still.key, still.values))
+    } else if (isStillClearing(result.problem)) {
+      failedPhrase(t("queries.clear.stillClearing"))
     } else {
       failed(result.problem, t)
     }
@@ -82,38 +74,23 @@ export function ClearLog({ onCleared }: { onCleared: () => void }) {
           ))}
         </DropdownMenuContent>
       </DropdownMenu>
-      <AlertDialog
+      <Ask
         open={asked !== null}
         onOpenChange={(open) => {
           if (!open) setAsked(null)
         }}
+        question={t(words.question)}
+        description={t(words.description)}
+        action={t(words.button)}
+        onConfirm={() => void run(shown, purge)}
       >
-        {/* The focus starts on Cancel, so a key press by mistake clears nothing. */}
-        <AlertDialogContent initialFocus={cancelRef}>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t(words.question)}</AlertDialogTitle>
-            <AlertDialogDescription>{t(words.description)}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <Field orientation="horizontal">
-            <Checkbox id={purgeId} checked={purge} onCheckedChange={(next) => setPurge(next === true)} />
-            <FieldLabel htmlFor={purgeId} className="font-normal">
-              {t(words.purge)}
-            </FieldLabel>
-          </Field>
-          <AlertDialogFooter>
-            <AlertDialogCancel ref={cancelRef}>{t("feedback.cancel")}</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              onClick={() => {
-                setAsked(null)
-                void run(shown, purge)
-              }}
-            >
-              {t(words.button)}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        <Field orientation="horizontal">
+          <Checkbox id={purgeId} checked={purge} onCheckedChange={(next) => setPurge(next === true)} />
+          <FieldLabel htmlFor={purgeId} className="font-normal">
+            {t(words.purge)}
+          </FieldLabel>
+        </Field>
+      </Ask>
     </>
   )
 }
