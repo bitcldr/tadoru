@@ -576,6 +576,21 @@ impl ControlStore {
         Ok(Outcome::Recorded(revision as u64))
     }
 
+    /// The revision that the next [`ControlStore::record`] gives, read with the same query and
+    /// written nowhere. For a dry run, which judges a change as the number that its save gets.
+    pub fn next_revision(&self) -> Result<u64, StoreError> {
+        let highest: Option<i64> = self
+            .lock()
+            .query_row("SELECT MAX(revision) FROM commands", [], |row| row.get(0))
+            .map_err(|error| StoreError::failed("reading the highest revision", &error))?;
+        // No number past the highest is no number that a save gets, so it is a refusal here.
+        let next = highest.unwrap_or(0).checked_add(1).ok_or_else(|| {
+            StoreError::unreadable("commands", "the revisions", "no revision past the highest")
+        })?;
+        u64::try_from(next)
+            .map_err(|_| StoreError::unreadable("commands", "the revisions", "a negative revision"))
+    }
+
     /// Record a command that makes no revision, at `received`: a change of the records of a zone,
     /// such as an RFC 2136 update, which writes the journal of its zone and makes no generation
     /// (ADR-070, ADR-075). So the revisions count changes of the configuration alone, and a DHCP
@@ -3241,6 +3256,9 @@ mod tests {
     fn every_command_gets_the_next_revision() {
         let (_dir, store) = store();
         for expected in 1..=5 {
+            // The number that the record gives, read before it and written nowhere.
+            assert_eq!(store.next_revision().unwrap(), expected);
+            assert_eq!(store.next_revision().unwrap(), expected);
             let outcome = store
                 .record(&id(&format!("c{expected}")), &api(), "set a thing", 100)
                 .unwrap();

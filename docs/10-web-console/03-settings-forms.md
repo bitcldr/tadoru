@@ -608,6 +608,21 @@ Two effects of steps 1 and 2 stay in memory, as in the save, and the dry run has
 `judge` notes each zone due for room through `note_room` where the room check refuses or warns. And
 `next_set` of a checkpoint takes `checkpoints.prepared`, the build that `checkpoint` prepared.
 
+What was built: `judge` takes a `Run`, the save or the dry run. A dry run gives the room check
+`room::Check::Dry`. It refuses as the check of a save does, and it notes no zone due for room. The
+plan pass found a third effect. The room count keeps the bound of each text that it counts, one per
+zone. So a dry run of an edit of a zone puts the bound of the edited files in place of the bound of
+the files that run. `Check::Dry` keeps no bound. `ConfigManager::check` takes a hand edit alone, as
+a `PATCH` or a `PUT` makes it, and it refuses any other payload. So a dry run never reaches the arm
+of a checkpoint. It takes the lock without the try of the owed results of zone updates, because a
+try settles them in the ledger. So the dry run answers for the state that it found, and the try of
+the save can change the answer both ways. A ledger that disagrees with an owed result stops the
+zone where it is still there, so the save can refuse a change that the dry run passed. A ledger
+that holds the settlement puts the head of the zone back. The zone then no longer counts a whole
+file in the room of the set, so the save can pass a change that the dry run refused. `ConfigManager::check` judges the revision
+that the save gets, the next number of the ledger, which `ControlStore::next_revision` reads and
+does not take. `If-Match` refuses a change that lands in between.
+
 The save runs step 1, writes what the set changed into the row of its command
 (`04-revision-history.md`), then runs steps 2 and 3. So a refusal in step 2 or 3 keeps the record
 of what the change tried. `ConfigManager::check` runs steps 1 and 2, then the check half of the
@@ -652,10 +667,12 @@ nothing. The answer and the manual say so.
   file as `text/plain`, which is checked as the `PUT`. The content type picks one. Each takes the
   refusals of its route: 400 for a body this cannot read, 415 for another content type.
 - **Headers:** `If-Match` as a save reads it, so a stale revision answers 409 `stale-revision`. An
-  `Idempotency-Key` is not read. A dry run records nothing, so a key has nothing to name.
+  `Idempotency-Key` is not read. A dry run records nothing, so a key has nothing to name. The
+  answer speaks for a save without a key. A save with an `Idempotency-Key` runs every check, and
+  it makes a revision even where the change writes what already runs.
 - **Work:** `ConfigManager::check(&command, now) -> Result<CheckedChange, CommandError>`. It takes
-  the lock of the write path. It runs `next_set`, then `judge` with the number after the running
-  revision, which it does not allocate, and then the hook of `with_check`. It records no row, takes
+  the lock of the write path. It runs `next_set`, then `judge` with the number that the save gets,
+  which it reads and does not allocate, and then the hook of `with_check`. It records no row, takes
   no revision number, binds no listener, stages nothing and writes no file. The route takes a place
   in `ApiState::writing` first, as a save does, and the 503 `too-many-changes` follows.
 - **Answer 200:** `CheckedChange`. The name `Checked` is taken by a private enum of
@@ -666,7 +683,8 @@ nothing. The answer and the manual say so.
   ```
 
   `revision` is the revision the change was checked against. `unchanged` is true where the change
-  writes what already runs, the test of `submit_if_changed`. `waits_for_restart` is the list of
+  writes what already runs, the test of `submit_if_changed`. So `unchanged` is the answer of a save
+  without a key, which then spends no revision. `waits_for_restart` is the list of
   `Node::waits_for_restart` for the checked revision and the `Serving` of now.
 - **Refusals:** a 422 is the problem of the save, with `file`, `setting` and `line`. So the form
   shows it under the field, before "Save changes". A dry run says nothing about a change that lands
@@ -765,10 +783,18 @@ the build. It also updates the manual page that names the route or the setting.
       set refuses as today, and so does a start with a certificate file that does not read. The
       recovery of a staged command with that file gives the same unservable state as today. A save
       calls `check_for` once.
-- [ ] The dry run: `ConfigManager::check`, `CheckedChange`, `POST /api/server/check` and
-      `POST /api/node/check` with the socket, the 503 `still-checking`, `PATHS`, and `manual/api.md`
-      written again. `manual/troubleshooting.md` names `still-checking`, and `manual/cli.md` says
-      that `config validate` asks a running server. (#332)
+- [x] The dry run in `config`: `ConfigManager::check` and `CheckedChange`, which run the first two
+      steps of the save and the `with_check` hook, and keep nothing: no zone due for room, no
+      prepared checkpoint, no bound of the room count. Tests: a check and a save of each case give
+      the same answer, and a check changes nothing on disk, in the ledger or in memory. (#332)
+- [ ] The routes of the dry run: `POST /api/server/check` and `POST /api/node/check` with the
+      socket, the 503 `still-checking`, `PATHS`, and `manual/api.md` written again.
+      `manual/troubleshooting.md` names `still-checking`. The answer says when a zone owes the
+      result of a change of records (`owed_zones()` is not empty), so the console can call it
+      provisional. Tests: the route pairs of the Testing table: the 403s, the socket 200, the text
+      body, and no new row in `/api/revisions`. (#332)
+- [ ] `tadoru config validate` asks a running server through the dry run, and reads the file alone
+      when no server answers. `manual/cli.md` says so. (#332)
 - [ ] The pinned console uses the schema, `null`, the arrays of tables and the dry run (needs a
       console release that does). The browser check of `01-console-listener.md` covers it.
 
