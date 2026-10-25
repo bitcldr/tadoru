@@ -946,6 +946,13 @@ impl Journal {
         header.write(&mut bytes);
         let written = file_mode(&file, &path)
             .and_then(|()| {
+                if new_journal_fails_for_a_test() {
+                    return Err(io(
+                        &path,
+                        "write the header",
+                        std::io::Error::other("a write that fails, for a test"),
+                    ));
+                }
                 file.write_all(&bytes)
                     .and_then(|()| file.sync_all())
                     .map_err(|source| io(&path, "write the header", source))
@@ -1157,6 +1164,32 @@ thread_local! {
     /// Set by a test to make the sync of the next append of this thread fail, after its write.
     pub(crate) static FAIL_NEXT_SYNC: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// Set by a test to make the next new journal of this thread fail at the write of its header.
+    static FAIL_NEXT_NEW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Make the next new journal of this thread fail at the write of its header, as a full disk
+/// does, for a test of the binary, which cannot fill a disk: the step 1 of a cut or a remake that
+/// records nothing (plan pass CBP-003).
+#[cfg(any(test, feature = "test-support"))]
+pub fn fail_next_new_journal_for_tests() {
+    FAIL_NEXT_NEW.with(|fail| fail.set(true));
+}
+
+/// Whether a test asked the next new journal to fail. Never in a build without the hook.
+fn new_journal_fails_for_a_test() -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        FAIL_NEXT_NEW.with(|fail| fail.replace(false))
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
+    {
+        false
+    }
 }
 
 /// Whether a test asked the sync of the next append to fail. Never in a build that is not a test.

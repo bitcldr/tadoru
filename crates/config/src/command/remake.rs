@@ -56,10 +56,27 @@ pub enum JournalCommandError {
     /// The journal command does not run on this zone now.
     #[error("{0}")]
     Refused(String),
-    /// What an earlier writer left could not be finished, or a step of this command on the files
-    /// failed. A failed write of the ledger is [`JournalCommandError::Failed`].
+    /// What an earlier writer left could not be finished, or a step of this command after its
+    /// record in the ledger failed: the move of the old journal aside, or the move of the new one
+    /// into place.
     #[error("{0}")]
     Unfinished(String),
+    /// The write of the new journal of this command, step 1 of ADR-079, failed before the ledger
+    /// recorded anything, and the file was taken away again where it could be. A run again decides
+    /// afresh (plan pass CBP-003).
+    #[error("{0}")]
+    Unmade(String),
+    /// The record of this command in the ledger, step 2 of ADR-079, failed: the new journal, its
+    /// link and the audit row in one transaction. The ledger may hold that transaction or not, so a
+    /// run again finishes the work or decides afresh (review RCB-001).
+    #[error("{0}")]
+    Uncertain(String),
+    /// The new journal of this command is in place, and its record in place, step 5 of ADR-079,
+    /// failed. The ledger may hold that record or not: an update that landed can fail after it. A
+    /// run again, or a start, records it in place where the ledger did not, and a run again that
+    /// finds it recorded is refused, because the zone then replays (review RCBC-001).
+    #[error("{0}")]
+    Placed(String),
     /// A read of the ledger, or a write of the reading of the start such as the cut of a torn
     /// append, failed inside that reading, so nothing says whether the journal is whole.
     #[error("{0}")]
@@ -739,19 +756,21 @@ impl ConfigManager {
         };
         let journal = header.id.octets();
         crate::journal::Journal::write_new(&zones_dir, &header)
-            .map_err(|error| Work::Remake.unfinished(zone, "write its new journal", &error))?;
+            .map_err(|error| Work::Remake.unmade(zone, &error))?;
         if last < 2 {
             return Ok(journal);
         }
-        self.control.record_journal_command(
-            command,
-            journal,
-            zone.as_str(),
-            0,
-            [0; 32],
-            remake.revision,
-            state::Replacement::Remake { from: remake.from },
-        )?;
+        self.control
+            .record_journal_command(
+                command,
+                recorded(journal),
+                zone.as_str(),
+                0,
+                [0; 32],
+                remake.revision,
+                state::Replacement::Remake { from: remake.from },
+            )
+            .map_err(|error| Work::Remake.uncertain(zone, &error))?;
         self.put_in_place(Work::Remake, zone, journal, last)?;
         Ok(journal)
     }
@@ -772,6 +791,13 @@ impl ConfigManager {
         let zones_dir = self.roots.state.path.join(crate::zones::DIR);
         let directory = zones_dir.join(zone.as_str());
         let path = directory.join(FILE);
+        if step_fails_for_a_test(3) {
+            return Err(work.unfinished(
+                zone,
+                "move its old journal aside",
+                &"a step that fails, for a test",
+            ));
+        }
         if std::fs::symlink_metadata(&path).is_ok() {
             super::updates::move_aside(&directory, &path, "replaced")
                 .map_err(|error| work.unfinished(zone, "move its old journal aside", &error))?;
@@ -784,7 +810,14 @@ impl ConfigManager {
         if last < 5 {
             return Ok(());
         }
-        self.control.record_in_place(journal)?;
+        self.control
+            .record_in_place(journal)
+            .map_err(|error| work.placed(zone, &error))?;
+        // A test makes the step fail after the record in place landed, as an error that comes
+        // after the update of the ledger does.
+        if step_fails_for_a_test(5) {
+            return Err(work.placed(zone, &"a failure after the record, for a test"));
+        }
         match work {
             Work::Remake => {
                 tracing::warn!(zone = %zone, "made the journal of the zone again as a remake");
@@ -803,13 +836,103 @@ impl Work {
         step: &str,
         error: &dyn std::fmt::Display,
     ) -> JournalCommandError {
-        let work = match self {
+        JournalCommandError::Unfinished(format!(
+            "the {} of zone {zone} could not {step}: {error}",
+            self.name()
+        ))
+    }
+
+    /// Why the record of this work on zone `zone` in the ledger, step 2 of ADR-079, failed, where
+    /// the ledger may hold it or not.
+    pub(super) fn uncertain(
+        self,
+        zone: &zone::ZoneId,
+        error: &dyn std::fmt::Display,
+    ) -> JournalCommandError {
+        JournalCommandError::Uncertain(format!(
+            "the {} of zone {zone} could not record its new journal in the ledger: {error}",
+            self.name()
+        ))
+    }
+
+    /// Why the record in place of the new journal of this work on zone `zone`, step 5 of ADR-079,
+    /// failed, with the journal in place.
+    pub(super) fn placed(
+        self,
+        zone: &zone::ZoneId,
+        error: &dyn std::fmt::Display,
+    ) -> JournalCommandError {
+        JournalCommandError::Placed(format!(
+            "the {} of zone {zone} could not record its new journal in place: {error}",
+            self.name()
+        ))
+    }
+
+    /// Why the write of the new journal of this work on zone `zone`, step 1 of ADR-079, failed,
+    /// with nothing recorded.
+    pub(super) fn unmade(
+        self,
+        zone: &zone::ZoneId,
+        error: &dyn std::fmt::Display,
+    ) -> JournalCommandError {
+        JournalCommandError::Unmade(format!(
+            "the {} of zone {zone} could not write its new journal: {error}",
+            self.name()
+        ))
+    }
+
+    /// The name of the work in a message.
+    fn name(self) -> &'static str {
+        match self {
             Self::Remake => "remake",
             Self::Cut => "cut",
-        };
-        JournalCommandError::Unfinished(format!(
-            "the {work} of zone {zone} could not {step}: {error}"
-        ))
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// The step of ADR-079 at which a test makes the next cut or remake of this thread fail.
+    static FAIL_STEP: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
+}
+
+/// Make step `step` of ADR-079 of the next cut or remake of this thread fail, for a test of the
+/// binary, which cannot make the ledger or the disk fail at a given step (review RCB-001,
+/// RCB-002, RCBC-001). At step 2 the ledger refuses the id of zeros, which it records for no
+/// journal, inside the transaction of the record, as a ledger that fails before its commit does.
+/// At step 3 the move of the old journal aside fails. At step 5 the record in place lands, and
+/// the step fails after it. No other step takes it.
+#[cfg(any(test, feature = "test-support"))]
+pub fn fail_journal_step_for_tests(step: u8) {
+    FAIL_STEP.with(|fail| fail.set(Some(step)));
+}
+
+/// Whether a test asked step `step` of the next cut or remake to fail, which takes the request.
+/// Never in a build without the hook.
+fn step_fails_for_a_test(step: u8) -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        FAIL_STEP.with(|fail| {
+            let asked = fail.get() == Some(step);
+            if asked {
+                fail.set(None);
+            }
+            asked
+        })
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
+    {
+        let _ = step;
+        false
+    }
+}
+
+/// The id of the new journal `journal` that step 2 records, or the id of zeros, which the ledger
+/// refuses inside the transaction of the record, where a test asked step 2 to fail.
+pub(super) fn recorded(journal: [u8; 16]) -> [u8; 16] {
+    match step_fails_for_a_test(2) {
+        true => [0; 16],
+        false => journal,
     }
 }
 

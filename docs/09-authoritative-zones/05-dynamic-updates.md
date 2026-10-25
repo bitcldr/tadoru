@@ -1256,17 +1256,28 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   command is then refused, because the start does not stop the zone. Nothing answered is lost either
   way.
 - `tadoru zone journal remake <zone-id>` (`cli::remake_journal`) claims the state root, runs
-  `decide_remake`, prints what the remake drops and each waiting command, and then runs
-  `make_remake`.
-  The report comes first, so a run that fails partway has still said what it drops. A refused or
-  unreadable `make_remake` prints its message alone. A step that failed adds that the next run
-  finishes it.
+  `decide_remake` and `make_remake`, and only then prints what the remake dropped, each waiting
+  command and the new journal. A refused or unreadable `make_remake` prints its message alone. A
+  write of the new journal that fails records nothing (`JournalCommandError::Unmade`), and adds
+  that a run again decides afresh, and nothing of what it drops, because nothing is gone (plan
+  pass CBP-003). A record of the ledger that fails at step 2 may hold the remake or not
+  (`JournalCommandError::Uncertain`), and adds that a run again finishes it or decides afresh. A
+  move of a journal at step 3 or 4 that fails adds that the next run finishes it. A record in
+  place at step 5 that fails (`JournalCommandError::Placed`) adds that the new journal is in place,
+  and that a run again or a start records it where the ledger did not: an update of the ledger that
+  landed can fail after it, and a run again then finds the zone replaying and is refused (review
+  RCBC-001). Each of the last three adds what the remake drops and each waiting command, because
+  the run that finishes recorded work says that it finished it and names the new journal alone
+  (review RCB-001, RCB-002). The report came first before, so a run whose new journal failed said
+  that updates were gone that were not. `config::fail_journal_step_for_tests` makes step 2, 3 or
+  5 fail for the tests of the binary, step 5 after its update landed, and
+  `config::fail_next_new_journal_for_tests` step 1.
   Where the decision finds a remake that an earlier run left, it says so and makes no other. The
   identifier of its row is new for each run, from the time to the nanosecond, and its origin is
   `Api` with the name of the user, as the other commands of the command line record.
 - `tadoru zone journal cut <zone-id> [--at <sequence>]` (`cli::cut_journal`) has the same shape. It
-  runs `decide_cut`, prints how many transactions past the point are gone and each waiting
-  command, and then runs `make_cut`, with the same order and the same error text. Its row says
+  runs `decide_cut` and `make_cut`, and then prints how many transactions past the point are gone
+  and each waiting command, with the same order and the same error text. Its row says
   `zone journal cut {id} at {point}`.
 - `ConfigManager::decide_cut` (`command/cut.rs`) decides a cut at a point with the server stopped,
   and writes no transaction. It reads the zone through `prepare_journal_command`. The finish can

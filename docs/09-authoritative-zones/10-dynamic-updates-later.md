@@ -199,17 +199,21 @@ the design of each stays in `05-dynamic-updates.md`.
       whole (plan pass CBP-001, review RCB-004). Tests: a sparse
       `.new` of 1 TiB goes aside, and a copy cut short inside a frame goes aside at the next run,
       which cuts again with one audit row.
-- [ ] A cut that keeps a frame past `MAX_FRAME`, 6 of 7: a cut or a remake whose new journal fails
+- [x] A cut that keeps a frame past `MAX_FRAME`, 6 of 7: a cut or a remake whose new journal fails
       before the ledger records anything says that nothing was recorded, and that a run again
       decides afresh. A record of the ledger that fails says that the ledger may hold it or not, so
-      a run again finishes it or decides afresh. A later step that fails says that the next run
-      finishes it. Each command says what it drops once the new journal is made. The error of a run
+      a run again finishes it or decides afresh. A move of a journal after it that fails says that
+      the next run finishes it. A record in place that fails says that the new journal is in
+      place, and that a run again or a start records it where the ledger did not (review
+      RCBC-001). Each command says what it drops once the new journal is made. The error of a run
       that fails at its record or after it says that too, with the commands that wait, because the
       run that finishes the work names only the new journal and the point (plan pass CBP-003,
-      review RCB-001, RCB-002). Tests: with the hooks `config::fail_next_new_journal_for_tests` and
-      `config::fail_journal_step_for_tests`, the cut and the remake fail at the write of the new
-      journal, at the record, after it, and after the placement. Each says its words, and a run
-      again finishes the work or decides afresh, with one audit row.
+      review RCB-001, RCB-002, RCBC-003). Tests: with the hooks
+      `config::fail_next_new_journal_for_tests` and `config::fail_journal_step_for_tests`, the cut
+      and the remake fail at the write of the new journal, at the record, at the move aside with a
+      command that waits, and after the record in place landed. Each says its words. A run again
+      finishes the work or decides afresh, with one audit row, and after the record in place it is
+      refused and changes nothing.
 - [ ] A cut that keeps a frame past `MAX_FRAME`, 7 of 7: tests of a copy that makes nothing: each
       header that is not the cut, a source of another zone, a point past the whole frames, a
       damaged or short frame before it, and a read that differs (plan pass CBP-005). Tests over

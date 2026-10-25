@@ -54,7 +54,9 @@ rustix.workspace = true
 
 [features]
 # The hooks that let a test of the binary make a zone due for a checkpoint, and make the limits of
-# the triggers small, and that let a test of the API put a view of the zones in place. Off in every
+# the triggers small, and that let a test of the API put a view of the zones in place. The hooks
+# that make a step of `tadoru zone journal cut` or `remake` fail: the write of the new journal, the
+# record in the ledger, the move of the old journal aside and the record in place. Off in every
 # build but the tests of `tadoru` and `api`.
 test-support = []
 

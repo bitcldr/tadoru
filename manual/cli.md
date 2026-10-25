@@ -849,7 +849,14 @@ journal the next update makes again on its own. A journal that ends in a freeze 
 because the new journal would drop the freeze, unless the running revision thaws the zone, the
 journal lacks the thaw, and the freeze is the one that the thaw follows. For a frozen zone with a
 damaged tail, `zone journal cut` at the freeze is the way back. Where a run stops partway,
-the next run finishes it and makes no other. A new remake is also refused where the zones that the
+the next run finishes it and makes no other. Where the write of the new journal fails, the run
+records nothing and says so, and the next run decides afresh. Where the record in the ledger
+fails, the ledger may hold the remake or not, and the next run finishes it or decides afresh.
+Where a move of a journal fails after that, the error says what the remake drops, and the next
+run finishes it and names the new journal alone. Where the record in place fails, the new journal
+is in place: the error says what the remake drops, and a run again or a start of the server
+records it in place where the ledger did not. A run again that finds it recorded is refused,
+because the zone then replays. A new remake is also refused where the zones that the
 next start serves after it break a rule of a set of zones or a check across the files. The refusal
 names the rule, and "A target that is an alias" in `troubleshooting.md` says what to change.
 
@@ -874,8 +881,15 @@ ends the freeze as usual. That is the way back for a frozen zone with a damaged 
 any other point of such a journal, because the zone would thaw with no thaw. It refuses a cut that
 keeps a freeze whose thaw waits for the start: start the server, which appends the thaw first. For a journal that has no good frame, `zone
 journal remake` makes a new, empty journal. Where a run stops partway, the next run finishes it and
-makes no other. A new cut is also refused where the zones that the next start serves after it break
-a rule of a set of zones or a check across the files, as a remake is.
+makes no other. Where the write of the new journal fails, the run records nothing and says so, and
+the next run decides afresh. Where the record in the ledger fails, the ledger may hold the cut or
+not, and the next run finishes it or decides afresh. Where a move of a journal fails after that,
+the error says what the cut drops, and the next run finishes it and names the new journal and the
+point alone. Where the record in place fails, the new journal is in place: the error says what the
+cut drops, and a run again or a start of the server records it in place where the ledger did not.
+A run again that finds it recorded is refused, because the zone then replays. A new cut is also
+refused where the zones that the next start serves after it break a rule of a set of zones or a
+check across the files, as a remake is.
 
 ```bash
 # Keep up to the last good frame
