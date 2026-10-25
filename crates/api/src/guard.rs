@@ -279,6 +279,7 @@ pub const ROUTES: &[Route] = &[
     read("/api/server", Needs::Viewer, true),
     read("/api/node", Needs::Viewer, true),
     read("/api/revisions", Needs::Viewer, true),
+    read("/api/revisions/{revision}/difference", Needs::Viewer, true),
     read("/api/blocking/sources", Needs::Viewer, true),
     read("/api/blocking/state", Needs::Viewer, true),
     read("/api/cache", Needs::Viewer, true),

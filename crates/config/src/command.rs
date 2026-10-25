@@ -5517,9 +5517,7 @@ impl ConfigManager {
             .as_ref()
             .is_some_and(|row| row.state == CommandState::Failed)
         {
-            return Err(refused(format!(
-                "revision {to} failed, so a rollback cannot reach it"
-            )));
+            return Err(CommandError::Invalid(Self::failed_refusal(to)));
         }
         let record = match row {
             Some(row) => Self::record_in(to, row)?,
@@ -5531,6 +5529,18 @@ impl ConfigManager {
                  back to"
             ))
         })
+    }
+
+    /// The refusal of a rollback to `to`, whose row says `failed`. The difference of a rollback
+    /// answers it too, so the two give one answer (`10-web-console/04-revision-history.md`). Its
+    /// `file` is the directory of the revision relative to the state root, `generations/<to>`,
+    /// so a reader of any role never learns where the state root is.
+    pub fn failed_refusal(to: u64) -> ConfigError {
+        ConfigError::invalid(
+            &Path::new(crate::generation::DIRECTORY).join(to.to_string()),
+            "payload",
+            format!("revision {to} failed, so a rollback cannot reach it"),
+        )
     }
 
     /// The record that `row` holds, where it reads and names `revision`, with its bytes
@@ -6912,7 +6922,11 @@ mod tests {
             refused.problem,
             "revision 2 failed, so a rollback cannot reach it"
         );
-        assert_eq!(refused.file, manager.generations.directory(2));
+        assert_eq!(
+            refused.file,
+            Path::new("generations/2"),
+            "relative to the state root"
+        );
         assert_eq!(refused.setting.as_deref(), Some("payload"));
         assert_eq!(manager.generations.current().unwrap(), Some(1));
         assert_eq!(running(&manager, "server.toml"), "# first\n");
