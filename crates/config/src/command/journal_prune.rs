@@ -835,14 +835,19 @@ impl ConfigManager {
             }
             // The journal is the file that the checks read, before the head moves to it (ADR-151
             // point 4 step 6). Review found the head moved on what the copy kept alone (JFR-003).
+            // Otherwise the zone stops in this process under this hold, with its head unsettled at
+            // its place (ADR-172 point 1). A head left unsettled alone would let the next
+            // generation replay the file and serve it. Review found the octets of another file
+            // served so after the check found it (RJGA-001).
             match crate::journal::rewrite::check_renamed(&zones, id, &new_header, checked) {
                 Ok(()) => self.move_head(id, old, &new_header, (end, history)),
-                Err(error) => {
-                    tracing::warn!(zone = %id, %error, "the pruned journal is not the copy that the prune read again, so the zone takes no update until the next start");
-                    if let Some(Head::At { place, .. } | Head::Unsettled { known: place }) = old {
-                        self.set_head(id, Head::Unsettled { known: place });
-                    }
-                }
+                Err(error) => self.stop_for_difference(
+                    id,
+                    &format!(
+                        "the journal differs from what this process wrote: the pruned journal is \
+                         not the copy that the prune read again: {error}"
+                    ),
+                ),
             }
             drop(held);
             return Ok(Pruned::Done {
