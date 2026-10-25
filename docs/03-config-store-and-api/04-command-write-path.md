@@ -257,6 +257,30 @@ although `ChangeOrigin::DynamicUpdate` existed to say where one came from. Phase
 and a `records.zone` appear together or not at all. Its members are validated
 together, so a batch that would leave the set disagreeing is refused whole.
 
+`blocking.toml` and `clients.toml` can be absent from a generation. An absent file of either name
+means every default (`00-project/05-storage-layout.md`). So the applier reads such a file as the
+empty file:
+
+- A `Set` starts from empty text. The file joins the generation with the scope of its name.
+- A `ReplaceFile` adds the file.
+- An `Unset` is no change. Every setting is at its default already, and no file joins. It gets the
+  refusals of the present file: a key that `blocking.toml` does not take is refused. An unknown key
+  of `clients.toml` passes on both, until that file has its rules.
+- `CreateFile` and `DeleteFile` keep their rules.
+
+Every other path that the generation does not hold is still refused. A zone file still needs
+`CreateFile`, and a mistake in a path is still refused. The rule reads the exact name, so
+`./blocking.toml` is another path. `node.toml` and `server.toml` are not in the rule, because
+`validate` refuses a set without them. An absent file and an empty file stay two states of the set,
+on purpose. A `ReplaceFile` of empty text adds an empty file, and that is a new revision.
+
+The rule is in the applier and not in a caller, because the applier decides under its lock. Two
+writers that both saw the file absent get one order and two answers. A caller that picks
+`CreateFile` or `ReplaceFile` from its own read leaves a race between that read and the lock. The
+second writer then gets a refusal about a file that it never saw
+(`10-web-console/05-blocking-and-clients.md`). The watcher does not change. A file that an operator
+adds by hand arrives as `CreateFile`.
+
 `ZoneUpdate` carries the journal mark because `03-generations.md` records where
 each journal stood. A dynamic update that changed the zone without moving the
 mark would make a rollback replay transactions the master never saw.

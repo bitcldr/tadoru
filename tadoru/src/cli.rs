@@ -4858,12 +4858,13 @@ fn import(roots: &Roots, which: Place, from: &str) -> Result<(), String> {
     // passed the bare name and therefore checked against the working directory.
     config::check_file(&file, &content).map_err(|error| error.to_string())?;
 
-    // A file the configuration does not hold yet is created rather than replaced. Blocking is
-    // optional, so an import is often the first thing that writes it, and `ReplaceFile` refuses
-    // a file that is not there. Before the first generation exists there is nothing to ask, and
-    // the manager's own base is the checkout, so the file on disk is what decides. Found by
-    // running the command against a config root with no `blocking.toml`, and by review of the
-    // case before the first start.
+    // A file that neither the running revision nor the checkout holds is created rather than
+    // replaced. Blocking is optional, so an import is often the first thing that writes it.
+    // `ReplaceFile` adds an absent `blocking.toml` too (`04-command-write-path.md`), so the choice
+    // no longer decides whether the import lands, only the payload in its audit row. Before the
+    // first generation exists there is nothing to ask, and the manager's own base is the
+    // checkout, so the file on disk is what decides. The command runs with the server stopped
+    // and holds its claim, so nothing writes between this read and the submit.
     let path = PathBuf::from(config::blocking::FILE);
     let held = match &running {
         Some(_) => true,
@@ -10160,6 +10161,43 @@ mod tests {
 
         let manager = ConfigManager::open(&roots).unwrap();
         assert_eq!(manager.generations().current().unwrap(), Some(2));
+    }
+
+    /// With the server stopped, `config apply` of a `clients.toml` that the running revision does
+    /// not hold adds the file, where it was refused as a file that cannot be replaced
+    /// (`03-config-store-and-api/04-command-write-path.md`).
+    #[test]
+    fn an_offline_apply_adds_a_clients_file_the_revision_does_not_hold() {
+        let (dir, roots) = adopted();
+        let manager = ConfigManager::open(&roots).unwrap();
+        manager
+            .submit(
+                config::Command {
+                    id: config::CommandId::new("gone").unwrap(),
+                    origin: config::ChangeOrigin::Filesystem,
+                    revision: None,
+                    payload: Payload::DeleteFile {
+                        path: PathBuf::from("clients.toml"),
+                    },
+                },
+                150,
+            )
+            .unwrap();
+        drop(manager);
+        let file = dir.path().join("clients.toml");
+        let text = "[[client]]\nname = \"tv\"\naddresses = [\"192.168.1.20\"]\n";
+        std::fs::write(&file, text).unwrap();
+
+        apply(&roots, file.to_str().unwrap(), None).unwrap();
+
+        let manager = ConfigManager::open(&roots).unwrap();
+        let revision = manager.generations().current().unwrap().unwrap();
+        assert_eq!(revision, 3);
+        let held = manager
+            .file_of(revision, Path::new("clients.toml"))
+            .unwrap()
+            .expect("the revision holds the file");
+        assert_eq!(held, text.as_bytes());
     }
 
     /// A change while the state root is held is refused, and the message says
