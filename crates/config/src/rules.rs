@@ -103,6 +103,8 @@ pub enum Same {
     Server(fn(&crate::Server, &crate::Server) -> bool),
     /// An array of `blocking.toml`, compared on two checked [`crate::Blocking`]s.
     Blocking(fn(&crate::Blocking, &crate::Blocking) -> bool),
+    /// An array of `clients.toml`, compared on two checked [`crate::clients::Checked`]s.
+    Clients(fn(&crate::clients::Checked, &crate::clients::Checked) -> bool),
 }
 
 /// Whether two checked `server.toml` files hold the same forwards.
@@ -173,12 +175,37 @@ const BLOCKING_ARRAYS: &[ArrayOfTables] = &[
     },
 ];
 
+/// Whether two checked `clients.toml` files hold the same clients.
+fn same_clients(old: &crate::clients::Checked, new: &crate::clients::Checked) -> bool {
+    old.clients() == new.clients()
+}
+
+/// Whether two checked `clients.toml` files hold the same groups.
+fn same_groups(old: &crate::clients::Checked, new: &crate::clients::Checked) -> bool {
+    old.groups() == new.groups()
+}
+
+/// The arrays of tables of `clients.toml`.
+const CLIENTS_ARRAYS: &[ArrayOfTables] = &[
+    ArrayOfTables {
+        setting: "client",
+        keys: crate::raw::Client::RULES,
+        same: Same::Clients(same_clients),
+    },
+    ArrayOfTables {
+        setting: "group",
+        keys: crate::raw::Group::RULES,
+        same: Same::Clients(same_groups),
+    },
+];
+
 /// The arrays of tables of the file at `path`, by the name of the file: the settings that take a
 /// list of tables in a `PATCH`. Empty for a file with none, such as `node.toml` and `zone.toml`.
 pub fn arrays_of(path: &std::path::Path) -> &'static [ArrayOfTables] {
     match path.file_name().and_then(std::ffi::OsStr::to_str) {
         Some(crate::server::FILE) => SERVER_ARRAYS,
         Some(crate::blocking::FILE) => BLOCKING_ARRAYS,
+        Some(crate::clients::FILE) => CLIENTS_ARRAYS,
         _ => &[],
     }
 }
@@ -215,7 +242,7 @@ mod tests {
     use crate::{Blocking, Node, Server, raw, zone_defaults};
 
     /// A table of rules, and where its keys sit: `server.toml` for the first four, then
-    /// `node.toml`, and `blocking.toml` for the last four.
+    /// `node.toml`, four of `blocking.toml`, and the three of `clients.toml`.
     #[derive(Clone, Copy, Debug)]
     enum Table {
         File,
@@ -227,10 +254,13 @@ mod tests {
         Source,
         Entry,
         Regex,
+        Clients,
+        Client,
+        Group,
     }
 
     impl Table {
-        const ALL: [Self; 9] = [
+        const ALL: [Self; 12] = [
             Self::File,
             Self::Zones,
             Self::Forward,
@@ -240,6 +270,9 @@ mod tests {
             Self::Source,
             Self::Entry,
             Self::Regex,
+            Self::Clients,
+            Self::Client,
+            Self::Group,
         ];
 
         fn rules(self) -> &'static [Rule] {
@@ -253,6 +286,9 @@ mod tests {
                 Self::Source => raw::Source::RULES,
                 Self::Entry => raw::Entry::RULES,
                 Self::Regex => raw::Regex::RULES,
+                Self::Clients => crate::clients::RULES,
+                Self::Client => raw::Client::RULES,
+                Self::Group => raw::Group::RULES,
             }
         }
 
@@ -274,6 +310,7 @@ mod tests {
                 Self::Blocking | Self::Source | Self::Entry | Self::Regex => {
                     blocking(text).map(drop)
                 }
+                Self::Clients | Self::Client | Self::Group => clients(text).map(drop),
                 Self::File | Self::Zones | Self::Forward | Self::Anchor => outcome(text).map(drop),
             }
         }
@@ -290,17 +327,37 @@ mod tests {
                 | Self::Blocking
                 | Self::Source
                 | Self::Entry
-                | Self::Regex => setting,
+                | Self::Regex
+                | Self::Clients
+                | Self::Client
+                | Self::Group => setting,
             }
         }
 
         /// The setting that a refusal of `setting` names. A refusal of a source names its key
-        /// and the id in its message, and one of an entry names the array.
+        /// and the id in its message, and one of an entry names the array. The count of the
+        /// selectors of a client is the client's, so a refusal of a long list names `client`. A
+        /// group names itself in a refusal of a key, apart from its name and its two lists.
         fn named(self, setting: &str) -> String {
+            match (self, setting) {
+                (Self::Client, "addresses" | "subnets" | "arrived_on") => "client".to_string(),
+                (Self::Group, "name" | "allow" | "block") => setting.to_string(),
+                (Self::Group, _) => format!("group.kids.{setting}"),
+                _ => self.named_in_place(setting),
+            }
+        }
+
+        /// The setting that a refusal names, by the place of the table alone.
+        fn named_in_place(self, setting: &str) -> String {
             match self {
-                Self::File | Self::Zones | Self::Node | Self::Blocking | Self::Source => {
-                    setting.to_string()
-                }
+                Self::File
+                | Self::Zones
+                | Self::Node
+                | Self::Blocking
+                | Self::Source
+                | Self::Clients
+                | Self::Client
+                | Self::Group => setting.to_string(),
                 Self::Entry => "block".to_string(),
                 Self::Forward => format!("forward[0].{setting}"),
                 Self::Anchor => format!("negative_trust_anchor[0].{setting}"),
@@ -317,7 +374,7 @@ mod tests {
         /// An entry names `to` once.
         fn file_with(self, to: Option<&str>, lines: &str) -> String {
             match self {
-                Self::File | Self::Node | Self::Blocking => lines.to_string(),
+                Self::File | Self::Node | Self::Blocking | Self::Clients => lines.to_string(),
                 Self::Zones => format!("[zones]\n{lines}"),
                 Self::Forward => {
                     let to = to.unwrap_or("[\"192.0.2.1\"]");
@@ -337,6 +394,25 @@ mod tests {
                 ),
                 Self::Entry => entry_of("block", &[(&["name"], "name = \"ads.example\"")], lines),
                 Self::Regex => entry_of("regex", &[(&["pattern"], "pattern = \"ads\"")], lines),
+                Self::Client => entry_of(
+                    "client",
+                    &[
+                        (&["name"], "name = \"tv\""),
+                        (
+                            &["addresses", "subnets", "arrived_on"],
+                            "addresses = [\"192.0.2.200\"]",
+                        ),
+                    ],
+                    lines,
+                ),
+                Self::Group => entry_of(
+                    "group",
+                    &[
+                        (&["name"], "name = \"kids\""),
+                        (&["sources"], "sources = \"all\""),
+                    ],
+                    lines,
+                ),
             }
         }
     }
@@ -364,6 +440,12 @@ mod tests {
     fn blocking(text: &str) -> Result<Blocking, Option<ConfigError>> {
         let raw: raw::Blocking = toml::from_str(text).map_err(|_| None)?;
         Blocking::validate(raw, Path::new("blocking.toml")).map_err(Some)
+    }
+
+    /// What a text of `clients.toml` comes to.
+    fn clients(text: &str) -> Result<crate::clients::Checked, Option<ConfigError>> {
+        let raw: raw::Clients = toml::from_str(text).map_err(|_| None)?;
+        crate::clients::validate(raw, Path::new("clients.toml")).map_err(Some)
     }
 
     /// What a file text comes to. A refusal of the TOML type, such as `-1` for an unsigned
@@ -551,7 +633,23 @@ mod tests {
             | "ecs_trust"
             | "proxy_protocol_from"
             | "api_trust"
-            | "bypass" => format!("\"10.{at}.0.0/16\""),
+            | "bypass"
+            | "subnets" => format!("\"10.{at}.0.0/16\""),
+            "addresses" => format!("\"192.0.2.{}\"", at + 1),
+            "arrived_on" => format!("\"198.51.100.{}\"", at + 1),
+            "client" => format!(
+                "[[client]]\nname = \"c{at}\"\naddresses = [\"10.1.{}.{}\"]\n",
+                at / 250,
+                at % 250 + 1
+            ),
+            // `default` first, because the count of groups holds it whether a file writes it.
+            "group" => {
+                let name = match at {
+                    0 => "default".to_string(),
+                    _ => format!("g{at}"),
+                };
+                format!("[[group]]\nname = \"{name}\"\nsources = \"all\"\n")
+            }
             "qtype" => format!("\"{}\"", TYPES[at]),
             "groups" => format!("\"g{at}\""),
             "source" => {
@@ -576,7 +674,14 @@ mod tests {
     ];
 
     fn list(table: Table, setting: &str, count: usize) -> String {
-        let entries: Vec<String> = (0..count).map(|at| entry(setting, at)).collect();
+        // The names of a group are a list of strings, where `allow` and `block` of
+        // `blocking.toml` are arrays of tables.
+        let entries: Vec<String> = (0..count)
+            .map(|at| match (table, setting) {
+                (Table::Group, "allow" | "block") => format!("\"n{at}.example\""),
+                _ => entry(setting, at),
+            })
+            .collect();
         let entries = format!("[{}]", entries.join(", "));
         match (table, setting) {
             (Table::Forward, "to") => table.file_with(Some(&entries), ""),
@@ -674,6 +779,19 @@ mod tests {
             ],
         },
         Written {
+            setting: "name",
+            pattern: "^[a-z0-9-]+$",
+            cases: &[
+                ("tv", true),
+                ("kids-room-2", true),
+                ("TV", false),
+                ("kids_room", false),
+                ("kids.room", false),
+                ("kids room", false),
+                ("tvé", false),
+            ],
+        },
+        Written {
             setting: "id",
             pattern: "^[a-z0-9-]+$",
             cases: &[
@@ -698,14 +816,13 @@ mod tests {
     /// Asserts that the check of `setting` takes each string of `MATCHES` that its pattern takes,
     /// and refuses the rest with the setting named.
     fn matches_by_hand(table: Table, setting: &str, pattern: &str) {
-        let Some(written) = MATCHES.iter().find(|written| written.setting == setting) else {
-            panic!("{setting} has a pattern and no strings written for it");
+        let Some(written) = MATCHES
+            .iter()
+            .find(|written| written.setting == setting && written.pattern == pattern)
+        else {
+            panic!("{setting} has the pattern {pattern} and no strings written for it");
         };
         let cases = written.cases;
-        assert_eq!(
-            pattern, written.pattern,
-            "{setting}: the strings are for another pattern"
-        );
         let refused = cases
             .iter()
             .find(|(_, takes)| !*takes)
@@ -832,6 +949,8 @@ mod tests {
             Table::Node,
             Table::Blocking,
             Table::Entry,
+            Table::Clients,
+            Table::Client,
         ] {
             for rule in table.rules() {
                 assert_eq!(
@@ -844,10 +963,17 @@ mod tests {
         // The checked file, as text, so a `Server` and a `Blocking` compare alike.
         let checked = |table: Table, text: &str| match table {
             Table::Source | Table::Regex => blocking(text).map(|checked| format!("{checked:?}")),
+            Table::Group => clients(text).map(|checked| format!("{checked:?}")),
             _ => outcome(text).map(|checked| format!("{checked:?}")),
         };
         let mut defaults = 0;
-        for table in [Table::Forward, Table::Anchor, Table::Source, Table::Regex] {
+        for table in [
+            Table::Forward,
+            Table::Anchor,
+            Table::Source,
+            Table::Regex,
+            Table::Group,
+        ] {
             let without = checked(table, &table.file("")).expect("the entry needs no more keys");
             for rule in table.rules() {
                 let Some(default) = rule.default else {
@@ -865,9 +991,9 @@ mod tests {
             }
         }
         assert_eq!(
-            defaults, 8,
-            "dnssec, rebind_protection, probe, subtree, exceptions, format, action and invert \
-             have defaults"
+            defaults, 9,
+            "dnssec, rebind_protection, probe, subtree, exceptions, format, action, invert and \
+             blocking have defaults"
         );
     }
 
@@ -911,6 +1037,7 @@ mod tests {
             ("server.toml", Server::RULES),
             ("node.toml", Node::RULES),
             ("blocking.toml", Blocking::RULES),
+            ("clients.toml", crate::clients::RULES),
             ("zone.toml", &[][..]),
         ] {
             let ruled: Vec<&str> = rules
@@ -945,11 +1072,65 @@ mod tests {
         assert_eq!(keys("block"), Some(raw::Entry::RULES));
         assert_eq!(keys("allow"), Some(raw::Entry::RULES));
         assert_eq!(keys("regex"), Some(raw::Regex::RULES));
+        let keys = |setting: &str| {
+            arrays_of(Path::new("clients.toml"))
+                .iter()
+                .find(|array| array.setting == setting)
+                .map(|array| array.keys)
+        };
+        assert_eq!(keys("client"), Some(raw::Client::RULES));
+        assert_eq!(keys("group"), Some(raw::Group::RULES));
+    }
+
+    /// The count of groups holds `default` whether the file writes it. So 63 groups of other
+    /// names pass and 64 are refused, and 64 pass where one of them is `default`. The rule of
+    /// `group` is the 64 that a file can write, and its description says the rest.
+    #[test]
+    fn the_count_of_groups_holds_default() {
+        let groups = |count: usize, from: usize| -> String {
+            (from..from + count).map(|at| entry("group", at)).collect()
+        };
+        clients(&groups(63, 1)).expect("63 groups and default");
+        let Err(Some(error)) = clients(&groups(64, 1)) else {
+            panic!("64 groups and default pass");
+        };
+        assert_eq!(error.setting.as_deref(), Some("group"), "{error}");
+        clients(&groups(64, 0)).expect("64 groups, default among them");
+        assert!(
+            crate::clients::RULES
+                .iter()
+                .any(|rule| rule.setting == "group"
+                    && rule.limits == [Limit::Tables(crate::clients::MAX_GROUPS)]),
+            "the rule of group is the count a file can write"
+        );
+    }
+
+    /// The bound of selectors is across the three lists of a client: each list under it and the
+    /// sum over it is refused for `client`, and the sum at it passes.
+    #[test]
+    fn the_selectors_of_a_client_are_counted_together() {
+        let client = |each: [usize; 3]| {
+            let lines: String = ["addresses", "subnets", "arrived_on"]
+                .iter()
+                .zip(each)
+                .map(|(setting, count)| {
+                    let entries: Vec<String> = (0..count).map(|at| entry(setting, at)).collect();
+                    format!("{setting} = [{}]\n", entries.join(", "))
+                })
+                .collect();
+            Table::Client.file(&lines)
+        };
+        let most = crate::clients::MAX_SELECTORS;
+        clients(&client([30, 30, most - 60])).expect("the bound in three lists");
+        let Err(Some(error)) = clients(&client([30, 30, most - 59])) else {
+            panic!("one selector past the bound passes");
+        };
+        assert_eq!(error.setting.as_deref(), Some("client"), "{error}");
     }
 
     /// Every property of `raw::Server`, of `[zones]`, of a `[[forward]]`, of a
-    /// `[[negative_trust_anchor]]`, of `raw::Node`, of `raw::Blocking` and of an entry of each of
-    /// its arrays has one rule, and every rule a property.
+    /// `[[negative_trust_anchor]]`, of `raw::Node`, of `raw::Blocking`, of `raw::Clients` and of
+    /// an entry of each of their arrays has one rule, and every rule a property.
     /// `zones` of `raw::Server` is a table, and its keys have the rules of `zone_defaults::RULES`.
     #[test]
     fn each_setting_has_one_rule() {
@@ -964,6 +1145,9 @@ mod tests {
         covers(Table::Source, properties::<raw::Source>());
         covers(Table::Entry, properties::<raw::Entry>());
         covers(Table::Regex, properties::<raw::Regex>());
+        covers(Table::Clients, properties::<raw::Clients>());
+        covers(Table::Client, properties::<raw::Client>());
+        covers(Table::Group, properties::<raw::Group>());
         assert!(
             zone_defaults::RULES
                 .iter()

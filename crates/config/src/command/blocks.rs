@@ -68,6 +68,17 @@ fn same_tables(file: &Path, old: &str, new: &str, array: &ArrayOfTables) -> bool
                 _ => false,
             }
         }
+        Same::Clients(same) => {
+            let checked = |text: &str| {
+                toml::from_str::<crate::raw::Clients>(text)
+                    .ok()
+                    .and_then(|raw| crate::clients::validate(raw, file).ok())
+            };
+            match (checked(old), checked(new)) {
+                (Some(old), Some(new)) => same(&old, &new),
+                _ => false,
+            }
+        }
     }
 }
 
@@ -505,6 +516,91 @@ mod tests {
             panic!("{answer:?}");
         };
         assert_eq!(error.setting.as_deref(), Some("id"), "{error}");
+        assert_eq!(
+            manager.generations.current().unwrap(),
+            Some(applied.revision)
+        );
+        assert_eq!(std::fs::read_to_string(&on_disk).unwrap(), before);
+    }
+
+    /// The text of `clients.toml` after a `Set` of `setting` to `value`.
+    fn clients(text: &str, setting: &str, value: &str) -> Result<String, CommandError> {
+        let payload = crate::Payload::Set {
+            path: std::path::PathBuf::from("clients.toml"),
+            setting: setting.to_string(),
+            value: value.to_string(),
+        };
+        crate::edit_text(Path::new("/c/clients.toml"), text, &payload)
+    }
+
+    /// A change of `client` or of `group` alone is written as blocks of that array, with the
+    /// comment above each block kept by place and the other array as it was. A list that the
+    /// check reads as the list of the file keeps the bytes, also where its text differs: a group
+    /// of `default` left out, two addresses in the other order, a name in another spelling.
+    #[test]
+    fn each_array_of_clients_toml_is_written_alone() {
+        let text = "# the tv\n[[client]]\nname = \"tv\"\n\
+                    addresses = [\"192.168.1.20\", \"192.168.1.21\"]\ngroup = \"default\"\n\n\
+                    # the kids\n[[group]]\nname = \"kids\"\nsources = \"all\"\n\
+                    allow = [\"ADS.example.\"]\n";
+        let changed = [
+            (
+                "client",
+                r#"[{ name = "tv", subnets = ["192.168.20.0/24"], group = "default" }]"#,
+                "addresses = [\"192.168.1.20\", \"192.168.1.21\"]",
+                "subnets = [\"192.168.20.0/24\"]",
+            ),
+            (
+                "group",
+                r#"[{ name = "kids", sources = "all", allow = ["ADS.example."], mode = "nxdomain" }]"#,
+                "allow = [\"ADS.example.\"]\n",
+                "allow = [\"ADS.example.\"]\nmode = \"nxdomain\"\n",
+            ),
+        ];
+        for (setting, value, from, to) in changed {
+            assert_eq!(
+                clients(text, setting, value).unwrap(),
+                text.replace(from, to),
+                "{setting}"
+            );
+        }
+        let same = [
+            (
+                "client",
+                r#"[{ addresses = ["192.168.1.21", "192.168.1.20"], name = "tv" }]"#,
+            ),
+            (
+                "group",
+                r#"[{ name = "kids", sources = "all", blocking = true, allow = ["ads.example"] }]"#,
+            ),
+        ];
+        for (setting, value) in same {
+            assert_eq!(clients(text, setting, value).unwrap(), text, "{setting}");
+        }
+    }
+
+    /// A `Set` of `client` that the check refuses is refused through the write path, and the file
+    /// and the running revision stay as they were.
+    #[test]
+    fn a_client_that_the_check_refuses_changes_nothing() {
+        use crate::command::tests::{command, manager};
+        let (_dir, manager) = manager();
+        let set = |value: &str| crate::Payload::Set {
+            path: std::path::PathBuf::from("clients.toml"),
+            setting: "client".into(),
+            value: value.into(),
+        };
+        let good = r#"[{ name = "tv", addresses = ["192.168.1.20"] }]"#;
+        let applied = manager.submit(command("good", set(good)), 100).unwrap();
+        let on_disk = manager.roots.config.path.join("clients.toml");
+        let before = std::fs::read_to_string(&on_disk).unwrap();
+        assert!(before.contains("[[client]]\nname = \"tv\"\n"), "{before}");
+        let bad = r#"[{ name = "default", addresses = ["192.168.1.20"] }]"#;
+        let answer = manager.submit(command("bad", set(bad)), 200);
+        let Err(CommandError::Invalid(error)) = answer else {
+            panic!("{answer:?}");
+        };
+        assert_eq!(error.setting.as_deref(), Some("name"), "{error}");
         assert_eq!(
             manager.generations.current().unwrap(),
             Some(applied.revision)

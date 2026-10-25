@@ -26,7 +26,7 @@ fn set_of(name: &str) -> (Payload, &'static str) {
                 setting: "client".into(),
                 value: r#"[{ name = "tv", addresses = ["192.168.1.20"] }]"#.into(),
             },
-            "client = [{ name = \"tv\", addresses = [\"192.168.1.20\"] }]\n",
+            "[[client]]\nname = \"tv\"\naddresses = [\"192.168.1.20\"]\n",
         ),
     }
 }
@@ -99,14 +99,17 @@ fn a_set_or_a_replace_of_an_absent_blocking_or_clients_file_creates_it() {
 }
 
 /// An `Unset` of an absent file is no change: no file joins the set, and a save without a key
-/// answers that the content runs already.
+/// answers that the content runs already. Each file is asked about a key it takes.
 #[test]
 fn an_unset_of_an_absent_file_is_no_change() {
-    for name in NAMES {
+    for (name, setting) in [
+        (crate::blocking::FILE, "refresh_hours"),
+        (crate::clients::FILE, "client"),
+    ] {
         let (_dir, manager, before) = without(name);
         let unset = Payload::Unset {
             path: PathBuf::from(name),
-            setting: "refresh_hours".into(),
+            setting: setting.into(),
         };
         match manager.submit_if_changed(command("unset", unset.clone()), 200) {
             Err(CommandError::AlreadyApplied(applied)) => assert_eq!(applied.revision, before),
@@ -119,11 +122,18 @@ fn an_unset_of_an_absent_file_is_no_change() {
 
 /// An `Unset` of an absent file is refused where it is refused on the present file: a key that the
 /// file does not take, and a name of more parts than any setting. A save with a key, one without,
-/// and a dry run all refuse it, and the present file is the control. `blocking.toml` has no table
-/// in its rules yet, so the refusal of a table cannot arise for it today. The same edit gives it.
+/// and a dry run all refuse it, and the present file is the control. Both files: `clients.toml`
+/// refuses a key it does not take since it has its rules.
 #[test]
 fn an_unset_that_the_present_file_refuses_is_refused_on_the_absent_one() {
-    let name = crate::blocking::FILE;
+    for name in NAMES {
+        refused_present_and_absent(name);
+    }
+}
+
+/// An `Unset` of `nonsense` and of a key too deep is refused on `name` present and absent, by
+/// each of the three ways in. A key that `clients.toml` does not take is refused since its rules.
+fn refused_present_and_absent(name: &str) {
     let unset = |setting: &str| Payload::Unset {
         path: PathBuf::from(name),
         setting: setting.into(),
@@ -156,21 +166,6 @@ fn an_unset_that_the_present_file_refuses_is_refused_on_the_absent_one() {
         );
         assert_eq!(running(&absent), before, "{setting}");
     }
-}
-
-/// Unknown keys of `clients.toml` are older than this rule: an `Unset` of a key that the file does
-/// not know passes, absent or present, because `check_known` reads no `clients.toml`. The rules of
-/// `clients.toml` (task 2 of `10-web-console/05-blocking-and-clients.md`) change this test.
-#[test]
-fn an_unset_of_an_unknown_key_of_clients_toml_passes_today() {
-    let unset = || Payload::Unset {
-        path: PathBuf::from(crate::clients::FILE),
-        setting: "nonsense".into(),
-    };
-    let (_dir, manager) = manager();
-    manager.submit(command("present", unset()), 100).unwrap();
-    let (_dir, manager, _) = without(crate::clients::FILE);
-    manager.submit(command("absent", unset()), 200).unwrap();
 }
 
 /// An empty replace of an absent file adds an empty file, with a key and without: absent and empty
