@@ -1,5 +1,6 @@
 // The zone routes: list, read, add, remove and change a zone, read its
-// records in pages, export it as a zone file, and freeze and thaw it. Also
+// records in pages and change them, export it as a zone file, and freeze and
+// thaw it. Also
 // make a zone from a zone file, and replace the records of one. The design is
 // in docs/06-serve/01-zones.md and 02-zone-files-and-stubs.md. Tests give
 // their own fetch as the last parameter.
@@ -14,6 +15,9 @@ export type NewStubServer = components["schemas"]["NewStubServer"]
 export type NewZoneKind = components["schemas"]["NewZoneKind"]
 export type RecordsPage = components["schemas"]["RecordsPage"]
 export type RecordLine = components["schemas"]["RecordLine"]
+export type RecordChange = components["schemas"]["RecordChange"]
+export type RecordsChanged = components["schemas"]["RecordsChanged"]
+export type SetTtl = components["schemas"]["SetTtl"]
 export type Frozen = components["schemas"]["Frozen"]
 export type Thawed = components["schemas"]["Thawed"]
 export type ThawAsked = components["schemas"]["ThawAsked"]
@@ -79,6 +83,27 @@ export function readRecords(
 ): Promise<Result<RecordsPage>> {
   const path = withQuery(`${zonePath(id)}/records`, { from, version })
   return request<RecordsPage>("GET", path, { signal }, send)
+}
+
+// Adds, removes, turns off and turns on records, and sets the TTL of a whole
+// set, as one change of the zone. Each line is a record as readRecords gives
+// it, with every name absolute. The change sends the ETag of a read of the
+// records in If-Match, so a change made since that read is a 409
+// `version-moved`. The server keeps each refusal of the zone under the key, so
+// a change sent again after such a refusal needs a new key.
+export function changeRecords(
+  id: string,
+  change: RecordChange,
+  guard: Guard,
+  send?: typeof fetch,
+): Promise<Result<RecordsChanged>> {
+  const { ifMatch, idempotencyKey, signal } = guard
+  return request<RecordsChanged>(
+    "POST",
+    `${zonePath(id)}/records`,
+    { body: change, ifMatch, idempotencyKey, signal },
+    send,
+  )
 }
 
 // The zone as the text of a master file. request gives the text of a body

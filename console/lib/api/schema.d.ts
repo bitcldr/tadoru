@@ -836,7 +836,36 @@ export interface paths {
          */
         get: operations["records"];
         put?: never;
-        post?: never;
+        /**
+         * Change the records of a zone: records to add, remove, turn off and turn on, and the lifetime of
+         *     a whole set.
+         * @description The request states the records that you want. Each line acts where the zone is not yet as it
+         *     says, and is in effect where it is, so the same request again changes nothing. A line is one
+         *     record in the form that `GET /api/zones/{id}/records` gives in `record`, with every name
+         *     absolute: an add with no lifetime takes the lifetime of its set, an add with one must have it,
+         *     and `set_ttl` is the one way to change the lifetime of a set that the zone serves. A removal and
+         *     a turn off or on take a line with or without its lifetime. The change goes into the journal of
+         *     the zone as one transaction, and moves its serial once. It is not an RFC 2136 update: a line
+         *     that an update would pass over is a `422` that names the line, and nothing changes.
+         *
+         *     Every request needs an `Idempotency-Key` that names the change. A request again with the key
+         *     gets the first answer, its status, its body and its `ETag`, for 24 hours after it settled,
+         *     whatever `If-Match` it sends. A request with other lines under the key is `422` `key-reused`,
+         *     which shows the first answer. A `429` or a `503` keeps nothing, so the same key can still land.
+         *     After a restore, every key is new. A large correction of the clock can end the window of a key
+         *     early, and a request again after that is a new change, which only a concrete `If-Match` guards.
+         *
+         *     `If-Match` is optional. It takes the `ETag` of `GET /api/zones/{id}/records`, the version of the
+         *     records of the zone, which only a change of that zone moves. A console sends it, because a
+         *     removal with a typo in its data reads as `in_effect`, and only the version says that the
+         *     console read the zone that it changes. A version that moved is a `409` `version-moved`, and so
+         *     is an `If-Match` that is an empty list, which matches no version. `*` means whatever is current.
+         *     The quiet checkpoint of a zone moves its version too, so a console that edits again after it
+         *     gets one `409` and reads again.
+         *
+         *     Role: `operator` or `admin`, or the server's own uid or root on the socket.
+         */
+        post: operations["change"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1237,6 +1266,11 @@ export interface components {
             /** @description A new role: `admin`, `operator` or `viewer`. */
             role?: string | null;
         };
+        /**
+         * @description The result of a change of records.
+         * @enum {string}
+         */
+        ChangeResult: "applied" | "unchanged";
         /**
          * @description What changed in the files of one revision: each file, and the settings of each, by name and
          *     with no value. At most 64 files, and 32 settings for each file.
@@ -1902,6 +1936,11 @@ export interface components {
              */
             succeeded_at?: number | null;
         };
+        /**
+         * @description What one line did: `applied` where it acted, `in_effect` where the zone was as it says.
+         * @enum {string}
+         */
+        LineOutcome: "applied" | "in_effect";
         /** @description The open answer of `/api/health` on a TCP door, to a caller with no credential. */
         Liveness: {
             /** @description Always `true`: a server that cannot answer this does not answer at all. */
@@ -2939,6 +2978,49 @@ export interface components {
              */
             queries: number;
         };
+        /**
+         * @description The body of a change of records: the records that the operator wants, in five lists. Each line
+         *     is one record in the form that `GET /api/zones/{id}/records` gives in `record`, every name
+         *     absolute. An absent list is empty, and any other field is a `400`.
+         * @example {
+         *       "add": [
+         *         "www.example.com. 300 IN A 192.0.2.10",
+         *         "api.example.com. IN A 192.0.2.11"
+         *       ],
+         *       "remove": [
+         *         "old.example.com. 300 IN A 192.0.2.9"
+         *       ],
+         *       "set_ttl": [
+         *         {
+         *           "owner": "www.example.com.",
+         *           "ttl": 600,
+         *           "type": "A"
+         *         }
+         *       ],
+         *       "turn_off": [
+         *         "test.example.com. 300 IN A 192.0.2.7"
+         *       ],
+         *       "turn_on": []
+         *     }
+         */
+        RecordChange: {
+            /**
+             * @description Records to add. A line with no lifetime takes the lifetime of its set; a line with one must
+             *     have the lifetime of its set.
+             */
+            add?: string[];
+            /** @description Records to remove, with or without their lifetime. */
+            remove?: string[];
+            /**
+             * @description The lifetime of a whole set, the one way to change the lifetime of a record that the zone
+             *     serves.
+             */
+            set_ttl?: components["schemas"]["SetTtl"][];
+            /** @description Records to turn off: the zone keeps each as an `;off` line and serves nothing of it. */
+            turn_off?: string[];
+            /** @description Records turned off to serve again, at the lifetime of their set. */
+            turn_on?: string[];
+        };
         /** @description One record of a zone, as a line of the master file. */
         RecordLine: {
             /** @description Whether an `;off` line turns the record off, so the zone keeps it and serves nothing of it. */
@@ -2949,6 +3031,109 @@ export interface components {
              *     otherwise, so the line reads back into the same record.
              */
             record: string;
+        };
+        /** @description The outcome of each line of each list, in the order sent. */
+        RecordOutcomes: {
+            add: components["schemas"]["LineOutcome"][];
+            remove: components["schemas"]["LineOutcome"][];
+            set_ttl: components["schemas"]["LineOutcome"][];
+            turn_off: components["schemas"]["LineOutcome"][];
+            turn_on: components["schemas"]["LineOutcome"][];
+        };
+        /**
+         * @description A problem of the record route that no row keeps (RFC 9457): a refusal of the request alone,
+         *     and an answer that says "send it again". It has the members of a problem that a row keeps, so
+         *     a client reads one shape for every refusal of the route: the rule where the problem is a rule of
+         *     the route, the command where the answer names one, and the line where one line caused it.
+         */
+        RecordProblem: {
+            /** @description The command that the answer names, such as the change that a zone owes. */
+            command?: string | null;
+            /**
+             * @description What went wrong with this request, cut at the last character boundary at or before octet
+             *     1,024.
+             */
+            detail: string;
+            /** @description The line, cut at the last character boundary at or before octet 200. */
+            excerpt?: string | null;
+            /** @description The index of that line in its list, in the order sent. */
+            index?: number | null;
+            /**
+             * @description The list of the line that caused the problem: `add`, `remove`, `turn_off`, `turn_on` or
+             *     `set_ttl`.
+             */
+            list?: string | null;
+            /** @description The rule that the request breaks, where the problem is a rule of the route. */
+            rule?: string | null;
+            /**
+             * Format: int32
+             * @description The HTTP status.
+             */
+            status: number;
+            /** @description The same sentence for every failure of this kind. */
+            title: string;
+            /** @description A stable identifier for the kind of failure, as a relative reference. */
+            type: string;
+        };
+        /**
+         * @description The `422` of this route. A rule refuses the change, and `rule` names it. Or the key names a
+         *     request with other lines (`key-reused`), and `first` holds the first answer of the key.
+         */
+        RecordRefusal: {
+            /**
+             * @description The command of a refusal that the key keeps, and of the first request under the key for
+             *     `key-reused`.
+             */
+            command?: string | null;
+            /** @description What went wrong with this request. */
+            detail: string;
+            /** @description The line, cut at the last character boundary at or before octet 200. */
+            excerpt?: string | null;
+            /** @description For `key-reused`: the first answer of the key, as `{"status": <status>, "body": <its body>}`, or the string `pending` where it has not settled. */
+            first?: {
+                body: Record<string, never>;
+                status: number;
+            } | "pending";
+            /** @description The index of that line in its list, in the order sent. */
+            index?: number | null;
+            /** @description The list of the line that caused the refusal. */
+            list?: string | null;
+            /**
+             * @description The rule that refuses the change. Absent for `key-reused`, where the key, and not the
+             *     request, is at fault.
+             */
+            rule?: string | null;
+            /**
+             * Format: int32
+             * @description The HTTP status, 422.
+             */
+            status: number;
+            /** @description The same sentence for every failure of this kind. */
+            title: string;
+            /** @description A stable identifier for the kind of failure, as a relative reference. */
+            type: string;
+        };
+        /**
+         * @description What a change of records answers where it lands, or where every line is in effect already: the
+         *     octets that the row of its key keeps, which a repeat of the key gets again.
+         */
+        RecordsChanged: {
+            /** @description The command of the change: `records:`, the hex of the key and the hex of a draw. */
+            command: string;
+            /** @description One outcome for each line, in the order sent, list by list. */
+            outcomes: components["schemas"]["RecordOutcomes"];
+            /** @description `applied` where at least one line acted, and `unchanged` where every line was in effect. */
+            result: components["schemas"]["ChangeResult"];
+            /**
+             * Format: int32
+             * @description The serial of the SOA of the zone after the change.
+             */
+            serial: number;
+            /**
+             * @description The version of the records after the change, which the `ETag` carries. Absent only where
+             *     the server settled the change at a start and could not read the configuration it ran.
+             */
+            version?: string | null;
         };
         /** @description One page of the records of a zone at its head, with the version they belong to. */
         RecordsPage: {
@@ -3819,6 +4004,18 @@ export interface components {
              *     together with `disabled: false`, because there is no length to turn blocking on for.
              */
             seconds?: number | null;
+        };
+        /** @description The lifetime of the set of `owner` and `type`. */
+        SetTtl: {
+            /** @description The owner of the set, an absolute name. */
+            owner: string;
+            /**
+             * Format: int64
+             * @description The lifetime in seconds, at most 2,147,483,647 (RFC 2181 section 8).
+             */
+            ttl: number;
+            /** @description The type of the set, such as `A`, or `TYPE65280`. */
+            type: string;
         };
         /** @description What a first boot is asked for: the token, and who the first administrator is. */
         Setup: {
@@ -6223,7 +6420,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), a change already refused, or a key that names a change of the records of a zone */
+            /** @description A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused, or a key that names a change of the records of a zone */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -6356,7 +6553,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), a change already refused, or a key that names a change of the records of a zone */
+            /** @description A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused, or a key that names a change of the records of a zone */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -6989,7 +7186,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), a change already refused, a key that names a change of the records of a zone, or a rollback that changes the files of a frozen zone (`zone-frozen`). A request with a key that was refused goes again with a new key, or with none */
+            /** @description A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused, a key that names a change of the records of a zone, or a rollback that changes the files of a frozen zone (`zone-frozen`). A request with a key that was refused goes again with a new key, or with none */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -7233,7 +7430,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), a change already refused, or a key that names a change of the records of a zone */
+            /** @description A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused, or a key that names a change of the records of a zone */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -7367,7 +7564,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), a change already refused, or a key that names a change of the records of a zone */
+            /** @description A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused, or a key that names a change of the records of a zone */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -8672,7 +8869,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description A zone of this id exists (`zone-exists`), a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none */
+            /** @description A zone of this id exists (`zone-exists`), a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -8918,7 +9115,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The zone is frozen (`zone-frozen`): thaw it first. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none */
+            /** @description The zone is frozen (`zone-frozen`): thaw it first. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -9064,7 +9261,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The zone is frozen (`zone-frozen`): edit the files in the configuration root, then thaw it. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none */
+            /** @description The zone is frozen (`zone-frozen`): edit the files in the configuration root, then thaw it. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -9566,7 +9763,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description With `name`: a zone or a stub zone of this id exists (`zone-exists`). The zone is frozen (`zone-frozen`): its records are then edited in the configuration root, and `tadoru zone thaw` reads them. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none */
+            /** @description With `name`: a zone or a stub zone of this id exists (`zone-exists`). The zone is frozen (`zone-frozen`): its records are then edited in the configuration root, and `tadoru zone thaw` reads them. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -9733,6 +9930,191 @@ export interface operations {
                 };
                 content: {
                     "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    change: {
+        parameters: {
+            query?: never;
+            header: {
+                /**
+                 * @description Names this change: 1 to 255 octets of visible ASCII, sent the same way each time. A request again with it gets the first answer
+                 * @example add-www-1
+                 */
+                "idempotency-key": string;
+                /** @description The ETag of `GET /api/zones/{id}/records`, or a list of such tags. The change goes on only where one of them is the version of the records now */
+                "if-match"?: string | null;
+                /** @description The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token */
+                "x-csrf-token"?: string | null;
+            };
+            path: {
+                /** @description The id of the zone, the name of its directory under `zones/` */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "add": [
+                 *         "www.example.com. IN A 192.0.2.10"
+                 *       ],
+                 *       "remove": [
+                 *         "old.example.com. 300 IN A 192.0.2.9"
+                 *       ]
+                 *     }
+                 */
+                "application/json": components["schemas"]["RecordChange"];
+            };
+        };
+        responses: {
+            /** @description The change landed, or every line was in effect already. The ETag is the version of the records after it */
+            200: {
+                headers: {
+                    /** @description The version of the records after the change, as `GET /api/zones/{id}/records` gives it */
+                    etag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "command": "records:5f0c6a8d21e94b7a8c3f1d2e4b6a9c0d:0b1c2d3e4f5061728394a5b6c7d8e9f0",
+                     *       "outcomes": {
+                     *         "add": [
+                     *           "applied",
+                     *           "in_effect"
+                     *         ],
+                     *         "remove": [
+                     *           "applied"
+                     *         ],
+                     *         "set_ttl": [
+                     *           "applied"
+                     *         ],
+                     *         "turn_off": [
+                     *           "applied"
+                     *         ],
+                     *         "turn_on": []
+                     *       },
+                     *       "result": "applied",
+                     *       "serial": 2026102001,
+                     *       "version": "9a1b2c3d4e5f60718293a4b5c6d7e8f9"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["RecordsChanged"];
+                };
+            };
+            /** @description The id is not the id of a zone, or the key or `If-Match` does not read (`bad-request`). Or the body is not one this route can use (`unreadable-body`): JSON that does not read, an unknown field, no line, or a line that is not one record with every name absolute, which `list`, `index` and `excerpt` name. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RecordProblem"];
+                };
+            };
+            /** @description No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description This server holds no zone with this id (`not-held`), kept under the key */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RecordProblem"];
+                };
+            };
+            /** @description The body was not whole 10 seconds after the head (`body-too-slow`). */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The records moved since the version of `If-Match` (`version-moved`), or the zone is off (`zone-off`), frozen (`zone-frozen`), at its files with nothing that marks its updates (`zone-listed`), or without its journal (`journal-lost`). Each is kept under the key */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RecordProblem"];
+                };
+            };
+            /** @description More than 1,000 lines and `set_ttl` items (`too-many-lines`). Or: The body passes the limit of this route, 1 MiB (`body-too-large`). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RecordProblem"];
+                };
+            };
+            /** @description The body is not sent as `application/json` (`wrong-content-type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RecordProblem"];
+                };
+            };
+            /** @description A rule refuses the change, which `rule` names, with the line where one caused it: of the request alone (`named-twice`, `two-lifetimes`, `soa`, `aname`, `signer-type`, `replaces-itself`), kept nowhere, or of the zone (`kind`, `outside-zone`, `turned-off`, `absent`, `two-lifetimes`, `lifetime-differs`, `replaces-record`, `cname-beside-data`, `data-at-cname`, `last-apex-ns`, `broken`, `change-too-large`, `too-large`, `cross-file`), kept under the key. Or the key names other lines (`key-reused`), with the first answer in `first` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RecordRefusal"];
+                };
+            };
+            /** @description A quota of changes in 24 hours is full (`over-quota`). `Retry-After` says when its oldest change leaves the window. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. */
+            429: {
+                headers: {
+                    /** @description The seconds until the quota has room */
+                    "retry-after"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RecordProblem"];
+                };
+            };
+            /** @description The change did not land, or its outcome is not known: `not-in-journal`, `unknown`, `append-refused` and `unreplayable`, kept under the key. Or a defect of this server, kept nowhere: `row-unread`, `key-collision`, `start-refused` or `internal` */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RecordProblem"];
+                };
+            };
+            /** @description The change cannot go in now, and nothing is kept: an earlier change has not settled (`unsettled`, with its `command`), a change under this key waits for a start (`recovery-owed`), the audit is full (`audit-full`), too many changes wait or are being read (`too-many-changes`), the change did not settle in the write timeout (`still-writing`), no command id was free (`ids-taken`), the server is stopping (`stopping`), or the zone or the server cannot take it now (`unavailable`). Send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). */
+            503: {
+                headers: {
+                    /** @description The seconds to wait, where the server knows them */
+                    "retry-after"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RecordProblem"];
                 };
             };
         };

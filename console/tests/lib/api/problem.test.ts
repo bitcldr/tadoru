@@ -63,6 +63,39 @@ test("a refusal of a dry run keeps results_owed, and a value that is not a boole
   })
 })
 
+test("a refusal of a change of records keeps its rule, command, list, index and excerpt", async () => {
+  const document = {
+    type: "/problems/absent",
+    title: "A rule refuses the change",
+    status: 422,
+    detail: "the record to turn off is neither served nor off",
+    rule: "absent",
+    command: "records:45d8dc4081e5c23f2ba30a244c8b7e40:edb2bfbac1f3e69ca3adcc8a24d58d37",
+    list: "turn_off",
+    index: 2,
+    excerpt: "old.home.arpa. 300 IN A 192.168.1.9",
+  }
+  assert.deepEqual(await toProblem(answer(JSON.stringify(document), 422, PROBLEM_JSON)), document)
+})
+
+test("the record fields of a problem of another type or null are dropped", async () => {
+  const document = {
+    type: "/problems/version-moved",
+    title: "The records moved",
+    status: 409,
+    rule: null,
+    command: 7,
+    list: ["add"],
+    index: "0",
+    excerpt: null,
+  }
+  assert.deepEqual(await toProblem(answer(JSON.stringify(document), 409, PROBLEM_JSON)), {
+    type: "/problems/version-moved",
+    title: "The records moved",
+    status: 409,
+  })
+})
+
 test("fields that are not part of a problem are dropped", async () => {
   const document = { type: "x", title: "X", status: 400, extra: true, line: "twelve" }
   const problem = await toProblem(answer(JSON.stringify(document), 400, PROBLEM_JSON))
