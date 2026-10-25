@@ -54,6 +54,22 @@ impl Answer {
     /// wrong and not which file, and a rollback to a revision whose content is gone
     /// read as `No such file or directory (os error 2)`. Found by review.
     pub fn problem(&self) -> String {
+        self.problem_naming(None)
+    }
+
+    /// The same sentence, where a document about a file called as `file` is called names `file` in
+    /// its place.
+    ///
+    /// For a dry run of a file that is not in the config root. The server names the file of its
+    /// own root, and the setting and the line are of the text that this sent, so a refusal of
+    /// `./new/server.toml` that said `/var/lib/tadoru/config/server.toml` sent the reader to the
+    /// wrong file. A document about another file, `node.toml` for a check of `server.toml`, keeps
+    /// the name that the server gave.
+    pub fn problem_about(&self, file: &Path) -> String {
+        self.problem_naming(Some(file))
+    }
+
+    fn problem_naming(&self, about: Option<&Path>) -> String {
         let Ok(document) = serde_json::from_str::<serde_json::Value>(&self.body) else {
             return self.body.trim().to_string();
         };
@@ -63,7 +79,12 @@ impl Answer {
 
         let mut named = String::new();
         if let Some(file) = document.get("file").and_then(serde_json::Value::as_str) {
-            named.push_str(file);
+            match about {
+                Some(ours) if Path::new(file).file_name() == ours.file_name() => {
+                    named.push_str(&ours.display().to_string());
+                }
+                _ => named.push_str(file),
+            }
             if let Some(setting) = document.get("setting").and_then(serde_json::Value::as_str) {
                 named.push_str(", setting ");
                 named.push_str(setting);
@@ -156,6 +177,12 @@ impl Running {
             .await
     }
 
+    /// Ask the dry run on `route` about `body`, the whole text of a file. A check changes
+    /// nothing, so no `If-Match` and no `Idempotency-Key` go with it, as with `apply`.
+    pub async fn check(&self, route: &str, body: &str) -> Result<Answer, String> {
+        self.send("POST", route, Some(body), None, None).await
+    }
+
     async fn send(
         &self,
         method: &str,
@@ -171,8 +198,9 @@ impl Running {
             // that timed out changed nothing, so telling its caller to go and check what was
             // applied sends them looking for a change nobody made. Review found the one message
             // being given to both, once `tadoru health` started reading through here.
+            // A dry run reads too: it records nothing, whatever became of it.
             Err(_) => Err(match method {
-                "GET" => format!(
+                _ if method == "GET" || checks(route) => format!(
                     "{}: no answer in {} seconds. Nothing was changed, because this only read. A \
                      server that is busy or stopping answers slowly, and the log says which",
                     self.path.display(),
@@ -260,13 +288,21 @@ impl Running {
 ///
 /// `PUT` of a configuration file and the import of a zone carry the text of a file, and everything
 /// else here carries JSON.
+///
+/// The dry run of a file takes the text of the file too, as its `PUT` does.
 fn content_type(route: &str) -> &'static str {
     let path = route.split('?').next().unwrap_or(route);
-    if path == "/api/server" || path == "/api/node" || path.ends_with("/import") {
+    if path == "/api/server" || path == "/api/node" || path.ends_with("/import") || checks(path) {
         "text/plain"
     } else {
         "application/json"
     }
+}
+
+/// Whether `route` is the dry run of a file, which reads and changes nothing.
+fn checks(route: &str) -> bool {
+    let path = route.split('?').next().unwrap_or(route);
+    path == "/api/server/check" || path == "/api/node/check"
 }
 
 #[cfg(test)]
@@ -347,5 +383,37 @@ mod tests {
             body: "something else\n".to_string(),
         };
         assert_eq!(bare.problem(), "something else");
+    }
+
+    /// A refusal of a dry run names the file that was sent where the server named its own file
+    /// of that name, and keeps the name of another file.
+    #[test]
+    fn a_refusal_about_the_file_sent_names_that_file() {
+        let answer = Answer {
+            status: 422,
+            tag: None,
+            body: r#"{"detail":"900 is outside 0 to 10","file":"/var/lib/tadoru/config/server.toml","setting":"max_retries","line":2}"#
+                .to_string(),
+        };
+        assert_eq!(
+            answer.problem_about(Path::new("./new/server.toml")),
+            "./new/server.toml, setting max_retries, line 2: 900 is outside 0 to 10"
+        );
+        assert_eq!(
+            answer.problem_about(Path::new("./new/node.toml")),
+            "/var/lib/tadoru/config/server.toml, setting max_retries, line 2: \
+             900 is outside 0 to 10"
+        );
+    }
+
+    /// The dry run of a file takes the text of the file, as its `PUT` does, and other changes
+    /// take JSON.
+    #[test]
+    fn a_dry_run_of_a_file_sends_text() {
+        assert_eq!(content_type("/api/server/check"), "text/plain");
+        assert_eq!(content_type("/api/node/check"), "text/plain");
+        assert_eq!(content_type("/api/server"), "text/plain");
+        assert_eq!(content_type("/api/zones/lab/check"), "application/json");
+        assert_eq!(content_type("/api/cache/flush"), "application/json");
     }
 }

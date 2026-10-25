@@ -6,8 +6,9 @@ and then exits. Most of them work whether or not a server is running. Some need 
 which work on the zones of the running server. A `config`
 command that changes something goes through the server's socket where a server answers, and
 takes the state root's lock where none does. The `accounts` commands let the database order
-the writers, and a backup copies a live state root. `config validate` and `config show` ask
-nothing and read on their own. Two need the server stopped: `restore`, because it replaces
+the writers, and a backup copies a live state root. `config validate` asks a running server to
+check `server.toml` and `node.toml`, and reads a file on its own where no server answers.
+`config show` asks nothing and reads on its own. Two need the server stopped: `restore`, because it replaces
 the files the server is reading, and `blocklist import`, because nothing serves
 `blocking.toml` over the socket yet.
 
@@ -37,7 +38,7 @@ one command's own.
 
 | Command             | With the server running                                         |
 | ------------------- | --------------------------------------------------------------- |
-| `config validate`   | Works. It takes no lock and reads one file                      |
+| `config validate`   | Works. The server checks the file, and it takes no lock         |
 | `config show`       | Works. It reads the running configuration                       |
 | `config apply`      | Works. The change goes to the server over its socket            |
 | `config edit`       | Works. The same way, and it sends the revision back             |
@@ -99,9 +100,12 @@ A refusal from `restore` says so and names the way in, which is to stop the serv
 ## `tadoru config`
 
 ```bash
-# Check a file and change nothing. No lock, so this works any time.
+# Check a file and change nothing. No lock, so this works any time. A running server checks
+# server.toml and node.toml as it would apply them.
 tadoru config validate ./data/config/server.toml
 tadoru config validate ./data/config/server.toml --json
+# Read the file alone, whatever runs: a file for another node.
+tadoru config validate --alone ./other-node/node.toml
 
 # Print the running configuration, or one setting of it. No lock either.
 tadoru config show
@@ -121,13 +125,13 @@ tadoru config edit server.toml
 tadoru config rollback 4
 ```
 
-| Command               | Argument                 | Options          |
-| --------------------- | ------------------------ | ---------------- |
-| `validate <file>`     | A path or a name         | `--json`         |
-| `show [setting]`      | `<file>.<setting>`       | `--json`         |
-| `apply <file>`        | A path, or `-` for stdin | `--as-file NAME` |
-| `edit <file>`         | A file name              |                  |
-| `rollback <revision>` | A revision number        |                  |
+| Command               | Argument                 | Options             |
+| --------------------- | ------------------------ | ------------------- |
+| `validate <file>`     | A path or a name         | `--json`, `--alone` |
+| `show [setting]`      | `<file>.<setting>`       | `--json`            |
+| `apply <file>`        | A path, or `-` for stdin | `--as-file NAME`    |
+| `edit <file>`         | A file name              |                     |
+| `rollback <revision>` | A revision number        |                     |
 
 `validate` takes a path or a config file's name. A relative path that is not in the current
 directory is read from the config root. So `tadoru config validate server.toml` means what
@@ -139,7 +143,49 @@ A zone is two files, so `validate` takes the zone's directory and reads both:
 `tadoru config validate zones/home-arpa`. Either file alone is refused, because the records
 cannot be read without the name that `zone.toml` declares.
 
-`validate` checks the files alone. A zone can also hold dynamic updates in its journal in the
+With a server running, `validate` sends `server.toml` or `node.toml` to the server's dry run
+(`POST /api/server/check` or `POST /api/node/check` in [the API](api.md)). The server checks the
+file as it would check `config apply` of the same file, against the configuration that runs, and
+changes nothing. So it finds what the file alone cannot show, for example a forward that points at
+this node. The answer says that the server checked it, and against which revision:
+
+```
+./new/node.toml: valid. The running server checked it against revision 41
+Applied, these wait for a restart: udp_workers
+The check binds no listener, so a port in use, or a port that the server may not take, is refused only when the change is applied
+```
+
+- "runs this already" means that applying the file makes no revision.
+- "wait for a restart" names the settings that apply only after the server restarts.
+- "This answer is provisional" means that a zone owes the result of a change of its records. The
+  server settles that first when you apply, and that can change the answer either way.
+- The check never binds a listener, so a port in use passes here and `config apply` refuses it.
+
+A refusal of the server is a failure, with the file, the setting and the line. Where the server
+names its own copy of the file, the message names the file that you passed instead. A server that
+will not check now, for example one that is stopping or busy, is a failure too, and the answer says
+`The running server did not check` the file, because nothing checked it.
+
+A server that does not let your user check is not a refusal of the file. The socket admits the
+server's own user and root. For any other user the file is read alone, and the answer says that the
+server did not let this user check.
+
+The file is read alone, as with no server installed, when no server answers on the socket, when the
+socket cannot be reached, or when the server takes the request and closes it, or gives no answer in
+40 seconds. A server from before the dry run, an old process during an upgrade, has no dry run of
+the file, and then the file is read alone too. A file other than `server.toml` and `node.toml` is
+always read alone. So is every file with `--alone`. Use it for a file of another node, which the
+configuration of this server must not decide, and for a check of the file without the running
+server. The answer then says `valid. Read alone, because` and the reason. The exit code does not
+depend on who checked the file: 0 for a pass, and 1 for a refusal or a file that nothing checked.
+
+`--json` prints one object. `checked_by` is `server` or `file`. A pass of the server holds the
+answer of the dry run: `revision`, `unchanged`, `waits_for_restart` and `results_owed`, with
+`listeners_bound: false`. A refusal of the server holds `valid: false`, `status`, `type`,
+`problem` and `results_owed`. A server that did not check the file gives `checked: false` in place
+of `valid`, with `status`, `type` and `problem`. A file read alone holds `read_alone`, the reason.
+
+`validate` reads a zone alone. A zone can also hold dynamic updates in its journal in the
 state root, and `validate` does not read that journal. The server checks each zone with the updates
 of its journal when you apply the change, and a change that it refuses writes nothing. So an edit
 that `validate` passes can still be refused by `config apply`, for example an MX record at a name
