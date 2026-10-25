@@ -94,16 +94,16 @@ export function accountRows(accounts: readonly AccountRow[], me: string): Accoun
     })
 }
 
-// The rows of the history, newest first. The server already gives that
-// order. The sort is stable, so rows of the same second keep it.
+// The rows of the history in the order of the server: newest first, in the
+// order of the writes. No sort by time, because a clock that stepped back
+// gives a newer change an older time. An older page goes under the rows
+// loaded, so it keeps that order too.
 export function historyRows(changes: readonly AccountChangeRow[]): HistoryViewRow[] {
-  return [...changes]
-    .sort((a, b) => b.at - a.at)
-    .map((change) => ({
-      time: formatDayClock(change.at * SECOND_MS),
-      who: whoOf(change),
-      what: whatOf(change),
-    }))
+  return changes.map((change) => ({
+    time: formatDayClock(change.at * SECOND_MS),
+    who: whoOf(change),
+    what: whatOf(change),
+  }))
 }
 
 function whoOf(change: AccountChangeRow): Phrase | string {

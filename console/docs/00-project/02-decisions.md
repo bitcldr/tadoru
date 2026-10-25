@@ -722,7 +722,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - A new member of an entry in a later server stays as it was, and has no input until the
     console adds it.
 
-## ADR-034: The server marks the running revision, and the History page reads the list in pages (supersedes ADR-026.1, point 4 superseded by ADR-035)
+## ADR-034: The server marks the running revision, and the History page reads the list in pages (supersedes ADR-026.1, point 4 superseded by ADR-035, extended by ADR-037)
 
 - **Context:** ADR-026.1 guessed the running revision: the newest `activated` row of the list.
   `GET /api/revisions` gave only the newest 200 rows, so an older row could not be reached (C8).
@@ -743,7 +743,8 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
      guess from the rows loaded, with a 422 of the server as the fallback.
 - **Consequences:**
   - `runningRevision` in `lib/revisions/view.ts` reads `running`. The rules of the pages are in
-    `lib/revisions/paging.ts`.
+    `lib/revisions/paging.ts`. Note: ADR-037 extends these rules to the account history, and
+    they now live in `lib/older-pages.ts`, with `lib/revisions/paging.ts` as a thin layer on top.
   - The server added `running` without a new contract number, so the fallback keeps an older
     server of contract 2 working.
 
@@ -826,3 +827,29 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
     this decision, and the save works as before. Note: the console needs the routes only in the
     release that ships them, so `server-requests.md` keeps row C5 until then.
   - Phase 07 gets no "Test this change" button.
+
+## ADR-037: The account history reads in pages (extends ADR-034)
+
+- **Context:** `GET /api/accounts/history` gave only the newest 200 changes, so an older change
+  could not be reached (E14). The server now gives the history in pages. Each row has `seq`, a
+  number that grows with each change and never moves while the server runs. `before` asks for
+  the rows with a smaller `seq`, and `limit` takes 1 to 1000. An empty page is the end. After a
+  restore, the history of the backup comes back, and a reader starts again at the first page.
+- **Decision:**
+  1. The Accounts page reads the history 200 rows at a time. "Load older changes" reads the page
+     below the smallest `seq` loaded. The rules of ADR-034.2 hold: only an empty page, or a page
+     with no new row, ends the list, and a row that is loaded already does not come twice.
+  2. A server whose rows carry no `seq` is an older server with no pages. The page shows the
+     newest 200 rows and no "Load older changes".
+  3. "Read again" and each change on the page read the first page again, and the older pages go.
+     An older page that comes after that read goes too. So the rows after a restore never mix
+     with the rows before it.
+  4. The rows keep the order of the server, the order of the writes. The console does not sort
+     them by time, because a clock that stepped back gives a newer change an older time.
+- **Consequences:**
+  - The History page and the account history share one set of rules, in `lib/older-pages.ts`,
+    and one hook, `useOlderPages` in `components/feedback/older-pages.tsx`. It draws the button,
+    the problem of a failed page and the line at the end, and moves the focus as ADR-034 asks.
+  - The rules of the account history are in `lib/accounts/paging.ts`.
+  - The server added `seq` without a new contract number, so the fallback keeps an older server
+    working.

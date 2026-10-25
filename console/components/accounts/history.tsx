@@ -20,8 +20,8 @@ const COLUMN_CLASS: Readonly<Record<ColumnId, string>> = {
 const features = tableFeatures({})
 const helper = createColumnHelper<typeof features, HistoryViewRow>()
 
-// The changes of the accounts, newest first, as historyRows gives them. The
-// server keeps the newest 200 only.
+// The changes of the accounts, newest first, as historyRows gives them: the
+// first page, and the older pages that "Load older changes" added.
 export function HistoryTable({ rows }: { rows: HistoryViewRow[] }) {
   const { t } = useTranslation()
   const columns = useMemo(() => {
@@ -47,7 +47,8 @@ export function HistoryTable({ rows }: { rows: HistoryViewRow[] }) {
     ])
   }, [t])
   // Two changes can share the same second and the same words, so the place
-  // of each row names it. The list changes only as a whole, on a new read.
+  // of each row names it. A row holds no state, so a row that an older page
+  // moves only draws again.
   const table = useTable({ features, columns, data: rows, getRowId: (_row, index) => String(index) })
   return (
     <div className="rounded-lg border">

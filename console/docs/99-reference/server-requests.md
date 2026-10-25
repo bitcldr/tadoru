@@ -11,7 +11,7 @@ maintainer decides where each request goes there. This file only tracks what the
 | SHA-256 of inline scripts in `script-src`, Sonner's style in `style-src`   | none    | Every page                            |
 | A dry run of a change: the forms use it, and wait for the server release   | C5      | The forms of phase 04                 |
 | The files and the settings that each revision changed                      | C8      | The What column of the History page   |
-| Paging of `GET /api/accounts/history`                                      | E14     | The Accounts page                     |
+| Paging of the account history: the page uses it, and waits for the release | E14     | The Accounts page                     |
 | Reads and writes of `blocking.toml` and `clients.toml`                     | C1, C11 | The blocklists and devices pages      |
 | A route that refreshes every blocklist source in one request (ADR-021)     | none    | Refresh all of the blocklists page    |
 | The addresses that pick each device, in `GET /api/clients`                 | none    | A link from a device to the query log |
@@ -116,8 +116,9 @@ A row of `GET /api/revisions` holds a summary in the words of the server, but no
 the settings that the revision changed. A `PUT` or an edit by hand says only "replace
 server.toml". So the History page cannot show what a rollback restores. `GET /api/revisions` now
 gives the list in pages, and the History page reads older rows with `before` (ADR-034).
-`GET /api/accounts/history` still holds only the newest 200 changes, with no paging, so an older
-change cannot be reached.
+`GET /api/accounts/history` held only the newest 200 changes, with no paging, so an older change
+could not be reached. Note: the server now gives the account history in pages, and the Accounts
+page reads older changes with `before` (ADR-037).
 
 The schema then gave no default, no limit and no closed choices of a setting (C4), and did not
 say which settings wait for a restart (C7). So the console copied them by hand (ADR-022). The

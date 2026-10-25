@@ -191,6 +191,8 @@ test("the page and its dialogs use the keys of the table", () => {
     "accounts.historyWho",
     "accounts.historyWhat",
     "accounts.historyEmpty",
+    "accounts.historyOlder",
+    "accounts.historyOldest",
     "tokens.title",
     "tokens.token",
     "tokens.label",
@@ -212,7 +214,7 @@ function account(parts: Partial<AccountRow>): AccountRow {
 }
 
 function change(action: string, detail?: string, actor = "2"): AccountChangeRow {
-  return { at: 1, actor, actor_name: "dana", action, account: "1", name: "bob", ...(detail ? { detail } : {}) }
+  return { seq: 1, at: 1, actor, actor_name: "dana", action, account: "1", name: "bob", ...(detail ? { detail } : {}) }
 }
 
 test("each key that the helpers give has a text", () => {

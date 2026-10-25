@@ -20,7 +20,7 @@ script.
 | `POST /api/accounts`                   | `admin`                                  | Makes an account with no password               |
 | `PATCH /api/accounts/{account}`        | `admin`                                  | Changes the name, the role or the shown name    |
 | `DELETE /api/accounts/{account}`       | `admin`                                  | Removes the account, its tokens and sessions    |
-| `GET /api/accounts/history`            | `admin`                                  | Shows the history table                         |
+| `GET /api/accounts/history`            | `admin`                                  | Shows one page of the history table             |
 | `PUT /api/accounts/{account}/password` | Any role for its own, `admin` for others | Sets the password                               |
 | `GET /api/tokens`                      | Any role                                 | Shows the tokens                                |
 | `POST /api/tokens`                     | Any role                                 | Makes a token for the caller, and shows it once |
@@ -28,17 +28,17 @@ script.
 
 - `lib/api/accounts.ts` and `lib/api/tokens.ts` hold one function for each route:
 
-  | Function                             | Route                                  |
-  | ------------------------------------ | -------------------------------------- |
-  | `readAccounts(signal?, send?)`       | `GET /api/accounts`                    |
-  | `createAccount(account, send?)`      | `POST /api/accounts`                   |
-  | `changeAccount(id, change, send?)`   | `PATCH /api/accounts/{account}`        |
-  | `removeAccount(id, send?)`           | `DELETE /api/accounts/{account}`       |
-  | `readAccountHistory(signal?, send?)` | `GET /api/accounts/history`            |
-  | `setPassword(id, password, send?)`   | `PUT /api/accounts/{account}/password` |
-  | `readTokens(signal?, send?)`         | `GET /api/tokens`                      |
-  | `createToken(label, send?)`          | `POST /api/tokens`                     |
-  | `revokeToken(id, send?)`             | `DELETE /api/tokens/{token}`           |
+  | Function                                   | Route                                  |
+  | ------------------------------------------ | -------------------------------------- |
+  | `readAccounts(signal?, send?)`             | `GET /api/accounts`                    |
+  | `createAccount(account, send?)`            | `POST /api/accounts`                   |
+  | `changeAccount(id, change, send?)`         | `PATCH /api/accounts/{account}`        |
+  | `removeAccount(id, send?)`                 | `DELETE /api/accounts/{account}`       |
+  | `readAccountHistory(page, signal?, send?)` | `GET /api/accounts/history`            |
+  | `setPassword(id, password, send?)`         | `PUT /api/accounts/{account}/password` |
+  | `readTokens(signal?, send?)`               | `GET /api/tokens`                      |
+  | `createToken(label, send?)`                | `POST /api/tokens`                     |
+  | `revokeToken(id, send?)`                   | `DELETE /api/tokens/{token}`           |
 
 - Each function puts an id in the path with `encodeURIComponent`. The types come from
   `schema.d.ts`.
@@ -52,8 +52,16 @@ script.
 - `ChangeAccount` is `{ name?, role?, display? }`. An empty `display` clears it. The route answers
   409 `/problems/last-administrator` or `/problems/name-taken`, 404 and 422.
 - `DELETE` answers 204. The last administrator who can log in answers 409.
-- An `AccountChangeRow` is `{ at, actor, actor_name, action, account, name, detail? }`. `actor`
-  is an id, or `setup` or `cli`. The server gives the newest 200 rows only (E14).
+- An `AccountChangeRow` is `{ seq, at, actor, actor_name, action, account, name, detail? }`.
+  `actor` is an id, or `setup` or `cli`. `seq` grows with each change, and never moves while the
+  server runs.
+- `GET /api/accounts/history` gives one page, the newest first. `page` is the query of the route
+  in the API types, `AccountHistoryPage`. `before` asks for the changes with a smaller `seq`.
+  `limit` is from 1 to 1000, and 200 without it. An empty page is the end of the history. A bad
+  page answers 400 `/problems/bad-request`.
+- An older server gives the newest 200 rows with no `seq`, and has no pages (E14).
+- After a restore, the history of the backup comes back, and a reader starts again at the first
+  page.
 - `NewPassword` is `{ password, current? }`. A user sends `current` for their own account. An
   `admin` sets the password of another account with no `current`.
 - The password route answers 204, and every session of that account ends. If the account is the
@@ -94,6 +102,7 @@ script.
 | When            Who      What                                              |
 | 10-18 21:05:00  bob      Made a token for bob: a dashboard                 |
 +----------------------------------------------------------------------------+
+[Load older changes]
 ```
 
 - Only an `admin` opens the page. Another role sees "Only an administrator can see this page", as
@@ -125,7 +134,8 @@ script.
 - Tokens: `tokenRows(tokens, accounts)` names the account of each token, or shows its id.
   "Revoke" asks with `Ask`: "Revoke the token 7a9282af6cc6?" The action is "Revoke token". The
   page offers no new token for another account (E11).
-- History: `historyRows(changes)` gives one row for each change, newest first. "What" comes from
+- History: `historyRows(changes)` gives one row for each change, in the order of the server:
+  newest first, in the order of the writes. It does not sort by time (ADR-037). "What" comes from
   the action, and `detail` is data. Another action shows the word of the server with the name.
 
   | `action`       | What                                |
@@ -140,6 +150,21 @@ script.
   | `revoke-token` | "Revoked a token of bob"            |
 
 - Who: `actor_name`, or "Setup" for `setup` and "Command line" for `cli`.
+- The history reads the first page with `limit=200` (`FIRST_HISTORY_PAGE` in
+  `lib/accounts/paging.ts`). "Load older changes" under the table reads the page below the
+  smallest `seq` loaded, with `before` and `limit=200` (`olderChangesPage`). `afterOlderChanges`
+  puts its rows under the rows loaded, and a row that is there already does not come twice.
+- The pages follow the rules of the History page (ADR-034, extended by ADR-037). Only an empty page, or a page with
+  no new row, ends the history. Then the button goes, and the line "No older changes." takes the
+  focus. A failed page keeps the rows loaded, shows the problem of the server above the button,
+  and the button reads the same page again. While a page loads, the button keeps the focus.
+- A server whose rows carry no `seq` has no pages, so the page offers no "Load older changes"
+  (`pagesHistory`).
+- "Read again" and each change read the first page, and the older pages go. An older page that
+  comes after that read goes too. So a restore never mixes two histories.
+- `lib/older-pages.ts` holds the rules that the History page and this history share, and
+  `useOlderPages` in `components/feedback/older-pages.tsx` draws the button and the line of the
+  end for both.
 - A role in "What" is a phrase of its own, with the word of the server for an unknown role. The
   component gives the role its text first, then passes that text as `role`.
 - After each change, the page reads the accounts, the tokens and the history again. It does not
@@ -272,6 +297,8 @@ script.
 | `accounts.historyWho`          | Who                                                            |
 | `accounts.historyWhat`         | What                                                           |
 | `accounts.historyEmpty`        | No changes yet.                                                |
+| `accounts.historyOlder`        | Load older changes                                             |
+| `accounts.historyOldest`       | No older changes.                                              |
 | `accounts.actor.setup`         | Setup                                                          |
 | `accounts.actor.cli`           | Command line                                                   |
 | `accounts.action.create`       | Made the account {{name}}, as {{role}}                         |
@@ -335,6 +362,11 @@ script.
       (maintainer, 2026-10-24).
 - [x] Let the password fields of Your account fill the tab up to the width of a settings field.
       Update `manual/your-account.md` (maintainer, 2026-10-24).
+- [x] Take the API types of the pages of `GET /api/accounts/history` and of `seq`. Give
+      `readAccountHistory` its page, with its tests (server task 7 of 04-revision-history).
+- [x] Write `pagesHistory`, `olderChangesPage`, `afterOlderChanges` and `loadedChanges` in
+      `lib/accounts/paging.ts` on the shared rules of `lib/older-pages.ts`, with their tests. Add
+      "Load older changes" under the history, and update `manual/accounts.md`.
 
 ## Testing
 
@@ -367,6 +399,16 @@ script.
   on Your account, and changed the password. The login page then opened with no `next`, and the
   new password worked. A `viewer` saw the closed Accounts page. No password or token showed in a
   URL or in the console.
+- `tests/lib/api/accounts.test.ts`: `readAccountHistory` sends `before` and `limit` in the query
+  string, and a 400 of a bad page gives the problem of the server.
+- `tests/lib/accounts/paging.test.ts`: the first page asks for 200. `olderChangesPage` asks below
+  the smallest `seq`. `pagesHistory` is true only for rows with `seq`, and rows with no `seq` get
+  no "Load older changes". A row loaded already does not come twice, by its `seq`.
+- `tests/lib/older-pages.test.ts` holds the shared rules: an empty page or a page with no new row
+  ends the list, a failed page keeps the rows and its problem, and a new first page leaves the
+  older pages.
+- `tests/lib/accounts/view.test.ts`: `historyRows` keeps the order of the server, also when a
+  newer change has an older time.
 - `tests/lib/accounts/tabs.test.ts`: `ACCOUNT_TABS` holds "Password" then "Tokens", each label
   has English text, and `accountTab` gives the tab of `?tab=`. No parameter, an empty one and an
   unknown id give "Password".

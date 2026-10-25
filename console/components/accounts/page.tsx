@@ -10,28 +10,49 @@ import { PasswordDialog } from "@/components/accounts/password-form"
 import { AccountTable, type RowActions } from "@/components/accounts/table"
 import { TokenTable, useRevoke } from "@/components/accounts/tokens"
 import { Ask } from "@/components/feedback/ask"
+import { type Paging, useOlderPages } from "@/components/feedback/older-pages"
 import { Failure, Loading, PanelState, StaleProblem } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
 import { useSession } from "@/contexts/session"
 import { useRead } from "@/hooks/use-read"
+import { afterOlderChanges, FIRST_HISTORY_PAGE, loadedChanges, olderChangesPage } from "@/lib/accounts/paging"
 import { accountRows, historyRows, tokenRows } from "@/lib/accounts/view"
-import { readAccountHistory, readAccounts, removeAccount } from "@/lib/api/accounts"
+import {
+  type AccountChangeRow,
+  type AccountHistoryPage,
+  readAccountHistory,
+  readAccounts,
+  removeAccount,
+} from "@/lib/api/accounts"
 import { readTokens } from "@/lib/api/tokens"
 import { failed, saved } from "@/lib/feedback/toast"
+
+// The first page of the history, the newest changes. It keeps its identity
+// across renders, as useRead needs.
+const readFirstChanges = (signal: AbortSignal) => readAccountHistory(FIRST_HISTORY_PAGE, signal)
+
+// The rules of the older pages of the history, from lib/accounts/paging.ts.
+const HISTORY_PAGING: Paging<AccountChangeRow, AccountHistoryPage> = {
+  loaded: loadedChanges,
+  next: olderChangesPage,
+  read: readAccountHistory,
+  after: afterOlderChanges,
+}
 
 // The Accounts page of an admin: the accounts table, "New account", and
 // the menu of each row with "Edit", "Set password" and "Remove". Under it
 // are the tokens of every account, with "Revoke", and the history of the
 // accounts. The design is a draft in docs/04-server/05-accounts.md. The page
 // does not poll (ADR-009). It reads the three lists on open, on "Read
-// again", and after each change.
+// again", and after each change. "Load older changes" adds the page below
+// the history.
 export function Accounts() {
   const { t } = useTranslation()
   const me = useSession()?.identity.id ?? ""
   // A failed read keeps the rows that the page had, with its problem.
   const { panel, reading: readingAccounts, readAgain: readAccountsAgain } = useRead(readAccounts)
   const tokens = useRead(readTokens)
-  const history = useRead(readAccountHistory)
+  const history = useRead(readFirstChanges)
   const reading = readingAccounts || tokens.reading || history.reading
   const accounts = panel.data
   const rows = useMemo(() => (accounts ? accountRows(accounts, me) : null), [accounts, me])
@@ -39,8 +60,14 @@ export function Accounts() {
   // the id.
   const tokenList = tokens.panel.data
   const tokenViews = useMemo(() => (tokenList ? tokenRows(tokenList, accounts ?? []) : null), [tokenList, accounts])
-  const historyList = history.panel.data
-  const historyViews = useMemo(() => (historyList ? historyRows(historyList) : null), [historyList])
+  // "Read again" and each change read the first page, and the older pages
+  // go.
+  const { list: historyList, footer: historyFooter } = useOlderPages(history.panel.data, HISTORY_PAGING, {
+    more: t("accounts.historyOlder"),
+    end: t("accounts.historyOldest"),
+  })
+  const changes = historyList?.rows ?? null
+  const historyViews = useMemo(() => (changes ? historyRows(changes) : null), [changes])
 
   // A change can touch all three lists: a removed account takes its tokens
   // with it, and each change adds a row to the history.
@@ -149,7 +176,12 @@ export function Accounts() {
           loadingClass="h-10"
           empty={{ when: (list) => list.length === 0, text: t("accounts.historyEmpty") }}
         >
-          {(list) => <HistoryTable rows={list} />}
+          {(list) => (
+            <>
+              <HistoryTable rows={list} />
+              {historyFooter}
+            </>
+          )}
         </PanelState>
       </section>
       <NewAccountDialog open={making} onOpenChange={setMaking} onDone={readAgain} />

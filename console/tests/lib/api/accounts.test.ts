@@ -37,6 +37,7 @@ const ROW = {
 }
 
 const CHANGE = {
+  seq: 42,
   at: 1_760_000_100,
   actor: "1",
   actor_name: "dana",
@@ -110,16 +111,39 @@ test("removeAccount sends DELETE to the path of the account with no body, and a 
 
 test("readAccountHistory sends GET /api/accounts/history and gives the rows", async () => {
   const { calls, send } = stubFetch(() => json([CHANGE]))
-  const result = await readAccountHistory(undefined, send)
+  const result = await readAccountHistory({}, undefined, send)
   assert.equal(calls[0]?.url, "/api/accounts/history")
   assert.equal(calls[0]?.init.method, "GET")
   assert.deepEqual(result, { ok: true, data: [CHANGE], etag: undefined })
 })
 
+test("readAccountHistory asks for the page below a seq with before and limit", async () => {
+  const { calls, send } = stubFetch(() => json([]))
+  const result = await readAccountHistory({ before: 38, limit: 200 }, undefined, send)
+  assert.equal(calls[0]?.url, "/api/accounts/history?before=38&limit=200")
+  assert.deepEqual(result, { ok: true, data: [], etag: undefined })
+  await readAccountHistory({ limit: 200 }, undefined, send)
+  assert.equal(calls[1]?.url, "/api/accounts/history?limit=200")
+})
+
+test("readAccountHistory gives the problem of a 400 for a bad page", async () => {
+  const body = {
+    type: "/problems/bad-request",
+    title: "The request cannot be read",
+    detail: "limit: 0 is outside 1 to 1000",
+  }
+  const { send } = stubFetch(() => problem(400, body))
+  const result = await readAccountHistory({ limit: 0 }, undefined, send)
+  assert.ok(!result.ok)
+  assert.equal(result.problem.status, 400)
+  assert.equal(result.problem.type, "/problems/bad-request")
+  assert.equal(result.problem.detail, body.detail)
+})
+
 test("readAccountHistory passes its signal to fetch", async () => {
   const { calls, send } = heldFetch()
   const controller = new AbortController()
-  void readAccountHistory(controller.signal, send)
+  void readAccountHistory({}, controller.signal, send)
   await Promise.resolve()
   assert.equal(calls[0]?.init.signal, controller.signal)
 })
@@ -221,7 +245,7 @@ const CASES = [
     (send: typeof fetch) => removeAccount("1", send),
   ],
   ["readAccounts", 403, FORBIDDEN, (send: typeof fetch) => readAccounts(undefined, send)],
-  ["readAccountHistory", 403, FORBIDDEN, (send: typeof fetch) => readAccountHistory(undefined, send)],
+  ["readAccountHistory", 403, FORBIDDEN, (send: typeof fetch) => readAccountHistory({}, undefined, send)],
   ["setPassword", 403, FORBIDDEN, (send: typeof fetch) => setPassword("2", { password: "a long new password" }, send)],
   ["setPassword", 404, NOT_FOUND, (send: typeof fetch) => setPassword("9", { password: "a long new password" }, send)],
   [

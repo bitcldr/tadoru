@@ -2,13 +2,19 @@
 // of the account changes, and set a password. Every route but the password
 // route needs an admin. Tests give their own fetch as the last parameter.
 import { type Result, request } from "./client.ts"
-import type { components } from "./schema.d.ts"
+import { withQuery } from "./query-string.ts"
+import type { components, operations } from "./schema.d.ts"
 
 export type AccountRow = components["schemas"]["AccountRow"]
 export type AccountChangeRow = components["schemas"]["AccountChangeRow"]
 export type NewAccount = components["schemas"]["NewAccount"]
 export type ChangeAccount = components["schemas"]["ChangeAccount"]
 export type NewPassword = components["schemas"]["NewPassword"]
+
+// One page of the history, as the query of the route. `before` asks for the
+// changes with a smaller `seq`, and no `before` starts at the newest change.
+// `limit` is from 1 to 1000, and the server takes 200 without it.
+export type AccountHistoryPage = NonNullable<operations["account_history"]["parameters"]["query"]>
 
 export function readAccounts(signal?: AbortSignal, send?: typeof fetch): Promise<Result<AccountRow[]>> {
   return request<AccountRow[]>("GET", "/api/accounts", { signal }, send)
@@ -29,9 +35,15 @@ export function removeAccount(id: string, send?: typeof fetch): Promise<Result<u
   return request<undefined>("DELETE", accountPath(id), {}, send)
 }
 
-// The newest 200 changes only.
-export function readAccountHistory(signal?: AbortSignal, send?: typeof fetch): Promise<Result<AccountChangeRow[]>> {
-  return request<AccountChangeRow[]>("GET", "/api/accounts/history", { signal }, send)
+// One page, the newest first. An empty page is the end of the history. An
+// older server gives the newest 200 changes, with no `seq` and no pages.
+export function readAccountHistory(
+  page: AccountHistoryPage,
+  signal?: AbortSignal,
+  send?: typeof fetch,
+): Promise<Result<AccountChangeRow[]>> {
+  const path = withQuery("/api/accounts/history", page)
+  return request<AccountChangeRow[]>("GET", path, { signal }, send)
 }
 
 // The server answers 204 and ends every session of the account. In the

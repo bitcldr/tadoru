@@ -754,6 +754,8 @@
     "historyWho": "Who",
     "historyWhat": "What",
     "historyEmpty": "No changes yet.",
+    "historyOlder": "Load older changes",
+    "historyOldest": "No older changes.",
     "actor": {
       "setup": "Setup",
       "cli": "Command line"
