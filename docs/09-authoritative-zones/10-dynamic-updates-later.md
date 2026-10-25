@@ -158,7 +158,7 @@ the design of each stays in `05-dynamic-updates.md`.
 - [x] The decoded size, 4 of 5: the fuzz target `journal_read` reads the form of each frame a second
       time. The kind of damage of each frame must be the one that reading gives. Mode 2 builds
       records of every type that `dns-proto` reads.
-- [ ] The decoded size, 5 of 5: the benchmark of the readers of a journal, before and after, with
+- [x] The decoded size, 5 of 5: the benchmark of the readers of a journal, before and after, with
       their peaks of memory, in `docs/99-reference/benchmarks.md`.
 - [ ] An audit of every caller of `journal::read` outside the tests. Each gets a reading that gives
       what it takes, without the records. That can be the header, the end, the sequences, the kinds,

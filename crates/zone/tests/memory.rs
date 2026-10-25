@@ -107,6 +107,28 @@ fn frame_octets(journal: &[u8]) -> u64 {
     u64::try_from(journal.len() - HEADER).unwrap()
 }
 
+/// The journal that a case names: 500,000 short records, 256 records of 65,535 octets, or 64
+/// records of SVCB and 64 of APL of the worst shape.
+fn journal_named(name: &str) -> Vec<u8> {
+    match name {
+        "short" => journal(&[(short(), 500_000)]),
+        "large" => journal(&[(large(), 256)]),
+        "worst" => journal(&[(svcb(), 64), (apl(), 64)]),
+        _ => panic!("no journal {name}"),
+    }
+}
+
+/// Whether this process is the child of a case, after it ran its step, `<journal>:<reader>`. Every
+/// case reads the steps of all, so a parent can start any case that is not ignored as its child.
+fn ran_as_child() -> bool {
+    let Some((step, _)) = child_step() else {
+        return false;
+    };
+    let (name, reader) = step.split_once(':').unwrap();
+    run(reader, &journal_named(name));
+    true
+}
+
 /// Run `step` of a case in this child over `journal`: the reader of frames, the reading of the
 /// whole journal, or two copies of it. Each checks what it read, so no step measures nothing.
 fn run(step: &str, journal: &[u8]) {
@@ -114,11 +136,10 @@ fn run(step: &str, journal: &[u8]) {
         "frames" => report(peak_of(|| {
             let mut frames = Frames::new(&journal[HEADER..], HEADER as u64, 41);
             let mut read = 0;
-            while let Some(frame) = frames.next_frame().unwrap() {
-                assert_eq!(frame.sequence, 42);
+            while frames.next_frame().unwrap().is_some() {
                 read += 1;
             }
-            assert_eq!(read, 1);
+            assert_eq!((read, frames.sequence()), (1, 42));
         })),
         "read" => report(peak_of(|| {
             let reading = read(journal).unwrap();
@@ -138,16 +159,12 @@ fn run(step: &str, journal: &[u8]) {
 #[test]
 fn frames_of_many_short_records_hold_the_frame_alone() {
     const TEST: &str = "frames_of_many_short_records_hold_the_frame_alone";
-    let journal = journal(&[(short(), 500_000)]);
-    if let Some((step, _)) = child_step() {
-        return run(&step, &journal);
-    }
-    if !can_measure() {
+    if ran_as_child() || !can_measure() {
         return;
     }
-    let frame = frame_octets(&journal);
+    let frame = frame_octets(&journal_named("short"));
     let directory = std::env::temp_dir();
-    let Some(control) = in_a_child(TEST, "read", &directory) else {
+    let Some(control) = in_a_child(TEST, "short:read", &directory) else {
         return;
     };
     assert!(
@@ -155,7 +172,7 @@ fn frames_of_many_short_records_hold_the_frame_alone() {
         "the reading of {frame} octets of short records raised the peak by {control}, so the \
          measure does not see the records it keeps"
     );
-    let Some(peak) = in_a_child(TEST, "frames", &directory) else {
+    let Some(peak) = in_a_child(TEST, "short:frames", &directory) else {
         return;
     };
     assert!(
@@ -170,16 +187,12 @@ fn frames_of_many_short_records_hold_the_frame_alone() {
 #[test]
 fn a_reading_of_large_records_holds_no_second_copy() {
     const TEST: &str = "a_reading_of_large_records_holds_no_second_copy";
-    let journal = journal(&[(large(), 256)]);
-    if let Some((step, _)) = child_step() {
-        return run(&step, &journal);
-    }
-    if !can_measure() {
+    if ran_as_child() || !can_measure() {
         return;
     }
-    let frame = frame_octets(&journal);
+    let frame = frame_octets(&journal_named("large"));
     let directory = std::env::temp_dir();
-    let Some(control) = in_a_child(TEST, "two copies", &directory) else {
+    let Some(control) = in_a_child(TEST, "large:two copies", &directory) else {
         return;
     };
     assert!(
@@ -187,7 +200,7 @@ fn a_reading_of_large_records_holds_no_second_copy() {
         "two copies of {frame} octets raised the peak by {control}, so the measure does not see \
          a second copy"
     );
-    let Some(peak) = in_a_child(TEST, "read", &directory) else {
+    let Some(peak) = in_a_child(TEST, "large:read", &directory) else {
         return;
     };
     assert!(
@@ -203,11 +216,7 @@ fn a_reading_of_large_records_holds_no_second_copy() {
 #[test]
 fn frames_of_records_of_the_worst_shape_hold_one_record() {
     const TEST: &str = "frames_of_records_of_the_worst_shape_hold_one_record";
-    let journal = journal(&[(svcb(), 64), (apl(), 64)]);
-    if let Some((step, _)) = child_step() {
-        return run(&step, &journal);
-    }
-    if !can_measure() {
+    if ran_as_child() || !can_measure() {
         return;
     }
     // The records decode to the lists that make them the worst shape.
@@ -221,9 +230,9 @@ fn frames_of_records_of_the_worst_shape_hold_one_record() {
         panic!("not APL");
     };
     assert_eq!(prefixes.items().len(), 16_383);
-    let frame = frame_octets(&journal);
+    let frame = frame_octets(&journal_named("worst"));
     let directory = std::env::temp_dir();
-    let Some(control) = in_a_child(TEST, "read", &directory) else {
+    let Some(control) = in_a_child(TEST, "worst:read", &directory) else {
         return;
     };
     assert!(
@@ -231,11 +240,34 @@ fn frames_of_records_of_the_worst_shape_hold_one_record() {
         "the reading of {frame} octets of SVCB and APL raised the peak by {control}, so the \
          measure does not see the lists it keeps"
     );
-    let Some(peak) = in_a_child(TEST, "frames", &directory) else {
+    let Some(peak) = in_a_child(TEST, "worst:frames", &directory) else {
         return;
     };
     assert!(
         peak <= 2 * frame + 4 * 1024 * 1024,
         "the reader of frames held {peak} octets for a frame of {frame}"
     );
+}
+
+/// The peaks of both readers over the journals of the three cases above, for
+/// `docs/99-reference/benchmarks.md`. It prints them, and each step checks what it read, so a build
+/// before ADR-171 runs it too. Its children run as the first case, because the harness starts a
+/// child without `--ignored`. Run by hand, in a release build:
+/// `cargo test -p zone --release --test memory -- --ignored --nocapture measure_the_peaks`.
+#[test]
+#[ignore = "a measure for the benchmark page, run by hand"]
+fn measure_the_peaks_of_the_readers() {
+    const TEST: &str = "frames_of_many_short_records_hold_the_frame_alone";
+    if ran_as_child() || !can_measure() {
+        return;
+    }
+    for name in ["short", "large", "worst"] {
+        let frame = frame_octets(&journal_named(name));
+        for reader in ["frames", "read"] {
+            let step = format!("{name}:{reader}");
+            if let Some(peak) = in_a_child(TEST, &step, &std::env::temp_dir()) {
+                println!("MEASURE {step} frame {frame} peak {peak}");
+            }
+        }
+    }
 }

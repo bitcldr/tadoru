@@ -1362,3 +1362,66 @@ rows and the frames, once each: 2.5 times the rows took 2.5 times as long. Each 
 about 12 ms at 20,000 rows: the two syncs of its file, the finish of its new journal and its own
 reading. The decode of each row whole, which the review asked for, costs about a third more in the
 read of the rows than the read of 2026-10-23, at 0.18 s and 0.47 s.
+
+## The readers of a journal: the check of form record by record
+
+Measured 2026-10-25 in release mode, on the machine of the sections above, at a load average of 1.8
+to 5. "After" is the code of the commit that records it, on top of `fb16e7cc`: its tree of
+`crates/zone` is `8b1de57b`. "Before" is `fb16e7cc` with four files of that
+commit added: the benchmark, its `[[bench]]` entry, and the memory test with its harness. The
+readers are the ones of `09-authoritative-zones/05-dynamic-updates.md` and ADR-171. Before, each
+frame was decoded with every record owned. Then it was written again whole for the check of its
+form. Now each record is written again on its own, and `Frames` keeps no record.
+
+The benchmark is `crates/zone/benches/journal.rs`: `cargo bench -p zone --bench journal`. Each run
+gives the median estimate of criterion. The journals:
+
+- `short`: one change that removes 100,000 addresses, as a rollback of a full zone writes, 3 MB.
+- `large`: one change that removes 64 records of 65,535 octets, 4.2 MB.
+- `updates`: 1,000 changes that each move one host to a new address.
+
+Before:
+
+| Case             | Run 1    | Run 2    | Run 3    | Median   |
+| ---------------- | -------- | -------- | -------- | -------- |
+| `read/short`     | 15.53 ms | 15.63 ms | 15.44 ms | 15.53 ms |
+| `frames/short`   | 17.41 ms | 17.49 ms | 17.59 ms | 17.49 ms |
+| `read/large`     | 1.873 ms | 1.864 ms | 1.883 ms | 1.873 ms |
+| `frames/large`   | 1.886 ms | 1.917 ms | 2.005 ms | 1.917 ms |
+| `read/updates`   | 837 Âĩs   | 832 Âĩs   | 838 Âĩs   | 837 Âĩs   |
+| `frames/updates` | 827 Âĩs   | 827 Âĩs   | 834 Âĩs   | 827 Âĩs   |
+
+After:
+
+| Case             | Run 1    | Run 2    | Run 3    | Median   | Change |
+| ---------------- | -------- | -------- | -------- | -------- | ------ |
+| `read/short`     | 16.87 ms | 16.81 ms | 16.68 ms | 16.81 ms | +8%    |
+| `frames/short`   | 11.96 ms | 11.89 ms | 11.87 ms | 11.89 ms | -32%   |
+| `read/large`     | 1.156 ms | 1.138 ms | 1.132 ms | 1.138 ms | -39%   |
+| `frames/large`   | 1.056 ms | 1.073 ms | 1.075 ms | 1.073 ms | -44%   |
+| `read/updates`   | 663 Âĩs   | 617 Âĩs   | 636 Âĩs   | 636 Âĩs   | -24%   |
+| `frames/updates` | 461 Âĩs   | 462 Âĩs   | 461 Âĩs   | 461 Âĩs   | -44%   |
+
+`read/short` ran twice more, back to back with the build before. It took 15.57 ms and 15.56 ms
+before, and 16.89 ms and 17.01 ms after. So the reading that keeps every record of short records
+costs 8% more. It now writes each record again into a small buffer and hands the record on to be
+kept, where it wrote the whole frame once. Every other case got faster. The write of a whole frame
+is gone, and `Frames` makes no owned name and no list.
+
+The peak of memory of each reader over one frame comes from `measure_the_peaks_of_the_readers` in
+`crates/zone/tests/memory.rs`:
+`cargo test -p zone --release --test memory -- --ignored --nocapture measure_the_peaks`. It is the
+rise of `VmHWM` in a fresh child process, in MB.
+
+| Frame                                         | Octets | `Frames` before | after | `read` before | after |
+| --------------------------------------------- | ------ | --------------- | ----- | ------------- | ----- |
+| 500,000 short records                         | 9.0    | 106.1           | 9.2   | 97.1          | 87.9  |
+| 256 records of 65,535 octets                  | 16.8   | 50.4            | 16.9  | 33.5          | 16.8  |
+| 64 SVCB of 32,764 protocols, 64 APL of 16,383 | 8.4    | 167.9           | 9.4   | 159.5         | 151.0 |
+
+`Frames` now holds the frame and one decoded record. It held three times a frame of large records.
+It held twelve to twenty times a frame of short records, or of records of the worst shape. `read`
+holds the data of large records once, where it held them twice. It still keeps every decoded
+record. A short record of 18 octets takes about 176. Records of SVCB and APL of the worst shape
+take about 18 times their octets. A task of `10-dynamic-updates-later.md` audits the callers of
+`read` that take no record.
