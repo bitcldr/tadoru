@@ -2,7 +2,7 @@
 
 `tadoru` with no subcommand runs the server. Every subcommand reads or changes something
 and then exits. Most of them work whether or not a server is running. Some need it running:
-`health`, `cache show`, and the `zone` commands `list`, `create`, `delete`, `enable` and `disable`,
+`health`, `cache show`, and the `zone` commands `list`, `records`, `change`, `create`, `delete`, `enable` and `disable`,
 which work on the zones of the running server. A `config`
 command that changes something goes through the server's socket where a server answers, and
 takes the state root's lock where none does. The `accounts` commands let the database order
@@ -53,6 +53,7 @@ one command's own.
 | `zone tlsa`         | Works. It reads one certificate and no root                     |
 | `zone list`         | Needs it. It lists the zones that the server runs               |
 | `zone records`      | Needs it. It reads the records that the server serves           |
+| `zone change`       | Needs it. The server changes the records of the zone            |
 | `zone create`       | Needs it. The server makes the zone                             |
 | `zone delete`       | Needs it. The server deletes the zone                           |
 | `zone enable`       | Needs it. The server turns the zone on                          |
@@ -467,6 +468,7 @@ tadoru zone tlsa certificate.pem --port 853
 | `zone tlsa`   | A PEM certificate file                           | `--usage`, `--selector`, `--matching`, `--port`, `--protocol`, `--name` |
 | `zone list`   | none                                             | `--json`                                                                 |
 | `zone records` | A zone, by its directory under `zones/`         | `--json`                                                                 |
+| `zone change` | A zone, by its directory under `zones/`          | `--add`, `--remove`, `--off`, `--on`, `--ttl`                            |
 | `zone create` | The id of the new zone, its directory under `zones/` | `--name`, `--name-server`, `--address`                               |
 | `zone delete` | A zone, by its directory under `zones/`          | none                                                                     |
 | `zone enable` | A zone, by its directory under `zones/`          | none                                                                     |
@@ -607,6 +609,56 @@ lab.test. 300 IN SOA ns.lab.test. admin.lab.test. 7 3600 600 604800 300
 ns.lab.test. 300 IN A 192.0.2.53
 ;off www.lab.test. 300 IN A 192.0.2.9
 ```
+
+`zone change` changes the records of a zone of the running server in one step, and moves its serial
+once. `--add` adds a record, `--remove` removes one, `--off` turns one off and `--on` turns one
+back on. Each takes one record as a master file line with every name absolute, in the form that
+`zone records` prints. A line with no lifetime takes the lifetime of its set. `--ttl OWNER TYPE
+SECONDS` sets the lifetime of a whole set, from 0 to 2147483647. You can give each option more than
+once, and you must give at least one.
+
+```bash
+tadoru zone change lab --add "www.lab.test. IN A 192.0.2.9" --remove "old.lab.test. IN A 192.0.2.8"
+tadoru zone change lab --off "www.lab.test. IN A 192.0.2.9"
+tadoru zone change lab --ttl www.lab.test. A 600
+```
+
+```
+$ tadoru zone change lab --add "a.lab.test. IN A 192.0.2.1" --add "www.lab.test. IN A 192.0.2.9"
+zone lab: 1 line acted, 1 in effect already. The serial is 8
+in effect already: --add www.lab.test. IN A 192.0.2.9
+```
+
+A line acts where the zone is not as the line says. It is in effect already where the zone is. So
+the same command again changes nothing, and the command lists the lines that were in effect
+already. A removal with a typo in its data reads as in effect, so check that list.
+
+The command reads the version of the records first, as `zone records` does, and sends the change
+against it. If the records of the zone moved in between, the server refuses the change with `409`.
+The command then says that nothing of the run landed. Run it again, which reads the version again.
+A change of another zone does not move the version.
+
+Each run sends a random `Idempotency-Key` of its own, and no message shows it. The command sends the
+same change again, with the same key and the same version, in these cases:
+- The answer is lost.
+- The server answers `503`.
+- The server answers `500` with a problem that keeps no record, such as `internal`.
+
+It tries four times at most. It waits the seconds that `Retry-After` names, and at least one second.
+If the server asks for more than ten seconds, the command stops and prints the wait. A try that
+landed is never applied twice, because the server answers a repeat of the key with the answer of the
+first try. The route asks for a new try after a `429` too. The command does not send it again,
+because the wait of a `429` is usually long. It prints the wait that the server names.
+
+A `500` never means that nothing landed. The command says that the change can have landed, and
+`zone records` shows what the zone serves. It says the same where no try settled after a lost
+answer. Run the command again then. It is safe, because a line acts only where the zone differs.
+A new run makes a new key, so a refusal that the server kept for an earlier run never blocks it.
+
+A refusal of a rule names the rule, the option and the number of the line, such as `line 2 of
+--off`. The command needs the server running, as the user of the server or as root. The server
+refuses a frozen zone, a zone that is turned off, a stub zone, and a zone that is not a primary in
+one file (`kind`).
 
 `zone create` makes a primary zone in the running server, in one revision: its `zone.toml`, and a
 `records.zone` of the defaults with the SOA record and the NS record of one name server.
