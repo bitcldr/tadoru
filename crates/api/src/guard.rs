@@ -990,7 +990,9 @@ impl utoipa::Modify for TheGuardAnswers {
 }
 
 /// Add `reason` to the answer `status`: a new answer where the handler declared none, and one more
-/// reason after those of the handler where it did. The content is a problem document either way.
+/// reason after those of the handler where it did. The content is a problem document either way:
+/// the one that the handler declared as `application/problem+json`, which a route can give more
+/// members than the shared one, or else the shared `Problem` (review of task 10, R10B-2).
 fn add(responses: &mut utoipa::openapi::Responses, status: &str, reason: &str) {
     use utoipa::openapi::{Content, Ref, RefOr, ResponseBuilder};
     let answer = responses
@@ -1012,12 +1014,14 @@ fn add(responses: &mut utoipa::openapi::Responses, status: &str, reason: &str) {
             answer.description.trim_end_matches('.')
         );
     }
-    answer.content = [(
-        String::from("application/problem+json"),
-        Content::new(Some(Ref::from_schema_name("Problem"))),
-    )]
-    .into_iter()
-    .collect();
+    if !answer.content.contains_key("application/problem+json") {
+        answer.content = [(
+            String::from("application/problem+json"),
+            Content::new(Some(Ref::from_schema_name("Problem"))),
+        )]
+        .into_iter()
+        .collect();
+    }
 }
 
 /// Declare the answer `status` with the reason of the guard, `reason`, and say that the guard
@@ -1050,9 +1054,11 @@ fn declare(responses: &mut utoipa::openapi::Responses, status: &str, reason: &st
             )
         };
     }
-    answer.content = [(String::from("application/problem+json"), problem)]
-        .into_iter()
-        .collect();
+    if !answer.content.contains_key("application/problem+json") {
+        answer.content = [(String::from("application/problem+json"), problem)]
+            .into_iter()
+            .collect();
+    }
 }
 
 /// The value of `Allow` for a path `template` of the router, such as `/api/zones/{id}`: the
