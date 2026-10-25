@@ -55,6 +55,33 @@ These do not exist yet. Each one has a row in `docs/99-reference/server-requests
   `device` as `client`, and leaves out each parameter that the caller does not give.
 - `readDevices(signal?, send?)` in `lib/api/devices.ts`.
 
+### The layout
+
+From top to bottom: the title with "Clear", the time range, one row with the device filter and
+the poll bar, the line of dropped rows, and the rows. On that row, the device field, "Apply" and the waiting chips are at
+the left, and the poll bar is at the right, as the range and the poll bar of the overview are.
+The row wraps, so on a narrow screen the poll bar goes under the chips. The page does not scroll
+to the side at 360 px.
+
+```
++---------------------------------------------------------------------------------------+
+| Query log                                                                     [Clear] |
+| [Last hour] [Last 24 hours] [Last 7 days] [Everything]                                |
+| Device                                                                                |
+| [Any device   ] [Apply] (Name) (Type) (Result)    Read at 21:40:12 [Pause] [Read now] |
+|                                                                                       |
+| Time      Device          Name                     Type  Result          Time taken   |
++---------------------------------------------------------------------------------------+
+```
+
+- The poll bar belongs to the poll, and a new poll mounts for new filters and after a clear. So
+  the filters keep an empty place at the end of the row, and the poll puts its bar there with a
+  portal. The device field does not mount again, and a typed address that is not applied yet
+  stays when the range changes.
+- The place has the height of the field, so the buttons of the poll bar line up with the field.
+- While the device is not an address, the page reads nothing, so the place stays empty. The
+  error goes under the whole row.
+
 ### The filters
 
 - `?range=` is `1h` (the default), `24h`, `7d` or `all`. Another value gives `1h`.
@@ -339,6 +366,7 @@ devices". Both are in the color of an action that removes.
 - [x] Write the virtual table, "Load older queries" and the line of new rows.
 - [x] Write the path panel and the layout on a phone.
 - [x] Clear the names or the devices of every row, with a question first.
+- [x] Put the device filter and the poll bar on one row, at the request of the maintainer.
 
 ## Testing
 
@@ -377,3 +405,9 @@ devices". Both are in the color of an action that removes.
   - Error: a 503 shows the words of the server and "Try again".
   - Empty: the device 10.9.9.9 gives "No queries in this time range."
   - Paused: see `01-polling.md`.
+- Check in Chrome on 2026-10-24 (the one row of the device filter and the poll bar): headless
+  Chrome read a scratch Tadoru. At 1280 px and 360 px, in light and dark, the row holds the
+  filter at the left and the poll bar at the right, and at 360 px the poll bar wraps under the
+  chips with no sideways scroll. A typed address that is not applied stays across a change of
+  the range, the tab order is as before, and an address that does not parse shows its error
+  with no poll bar. The screenshots are in `console-querylog-shots/` of the scratch folder.

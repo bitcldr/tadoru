@@ -3,7 +3,9 @@
 The query log lists the DNS queries that the server answered, newest first. Use it to find out
 what a device asked, and what answer it got. To open it, click "Query log" in the sidebar.
 
-From top to bottom, the page shows the time range, the filter bar, the poll bar and the rows.
+From top to bottom, the page shows the time range, the filter bar and the rows. The poll bar is
+at the right end of the filter bar. On a narrow screen, such as a phone, the poll bar goes under
+the filters.
 
 ## Choose the time range
 
