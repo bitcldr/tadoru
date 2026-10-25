@@ -95,7 +95,7 @@ fn the_start_finishes_a_new_journal_of_a_zone_with_a_row() {
             base_checksum: [0; 32],
             replacement: None,
         };
-        Journal::write_new(&zones, &header, &[]).unwrap();
+        Journal::write_new(&zones, &header).unwrap();
         manager
             .control
             .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
