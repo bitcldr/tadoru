@@ -2149,7 +2149,7 @@ mod tests {
             }
         }
         assert!(journals >= 20, "{journals} journals");
-        assert!(fields >= 2, "{fields} frames damaged in their fields");
+        assert!(fields >= 4, "{fields} frames damaged in their fields");
         assert!(ends.contains(&End::Whole));
     }
 
@@ -2471,6 +2471,86 @@ mod tests {
         );
     }
 
+    /// A frame of two faults: what it holds, its fields to seal, and its kind of damage after the
+    /// right sequence and after a wrong one.
+    type TwoFaults = (&'static str, Vec<u8>, Damage, Damage);
+
+    /// The fields of frames of two faults each, to seal, with the kind of damage after the right
+    /// sequence, 41, and after a wrong one, 50; and a control: the address of the second case
+    /// after the record before it, written in full.
+    fn two_faults() -> ([TwoFaults; 5], Vec<u8>) {
+        let ttl = Ttl::new(300).unwrap();
+        // `www.home.arpa CNAME`, its target a pointer to its owner at the start of the record.
+        let owner = Name::from_text("www.home.arpa").unwrap();
+        let mut compressed = wire(&Record::new(
+            owner.clone(),
+            Class::IN,
+            ttl,
+            RData::Cname(owner),
+        ));
+        compressed.truncate(15 + 8);
+        compressed.extend_from_slice(&[0, 2, 0xc0, 0x00]);
+        let address = wire(&record("a.home.arpa", 1));
+        // An address whose owner points at the owner of the record before it, at octet 45 of the
+        // fields: the kind, the sequence, the serials, the time, the command and the count.
+        let pointing = [&[0xc0, 45][..], &address[13..]].concat();
+        let added = |records: &[&[u8]]| {
+            let mut body = 0u32.to_be_bytes().to_vec();
+            body.extend_from_slice(&u32::try_from(records.len()).unwrap().to_be_bytes());
+            for record in records {
+                body.extend_from_slice(record);
+                body.extend_from_slice(&[0; 9]);
+            }
+            body
+        };
+        let removed = |records: &[&[u8]]| {
+            let mut body = u32::try_from(records.len()).unwrap().to_be_bytes().to_vec();
+            for record in records {
+                body.extend_from_slice(record);
+                body.push(0);
+            }
+            body.extend_from_slice(&0u32.to_be_bytes());
+            body
+        };
+        let change = head_octets(0, 42, 7, 8);
+        let cut = [&compressed[..], &[0; 9], &address[..5]].concat();
+        let cases = [
+            (
+                "a compressed name",
+                [&change[..], &added(&[&compressed])].concat(),
+                Damage::Fields,
+                Damage::Sequence,
+            ),
+            (
+                "a pointer into the record before",
+                [&change[..], &removed(&[&address, &pointing])].concat(),
+                Damage::Fields,
+                Damage::Fields,
+            ),
+            (
+                "a compressed name, then a record cut short",
+                [&change[..], &0u32.to_be_bytes(), &2u32.to_be_bytes(), &cut].concat(),
+                Damage::Fields,
+                Damage::Fields,
+            ),
+            (
+                "a freeze with a record",
+                [&head_octets(1, 42, 7, 7)[..], &removed(&[&address])].concat(),
+                Damage::Fields,
+                Damage::Sequence,
+            ),
+            (
+                "a freeze that moves its serial",
+                [&head_octets(1, 42, 7, 8)[..], &removed(&[])].concat(),
+                Damage::Fields,
+                Damage::Sequence,
+            ),
+        ];
+        // The control: the same address after the record before it, written in full.
+        let control = [&change[..], &removed(&[&address, &address])].concat();
+        (cases, control)
+    }
+
     /// The names in the data of each type that has them, written as a pointer to the owner at the
     /// start of the record, read as the check that wrote the whole frame again read them. The
     /// journal keeps every name in full. So a type whose data reads with a pointer is damage of its
@@ -2551,73 +2631,7 @@ mod tests {
     /// into the record before it does not read (JFFP-001).
     #[test]
     fn the_kind_of_damage_keeps_its_order() {
-        let ttl = Ttl::new(300).unwrap();
-        // `www.home.arpa CNAME`, its target a pointer to its owner at the start of the record.
-        let owner = Name::from_text("www.home.arpa").unwrap();
-        let mut compressed = wire(&Record::new(
-            owner.clone(),
-            Class::IN,
-            ttl,
-            RData::Cname(owner),
-        ));
-        compressed.truncate(15 + 8);
-        compressed.extend_from_slice(&[0, 2, 0xc0, 0x00]);
-        let address = wire(&record("a.home.arpa", 1));
-        // An address whose owner points at the owner of the record before it, at octet 45 of the
-        // fields: the kind, the sequence, the serials, the time, the command and the count.
-        let pointing = [&[0xc0, 45][..], &address[13..]].concat();
-        let added = |records: &[&[u8]]| {
-            let mut body = 0u32.to_be_bytes().to_vec();
-            body.extend_from_slice(&u32::try_from(records.len()).unwrap().to_be_bytes());
-            for record in records {
-                body.extend_from_slice(record);
-                body.extend_from_slice(&[0; 9]);
-            }
-            body
-        };
-        let removed = |records: &[&[u8]]| {
-            let mut body = u32::try_from(records.len()).unwrap().to_be_bytes().to_vec();
-            for record in records {
-                body.extend_from_slice(record);
-                body.push(0);
-            }
-            body.extend_from_slice(&0u32.to_be_bytes());
-            body
-        };
-        let change = head_octets(0, 42, 7, 8);
-        let cut = [&compressed[..], &[0; 9], &address[..5]].concat();
-        let cases: [(&str, Vec<u8>, Damage, Damage); 5] = [
-            (
-                "a compressed name",
-                [&change[..], &added(&[&compressed])].concat(),
-                Damage::Fields,
-                Damage::Sequence,
-            ),
-            (
-                "a pointer into the record before",
-                [&change[..], &removed(&[&address, &pointing])].concat(),
-                Damage::Fields,
-                Damage::Fields,
-            ),
-            (
-                "a compressed name, then a record cut short",
-                [&change[..], &0u32.to_be_bytes(), &2u32.to_be_bytes(), &cut].concat(),
-                Damage::Fields,
-                Damage::Fields,
-            ),
-            (
-                "a freeze with a record",
-                [&head_octets(1, 42, 7, 7)[..], &removed(&[&address])].concat(),
-                Damage::Fields,
-                Damage::Sequence,
-            ),
-            (
-                "a freeze that moves its serial",
-                [&head_octets(1, 42, 7, 8)[..], &removed(&[])].concat(),
-                Damage::Fields,
-                Damage::Sequence,
-            ),
-        ];
+        let (cases, control) = two_faults();
         for (case, body, right, wrong) in cases {
             let frame = sealed_frame(&body);
             for (after, expected) in [(41, right), (50, wrong)] {
@@ -2633,9 +2647,15 @@ mod tests {
                 );
             }
         }
-        // The control: the same address after the record before it, written in full, reads.
-        let whole = sealed_frame(&[&change[..], &removed(&[&address, &address])].concat());
-        assert_eq!(verdict(&whole, 41).unwrap().0.removed.len(), 2);
+        // The control reads.
+        assert_eq!(
+            verdict(&sealed_frame(&control), 41)
+                .unwrap()
+                .0
+                .removed
+                .len(),
+            2
+        );
     }
 
     /// The check of form holds one record at a time: over a frame of three records of 65,535
@@ -3116,8 +3136,10 @@ mod tests {
     /// change that holds each flag of a record turned off or on. Then journals for the reader of
     /// frames, whose first octet also picks the frame it starts at, the sizes of its reads, and an
     /// interrupted read, a ceiling or a failure of its source. Then a change of a thousand short
-    /// records, as it is and as fields to seal. Written with
-    /// `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds`, and held to that writer here.
+    /// records, as it is and as fields to seal, a change of a record of every variant, and the
+    /// frames of two faults each behind a wrong sequence, whose kinds of damage keep their order.
+    /// Written with `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds`, and held to that writer
+    /// here.
     #[test]
     fn seeds_for_the_journal_read_target() {
         let (whole, starts) = journal();
@@ -3222,6 +3244,34 @@ mod tests {
         let short_records = marked(&[short]);
         let short_fields =
             &short_records[layout::HEADER + layout::LENGTH..short_records.len() - layout::CHECKSUM];
+        // A change that removes a record of every variant, and the frames of two faults each
+        // behind a header base of 49, so that each follows a wrong sequence (ADR-171).
+        let mut every = transaction(42);
+        every.removed = every_variant()
+            .into_iter()
+            .map(|record| Removed {
+                record,
+                how: Removal::Deleted,
+            })
+            .collect();
+        let every_type = marked(&[every]);
+        let behind_a_gap = |body: &[u8]| {
+            let mut bytes = Vec::new();
+            Header {
+                base: 49,
+                ..header(false)
+            }
+            .write(&mut bytes);
+            bytes.extend_from_slice(&sealed_frame(body));
+            raw(&bytes)
+        };
+        let [
+            compressed,
+            pointing,
+            cut,
+            freeze_with_a_record,
+            freeze_moving_serial,
+        ] = two_faults().0.map(|(_, body, _, _)| behind_a_gap(&body));
         let seeds = [
             ("whole", raw(&whole)),
             ("torn", raw(&whole[..starts[2] - 5])),
@@ -3278,6 +3328,12 @@ mod tests {
             }),
             ("short-records", raw(&short_records)),
             ("sealed-short-records", [&[1], short_fields].concat()),
+            ("every-type", raw(&every_type)),
+            ("two-faults-compressed", compressed),
+            ("two-faults-pointer-into-the-record-before", pointing),
+            ("two-faults-compressed-then-cut", cut),
+            ("two-faults-freeze-with-a-record", freeze_with_a_record),
+            ("two-faults-freeze-moving", freeze_moving_serial),
         ];
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/journal_read");
         for (label, bytes) in seeds {
