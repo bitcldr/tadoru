@@ -377,8 +377,14 @@ The RFC index lists these rows as `partial`, and this section is their owner for
       `09-acme-dns01.md` through the path of an update, and `thaw --serial-bump` of
       `06-freeze-thaw.md`. A checkpoint and a freeze change no record, and keep the serial of the
       head.
-- [ ] A record change and the turning of a record off or on through the record route move the
-      serial by the scheme (needs task 6 of the record change of `07-zone-types.md`, ADR-095).
+- [x] A record change and the turning of a record off or on through the record route move the
+      serial by the scheme (task 6 of the record change of `07-zone-types.md`, ADR-095). As built,
+      `a_change_lands_under_each_scheme_of_the_serial` holds the change that adds records. The test
+      `a_turning_off_and_on_lands_under_each_scheme_of_the_serial` holds an add, a turn off, a turn
+      on, a second turn off and a remove of the record turned off. Both run under `increment`,
+      `unixtime` and `date`. Each checks the serial of the answer, the SOA served, the serials of
+      the journal frame and the serial after a start. Under `unixtime`, a change at the clock of the serial gives the serial plus 1. Under `date`, a
+      second change on a day takes the next number of that day. The code needed no change.
 - [ ] An aging sweep moves the serial by the scheme, and a transaction of time changes alone keeps
       it (aging A4 and A6b of `10-dynamic-updates-later.md`, ADR-156).
       (Parked with aging A6a, because it needs the sweep of A6b.)
