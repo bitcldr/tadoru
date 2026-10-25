@@ -1823,8 +1823,10 @@ checkpoint of a journal of 100 takes about 7.9 s, and one after one update about
 (`benchmarks.md`).
 
 Three triggers make a zone due: more than 1,000 transactions past its base, more than 4 MiB of them,
-or a work of their replay past `CHECKPOINT_REPLAY`, 4,000,000 (ADR-081). The work is the size of the
-zone after each transaction past the base, summed. A replay that folds builds the zone once, so the
+or a work of their replay past `CHECKPOINT_REPLAY`, 4,000,000 (ADR-081). The octets of a frame are
+those the file holds, its length and check included. So a frame past `MAX_FRAME` past the base
+counts in full, and its zone is due. Only an older build, or a journal made by hand, holds such a
+frame. The work is the size of the zone after each transaction past the base, summed. A replay that folds builds the zone once, so the
 third trigger keeps two reasons (ADR-097). It bounds a replay that the fold refuses, which then
 replays one by one at about 7 µs a record, to about 28 s per zone. It also bounds how often a large
 zone checkpoints, and so the rate of generations. The work of a replay counts the records turned off with the rest.

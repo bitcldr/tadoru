@@ -250,7 +250,8 @@ the design of each stays in `05-dynamic-updates.md`.
       extent. Each update, the append and the wait of a thaw, and the lost reading of a replay
       read no record. So do the scans of the start, the recovery of the changes of records, the
       triggers of a checkpoint and the check of a hand edit. The triggers keep counting no octet
-      for a frame past `MAX_FRAME`, with a test of a summary past it. The replay of a start, of a
+      for a frame past `MAX_FRAME` (changed later, by the task of the
+      trigger below), with a test of a summary past it. The replay of a start, of a
       generation and of a checkpoint reads every record with its outline in one pass. So does
       the checkpoint, which keeps its full reading. The helpers take the outline. These readers
       share them, so they move in one commit.
@@ -262,14 +263,14 @@ the design of each stays in `05-dynamic-updates.md`.
 - [x] The outline, 7 of 7: a memory test of an update over a journal with a frame of many short
       records, with its control. The peak and the time of a start, and the time of an update
       over a long journal, before and after, in `docs/99-reference/benchmarks.md`.
-- [ ] The trigger of a checkpoint counts the octets of a frame past `MAX_FRAME` as the file holds
-      them. Today `counted_length` counts none past `MAX_FRAME`, as the triggers did when they
-      wrote each frame again and the writer refused it. Only a journal of an older build or one
-      made by hand holds such a frame. Counting it makes its zone due, as ADR-070 and ADR-081 say
-      ("more than 4 MiB of them"). An operator sees that change, so it waits for the maintainer.
-      The task counts `Summary::length` there, and turns the test
-      `a_frame_past_the_largest_counts_no_octet_in_the_triggers` around (plan pass AUP-003 of the
-      outline). Not part of the outline.
+- [x] The trigger of a checkpoint counts the octets of a frame past `MAX_FRAME` as the file holds
+      them. The maintainer chose this on 2026-10-25. Only a journal of an older build or one made
+      by hand holds such a frame. Before, `counted_length` counted none past `MAX_FRAME`, as the
+      triggers did when they wrote each frame again and the writer refused it. Now `AfterBase::of`
+      counts `Summary::length`, `counted_length` is gone, and such a frame makes its zone due, as
+      ADR-070 and ADR-081 say ("more than 4 MiB of them"). The test
+      `a_frame_past_the_largest_counts_its_real_octets_in_the_triggers` holds it. Not part of the
+      outline.
 - [ ] The outline read from the open file, and not from a copy of its octets in memory. Each
       reader of a journal holds the file once while it reads it: an update over a journal of
       9.0 MB held 9.0 MB (`benchmarks.md`). A read error can then come in the middle of a
