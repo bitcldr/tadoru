@@ -135,8 +135,8 @@ server, and the token stays.
 
 ## The history
 
-Under the tokens, the part "History" shows each change of the accounts, newest first. The server
-keeps the newest 200 changes. The table has three columns:
+Under the tokens, the part "History" shows each change of the accounts, newest first. The table
+has three columns:
 
 - "When": the date and the time of the change.
 - "Who": the name of the account that made the change. "Setup" means the first setup of the
@@ -154,6 +154,23 @@ keeps the newest 200 changes. The table has three columns:
 A change that this console does not know shows the word of the server, then the name, such as
 "lock: bob". On a phone, the time and who are on the first line of each row, and the change is on
 the second line. If the server has no changes to show, the part says "No changes yet."
+
+### Older changes
+
+The history shows the newest 200 changes first. To see older ones, click "Load older changes"
+under the table. The page adds the next 200 changes under the rows that it shows. Click the
+button again to go further back. When no older change is left, the button goes, and the line "No
+older changes." shows in its place.
+
+An older Tadoru server does not give the history in parts. With such a server, the page shows only
+the newest 200 changes, and there is no "Load older changes".
+
+If the older changes do not load, the words of the server show above the button. The rows that
+the page shows stay. Click "Load older changes" again to try again.
+
+"Read again" and each change read the newest 200 changes again. The older rows go from the page.
+After a restore of a backup, click "Read again", because the server then holds the history of the
+backup.
 
 ## When a change fails
 

@@ -36,6 +36,7 @@ function account(parts: Partial<AccountRow> = {}): AccountRow {
 
 function change(parts: Partial<AccountChangeRow> = {}): AccountChangeRow {
   return {
+    seq: 1,
     at: AT,
     actor: "b470dfe3a6d01b92",
     actor_name: "dana",
@@ -163,14 +164,18 @@ test("historyRows says Setup and Command line, and the name of any other actor",
   )
 })
 
-test("historyRows puts the newest change first and gives its time", () => {
+test("historyRows keeps the order of the writes, not of the times, and gives each time", () => {
   withZone("America/New_York", () => {
-    const rows = historyRows([change({ at: AT - 60, name: "old" }), change({ at: AT, name: "new" })])
+    // A clock that stepped back gave the newer change an older time.
+    const rows = historyRows([
+      change({ seq: 2, at: AT - 60, name: "newer" }),
+      change({ seq: 1, at: AT, name: "older" }),
+    ])
     assert.deepEqual(
       rows.map((row) => row.what.values.name),
-      ["new", "old"],
+      ["newer", "older"],
     )
-    assert.equal(rows[0]?.time, "10-18 21:40:12")
+    assert.equal(rows[1]?.time, "10-18 21:40:12")
   })
 })
 

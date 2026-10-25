@@ -261,9 +261,35 @@
         "summary": "What was done to the accounts, and by whom.",
         "description": "Role: `admin`.",
         "operationId": "account_history",
+        "parameters": [
+          {
+            "name": "before",
+            "in": "query",
+            "description": "List the changes with a smaller `seq` than this one. The next page takes the smallest `seq`\nof the page before. Absent, the page starts at the newest change.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "example": 38
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "The most rows the page holds, from 1 to 1000, and 200 by default.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "example": 200
+          }
+        ],
         "responses": {
           "200": {
-            "description": "The newest changes first, and at most 200 of them",
+            "description": "One page of the changes, newest first, in the order of the writes. An empty array is the end of the history",
             "content": {
               "application/json": {
                 "schema": {
@@ -279,7 +305,8 @@
                     "actor": "b470dfe3a6d01b92",
                     "actor_name": "alice",
                     "at": 1789137416,
-                    "name": "bob"
+                    "name": "bob",
+                    "seq": 42
                   },
                   {
                     "account": "7de6046c6554b95c",
@@ -288,14 +315,15 @@
                     "actor_name": "alice",
                     "at": 1789137404,
                     "detail": "operator",
-                    "name": "bob"
+                    "name": "bob",
+                    "seq": 41
                   }
                 ]
               }
             }
           },
           "400": {
-            "description": "On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "description": "`before` is not a `seq`, or `limit` is not a number from 1 to 1000. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2863,6 +2891,15 @@
                   {
                     "actor": "alice",
                     "at": 1789137416,
+                    "changed": {
+                      "files": [
+                        {
+                          "change": "replaced",
+                          "file": "server.toml",
+                          "settings": ["max_retries"]
+                        }
+                      ]
+                    },
                     "command": "api:2644e6b680cedf4d73fba923",
                     "origin": "api",
                     "restorable": false,
@@ -6541,7 +6578,7 @@
       "AccountChangeRow": {
         "type": "object",
         "description": "One account change, as a read answers it.",
-        "required": ["at", "actor", "actor_name", "action", "account", "name"],
+        "required": ["seq", "at", "actor", "actor_name", "action", "account", "name"],
         "properties": {
           "account": {
             "type": "string",
@@ -6571,6 +6608,13 @@
           "name": {
             "type": "string",
             "description": "The name that account had at the time."
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The place of the change in the order of the writes: it grows with each change and does\nnot move. The next page takes the smallest `seq` of a page as `before`.",
+            "example": 42,
+            "minimum": 0
           }
         }
       },
@@ -6983,6 +7027,11 @@
           }
         }
       },
+      "Change": {
+        "type": "string",
+        "description": "How a file changed.",
+        "enum": ["added", "replaced", "removed"]
+      },
       "ChangeAccount": {
         "type": "object",
         "description": "What to change about an account. Anything left out is left alone.",
@@ -6998,6 +7047,26 @@
           "role": {
             "type": ["string", "null"],
             "description": "A new role: `admin`, `operator` or `viewer`."
+          }
+        }
+      },
+      "Changes": {
+        "type": "object",
+        "description": "What changed in the files of one revision: each file, and the settings of each, by name and\nwith no value. At most 64 files, and 32 settings for each file.",
+        "required": ["files"],
+        "properties": {
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FileChange"
+            },
+            "description": "The files that changed, in the order of their paths, at most 64."
+          },
+          "more": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many files past the first 64 changed. Absent at 0.",
+            "minimum": 0
           }
         }
       },
@@ -7463,6 +7532,34 @@
             "format": "int64",
             "description": "The revision the refused change asked for. The number is spent: a refusal is\nin the history like anything else.",
             "minimum": 0
+          }
+        }
+      },
+      "FileChange": {
+        "type": "object",
+        "description": "What changed in one file.",
+        "required": ["file", "change"],
+        "properties": {
+          "change": {
+            "$ref": "#/components/schemas/Change",
+            "description": "`added`, `replaced` or `removed`."
+          },
+          "file": {
+            "type": "string",
+            "description": "The path in the config root."
+          },
+          "more_settings": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many settings past the first 32 differ, with each name longer than 256 bytes. Absent\nat 0.",
+            "minimum": 0
+          },
+          "settings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The settings that differ, by dotted name, for a file of settings whose texts both read as\nTOML. A table that one side alone holds gives its keys, or its own name where it is empty,\nbecause an empty table can mean something, as an empty `[update.aging]` turns aging on. An\nempty list means that only comments or the layout changed. Absent for a master file, for a\nfile whose text did not read, and where the names did not fit in the row."
           }
         }
       },
@@ -9030,6 +9127,10 @@
             "type": "integer",
             "format": "int64",
             "description": "When it was recorded, in seconds since the Unix epoch."
+          },
+          "changed": {
+            "$ref": "#/components/schemas/Changes",
+            "description": "The files that the revision changed, and the settings of each, by name and with no value.\nA refused change has it too: what it tried to change. Absent for a row recorded by a\nversion before 10.04, for a change refused before it built a set of files (such as a stale\n`If-Match`), and where the server could not record it, which it logs as a warning."
           },
           "command": {
             "type": "string",

@@ -911,6 +911,13 @@ export interface components {
             detail?: string | null;
             /** @description The name that account had at the time. */
             name: string;
+            /**
+             * Format: int64
+             * @description The place of the change in the order of the writes: it grows with each change and does
+             *     not move. The next page takes the smallest `seq` of a page as `before`.
+             * @example 42
+             */
+            seq: number;
         };
         /** @description One account, as a read answers it. Never a verifier. */
         AccountRow: {
@@ -1209,6 +1216,11 @@ export interface components {
              */
             state: string;
         };
+        /**
+         * @description How a file changed.
+         * @enum {string}
+         */
+        Change: "added" | "replaced" | "removed";
         /** @description What to change about an account. Anything left out is left alone. */
         ChangeAccount: {
             /**
@@ -1224,6 +1236,19 @@ export interface components {
             name?: string | null;
             /** @description A new role: `admin`, `operator` or `viewer`. */
             role?: string | null;
+        };
+        /**
+         * @description What changed in the files of one revision: each file, and the settings of each, by name and
+         *     with no value. At most 64 files, and 32 settings for each file.
+         */
+        Changes: {
+            /** @description The files that changed, in the order of their paths, at most 64. */
+            files: components["schemas"]["FileChange"][];
+            /**
+             * Format: int64
+             * @description How many files past the first 64 changed. Absent at 0.
+             */
+            more?: number;
         };
         /** @description What a dry run of a change answers: what the save of the same request would do. */
         CheckedChange: {
@@ -1579,6 +1604,27 @@ export interface components {
              *     in the history like anything else.
              */
             revision: number;
+        };
+        /** @description What changed in one file. */
+        FileChange: {
+            /** @description `added`, `replaced` or `removed`. */
+            change: components["schemas"]["Change"];
+            /** @description The path in the config root. */
+            file: string;
+            /**
+             * Format: int64
+             * @description How many settings past the first 32 differ, with each name longer than 256 bytes. Absent
+             *     at 0.
+             */
+            more_settings?: number;
+            /**
+             * @description The settings that differ, by dotted name, for a file of settings whose texts both read as
+             *     TOML. A table that one side alone holds gives its keys, or its own name where it is empty,
+             *     because an empty table can mean something, as an empty `[update.aging]` turns aging on. An
+             *     empty list means that only comments or the layout changed. Absent for a master file, for a
+             *     file whose text did not read, and where the names did not fit in the row.
+             */
+            settings?: string[];
         };
         /**
          * @description What `POST /api/cache/flush` asks for: a name, a name and every name below it, or everything.
@@ -2956,6 +3002,13 @@ export interface components {
              * @description When it was recorded, in seconds since the Unix epoch.
              */
             at: number;
+            /**
+             * @description The files that the revision changed, and the settings of each, by name and with no value.
+             *     A refused change has it too: what it tried to change. Absent for a row recorded by a
+             *     version before 10.04, for a change refused before it built a set of files (such as a stale
+             *     `If-Match`), and where the server could not record it, which it logs as a warning.
+             */
+            changed?: components["schemas"]["Changes"];
             /**
              * @description The command that asked for it. A client whose change timed out with no key to
              *     retry with looks for this (`09-http-api.md`).
@@ -4518,14 +4571,26 @@ export interface operations {
     };
     account_history: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description List the changes with a smaller `seq` than this one. The next page takes the smallest `seq`
+                 *     of the page before. Absent, the page starts at the newest change.
+                 * @example 38
+                 */
+                before?: number;
+                /**
+                 * @description The most rows the page holds, from 1 to 1000, and 200 by default.
+                 * @example 200
+                 */
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description The newest changes first, and at most 200 of them */
+            /** @description One page of the changes, newest first, in the order of the writes. An empty array is the end of the history */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -4539,7 +4604,8 @@ export interface operations {
                      *         "actor": "b470dfe3a6d01b92",
                      *         "actor_name": "alice",
                      *         "at": 1789137416,
-                     *         "name": "bob"
+                     *         "name": "bob",
+                     *         "seq": 42
                      *       },
                      *       {
                      *         "account": "7de6046c6554b95c",
@@ -4548,14 +4614,15 @@ export interface operations {
                      *         "actor_name": "alice",
                      *         "at": 1789137404,
                      *         "detail": "operator",
-                     *         "name": "bob"
+                     *         "name": "bob",
+                     *         "seq": 41
                      *       }
                      *     ]
                      */
                     "application/json": components["schemas"]["AccountChangeRow"][];
                 };
             };
-            /** @description On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            /** @description `before` is not a `seq`, or `limit` is not a number from 1 to 1000. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -6786,6 +6853,17 @@ export interface operations {
                      *       {
                      *         "actor": "alice",
                      *         "at": 1789137416,
+                     *         "changed": {
+                     *           "files": [
+                     *             {
+                     *               "change": "replaced",
+                     *               "file": "server.toml",
+                     *               "settings": [
+                     *                 "max_retries"
+                     *               ]
+                     *             }
+                     *           ]
+                     *         },
                      *         "command": "api:2644e6b680cedf4d73fba923",
                      *         "origin": "api",
                      *         "restorable": false,
