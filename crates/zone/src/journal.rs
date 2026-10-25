@@ -1942,6 +1942,117 @@ mod tests {
         assert_eq!(read.end, expected);
     }
 
+    /// The check of form as it was before ADR-171, the oracle of the check record by record: the
+    /// fields read with each record owned, then the whole transaction written again and held to
+    /// the frame, octet for octet.
+    fn written_again(frame: &[u8], sequence: u64) -> Result<(Transaction, [u8; 32]), Damage> {
+        let split = frame
+            .len()
+            .checked_sub(layout::CHECKSUM)
+            .ok_or(Damage::Size)?;
+        let (signed, checksum) = frame.split_at(split);
+        let checksum: [u8; 32] = checksum.try_into().map_err(|_| Damage::Size)?;
+        if checksum != *blake3::hash(signed).as_bytes() {
+            return Err(Damage::Checksum);
+        }
+        let body = signed.get(layout::LENGTH..).ok_or(Damage::Size)?;
+        let transaction = fields_owned(body).ok_or(Damage::Fields)?;
+        if Some(transaction.sequence) != sequence.checked_add(1) {
+            return Err(Damage::Sequence);
+        }
+        // The frame written again with no bound but the four octets of its length.
+        let mut again = Vec::with_capacity(frame.len());
+        let written = transaction.write_within(&mut again, usize::MAX);
+        if written.ok() != Some(checksum) || again != frame {
+            return Err(Damage::Fields);
+        }
+        Ok((transaction, checksum))
+    }
+
+    /// The fields of a transaction as the reader before ADR-171 read them, each record owned.
+    fn fields_owned(bytes: &[u8]) -> Option<Transaction> {
+        let mut at = Cursor { bytes, pos: 0 };
+        let owned = |at: &mut Cursor<'_>| {
+            let rest = at.bytes.get(at.pos..)?;
+            let (record, length) = Record::parse(rest, 0).ok()?;
+            at.pos += length;
+            Some(record.into_owned())
+        };
+        let kind = [Kind::Change, Kind::Freeze, Kind::Thaw, Kind::Base]
+            .get(usize::from(at.u8()?))
+            .copied()?;
+        let (sequence, serial_before, serial_after) = (at.u64()?, at.u32()?, at.u32()?);
+        let (time, command) = (at.u64()?, at.array()?);
+        let mut removed = Vec::new();
+        for _ in 0..at.u32()? {
+            let record = owned(&mut at)?;
+            let how = [
+                Removal::Deleted,
+                Removal::TurnedOff,
+                Removal::DeletedWhileOff,
+            ]
+            .get(usize::from(at.u8()?))
+            .copied()?;
+            removed.push(Removed { record, how });
+        }
+        let mut added = Vec::new();
+        for _ in 0..at.u32()? {
+            let record = owned(&mut at)?;
+            let refreshed = NonZeroU64::new(at.u64()?);
+            let how = [Addition::New, Addition::TurnedOn, Addition::AddedOff]
+                .get(usize::from(at.u8()?))
+                .copied()?;
+            added.push(Added {
+                record,
+                refreshed,
+                how,
+            });
+        }
+        (at.pos == bytes.len()).then_some(Transaction {
+            kind,
+            sequence,
+            serial_before,
+            serial_after,
+            time,
+            command,
+            removed,
+            added,
+        })
+    }
+
+    /// The reading of `bytes` with the oracle in place of the check of form, as [`read`] reads.
+    fn read_written_again(bytes: &[u8]) -> Result<Reading, HeaderError> {
+        let (header, mut offset) = Header::read(bytes)?;
+        let (mut transactions, mut sequence) = (Vec::new(), header.base);
+        let end = loop {
+            let rest = &bytes[offset..];
+            if rest.is_empty() {
+                break End::Whole;
+            }
+            let total = match frame_octets(rest) {
+                Ok(total) => total,
+                Err(None) => break End::Short { offset },
+                Err(Some(why)) => break End::Damaged { offset, why },
+            };
+            let Some(frame) = rest.get(..total) else {
+                break End::Short { offset };
+            };
+            match written_again(frame, sequence) {
+                Ok((transaction, checksum)) => {
+                    sequence = transaction.sequence;
+                    transactions.push((transaction, checksum));
+                    offset += total;
+                }
+                Err(why) => break End::Damaged { offset, why },
+            }
+        };
+        Ok(Reading {
+            header,
+            transactions,
+            end,
+        })
+    }
+
     /// The check of form of this build on one frame, with a buffer of its own.
     fn verdict(frame: &[u8], sequence: u64) -> Result<(Transaction, [u8; 32]), Damage> {
         transaction_of(frame, sequence, &mut Vec::new())
@@ -1977,6 +2088,449 @@ mod tests {
         record.write(&mut out).unwrap();
         out
     }
+
+    /// Every seed of the target `journal_read` that is a journal, as it is or sealed as one frame,
+    /// reads as the check that wrote the whole frame again read it: the same transactions, the
+    /// same end and the same kind of damage (ADR-171). The seeds hold a journal of each kind of
+    /// damage, the marks and their order, and a frame of many short records.
+    #[test]
+    fn a_frame_reads_as_the_check_that_wrote_it_again_did() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/journal_read");
+        let (mut journals, mut fields) = (0, 0);
+        let mut ends = Vec::new();
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let bytes = std::fs::read(&path).unwrap();
+            let Some((mode, rest)) = bytes.split_first() else {
+                continue;
+            };
+            let journal = match mode % 4 {
+                0 => rest.to_vec(),
+                1 => {
+                    // As the target seals it: a header whose base is one below the sequence.
+                    let sequence = rest
+                        .get(1..9)
+                        .map_or(1, |octets| u64::from_be_bytes(octets.try_into().unwrap()));
+                    let mut journal = Vec::new();
+                    Header {
+                        base: sequence.wrapping_sub(1),
+                        ..header(false)
+                    }
+                    .write(&mut journal);
+                    journal.extend_from_slice(&sealed_frame(rest));
+                    journal
+                }
+                _ => continue,
+            };
+            journals += 1;
+            let reading = read(&journal);
+            assert_eq!(reading, read_written_again(&journal), "{}", path.display());
+            if let Ok(reading) = reading {
+                fields += usize::from(matches!(
+                    reading.end,
+                    End::Damaged {
+                        why: Damage::Fields,
+                        ..
+                    }
+                ));
+                ends.push(reading.end);
+            }
+        }
+        assert!(journals >= 20, "{journals} journals");
+        assert!(fields >= 2, "{fields} frames damaged in their fields");
+        assert!(ends.contains(&End::Whole));
+    }
+
+    /// The variant of `rdata`, by a match that names every variant, so a variant that `dns-proto`
+    /// adds fails to build here until a record of it joins [`every_variant`].
+    fn variant(rdata: &RData<'_>) -> &'static str {
+        match rdata {
+            RData::A(_) => "A",
+            RData::Aaaa(_) => "AAAA",
+            RData::Ns(_) => "NS",
+            RData::Cname(_) => "CNAME",
+            RData::Ptr(_) => "PTR",
+            RData::Soa(_) => "SOA",
+            RData::Mx { .. } => "MX",
+            RData::Txt(_) => "TXT",
+            RData::MailName(_) => "a mail name",
+            RData::Minfo { .. } => "MINFO",
+            RData::Srv { .. } => "SRV",
+            RData::Dnskey(_) => "DNSKEY",
+            RData::Rrsig(_) => "RRSIG",
+            RData::Ds(_) => "DS",
+            RData::Nsec(_) => "NSEC",
+            RData::Nsec3(_) => "NSEC3",
+            RData::Nsec3Param(_) => "NSEC3PARAM",
+            RData::Dname(_) => "DNAME",
+            RData::Dhcid(_) => "DHCID",
+            RData::Hinfo(_) => "HINFO",
+            RData::Rp(_) => "RP",
+            RData::Naptr(_) => "NAPTR",
+            RData::Apl(_) => "APL",
+            RData::Caa(_) => "CAA",
+            RData::Tlsa(_) => "TLSA",
+            RData::Sshfp(_) => "SSHFP",
+            RData::Svcb(_) => "SVCB",
+            RData::Https(_) => "HTTPS",
+            RData::Uri(_) => "URI",
+            RData::Unknown(_) => "an unknown type",
+        }
+    }
+
+    /// The owner `name` in wire form.
+    fn name_octets(name: &str) -> Vec<u8> {
+        let mut out = Vec::new();
+        Name::from_text(name).unwrap().write(&mut out);
+        out
+    }
+
+    /// The record of `owner`, of type `rtype` with the data `data`, read from its wire form: the
+    /// record of the variant that `dns-proto` reads for that type.
+    fn from_wire(owner: &str, rtype: u16, data: &[u8]) -> Record<'static> {
+        let mut wire = name_octets(owner);
+        wire.extend_from_slice(&rtype.to_be_bytes());
+        wire.extend_from_slice(&[0, 1, 0, 0, 1, 44]);
+        wire.extend_from_slice(&u16::try_from(data.len()).unwrap().to_be_bytes());
+        wire.extend_from_slice(data);
+        let (record, length) = Record::parse(&wire, 0).unwrap();
+        assert_eq!(length, wire.len(), "type {rtype}");
+        record.into_owned()
+    }
+
+    /// A record of each variant of `RData`, the five types of a mail name among them, each with
+    /// names inside in mixed case where its type has them, and each of its type the master reader
+    /// reads or not: a journal made by hand can hold any of them. Each writes back to its octets.
+    fn every_variant() -> Vec<Record<'static>> {
+        let name = name_octets;
+        let (ns, mail) = (name("Ns.home.arpa"), name("Mail.home.arpa"));
+        let number = |value: u16| value.to_be_bytes();
+        let soa = [
+            &ns[..],
+            &mail,
+            &[
+                0, 0, 0, 1, 0, 0, 0x0e, 0x10, 0, 0, 3, 0x84, 0, 9, 0x3a, 0x80, 0, 0, 1, 44,
+            ],
+        ]
+        .concat();
+        let rrsig = [
+            &number(1)[..],
+            &[13, 2, 0, 0, 1, 44, 0x68, 0x9d, 0x2f, 0, 0x68, 0x75, 0xa2, 0],
+            &number(12_345),
+            &name("home.arpa"),
+            &[9; 64],
+        ]
+        .concat();
+        let naptr = [
+            &number(10)[..],
+            &number(100),
+            b"\x01S\x07SIP+D2U\x00",
+            &name("_sip._udp.Home.arpa"),
+        ]
+        .concat();
+        let svcb = [
+            &number(1)[..],
+            &name("Svc.home.arpa"),
+            &number(1),
+            &number(3),
+            &[2, b'h', b'2'],
+            &number(3),
+            &number(2),
+            &number(443),
+        ]
+        .concat();
+        let cases: Vec<(u16, Vec<u8>)> = vec![
+            (1, vec![192, 0, 2, 1]),
+            (28, [&[0x20, 1, 0x0d, 0xb8][..], &[0; 11], &[1]].concat()),
+            (2, ns.clone()),
+            (5, name("Alias.home.arpa")),
+            (12, name("Host.home.arpa")),
+            (6, soa),
+            (15, [&number(10)[..], &mail].concat()),
+            (16, b"\x05hello\x00".to_vec()),
+            (3, mail.clone()),
+            (4, mail.clone()),
+            (7, mail.clone()),
+            (8, mail.clone()),
+            (9, mail.clone()),
+            (14, [&mail[..], &name("Errors.home.arpa")].concat()),
+            (
+                33,
+                [
+                    &number(0)[..],
+                    &number(5),
+                    &number(5060),
+                    &name("Sip.home.arpa"),
+                ]
+                .concat(),
+            ),
+            (48, [&[1, 0, 3, 13][..], &[7; 64]].concat()),
+            (46, rrsig),
+            (43, [&number(12_345)[..], &[13, 2], &[3; 32]].concat()),
+            (47, [&name("Next.home.arpa")[..], &[0, 1, 0x40]].concat()),
+            (
+                50,
+                [&[1, 0, 0, 0, 0, 20][..], &[4; 20], &[0, 1, 0x40]].concat(),
+            ),
+            (51, vec![1, 0, 0, 0, 2, 0xab, 0xcd]),
+            (39, name("Other.arpa")),
+            (49, [&[0, 2, 1][..], &[5; 32]].concat()),
+            (13, b"\x03x86\x05linux".to_vec()),
+            (17, [&mail[..], &name("Info.home.arpa")].concat()),
+            (35, naptr),
+            (42, vec![0, 1, 24, 3, 192, 0, 2]),
+            (257, [&[0, 5][..], b"issue", b"ca.example"].concat()),
+            (52, [&[3, 1, 1][..], &[6; 32]].concat()),
+            (44, [&[4, 2][..], &[8; 32]].concat()),
+            (64, svcb),
+            (
+                65,
+                [
+                    &number(1)[..],
+                    &[0],
+                    &number(1),
+                    &number(3),
+                    &[2, b'h', b'3'],
+                ]
+                .concat(),
+            ),
+            (
+                256,
+                [&number(10)[..], &number(1), b"https://home.arpa/"].concat(),
+            ),
+            (65_280, vec![1, 2, 3]),
+        ];
+        let records: Vec<Record<'static>> = cases
+            .iter()
+            .map(|(rtype, data)| from_wire("X.home.arpa", *rtype, data))
+            .collect();
+        for (record, (rtype, data)) in records.iter().zip(&cases) {
+            let mut written = Vec::new();
+            record.write(&mut written).unwrap();
+            assert!(
+                written.ends_with(data),
+                "type {rtype} writes back to its octets"
+            );
+        }
+        records
+    }
+
+    /// [`every_variant`] holds a record of every variant, and one of each type of a mail name.
+    #[test]
+    fn the_records_of_every_variant_are_all_there() {
+        let records = every_variant();
+        let variants: std::collections::BTreeSet<&str> = records
+            .iter()
+            .map(|record| variant(&record.rdata))
+            .collect();
+        assert_eq!(variants.len(), 30, "{variants:?}");
+        let mail: Vec<u16> = records
+            .iter()
+            .filter(|record| matches!(record.rdata, RData::MailName(_)))
+            .map(|record| record.record_type().value())
+            .collect();
+        assert_eq!(mail, [3, 4, 7, 8, 9]);
+    }
+
+    /// The lines of each type that the master reader reads, each its widest text to the least wire:
+    /// the samples of `rdata_text`, with `hints` times `::` in the `ipv6hint` of SVCB and HTTPS.
+    /// Then the five types of a mail name and MINFO, in the generic form, the one form that the
+    /// reader takes for them. The DNSSEC types are not here: the reader refuses them in a zone file.
+    fn widest_lines(hints: usize) -> Vec<String> {
+        let hints = vec!["::"; hints].join(",");
+        let mut lines: Vec<String> = [
+            "@ A 0.0.0.0",
+            "@ AAAA ::",
+            "@ NS @",
+            "@ CNAME @",
+            "@ PTR @",
+            "@ DNAME @",
+            "@ MX 0 @",
+            "@ SOA @ @ 0 0 0 0 0",
+            r#"@ TXT "" "" "" """#,
+            "@ SRV 0 0 0 @",
+            r#"@ NAPTR 0 0 "" "" "" @"#,
+            r#"@ HINFO "" """#,
+            "@ RP @ @",
+            "@ DHCID AAAA",
+            "@ DS 0 0 0 00",
+            "@ APL 1:0.0.0.0/0",
+            r#"@ CAA 0 a """#,
+            "@ TLSA 0 0 0 00",
+            "@ SSHFP 0 0 00",
+            "@ URI 0 0 a:",
+            r"@ TYPE65000 \# 0",
+            r"@ MD \# 1 00",
+            r"@ MF \# 1 00",
+            r"@ MB \# 1 00",
+            r"@ MG \# 1 00",
+            r"@ MR \# 1 00",
+            r"@ MINFO \# 2 0000",
+        ]
+        .map(str::to_string)
+        .to_vec();
+        lines.push(format!("@ SVCB 1 @ ipv6hint={hints}"));
+        lines.push(format!("@ HTTPS 1 @ ipv6hint={hints}"));
+        lines
+    }
+
+    /// The one record of `line`, read in the zone `home.arpa` with a lifetime of 0.
+    fn record_of(line: &str) -> Record<'static> {
+        let origin = Name::from_text("home.arpa").unwrap();
+        let text = format!("$TTL 0\n{line}\n");
+        let file =
+            crate::master::read(&text, &origin).unwrap_or_else(|error| panic!("{line}: {error}"));
+        let [record] = &file.records[..] else {
+            panic!("{line}: one record");
+        };
+        record.clone()
+    }
+
+    /// Each octet of the fields of a frame that holds a record of every variant, flipped by either
+    /// of two masks and sealed again, reads as the check that wrote the whole frame again read it.
+    /// It does so after the right sequence and after a wrong one: the same transaction, or the same
+    /// kind of damage. The frame reads as it is, and the sweep holds every outcome, so a check that
+    /// drifts fails it.
+    #[test]
+    fn every_octet_of_a_frame_of_every_type_flipped_reads_as_before() {
+        let records = every_variant();
+        let mut written = transaction(42);
+        written.removed = records
+            .iter()
+            .zip(
+                [
+                    Removal::Deleted,
+                    Removal::TurnedOff,
+                    Removal::DeletedWhileOff,
+                ]
+                .into_iter()
+                .cycle(),
+            )
+            .map(|(record, how)| Removed {
+                record: record.clone(),
+                how,
+            })
+            .collect();
+        written.added = records
+            .iter()
+            .zip(
+                [Addition::New, Addition::TurnedOn, Addition::AddedOff]
+                    .into_iter()
+                    .cycle(),
+            )
+            .map(|(record, how)| Added {
+                record: record.clone(),
+                refreshed: NonZeroU64::new(1_791_374_400),
+                how,
+            })
+            .collect();
+        let mut frame = Vec::new();
+        written.write(&mut frame).unwrap();
+        assert_eq!(
+            verdict(&frame, 41).unwrap().0,
+            written,
+            "the frame reads as it is"
+        );
+        let (mut whole, mut fields, mut sequence) = (0, 0, 0);
+        for at in layout::LENGTH..frame.len() - layout::CHECKSUM {
+            for mask in [0x01, 0xff] {
+                let mut flipped = frame.clone();
+                flipped[at] ^= mask;
+                seal(&mut flipped, 0, None);
+                for after in [41, 50] {
+                    let read = verdict(&flipped, after);
+                    assert_eq!(
+                        read,
+                        written_again(&flipped, after),
+                        "{at} {mask:#x} {after}"
+                    );
+                    match read {
+                        Ok(_) => whole += 1,
+                        Err(Damage::Fields) => fields += 1,
+                        Err(Damage::Sequence) => sequence += 1,
+                        Err(why) => panic!("{at}: {why:?} behind a checksum that holds"),
+                    }
+                }
+            }
+        }
+        assert!(
+            whole > 0 && fields > 0 && sequence > 0,
+            "{whole} {fields} {sequence}"
+        );
+    }
+
+    /// The names in the data of each type that has them, written as a pointer to the owner at the
+    /// start of the record, read as the check that wrote the whole frame again read them. The
+    /// journal keeps every name in full. So a type whose data reads with a pointer is damage of its
+    /// fields after the right sequence, and damage of the sequence after a wrong one. NSEC refuses
+    /// the pointer, so it is damage of its fields before the sequence. SVCB and HTTPS take no
+    /// compression, so their data stays an unknown payload of the same octets, and the frame reads.
+    #[test]
+    fn a_compressed_name_in_the_data_of_each_type_reads_as_before() {
+        let pointer = [0xc0, 0x00];
+        let number = |value: u16| value.to_be_bytes();
+        let two = [&pointer[..], &pointer].concat();
+        let rrsig = [
+            &number(1)[..],
+            &[13, 2, 0, 0, 1, 44],
+            &[0; 8],
+            &number(1),
+            &pointer,
+            &[9; 64],
+        ]
+        .concat();
+        let naptr = [&number(10)[..], &number(100), b"\x01S\x00\x00", &pointer].concat();
+        let srv = [&number(0)[..], &number(5), &number(5060), &pointer].concat();
+        let pointed = (Err(Damage::Fields), Err(Damage::Sequence));
+        let unknown = (Ok(()), Err(Damage::Sequence));
+        let cases: [(&str, u16, Vec<u8>, Verdicts); 19] = [
+            ("NS", 2, pointer.to_vec(), pointed),
+            ("CNAME", 5, pointer.to_vec(), pointed),
+            ("PTR", 12, pointer.to_vec(), pointed),
+            ("DNAME", 39, pointer.to_vec(), pointed),
+            ("MD", 3, pointer.to_vec(), pointed),
+            ("MF", 4, pointer.to_vec(), pointed),
+            ("MB", 7, pointer.to_vec(), pointed),
+            ("MG", 8, pointer.to_vec(), pointed),
+            ("MR", 9, pointer.to_vec(), pointed),
+            ("MX", 15, [&number(10)[..], &pointer].concat(), pointed),
+            ("SRV", 33, srv, pointed),
+            ("MINFO", 14, two.clone(), pointed),
+            ("RP", 17, two.clone(), pointed),
+            ("SOA", 6, [&two[..], &[0; 20]].concat(), pointed),
+            ("RRSIG", 46, rrsig, pointed),
+            ("NAPTR", 35, naptr, pointed),
+            (
+                "NSEC",
+                47,
+                [&pointer[..], &[0, 1, 0x40]].concat(),
+                (Err(Damage::Fields), Err(Damage::Fields)),
+            ),
+            ("SVCB", 64, [&number(1)[..], &pointer].concat(), unknown),
+            ("HTTPS", 65, [&number(1)[..], &pointer].concat(), unknown),
+        ];
+        for (name, rtype, data, (right, wrong)) in cases {
+            let mut record = name_octets("x.home.arpa");
+            record.extend_from_slice(&rtype.to_be_bytes());
+            record.extend_from_slice(&[0, 1, 0, 0, 1, 44]);
+            record.extend_from_slice(&u16::try_from(data.len()).unwrap().to_be_bytes());
+            record.extend_from_slice(&data);
+            let mut body = head_octets(0, 42, 7, 8);
+            body.extend_from_slice(&1u32.to_be_bytes());
+            body.extend_from_slice(&record);
+            body.push(0);
+            body.extend_from_slice(&0u32.to_be_bytes());
+            let frame = sealed_frame(&body);
+            for (after, expected) in [(41, right), (50, wrong)] {
+                let new = verdict(&frame, after).map(|_| ());
+                let old = written_again(&frame, after).map(|_| ());
+                assert_eq!((new, old), (expected, expected), "{name}, after {after}");
+            }
+        }
+    }
+
+    /// What a frame reads as after the right sequence and after a wrong one.
+    type Verdicts = (Result<(), Damage>, Result<(), Damage>);
 
     /// Where a frame has two faults, the kind of its damage is the one of the check that wrote the
     /// whole frame again: a field that does not read comes before the sequence, and the sequence
@@ -2057,6 +2611,11 @@ mod tests {
             for (after, expected) in [(41, right), (50, wrong)] {
                 assert_eq!(
                     verdict(&frame, after),
+                    Err(expected),
+                    "{case}, after {after}"
+                );
+                assert_eq!(
+                    written_again(&frame, after),
                     Err(expected),
                     "{case}, after {after}"
                 );
@@ -2200,46 +2759,14 @@ mod tests {
     /// The wire form of a record takes at most 16/3 octets for each octet of its line in a master
     /// file, and 832 more, which the comment of [`MAX_FRAME`] counts on (ADR-168). Each line is the
     /// widest text that its type reads to the least wire: a short owner left to the origin, no
-    /// lifetime and no class, one record of each type that the samples of `rdata_text` write, and
-    /// a list of `::` in an `ipv6hint`, the widest of all.
+    /// lifetime and no class, and one record of each type that the master reader reads. A list of
+    /// `::` in an `ipv6hint` is the widest of all.
     #[test]
     fn a_record_takes_at_most_16_thirds_of_its_text_and_832_octets() {
-        let hints = vec!["::"; 4000].join(",");
-        let lines = [
-            "@ A 0.0.0.0".to_string(),
-            "@ AAAA ::".to_string(),
-            "@ NS @".to_string(),
-            "@ CNAME @".to_string(),
-            "@ PTR @".to_string(),
-            "@ DNAME @".to_string(),
-            "@ MX 0 @".to_string(),
-            "@ SOA @ @ 0 0 0 0 0".to_string(),
-            r#"@ TXT "" "" "" """#.to_string(),
-            "@ SRV 0 0 0 @".to_string(),
-            r#"@ NAPTR 0 0 "" "" "" @"#.to_string(),
-            r#"@ HINFO "" """#.to_string(),
-            "@ RP @ @".to_string(),
-            "@ DHCID AAAA".to_string(),
-            "@ DS 0 0 0 00".to_string(),
-            "@ APL 1:0.0.0.0/0".to_string(),
-            r#"@ CAA 0 a """#.to_string(),
-            "@ TLSA 0 0 0 00".to_string(),
-            "@ SSHFP 0 0 00".to_string(),
-            "@ URI 0 0 a:".to_string(),
-            r"@ TYPE65000 \# 0".to_string(),
-            format!("@ SVCB 1 @ ipv6hint={hints}"),
-            format!("@ HTTPS 1 @ ipv6hint={hints}"),
-        ];
-        let origin = Name::from_text("home.arpa").unwrap();
+        let lines = widest_lines(4000);
+        assert_eq!(lines.len(), 29);
         for line in &lines {
-            let text = format!("$TTL 0\n{line}\n");
-            let file = crate::master::read(&text, &origin)
-                .unwrap_or_else(|error| panic!("{line}: {error}"));
-            let [record] = &file.records[..] else {
-                panic!("{line}: one record");
-            };
-            let mut wire = Vec::new();
-            record.write(&mut wire).unwrap();
+            let wire = wire(&record_of(line));
             assert!(
                 3 * wire.len() <= 16 * line.len() + 3 * 832,
                 "{line}: {} octets for {}",
@@ -2538,7 +3065,8 @@ mod tests {
     /// freeze, the fields of a freeze that holds a record or moves its serial, to seal, and a
     /// change that holds each flag of a record turned off or on. Then journals for the reader of
     /// frames, whose first octet also picks the frame it starts at, the sizes of its reads, and an
-    /// interrupted read, a ceiling or a failure of its source. Written with
+    /// interrupted read, a ceiling or a failure of its source. Then a change of a thousand short
+    /// records, as it is and as fields to seal. Written with
     /// `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds`, and held to that writer here.
     #[test]
     fn seeds_for_the_journal_read_target() {
@@ -2626,6 +3154,24 @@ mod tests {
             added.how = Addition::New;
         }
         let times_alone = marked(&[alone]);
+        // A change of a thousand short records, about 18 KB: a frame whose records decode to
+        // several times their octets (JFF-002), as it is and as fields to seal.
+        let mut short = transaction(42);
+        short.added = Vec::new();
+        short.removed = (0..1_000)
+            .map(|_| Removed {
+                record: Record::new(
+                    Name::from_text("a").unwrap(),
+                    Class::IN,
+                    Ttl::new(300).unwrap(),
+                    RData::A([192, 0, 2, 1].into()),
+                ),
+                how: Removal::Deleted,
+            })
+            .collect();
+        let short_records = marked(&[short]);
+        let short_fields =
+            &short_records[layout::HEADER + layout::LENGTH..short_records.len() - layout::CHECKSUM];
         let seeds = [
             ("whole", raw(&whole)),
             ("torn", raw(&whole[..starts[2] - 5])),
@@ -2680,6 +3226,8 @@ mod tests {
                 let length = u32::MAX.to_be_bytes();
                 [&[0], &empty[..], &length, &length_check(u32::MAX)].concat()
             }),
+            ("short-records", raw(&short_records)),
+            ("sealed-short-records", [&[1], short_fields].concat()),
         ];
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/journal_read");
         for (label, bytes) in seeds {
