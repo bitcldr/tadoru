@@ -1,0 +1,836 @@
+//! What one revision changed: each file, and the settings of each
+//! (`docs/10-web-console/04-revision-history.md`, "What each revision changed").
+//!
+//! Two pure functions. [`changes_between`] makes the bounded record that the row of a command
+//! keeps, and [`file_change`] gives one file with no bound, for the difference of a rollback. The
+//! same walk makes both, so a row and a preview never disagree about which settings a file holds.
+//!
+//! Names go in a change, and values do not. A row stays small, and the difference route gives the
+//! values.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use toml::{Table, Value};
+
+use crate::defaults::ConfigFile;
+use crate::error::ConfigError;
+use crate::generation::{FileSet, digest_of};
+use crate::zones::{self, Part, Placement};
+
+/// One side of a comparison: each file by its digest, and its text where the caller read it.
+///
+/// [`changes_between`] compares the digests first, and reads the text of a file only where the
+/// digests differ. So a side can give the digest of a file alone, as the manifest of a running
+/// generation gives it, and [`Side::wanted`] says which texts the comparison reads.
+#[derive(Debug, Clone, Default)]
+pub struct Side<'a> {
+    files: BTreeMap<PathBuf, (Digest, Option<&'a [u8]>)>,
+}
+
+type Digest = [u8; 32];
+
+impl<'a> Side<'a> {
+    /// A side with no file.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Every file of a set, with its digest and its text.
+    pub fn of_set(set: &'a FileSet) -> Self {
+        let files = set
+            .iter()
+            .map(|(path, (bytes, _))| (path.clone(), (digest_of(bytes), Some(bytes.as_slice()))))
+            .collect();
+        Self { files }
+    }
+
+    /// Add one file, by its digest, with its text where the caller read it. A path given twice
+    /// keeps the last.
+    pub fn insert(&mut self, path: PathBuf, digest: [u8; 32], text: Option<&'a [u8]>) {
+        self.files.insert(path, (digest, text));
+    }
+
+    /// The files of this side whose text [`changes_between`] reads against `other`, and that this
+    /// side does not hold: a file of settings whose digest differs, or that `other` does not have.
+    /// A file with the same digest on both sides is never in it.
+    pub fn wanted(&self, other: &Side<'_>) -> Vec<PathBuf> {
+        self.files
+            .iter()
+            .filter(|(path, (digest, text))| {
+                text.is_none()
+                    && reads_settings(path)
+                    && other
+                        .files
+                        .get(*path)
+                        .is_none_or(|(theirs, _)| theirs != digest)
+            })
+            .map(|(path, _)| path.clone())
+            .collect()
+    }
+}
+
+/// What changed in the files of one revision, bounded, as the row of a command keeps it.
+///
+/// Its TOML form, from [`Changes::to_text`], is what `control.sqlite` keeps:
+///
+/// ```toml
+/// more = 3
+///
+/// [[files]]
+/// file = "server.toml"
+/// change = "replaced"
+/// settings = ["max_retries", "zones.retry"]
+///
+/// [[files]]
+/// file = "zones/home-arpa/records.zone"
+/// change = "replaced"
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct Changes {
+    /// The files that changed, in the order of their paths, at most [`Changes::MAX_FILES`].
+    pub files: Vec<FileChange>,
+    /// How many files past the first [`Changes::MAX_FILES`] changed. Absent at 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more: u64,
+}
+
+/// What changed in one file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct FileChange {
+    /// The path in the config root.
+    #[schema(value_type = String)]
+    pub file: PathBuf,
+    pub change: Change,
+    /// The settings that differ, by dotted name, for a file of settings whose texts both read as
+    /// TOML. A table that one side alone holds gives its keys, or its own name where it is empty,
+    /// because an empty table can mean something, as an empty `[update.aging]` turns aging on. An
+    /// empty list means that only comments or the layout changed. Absent for a master file, and
+    /// for a file whose text did not read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub settings: Option<Vec<String>>,
+    /// How many settings past the first [`Changes::MAX_SETTINGS`] differ. Absent at 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more_settings: u64,
+}
+
+/// How a file changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Change {
+    /// The file is new on the side after.
+    Added,
+    /// Both sides have the file, and its digest differs.
+    Replaced,
+    /// The file is gone on the side after.
+    Removed,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "the signature that serde's skip_serializing_if calls"
+)]
+fn is_zero(count: &u64) -> bool {
+    *count == 0
+}
+
+impl Changes {
+    /// How many files a row names. A revision that adds a thousand zones still writes one short
+    /// row.
+    pub const MAX_FILES: usize = 64;
+
+    /// How many settings a row names for one file.
+    pub const MAX_SETTINGS: usize = 32;
+
+    /// The TOML form, which `state` keeps as opaque text.
+    pub fn to_text(&self) -> Result<String, ConfigError> {
+        toml::to_string(self).map_err(|error| {
+            ConfigError::invalid(
+                Path::new("changes"),
+                "changes",
+                format!("could not be written down: {error}"),
+            )
+        })
+    }
+
+    /// Read the TOML form back.
+    pub fn from_text(text: &str) -> Result<Self, ConfigError> {
+        toml::from_str(text).map_err(|error| {
+            ConfigError::invalid(
+                Path::new("changes"),
+                "changes",
+                format!("could not be read back: {error}"),
+            )
+        })
+    }
+}
+
+/// What changed in one file, from its text before to its text after. `None` is a file that the
+/// side does not have. Answers `None` where both texts are the same, or neither side has the file.
+///
+/// No bound applies: each setting that differs is there.
+pub fn file_change(path: &Path, before: Option<&[u8]>, after: Option<&[u8]>) -> Option<FileChange> {
+    if before.is_some() && before == after {
+        return None;
+    }
+    change_of(path, before.map(Some), after.map(Some))
+}
+
+/// The bounded record of a row: the files whose digests differ, each as [`file_change`] gives it.
+///
+/// A file whose digest is the same on both sides is skipped, and its text is never read. A file
+/// of settings that differs and whose text a side does not hold gives no `settings`.
+pub fn changes_between(before: &Side<'_>, after: &Side<'_>) -> Changes {
+    let paths: BTreeSet<&PathBuf> = before.files.keys().chain(after.files.keys()).collect();
+    let mut changes = Changes::default();
+    for path in paths {
+        let old = before.files.get(path);
+        let new = after.files.get(path);
+        if let (Some((old, _)), Some((new, _))) = (old, new)
+            && old == new
+        {
+            continue;
+        }
+        if changes.files.len() == Changes::MAX_FILES {
+            changes.more += 1;
+            continue;
+        }
+        let Some(mut file) =
+            change_of(path, old.map(|(_, text)| *text), new.map(|(_, text)| *text))
+        else {
+            continue;
+        };
+        if let Some(settings) = &mut file.settings
+            && settings.len() > Changes::MAX_SETTINGS
+        {
+            file.more_settings = (settings.len() - Changes::MAX_SETTINGS) as u64;
+            settings.truncate(Changes::MAX_SETTINGS);
+        }
+        changes.files.push(file);
+    }
+    changes
+}
+
+/// The change of one file, where the outer `None` is a file that the side does not have, and the
+/// inner `None` a file whose text the caller did not read.
+fn change_of(
+    path: &Path,
+    before: Option<Option<&[u8]>>,
+    after: Option<Option<&[u8]>>,
+) -> Option<FileChange> {
+    let change = match (before, after) {
+        (None, None) => return None,
+        (None, Some(_)) => Change::Added,
+        (Some(_), Some(_)) => Change::Replaced,
+        (Some(_), None) => Change::Removed,
+    };
+    let settings = if reads_settings(path) {
+        settings_between(before, after)
+    } else {
+        None
+    };
+    Some(FileChange {
+        file: path.to_path_buf(),
+        change,
+        settings,
+        more_settings: 0,
+    })
+}
+
+/// Whether `config` reads this file as settings: one of the files at the top of the config root,
+/// or the `zone.toml` of a zone. A master file holds records, not settings.
+fn reads_settings(path: &Path) -> bool {
+    let top = ConfigFile::ALL
+        .iter()
+        .any(|file| path == Path::new(file.name()));
+    top || matches!(
+        zones::placement_of(path),
+        Ok(Placement::Part(_, Part::Meta))
+    )
+}
+
+/// The settings that differ between two texts, where a present side holds a text that reads as a
+/// TOML table. An absent side is an empty table.
+fn settings_between(
+    before: Option<Option<&[u8]>>,
+    after: Option<Option<&[u8]>>,
+) -> Option<Vec<String>> {
+    let empty = Table::new();
+    let old = table_of(before)?;
+    let new = table_of(after)?;
+    let mut names = Vec::new();
+    walk(
+        "",
+        Some(old.as_ref().unwrap_or(&empty)),
+        Some(new.as_ref().unwrap_or(&empty)),
+        &mut names,
+    );
+    Some(names)
+}
+
+/// `Some(None)` for an absent side, `Some(Some(table))` for a text that reads, and `None` for a
+/// text that does not read or that the caller did not read.
+fn table_of(side: Option<Option<&[u8]>>) -> Option<Option<Table>> {
+    match side {
+        None => Some(None),
+        Some(text) => {
+            let text = std::str::from_utf8(text?).ok()?;
+            Some(Some(toml::from_str::<Table>(text).ok()?))
+        }
+    }
+}
+
+/// The names under `prefix` whose values differ: a table goes into its keys, and every other value
+/// by equality. So an array of tables goes by its name alone. A table that one side alone holds
+/// names its leaves, or its own name where it has none. A table against a value of another kind
+/// goes by its name.
+fn walk(prefix: &str, before: Option<&Table>, after: Option<&Table>, names: &mut Vec<String>) {
+    let keys: BTreeSet<&String> = before
+        .into_iter()
+        .chain(after)
+        .flat_map(Table::keys)
+        .collect();
+    for key in keys {
+        let name = name_of(prefix, key);
+        let old = before.and_then(|table| table.get(key));
+        let new = after.and_then(|table| table.get(key));
+        match (old, new) {
+            (Some(Value::Table(old)), Some(Value::Table(new))) => {
+                walk(&name, Some(old), Some(new), names);
+            }
+            // A table on one side only names its leaves, and its own name where it holds none:
+            // the presence of an empty table means something, as an empty `[update.aging]`
+            // turns aging on.
+            (Some(Value::Table(old)), None) => alone(name, Some(old), None, names),
+            (None, Some(Value::Table(new))) => alone(name, None, Some(new), names),
+            (Some(old), Some(new)) if same(old, new) => {}
+            _ => names.push(name),
+        }
+    }
+}
+
+/// The walk into a table that one side alone holds, which names the table itself where it adds no
+/// leaf.
+fn alone(name: String, before: Option<&Table>, after: Option<&Table>, names: &mut Vec<String>) {
+    let named = names.len();
+    walk(&name, before, after, names);
+    if names.len() == named {
+        names.push(name);
+    }
+}
+
+/// The dotted name of `key` under `prefix`, with the key quoted as TOML quotes it where it is not
+/// a bare key, so `"home.arpa"` stays one key.
+fn name_of(prefix: &str, key: &str) -> String {
+    let key = toml_edit::Key::new(key).to_string();
+    if prefix.is_empty() {
+        key
+    } else {
+        format!("{prefix}.{key}")
+    }
+}
+
+/// Equality of two values, where a NaN is the same as a NaN: `x = nan` on both sides is no change.
+fn same(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Float(a), Value::Float(b)) => a == b || (a.is_nan() && b.is_nan()),
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b))
+        }
+        (Value::Table(a), Value::Table(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(key, a)| b.get(key).is_some_and(|b| same(a, b)))
+        }
+        _ => a == b,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use crate::generation::Scope;
+
+    fn side<'a>(files: &[(&str, &'a str)]) -> Side<'a> {
+        let mut side = Side::new();
+        for (path, text) in files {
+            side.insert(
+                PathBuf::from(path),
+                digest_of(text.as_bytes()),
+                Some(text.as_bytes()),
+            );
+        }
+        side
+    }
+
+    fn settings(file: &FileChange) -> Vec<&str> {
+        file.settings
+            .as_ref()
+            .expect("settings")
+            .iter()
+            .map(String::as_str)
+            .collect()
+    }
+
+    fn one(before: &[(&str, &str)], after: &[(&str, &str)]) -> FileChange {
+        let changes = changes_between(&side(before), &side(after));
+        assert_eq!(changes.more, 0);
+        let [file] = <[FileChange; 1]>::try_from(changes.files).expect("one file");
+        file
+    }
+
+    #[test]
+    fn one_setting_gives_its_name() {
+        let file = one(
+            &[("server.toml", "max_retries = 2\n")],
+            &[("server.toml", "max_retries = 4\n")],
+        );
+        assert_eq!(file.file, PathBuf::from("server.toml"));
+        assert_eq!(file.change, Change::Replaced);
+        assert_eq!(settings(&file), ["max_retries"]);
+        assert_eq!(file.more_settings, 0);
+    }
+
+    #[test]
+    fn a_key_of_a_table_goes_by_its_dotted_name() {
+        let file = one(
+            &[("server.toml", "[zones]\nretry = 1\nkeep = 2\n")],
+            &[("server.toml", "[zones]\nretry = 5\nkeep = 2\n")],
+        );
+        assert_eq!(settings(&file), ["zones.retry"]);
+    }
+
+    #[test]
+    fn an_added_array_of_tables_goes_by_its_name() {
+        let before = "[[forward]]\nzone = \"a.example\"\n";
+        let after = "[[forward]]\nzone = \"a.example\"\n\n[[forward]]\nzone = \"b.example\"\n";
+        let file = one(&[("server.toml", before)], &[("server.toml", after)]);
+        assert_eq!(settings(&file), ["forward"]);
+    }
+
+    #[test]
+    fn a_comment_alone_gives_an_empty_list() {
+        let file = one(
+            &[("server.toml", "max_retries = 2\n")],
+            &[("server.toml", "# two is enough\nmax_retries = 2\n")],
+        );
+        assert_eq!(file.change, Change::Replaced);
+        assert_eq!(file.settings, Some(vec![]));
+    }
+
+    #[test]
+    fn the_order_of_keys_is_not_a_change() {
+        let file = one(
+            &[("node.toml", "a = 1\nb = \"x\"\n[t]\nc = [1, 2]\nd = true\n")],
+            &[("node.toml", "b = \"x\"\na = 1\n[t]\nd = true\nc = [1, 2]\n")],
+        );
+        assert_eq!(file.settings, Some(vec![]));
+    }
+
+    #[test]
+    fn a_new_file_names_each_key_it_holds() {
+        let clients = "[[client]]\nname = \"tv\"\n\n[[group]]\nname = \"kids\"\n";
+        let file = one(&[], &[("clients.toml", clients)]);
+        assert_eq!(file.file, PathBuf::from("clients.toml"));
+        assert_eq!(file.change, Change::Added);
+        assert_eq!(settings(&file), ["client", "group"]);
+    }
+
+    #[test]
+    fn a_removed_file_names_each_key_it_held() {
+        let blocking =
+            "refresh_hours = 24\n\n[[source]]\nid = \"ads\"\n\n[groups]\nkids = [\"ads\"]\n";
+        let file = one(&[("blocking.toml", blocking)], &[]);
+        assert_eq!(file.change, Change::Removed);
+        assert_eq!(settings(&file), ["groups.kids", "refresh_hours", "source"]);
+    }
+
+    #[test]
+    fn a_master_file_has_no_settings() {
+        let file = one(
+            &[("zones/home-arpa/records.zone", "a 300 IN A 192.0.2.1\n")],
+            &[("zones/home-arpa/records.zone", "a 300 IN A 192.0.2.2\n")],
+        );
+        assert_eq!(file.change, Change::Replaced);
+        assert_eq!(file.settings, None);
+    }
+
+    #[test]
+    fn the_zone_toml_of_a_zone_names_its_settings() {
+        let file = one(
+            &[(
+                "zones/home-arpa/zone.toml",
+                "apex = \"home.arpa\"\nttl = 300\n",
+            )],
+            &[(
+                "zones/home-arpa/zone.toml",
+                "apex = \"home.arpa\"\nttl = 600\n",
+            )],
+        );
+        assert_eq!(settings(&file), ["ttl"]);
+        // Control: a file of the same name outside a zone directory is not read as settings.
+        let file = one(
+            &[("notes/zone.toml", "ttl = 300\n")],
+            &[("notes/zone.toml", "ttl = 600\n")],
+        );
+        assert_eq!(file.settings, None);
+    }
+
+    fn forty(value: u32) -> String {
+        (0..40).map(|i| format!("s{i:02} = {value}\n")).collect()
+    }
+
+    #[test]
+    fn the_bound_keeps_32_settings_and_counts_the_rest() {
+        let (before, after) = (forty(1), forty(2));
+        let file = one(&[("server.toml", &before)], &[("server.toml", &after)]);
+        let expected: Vec<String> = (0..32).map(|i| format!("s{i:02}")).collect();
+        assert_eq!(file.settings, Some(expected));
+        assert_eq!(file.more_settings, 8);
+    }
+
+    #[test]
+    fn file_change_has_no_bound_of_settings() {
+        let (before, after) = (forty(1), forty(2));
+        let file = file_change(
+            Path::new("server.toml"),
+            Some(before.as_bytes()),
+            Some(after.as_bytes()),
+        )
+        .expect("a change");
+        let expected: Vec<String> = (0..40).map(|i| format!("s{i:02}")).collect();
+        assert_eq!(file.settings, Some(expected));
+        assert_eq!(file.more_settings, 0);
+    }
+
+    #[test]
+    fn the_bound_keeps_64_files_and_counts_the_rest() {
+        let paths: Vec<String> = (0..70)
+            .map(|i| format!("zones/z{i:02}/records.zone"))
+            .collect();
+        let after: Vec<(&str, &str)> = paths.iter().map(|path| (path.as_str(), "x")).collect();
+        let changes = changes_between(&Side::new(), &side(&after));
+        assert_eq!(changes.files.len(), 64);
+        assert_eq!(changes.more, 6);
+        assert_eq!(
+            changes.files[0].file,
+            PathBuf::from("zones/z00/records.zone")
+        );
+        assert_eq!(
+            changes.files[63].file,
+            PathBuf::from("zones/z63/records.zone")
+        );
+    }
+
+    #[test]
+    fn the_same_set_on_both_sides_gives_no_file() {
+        let files = [
+            ("server.toml", "max_retries = 2\n"),
+            ("zones/a/records.zone", "x"),
+        ];
+        assert_eq!(
+            changes_between(&side(&files), &side(&files)),
+            Changes::default()
+        );
+        assert_eq!(
+            file_change(Path::new("server.toml"), Some(b"a = 1"), Some(b"a = 1")),
+            None
+        );
+    }
+
+    #[test]
+    fn a_file_with_the_same_digest_is_not_read() {
+        let server = "max_retries = 2\n";
+        let mut before = Side::new();
+        // The running side gives `node.toml` by its digest alone, as a manifest does.
+        before.insert(
+            PathBuf::from("node.toml"),
+            digest_of(b"workers = 2\n"),
+            None,
+        );
+        before.insert(
+            PathBuf::from("server.toml"),
+            digest_of(server.as_bytes()),
+            Some(server.as_bytes()),
+        );
+        let after = side(&[
+            ("node.toml", "workers = 2\n"),
+            ("server.toml", "max_retries = 4\n"),
+        ]);
+
+        assert_eq!(before.wanted(&after), Vec::<PathBuf>::new());
+        let changes = changes_between(&before, &after);
+        assert_eq!(changes.files.len(), 1);
+        assert_eq!(changes.files[0].file, PathBuf::from("server.toml"));
+        assert_eq!(settings(&changes.files[0]), ["max_retries"]);
+
+        // Control: where the digest of `node.toml` differs, its text is wanted, and without it the
+        // file is there with no settings.
+        let after = side(&[("node.toml", "workers = 4\n"), ("server.toml", server)]);
+        assert_eq!(before.wanted(&after), vec![PathBuf::from("node.toml")]);
+        let file = changes_between(&before, &after).files;
+        assert_eq!(file.len(), 1);
+        assert_eq!(file[0].file, PathBuf::from("node.toml"));
+        assert_eq!(file[0].change, Change::Replaced);
+        assert_eq!(file[0].settings, None);
+    }
+
+    #[test]
+    fn a_master_file_is_never_wanted() {
+        let mut before = Side::new();
+        before.insert(
+            PathBuf::from("zones/a/records.zone"),
+            digest_of(b"old"),
+            None,
+        );
+        before.insert(PathBuf::from("server.toml"), digest_of(b"a = 1"), None);
+        let after = side(&[("zones/a/records.zone", "new")]);
+        // `server.toml` is gone on the other side, so its text names what it held.
+        assert_eq!(before.wanted(&after), vec![PathBuf::from("server.toml")]);
+    }
+
+    #[test]
+    fn a_text_that_is_not_toml_gives_no_settings() {
+        let file = one(
+            &[("server.toml", "max_retries = 2\n")],
+            &[("server.toml", "max_retries = = 4\n")],
+        );
+        assert_eq!(file.change, Change::Replaced);
+        assert_eq!(file.settings, None);
+        let file = file_change(
+            Path::new("server.toml"),
+            Some(b"a = 1"),
+            Some(&[0xff, 0xfe]),
+        )
+        .expect("a change");
+        assert_eq!(file.settings, None);
+    }
+
+    #[test]
+    fn a_key_nested_past_the_depth_of_the_reader_gives_no_settings() {
+        // The walk recurses once per table. The TOML reader refuses a nesting this deep, so the
+        // walk never meets it, and the file is there with no settings rather than a stack overflow.
+        let mut before = String::from("[a");
+        for _ in 0..200_000 {
+            before.push_str(".a");
+        }
+        before.push_str("]\nx = 1\n");
+        let after = before.replace("x = 1", "x = 2");
+        let file = file_change(
+            Path::new("server.toml"),
+            Some(before.as_bytes()),
+            Some(after.as_bytes()),
+        )
+        .expect("a change");
+        assert_eq!(file.change, Change::Replaced);
+        assert_eq!(file.settings, None);
+    }
+
+    const ZONE: &str = "zones/home-arpa/zone.toml";
+    const ALLOW: &str = "apex = \"home.arpa\"\n\n[[update.allow]]\nkey = \"dhcp\"\n";
+
+    #[test]
+    fn an_added_empty_table_goes_by_its_own_name() {
+        let aging = format!("{ALLOW}\n[update.aging]\n");
+        let file = one(&[(ZONE, ALLOW)], &[(ZONE, &aging)]);
+        assert_eq!(settings(&file), ["update.aging"]);
+        // The same table taken away again.
+        let file = one(&[(ZONE, &aging)], &[(ZONE, ALLOW)]);
+        assert_eq!(settings(&file), ["update.aging"]);
+
+        // Control: a table with a key names the key, not the table.
+        let refresh = format!("{ALLOW}\n[update.aging]\nrefresh_interval = \"7d\"\n");
+        let file = one(&[(ZONE, ALLOW)], &[(ZONE, &refresh)]);
+        assert_eq!(settings(&file), ["update.aging.refresh_interval"]);
+
+        // An empty `[update]`, which a stub refuses, is a change too.
+        let apex = "apex = \"home.arpa\"\n";
+        let update = format!("{apex}\n[update]\n");
+        let file = one(&[(ZONE, apex)], &[(ZONE, &update)]);
+        assert_eq!(settings(&file), ["update"]);
+    }
+
+    #[test]
+    fn a_dotted_key_and_a_table_are_the_same_setting() {
+        let file = one(
+            &[("server.toml", "zones.retry = 1\n")],
+            &[("server.toml", "[zones]\nretry = 1\n")],
+        );
+        assert_eq!(file.settings, Some(vec![]));
+    }
+
+    #[test]
+    fn a_key_moved_between_tables_gives_both_names() {
+        let file = one(
+            &[("server.toml", "[a]\nx = 1\n\n[b]\ny = 2\n")],
+            &[("server.toml", "[a]\n\n[b]\nx = 1\ny = 2\n")],
+        );
+        assert_eq!(settings(&file), ["a.x", "b.x"]);
+    }
+
+    fn settings_of(count: usize) -> Changes {
+        let (before, after): (String, String) = (0..count)
+            .map(|i| (format!("s{i:02} = 1\n"), format!("s{i:02} = 2\n")))
+            .unzip();
+        changes_between(
+            &side(&[("server.toml", &before)]),
+            &side(&[("server.toml", &after)]),
+        )
+    }
+
+    #[test]
+    fn the_bound_of_settings_starts_past_32() {
+        let at = settings_of(32);
+        assert_eq!(at.files[0].settings.as_ref().map(Vec::len), Some(32));
+        assert_eq!(at.files[0].more_settings, 0);
+        assert!(!at.to_text().expect("written").contains("more_settings"));
+        let past = settings_of(33);
+        assert_eq!(past.files[0].settings.as_ref().map(Vec::len), Some(32));
+        assert_eq!(past.files[0].more_settings, 1);
+    }
+
+    fn files_of(count: usize) -> Changes {
+        let paths: Vec<String> = (0..count)
+            .map(|i| format!("zones/z{i:02}/records.zone"))
+            .collect();
+        let after: Vec<(&str, &str)> = paths.iter().map(|path| (path.as_str(), "x")).collect();
+        changes_between(&Side::new(), &side(&after))
+    }
+
+    #[test]
+    fn the_bound_of_files_starts_past_64() {
+        let at = files_of(64);
+        assert_eq!((at.files.len(), at.more), (64, 0));
+        assert!(!at.to_text().expect("written").contains("more ="));
+        let past = files_of(65);
+        assert_eq!((past.files.len(), past.more), (64, 1));
+    }
+
+    #[test]
+    fn names_with_quotes_and_dots_come_back_from_the_toml_form() {
+        let before = "[zones.\"home.arpa\"]\nttl = 1\n\n[odd]\n\"it's \\\"x\\\"\" = 1\n";
+        let after = "[zones.\"home.arpa\"]\nttl = 2\n\n[odd]\n\"it's \\\"x\\\"\" = 2\n";
+        let changes = changes_between(
+            &side(&[("server.toml", before)]),
+            &side(&[("server.toml", after)]),
+        );
+        assert_eq!(
+            settings(&changes.files[0]),
+            ["odd.\"it's \\\"x\\\"\"", "zones.\"home.arpa\".ttl"]
+        );
+        let text = changes.to_text().expect("written");
+        assert_eq!(Changes::from_text(&text).expect("read back"), changes);
+    }
+
+    #[test]
+    fn a_key_that_is_not_bare_is_quoted() {
+        let file = one(
+            &[("server.toml", "[zones.\"home.arpa\"]\nttl = 1\n")],
+            &[("server.toml", "[zones.\"home.arpa\"]\nttl = 2\n")],
+        );
+        assert_eq!(settings(&file), ["zones.\"home.arpa\".ttl"]);
+    }
+
+    #[test]
+    fn a_table_that_becomes_a_value_goes_by_its_name() {
+        let file = one(
+            &[("server.toml", "[zones]\nretry = 1\n")],
+            &[("server.toml", "zones = 3\n")],
+        );
+        assert_eq!(settings(&file), ["zones"]);
+    }
+
+    #[test]
+    fn a_nan_on_both_sides_is_no_change() {
+        let file = one(
+            &[("server.toml", "x = nan\ny = [nan]\nz = 1\n")],
+            &[("server.toml", "x = nan\ny = [nan]\nz = 2\n")],
+        );
+        assert_eq!(settings(&file), ["z"]);
+    }
+
+    #[test]
+    fn of_set_gives_each_file_of_a_set() {
+        let mut set = FileSet::new();
+        set.insert(
+            PathBuf::from("server.toml"),
+            (b"max_retries = 4\n".to_vec(), Scope::Shared),
+        );
+        let before = side(&[("server.toml", "max_retries = 2\n")]);
+        let changes = changes_between(&before, &Side::of_set(&set));
+        assert_eq!(settings(&changes.files[0]), ["max_retries"]);
+    }
+
+    #[test]
+    fn the_toml_form_is_the_one_the_row_keeps() {
+        let changes = Changes {
+            files: vec![
+                FileChange {
+                    file: PathBuf::from("server.toml"),
+                    change: Change::Replaced,
+                    settings: Some(vec!["max_retries".into(), "zones.retry".into()]),
+                    more_settings: 0,
+                },
+                FileChange {
+                    file: PathBuf::from("zones/home-arpa/records.zone"),
+                    change: Change::Replaced,
+                    settings: None,
+                    more_settings: 0,
+                },
+                FileChange {
+                    file: PathBuf::from("clients.toml"),
+                    change: Change::Added,
+                    settings: Some(vec![]),
+                    more_settings: 3,
+                },
+            ],
+            more: 2,
+        };
+        let text = changes.to_text().expect("written");
+        assert_eq!(
+            text,
+            "more = 2\n\
+             \n\
+             [[files]]\n\
+             file = \"server.toml\"\n\
+             change = \"replaced\"\n\
+             settings = [\"max_retries\", \"zones.retry\"]\n\
+             \n\
+             [[files]]\n\
+             file = \"zones/home-arpa/records.zone\"\n\
+             change = \"replaced\"\n\
+             \n\
+             [[files]]\n\
+             file = \"clients.toml\"\n\
+             change = \"added\"\n\
+             settings = []\n\
+             more_settings = 3\n"
+        );
+        assert_eq!(Changes::from_text(&text).expect("read back"), changes);
+    }
+
+    #[test]
+    fn the_toml_form_leaves_out_the_counts_at_zero() {
+        assert_eq!(
+            Changes::default().to_text().expect("written"),
+            "files = []\n"
+        );
+        let read = Changes::from_text("[[files]]\nfile = \"node.toml\"\nchange = \"removed\"\n")
+            .expect("read");
+        assert_eq!(read.more, 0);
+        assert_eq!(read.files[0].change, Change::Removed);
+        assert_eq!(read.files[0].settings, None);
+        assert_eq!(read.files[0].more_settings, 0);
+        let error = Changes::from_text("[[files]]\nfile = \"a\"\nchange = \"moved\"\n")
+            .expect_err("not a change");
+        assert_eq!(error.setting.as_deref(), Some("changes"));
+        assert!(
+            error.problem.starts_with("could not be read back"),
+            "{}",
+            error.problem
+        );
+    }
+}

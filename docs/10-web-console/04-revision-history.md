@@ -119,7 +119,10 @@ A rollback to one stays as today.
 - `settings` is there for a file that `config` reads as settings: `node.toml`, `server.toml`,
   `blocking.toml`, `clients.toml` and `zone.toml`. A key of a table goes by its dotted name, such as
   `zones.retry`. An array of tables goes by its name alone, such as `forward`, where any entry
-  differs. An empty list means that only comments or the layout changed.
+  differs. A table that one side alone holds gives its keys, or its own name where it is empty,
+  because an empty table has a meaning: an empty `[update.aging]` in `zone.toml` turns aging on.
+  `zones.retry = 1` and `retry = 1` under `[zones]` give no name. An empty list means that only
+  comments or the layout changed.
 - For an `added` file, `settings` lists each key that the new file holds. For a `removed` file, it
   lists each key that the old file held. Their values now take the default, or come back from it.
   So a new `clients.toml` names its `client` and `group` arrays.
@@ -306,7 +309,7 @@ the build. It also updates the manual page that names the route.
 - [x] The refusal of a rollback to a `failed` revision, and the description of the rollback route
       in the schema. `manual/troubleshooting.md` names the refusal "revision N failed, so a
       rollback cannot reach it".
-- [ ] `changes_between` in `crates/config/src/changes.rs`, with `Side`, `Changes`, the bounds and
+- [x] `changes_between` in `crates/config/src/changes.rs`, with `Side`, `Changes`, the bounds and
       the TOML form, and its tests.
 - [ ] `control.sqlite` migration 9, `ControlStore::set_changes`, the write between step 1 and step 2
       of the save, which the dry run skips (needs task 12 of `03-settings-forms.md`, the three steps
