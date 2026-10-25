@@ -218,3 +218,81 @@ fn a_cut_keeps_a_frame_past_the_bound_of_the_writer() {
         );
     }
 }
+
+/// A writer reads the header alone of an `updates.jnl.new` that no row names, before it moves it
+/// aside (plan pass CBP-001). A copy that a crash cut short can be as long as the journal it
+/// copies, and this one is a sparse file of 1 TiB with the header of a journal that the ledger
+/// does not know. It goes to `updates.jnl.replaced` whole, and `updates.jnl` stays. A read of it
+/// whole would ask for 1 TiB of memory first.
+#[test]
+fn a_new_journal_that_no_row_names_goes_aside_unread() {
+    let (dir, _first) = marked();
+    let new = journal(&dir).with_file_name(format!("{FILE}.new"));
+    let header = Header {
+        zone: example_test(),
+        id: new_id(),
+        base: 0,
+        base_checksum: [0; 32],
+        replacement: None,
+    };
+    let mut bytes = Vec::new();
+    header.write(&mut bytes);
+    std::fs::write(&new, &bytes).unwrap();
+    const TIB: u64 = 1 << 40;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&new)
+        .unwrap()
+        .set_len(TIB)
+        .unwrap();
+    let before = std::fs::read(journal(&dir)).unwrap();
+    let manager = stopped(&dir);
+    let revision = manager.generations.current().unwrap().unwrap();
+    assert_eq!(
+        manager
+            .finish_journal(&example_test(), revision)
+            .map_err(|error| error.to_string()),
+        Ok(None)
+    );
+    assert!(!new.exists());
+    let aside = journal(&dir).with_file_name(format!("{FILE}.replaced"));
+    assert_eq!(std::fs::metadata(&aside).unwrap().len(), TIB);
+    assert_eq!(std::fs::read(journal(&dir)).unwrap(), before);
+}
+
+/// A copy of a cut that a crash cut short inside its last frame, before its one sync and before
+/// the ledger names it, goes aside at the next run, which decides the cut again and makes it with
+/// one audit row. The torn copy is in `updates.jnl.replaced`, the old journal in
+/// `updates.jnl.replaced.2`, and a start serves the cut.
+#[test]
+fn a_copy_cut_short_by_a_crash_goes_aside_and_the_cut_is_made_again() {
+    let (dir, first) = three("damaged");
+    let old = std::fs::read(journal(&dir)).unwrap();
+    assert!(matches!(
+        cut_at(&dir, None, "cut-1", 1),
+        CutDecision::Cut(_)
+    ));
+    let new = journal(&dir).with_file_name(format!("{FILE}.new"));
+    let mut torn = std::fs::read(&new).unwrap();
+    torn.truncate(torn.len() - 10);
+    std::fs::write(&new, &torn).unwrap();
+    let decided = cut_at(&dir, None, "cut-2", 5);
+    assert!(
+        matches!(&decided, CutDecision::Cut(cut) if cut.at() == 2),
+        "{decided:?}"
+    );
+    assert_eq!(cut_rows(&dir), 1);
+    let aside = |name: &str| std::fs::read(journal(&dir).with_file_name(name)).unwrap();
+    assert_eq!(aside("updates.jnl.replaced"), torn);
+    assert_eq!(aside("updates.jnl.replaced.2"), old);
+    let reading = zone::journal::read(&std::fs::read(journal(&dir)).unwrap()).unwrap();
+    let replacement = zone::journal::Replacement::Cut {
+        at: 2,
+        from: zone::journal::JournalId::new(first),
+    };
+    assert_eq!(reading.header.replacement, Some(replacement));
+    assert_eq!(reading.transactions.len(), 2);
+    assert_eq!(reading.end, zone::journal::End::Whole);
+    let (_manager, _live, replayed) = restarted(&dir);
+    assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+}

@@ -4063,12 +4063,18 @@ impl ConfigManager {
                 ))
             })
         };
-        match std::fs::read(&new) {
-            Ok(bytes) => {
-                let header = Header::read(&bytes)
-                    .ok()
-                    .map(|(header, _)| header)
-                    .filter(|header| header.zone == *id);
+        // The header alone. A `.new` that no row names can be a copy that a crash cut short, as
+        // long as the journal it copies, and only its header says which journal it holds (plan
+        // pass CBP-001). A `.new` of the current journal is read whole as it goes into place.
+        let read =
+            std::fs::File::open(&new).and_then(|mut file| match Header::read_from(&mut file) {
+                Ok(header) => Ok(Some(header)),
+                Err(zone::journal::HeaderReadError::Header(_)) => Ok(None),
+                Err(zone::journal::HeaderReadError::Io(error)) => Err(error),
+            });
+        match read {
+            Ok(header) => {
+                let header = header.filter(|header| header.zone == *id);
                 let current = match &header {
                     Some(header) => self.is_current_out_of_place(id, revision, header)?,
                     None => false,
