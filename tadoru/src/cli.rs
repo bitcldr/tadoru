@@ -23,6 +23,9 @@ use config::{ConfigManager, Owner, Payload, Roots};
 #[derive(Debug, Clone, Subcommand)]
 pub enum ConfigCommand {
     /// Check a file and say what is wrong, changing nothing.
+    ///
+    /// A running server checks `server.toml` and `node.toml` as it would apply them. Every other
+    /// file, and every file where no server answers, is read alone.
     Validate {
         /// The file to check, as a path or as a config file's name.
         ///
@@ -35,6 +38,10 @@ pub enum ConfigCommand {
         /// Print the outcome as JSON, for a script.
         #[arg(long)]
         json: bool,
+        /// Read the file alone, and ask no running server. For a file of another node, or a
+        /// check that the configuration that runs must not decide.
+        #[arg(long)]
+        alone: bool,
     },
     /// Print the configuration that is running.
     Show {
@@ -3208,10 +3215,10 @@ fn read_passphrase(file: Option<&Path>) -> Result<Option<tadoru_core::Secret>, S
 /// run in a shell and in a deployment script.
 pub fn run(command: ConfigCommand, roots: &Roots) -> std::process::ExitCode {
     // The socket is asked about only by the commands that would use it. `validate`
-    // reads one file and `show` reads the generation, and neither should stop because a
-    // socket cannot be reached. Found by review.
+    // reads one file alone where the socket cannot be reached, and `show` reads the
+    // generation, so neither stops because a socket cannot be reached. Found by review.
     let outcome = match command {
-        ConfigCommand::Validate { file, json } => validate(&file, roots, json),
+        ConfigCommand::Validate { file, json, alone } => validate(&file, roots, json, alone),
         ConfigCommand::Show { setting, json } => show(roots, setting.as_deref(), json).into(),
         ConfigCommand::Apply { file, as_file } => match answering(roots) {
             Ok(Some(server)) => apply_online(&server, &file, as_file.as_deref()).into(),
@@ -5947,7 +5954,14 @@ fn found(file: &Path, roots: &Roots) -> Result<PathBuf, String> {
 ///
 /// No lock and no state root: this is the one to run in a pipeline before a
 /// deployment, and it must work when the server is not installed yet.
-fn validate(file: &Path, roots: &Roots, json: bool) -> Outcome {
+///
+/// A file that a running server takes over its socket, `server.toml` or `node.toml`, goes to the
+/// dry run of that server, which checks it as its save would, against the whole configuration that
+/// runs (`10-web-console/03-settings-forms.md`, "A dry run"). Every other file, and every file
+/// where no server answers, is read alone, as before. The answer says which it was.
+///
+/// `alone` reads every file alone, whatever runs: `--alone`.
+fn validate(file: &Path, roots: &Roots, json: bool, alone: bool) -> Outcome {
     let file = match found(file, roots) {
         Ok(file) => file,
         Err(problem) => return Outcome::Failed(problem),
@@ -5960,7 +5974,12 @@ fn validate(file: &Path, roots: &Roots, json: bool) -> Outcome {
     // directory to pass instead. `zone.toml` on its own answered "valid" at first, which
     // reported nothing about the records, the pair or the id. Review found that.
     if file.is_dir() {
-        return report(&name, json, config::zones::check_one(&file));
+        let why = if alone {
+            Alone::Asked
+        } else {
+            Alone::NotServed("a zone")
+        };
+        return report(&name, json, &why, config::zones::check_one(&file));
     }
     if file
         .file_name()
@@ -5992,37 +6011,326 @@ fn validate(file: &Path, roots: &Roots, json: bool) -> Outcome {
                 json_field("file", &name),
                 json_field("problem", &problem)
             );
-            return Outcome::Done;
+            // A refusal, with `--json` or without. This answered 0 with `--json` once, so a
+            // pipeline that read the exit code passed a file nothing looked at.
+            return Outcome::FailedQuietly;
         }
         return Outcome::Failed(format!("{name}: {problem}"));
     }
 
-    report(&name, json, config::check_file(&file, &text))
+    let why = match check_route_of(&file) {
+        _ if alone => Alone::Asked,
+        None => Alone::NotServed("this file"),
+        Some(route) => match answering(roots) {
+            Ok(Some(server)) => match asking(server.check(route, &text)) {
+                // The socket admits the server's own user and root. Another user who can reach
+                // it gets 401 or 403, which says nothing about the file, so the file is read alone
+                // and the answer says that the server did not let this user check (maintainer,
+                // 2026-10-25).
+                Ok(answer) if matches!(answer.status, 401 | 403) => {
+                    Alone::NotLetIn(answer.problem())
+                }
+                // A server from before the dry run, an old process during an upgrade, answers with
+                // the 404 of its fallback or a 405. That says nothing about the file either. The
+                // 404 `file-missing` of the check itself is a refusal and goes on. Review found it.
+                Ok(answer) if has_no_dry_run(&answer) => Alone::NoDryRun(answer.status),
+                Ok(answer) => return checked_by_server(&file, json, &answer),
+                // A server that took the connection and gave no answer gave no check, and a
+                // check changes nothing, so the file is read alone as with no server at all.
+                Err(problem) => Alone::Unasked(problem),
+            },
+            Ok(None) => Alone::NoServer(roots.runtime.path.join(crate::socket::SOCKET)),
+            // A socket this cannot reach, `EACCES` for one: `apply` must stop there, because it
+            // would take a lock that a server holds, and `validate` takes no lock.
+            Err(problem) => Alone::Unasked(problem),
+        },
+    };
+    report(&name, json, &why, config::check_file(&file, &text))
 }
 
-/// Say whether one file or one zone validated, where the caller reads it.
+/// The dry run that checks a file of this name, where a running server serves one.
+fn check_route_of(file: &Path) -> Option<&'static str> {
+    let name = file.file_name()?;
+    if name == config::server::FILE {
+        Some("/api/server/check")
+    } else if name == config::node::FILE {
+        Some("/api/node/check")
+    } else {
+        None
+    }
+}
+
+/// Why `validate` read a file alone, without a running server.
+enum Alone {
+    /// `--alone` asked for it.
+    Asked,
+    /// A running server has no dry run of this, which the words name.
+    NotServed(&'static str),
+    /// Nothing answers on this socket.
+    NoServer(PathBuf),
+    /// The server could not be asked, with the problem.
+    Unasked(String),
+    /// The server answered 401 or 403: it does not let this user check, with its problem.
+    NotLetIn(String),
+    /// The server has no dry run of this file, by the status of its answer.
+    NoDryRun(u16),
+}
+
+impl Alone {
+    /// The reason, as words after "because".
+    fn reason(&self) -> String {
+        match self {
+            Self::NotServed(what) => format!(
+                "a running server checks {} and {} over its socket, and not {what}",
+                config::server::FILE,
+                config::node::FILE
+            ),
+            Self::NoServer(socket) => format!("no server answers on {}", socket.display()),
+            Self::Asked => String::from("--alone asks for that"),
+            Self::Unasked(problem) => format!("the running server could not be asked: {problem}"),
+            Self::NotLetIn(problem) => {
+                format!("the running server did not let this user check it: {problem}")
+            }
+            Self::NoDryRun(status) => format!(
+                "the running server has no dry run of this file: it answered {status}, as a \
+                 server from before the dry run does"
+            ),
+        }
+    }
+}
+
+/// Whether `answer` says that the server has no dry run at all: the 404 `not-found` of a path
+/// it does not serve, or a 405 of a method that the path does not take.
+fn has_no_dry_run(answer: &crate::socket::Answer) -> bool {
+    answer.status == 405
+        || (answer.status == 404 && problem_type(answer).as_deref() == Some("/problems/not-found"))
+}
+
+/// Say what the dry run of a running server said about `file`.
+fn checked_by_server(file: &Path, json: bool, answer: &crate::socket::Answer) -> Outcome {
+    let said = server_said(file, answer);
+    if json {
+        println!("{}", said.document);
+    }
+    match said.text {
+        Ok(lines) => {
+            if !json {
+                for line in lines {
+                    println!("{line}");
+                }
+            }
+            Outcome::Done
+        }
+        Err(_) if json => Outcome::FailedQuietly,
+        Err(problem) => Outcome::Failed(problem),
+    }
+}
+
+/// What the command prints of an answer of the dry run: the document of `--json`, and the lines
+/// of a pass or the sentence of a failure for a person.
+struct ServerSaid {
+    document: serde_json::Value,
+    text: Result<Vec<String>, String>,
+}
+
+/// What the answer of the dry run says about `file`.
+///
+/// A 200 with a `CheckedChange` is a pass, with what the save would do. A 4xx is a refusal, as the
+/// save would refuse the same request. A 5xx did not check the file: the server is stopping, busy,
+/// or the check did not finish. Both fail, and only a refusal says `valid: false`, because a file
+/// that nothing checked is not invalid. Review found that. A 2xx without an answer this reads is
+/// a failure too: it says nothing about the file.
+fn server_said(file: &Path, answer: &crate::socket::Answer) -> ServerSaid {
+    let name = file.display().to_string();
+    let document = serde_json::from_str::<serde_json::Value>(&answer.body).ok();
+    let kind = problem_type(answer);
+    if answer.ok() {
+        if let Some(checked) = document.filter(serde_json::Value::is_object) {
+            return ServerSaid {
+                document: passed_json(&name, &checked),
+                text: Ok(passed_lines(&name, &checked)),
+            };
+        }
+        let problem = format!(
+            "the running server answered {} with no answer of a check this reads, so this \
+             cannot say whether the file is valid: {}",
+            answer.status,
+            answer.body.trim()
+        );
+        return ServerSaid {
+            document: serde_json::json!({
+                "file": name,
+                "valid": false,
+                "checked_by": "server",
+                "status": answer.status,
+                "problem": problem,
+            }),
+            text: Err(format!("{name}: {problem}")),
+        };
+    }
+
+    let problem = answer.problem_about(file);
+    if answer.status >= 500 {
+        let mut unchecked = serde_json::json!({
+            "file": name,
+            "checked": false,
+            "checked_by": "server",
+            "status": answer.status,
+            "problem": problem,
+        });
+        insert_type(&mut unchecked, kind.as_deref());
+        return ServerSaid {
+            document: unchecked,
+            text: Err(format!(
+                "The running server did not check {name}: {problem}"
+            )),
+        };
+    }
+
+    let owed = document
+        .as_ref()
+        .and_then(|document| document.get("results_owed"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let mut refusal = serde_json::json!({
+        "file": name,
+        "valid": false,
+        "checked_by": "server",
+        "status": answer.status,
+        "problem": problem,
+        "results_owed": owed,
+    });
+    insert_type(&mut refusal, kind.as_deref());
+    let mut said = format!("{problem}\nThe running server refused {name} as its save would");
+    if owed {
+        said.push_str(&format!(". {OWED}"));
+    }
+    ServerSaid {
+        document: refusal,
+        text: Err(said),
+    }
+}
+
+/// `"type"` in `document`, where the problem had one.
+fn insert_type(document: &mut serde_json::Value, kind: Option<&str>) {
+    if let Some(kind) = kind
+        && let Some(fields) = document.as_object_mut()
+    {
+        fields.insert("type".into(), kind.into());
+    }
+}
+
+/// What an answer that a zone owes a result means, in the words of the command line.
+const OWED: &str = "This answer is provisional: a zone owes the result of a change of its \
+                    records, and the save settles that first, which can change the answer";
+
+/// What a dry run does not see, in the words of the command line.
+const UNBOUND: &str = "The check binds no listener, so a port in use, or a port that the server \
+                       may not take, is refused only when the change is applied";
+
+/// The lines of a check that the running server passed, from its `CheckedChange`.
+fn passed_lines(name: &str, checked: &serde_json::Value) -> Vec<String> {
+    let revision = checked.get("revision").and_then(serde_json::Value::as_u64);
+    let mut lines = vec![match revision {
+        Some(revision) => {
+            format!("{name}: valid. The running server checked it against revision {revision}")
+        }
+        None => format!("{name}: valid. The running server checked it"),
+    }];
+    if checked
+        .get("unchanged")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+    {
+        let at = revision.map_or_else(String::new, |revision| format!(" {revision}"));
+        lines.push(
+            match checked.get("command").and_then(serde_json::Value::as_str) {
+                Some(command) => format!(
+                    "Revision{at} holds this change already, as command {command}, so applying it \
+                 makes no revision"
+                ),
+                None => format!("Revision{at} runs this already, so applying it makes no revision"),
+            },
+        );
+    }
+    let waiting: Vec<&str> = checked
+        .get("waits_for_restart")
+        .and_then(serde_json::Value::as_array)
+        .map(|names| names.iter().filter_map(serde_json::Value::as_str).collect())
+        .unwrap_or_default();
+    if !waiting.is_empty() {
+        lines.push(format!(
+            "Applied, these wait for a restart: {}",
+            waiting.join(", ")
+        ));
+    }
+    if checked
+        .get("results_owed")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+    {
+        lines.push(OWED.to_string());
+    }
+    lines.push(UNBOUND.to_string());
+    lines
+}
+
+/// The JSON of a check that the running server passed: its `CheckedChange`, with the file, that
+/// it passed, who checked it, and that no listener was bound.
+fn passed_json(name: &str, checked: &serde_json::Value) -> serde_json::Value {
+    let mut said = checked.clone();
+    if let Some(fields) = said.as_object_mut() {
+        fields.insert("file".into(), name.into());
+        fields.insert("valid".into(), true.into());
+        fields.insert("checked_by".into(), "server".into());
+        fields.insert("listeners_bound".into(), false.into());
+    }
+    said
+}
+
+/// Say whether one file or one zone validated alone, where the caller reads it.
 ///
 /// As JSON on standard output for a script, and as a sentence on standard error for a
 /// person. Not both, and not `exit` from inside a helper, which review found here.
-fn report(name: &str, json: bool, checked: Result<(), config::ConfigError>) -> Outcome {
+fn report(
+    name: &str,
+    json: bool,
+    alone: &Alone,
+    checked: Result<(), config::ConfigError>,
+) -> Outcome {
+    let reason = alone.reason();
     match checked {
         Ok(()) => {
             if json {
-                println!("{{{},\"valid\":true}}", json_field("file", name));
+                println!("{}", alone_json(name, &reason, None));
             } else {
-                println!("{name}: valid");
+                println!("{name}: valid. Read alone, because {reason}");
             }
             Outcome::Done
         }
         Err(problem) if json => {
-            println!(
-                "{{{},\"valid\":false,{}}}",
-                json_field("file", name),
-                json_field("problem", &problem.to_string())
-            );
+            println!("{}", alone_json(name, &reason, Some(&problem.to_string())));
             Outcome::FailedQuietly
         }
-        Err(problem) => Outcome::Failed(problem.to_string()),
+        Err(problem) => Outcome::Failed(format!(
+            "{problem}\n{name} was read alone, because {reason}"
+        )),
+    }
+}
+
+/// The `--json` document of a file read alone: valid where `problem` is `None`.
+fn alone_json(name: &str, reason: &str, problem: Option<&str>) -> String {
+    let fields = format!(
+        "{},\"checked_by\":\"file\",{}",
+        json_field("file", name),
+        json_field("read_alone", reason)
+    );
+    match problem {
+        None => format!("{{{fields},\"valid\":true}}"),
+        Some(problem) => format!(
+            "{{{fields},\"valid\":false,{}}}",
+            json_field("problem", problem)
+        ),
     }
 }
 
@@ -8964,7 +9272,7 @@ mod tests {
         let file = dir.path().join("server.toml");
         std::fs::write(&file, "max_retries = 900\n").unwrap();
 
-        let problem = validate(&file, &Roots::platform_defaults(), false)
+        let problem = validate(&file, &Roots::platform_defaults(), false, false)
             .problem()
             .expect("900 is outside the range");
         assert!(problem.contains("max_retries"), "{problem}");
@@ -8977,7 +9285,7 @@ mod tests {
 
         std::fs::write(&file, "max_retries = 3\n").unwrap();
         assert!(
-            validate(&file, &Roots::platform_defaults(), false)
+            validate(&file, &Roots::platform_defaults(), false, false)
                 .problem()
                 .is_none(),
             "3 is inside the range"
@@ -8997,7 +9305,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("notes.txt");
         std::fs::write(&file, "this is not TOML at all: [[[\n").unwrap();
-        let problem = validate(&file, &Roots::platform_defaults(), false)
+        let problem = validate(&file, &Roots::platform_defaults(), false, false)
             .problem()
             .unwrap_or_default();
         assert!(
@@ -9009,9 +9317,117 @@ mod tests {
         let named = dir.path().join("server.toml");
         std::fs::write(&named, "this is not TOML at all: [[[\n").unwrap();
         assert!(
-            validate(&named, &Roots::platform_defaults(), false)
+            validate(&named, &Roots::platform_defaults(), false, false)
                 .problem()
                 .is_some()
+        );
+    }
+
+    /// A file this build does not check fails with `--json` too, with its document on standard
+    /// output and no word on standard error. It exited 0 once, so a pipeline that read the exit
+    /// code passed a file that nothing looked at. The control is a file that passes.
+    #[test]
+    fn validate_with_json_fails_on_a_file_it_does_not_know() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = fake_roots(dir.path());
+        let file = dir.path().join("notes.txt");
+        std::fs::write(&file, "max_retries = 3\n").unwrap();
+        assert!(matches!(
+            validate(&file, &roots, true, false),
+            Outcome::FailedQuietly
+        ));
+        let named = dir.path().join("server.toml");
+        std::fs::write(&named, "max_retries = 3\n").unwrap();
+        assert!(matches!(
+            validate(&named, &roots, true, false),
+            Outcome::Done
+        ));
+    }
+
+    /// A server that does not let this user check, 401 or 403, gives no check of the file, so
+    /// the file is read alone and the answer says so, for a file that passes and for one that
+    /// does not. A refusal of another status stays a failure: that is the control.
+    #[test]
+    fn validate_reads_alone_when_the_server_does_not_let_this_user_check() {
+        for (status, kind) in [
+            ("401 Unauthorized", "unauthorized"),
+            ("403 Forbidden", "forbidden"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let roots = fake_roots(dir.path());
+            let seen = fake_server_of(dir.path(), move |_| {
+                problem(status, kind, "this uid is not the server's")
+            });
+            let file = dir.path().join("server.toml");
+            std::fs::write(&file, "max_retries = 3\n").unwrap();
+            assert_eq!(
+                validate(&file, &roots, false, false).problem(),
+                None,
+                "{status}"
+            );
+
+            std::fs::write(&file, "max_retries = 900\n").unwrap();
+            let problem = validate(&file, &roots, false, false)
+                .problem()
+                .unwrap_or_default();
+            assert!(problem.contains("max_retries"), "{status}: {problem}");
+            assert!(
+                problem.ends_with(&format!(
+                    "{} was read alone, because the running server did not let this user check \
+                     it: this uid is not the server's",
+                    file.display()
+                )),
+                "{status}: {problem}"
+            );
+            assert_eq!(seen.lock().unwrap().len(), 2, "{status}");
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let roots = fake_roots(dir.path());
+        let _seen = fake_server(dir.path(), |_| {
+            problem(
+                "409 Conflict",
+                "already-refused",
+                "this change was refused before",
+            )
+        });
+        let file = dir.path().join("server.toml");
+        std::fs::write(&file, "max_retries = 3\n").unwrap();
+        let problem = validate(&file, &roots, false, false)
+            .problem()
+            .unwrap_or_default();
+        assert!(problem.contains("The running server refused"), "{problem}");
+    }
+
+    /// `--alone` reads the file alone with a server running, and asks it nothing. The control is
+    /// the same file without `--alone`, which the server refuses.
+    #[test]
+    fn validate_alone_asks_no_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = fake_roots(dir.path());
+        let seen = fake_server(dir.path(), |_| {
+            problem(
+                "422 Unprocessable Entity",
+                "invalid-configuration",
+                "not for this node",
+            )
+        });
+        let file = dir.path().join("node.toml");
+        std::fs::write(&file, "udp_workers = 3\n").unwrap();
+        assert!(validate(&file, &roots, false, false).problem().is_some());
+        assert_eq!(seen.lock().unwrap().len(), 1);
+
+        assert_eq!(validate(&file, &roots, false, true).problem(), None);
+        assert_eq!(validate(&file, &roots, true, true).problem(), None);
+        assert_eq!(seen.lock().unwrap().len(), 1, "--alone asked the server");
+
+        std::fs::write(&file, "udp_workers = \"many\"\n").unwrap();
+        let problem = validate(&file, &roots, false, true)
+            .problem()
+            .unwrap_or_default();
+        assert!(
+            problem.ends_with("was read alone, because --alone asks for that"),
+            "{problem}"
         );
     }
 
@@ -9026,7 +9442,7 @@ mod tests {
 
         // The name alone, with nothing of that name in the current directory.
         assert!(
-            validate(Path::new("server.toml"), &roots, false)
+            validate(Path::new("server.toml"), &roots, false, false)
                 .problem()
                 .is_none(),
             "a bare name did not reach the config root"
@@ -9034,7 +9450,7 @@ mod tests {
 
         // A path still means that path, and a bad one says so.
         let missing = dir.path().join("nowhere/server.toml");
-        let problem = validate(&missing, &roots, false)
+        let problem = validate(&missing, &roots, false, false)
             .problem()
             .unwrap_or_default();
         assert!(problem.contains("nowhere"), "{problem}");
@@ -9043,7 +9459,7 @@ mod tests {
         // build writes, so it is taken out of the config root first: what is under test is a
         // name that is in neither place.
         std::fs::remove_file(roots.config.path.join("blocking.toml")).unwrap();
-        let problem = validate(Path::new("blocking.toml"), &roots, false)
+        let problem = validate(Path::new("blocking.toml"), &roots, false, false)
             .problem()
             .unwrap_or_default();
         assert!(
@@ -9055,7 +9471,9 @@ mod tests {
         // copy it just wrote is unaffected.
         let here = dir.path().join("server.toml");
         std::fs::write(&here, "max_retries = 99\n").unwrap();
-        let problem = validate(&here, &roots, false).problem().unwrap_or_default();
+        let problem = validate(&here, &roots, false, false)
+            .problem()
+            .unwrap_or_default();
         assert!(problem.contains("max_retries"), "{problem}");
     }
 
@@ -9083,13 +9501,13 @@ mod tests {
 
         // The directory is what validates, and it reads both files.
         assert!(
-            validate(&zone, &roots, false).problem().is_none(),
+            validate(&zone, &roots, false, false).problem().is_none(),
             "the zone directory is what this command takes"
         );
 
         // Either file alone is refused, with the directory to pass instead.
         for name in [config::zones::META, config::zones::RECORDS] {
-            let problem = validate(&zone.join(name), &roots, false)
+            let problem = validate(&zone.join(name), &roots, false, false)
                 .problem()
                 .unwrap_or_default();
             assert!(problem.contains("half a zone"), "{name}: {problem}");
@@ -9108,7 +9526,9 @@ mod tests {
              ns IN A   not-an-address\n",
         )
         .unwrap();
-        let problem = validate(&zone, &roots, false).problem().unwrap_or_default();
+        let problem = validate(&zone, &roots, false, false)
+            .problem()
+            .unwrap_or_default();
         assert!(problem.contains("not-an-address"), "{problem}");
     }
 
@@ -9126,7 +9546,7 @@ mod tests {
         std::fs::write(&outside, "max_retries = 900\n").unwrap();
 
         let climbing = Path::new("..").join("server.toml");
-        let problem = validate(&climbing, &roots, false)
+        let problem = validate(&climbing, &roots, false, false)
             .problem()
             .unwrap_or_default();
         assert!(
@@ -9136,6 +9556,447 @@ mod tests {
         assert!(
             !problem.contains("max_retries"),
             "it read the file outside the config root: {problem}"
+        );
+    }
+
+    /// The body of a request that the fake server kept.
+    fn body_of(request: &str) -> &str {
+        request
+            .find("\r\n\r\n")
+            .map_or("", |end| &request[end + 4..])
+    }
+
+    /// With a server running, `validate` of `node.toml` sends the whole file to the dry run of
+    /// that server as text, with no condition and no key, and the answer of the server decides.
+    /// The control is the same file with no server, read alone, which refuses it.
+    #[test]
+    fn validate_asks_a_running_server_and_takes_its_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = fake_roots(dir.path());
+        let elsewhere = dir.path().join("new");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let file = elsewhere.join("node.toml");
+        // A file that the check of the file alone refuses, so a pass can only be the server's.
+        let text = "udp_workers = \"many\"\n";
+        std::fs::write(&file, text).unwrap();
+
+        let alone = validate(&file, &roots, false, false)
+            .problem()
+            .expect("read alone, the file does not parse");
+        assert!(
+            alone.contains("read alone, because no server answers on")
+                && alone.contains(crate::socket::SOCKET),
+            "{alone}"
+        );
+
+        let seen = fake_server_of(dir.path(), |_| {
+            http(
+                "200 OK",
+                "Content-Type: application/json\r\n",
+                r#"{"revision":41,"unchanged":false,"waits_for_restart":["udp_workers"],"results_owed":false}"#,
+            )
+        });
+        assert_eq!(validate(&file, &roots, false, false).problem(), None);
+        assert_eq!(validate(&file, &roots, true, false).problem(), None);
+
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 2, "{requests:?}");
+        let post = requests[0].to_ascii_lowercase();
+        assert!(
+            post.starts_with("post http://localhost/api/node/check "),
+            "{post}"
+        );
+        assert!(post.contains("content-type: text/plain"), "{post}");
+        assert!(!post.contains("if-match"), "{post}");
+        assert!(!post.contains("idempotency-key"), "{post}");
+        assert_eq!(body_of(&requests[0]), text);
+
+        // `server.toml` goes to its own route.
+        let server = elsewhere.join("server.toml");
+        std::fs::write(&server, "max_retries = 3\n").unwrap();
+        assert_eq!(validate(&server, &roots, false, false).problem(), None);
+        let requests = seen.lock().unwrap().clone();
+        assert!(
+            requests[2]
+                .to_ascii_lowercase()
+                .starts_with("post http://localhost/api/server/check "),
+            "{requests:?}"
+        );
+    }
+
+    /// A refusal of the running server is a failure, though the file alone reads, and it names
+    /// the file that was sent, not the server's own file. The control is the same file with no
+    /// server, which passes.
+    #[test]
+    fn validate_fails_on_a_refusal_of_the_running_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = fake_roots(dir.path());
+        let file = dir.path().join("server.toml");
+        std::fs::write(&file, "max_retries = 3\n").unwrap();
+        assert_eq!(validate(&file, &roots, false, false).problem(), None);
+
+        let _seen = fake_server_of(dir.path(), |_| {
+            http(
+                "422 Unprocessable Entity",
+                "Content-Type: application/problem+json\r\n",
+                r#"{"type":"/problems/invalid-configuration","title":"t","detail":"a forward points at this node","file":"/var/lib/tadoru/config/server.toml","setting":"forward","line":1,"results_owed":true}"#,
+            )
+        });
+        let problem = validate(&file, &roots, false, false)
+            .problem()
+            .expect("the server refused it");
+        let expected = format!(
+            "{}, setting forward, line 1: a forward points at this node\nThe running server \
+             refused {} as its save would. This answer is provisional: a zone owes the result \
+             of a change of its records, and the save settles that first, which can change the \
+             answer",
+            file.display(),
+            file.display()
+        );
+        assert_eq!(problem, expected);
+        // The JSON form fails too, with its document on standard output.
+        assert_eq!(
+            validate(&file, &roots, true, false).problem(),
+            Some(String::new())
+        );
+    }
+
+    /// An answer of the fake server as the socket client reads it.
+    fn answer_of(status: u16, body: &str) -> crate::socket::Answer {
+        crate::socket::Answer {
+            status,
+            tag: None,
+            body: body.to_string(),
+        }
+    }
+
+    /// A 5xx did not check the file: a server that is stopping, busy, or a check that did not
+    /// finish. It fails, and says that the file was not checked rather than that it is invalid,
+    /// in the text and in the JSON. The control is a 4xx, which is a refusal of the file.
+    #[test]
+    fn validate_fails_when_the_server_will_not_check_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = fake_roots(dir.path());
+        let file = dir.path().join("server.toml");
+        std::fs::write(&file, "max_retries = 3\n").unwrap();
+        let _seen = fake_server(dir.path(), |_| {
+            problem(
+                "503 Service Unavailable",
+                "stopping",
+                "the server is stopping",
+            )
+        });
+        let problem = validate(&file, &roots, false, false)
+            .problem()
+            .unwrap_or_default();
+        assert_eq!(
+            problem,
+            format!(
+                "The running server did not check {}: the server is stopping",
+                file.display()
+            )
+        );
+        assert!(matches!(
+            validate(&file, &roots, true, false),
+            Outcome::FailedQuietly
+        ));
+
+        for (status, kind) in [
+            (503, "still-checking"),
+            (503, "too-many-changes"),
+            (500, "internal"),
+        ] {
+            let body = format!(r#"{{"type":"/problems/{kind}","title":"t","detail":"not now"}}"#);
+            let said = super::server_said(&file, &answer_of(status, &body));
+            assert_eq!(
+                said.document,
+                serde_json::json!({
+                    "file": file.display().to_string(), "checked": false, "checked_by": "server",
+                    "status": status, "type": format!("/problems/{kind}"), "problem": "not now",
+                }),
+                "{kind}"
+            );
+            assert!(said.text.is_err(), "{kind}");
+        }
+        let refused = super::server_said(
+            &file,
+            &answer_of(
+                409,
+                r#"{"type":"/problems/already-refused","detail":"refused before"}"#,
+            ),
+        );
+        assert_eq!(refused.document["valid"], false);
+        assert!(refused.document.get("checked").is_none());
+    }
+
+    /// The JSON of a refusal of the server names the path that was sent, with the status, the
+    /// type and `results_owed`. The JSON of a file read alone after a 401 says who read it and
+    /// why.
+    #[test]
+    fn the_json_of_a_refusal_and_of_a_fallback_say_what_happened() {
+        let file = Path::new("./new/server.toml");
+        let said = super::server_said(
+            file,
+            &answer_of(
+                422,
+                r#"{"type":"/problems/invalid-configuration","detail":"900 is outside 0 to 10","file":"/var/lib/tadoru/config/server.toml","setting":"max_retries","line":1,"results_owed":true}"#,
+            ),
+        );
+        assert_eq!(
+            said.document,
+            serde_json::json!({
+                "file": "./new/server.toml", "valid": false, "checked_by": "server", "status": 422,
+                "type": "/problems/invalid-configuration", "results_owed": true,
+                "problem": "./new/server.toml, setting max_retries, line 1: 900 is outside 0 to 10",
+            })
+        );
+
+        let reason = Alone::NotLetIn(String::from("no credential")).reason();
+        let passed: serde_json::Value =
+            serde_json::from_str(&super::alone_json("server.toml", &reason, None)).unwrap();
+        assert_eq!(
+            passed,
+            serde_json::json!({
+                "file": "server.toml", "valid": true, "checked_by": "file",
+                "read_alone": "the running server did not let this user check it: no credential",
+            })
+        );
+        let failed: serde_json::Value = serde_json::from_str(&super::alone_json(
+            "server.toml",
+            &reason,
+            Some("max_retries is out of range"),
+        ))
+        .unwrap();
+        assert_eq!(failed["valid"], false);
+        assert_eq!(failed["problem"], "max_retries is out of range");
+        assert_eq!(failed["checked_by"], "file");
+    }
+
+    /// A 2xx without a `CheckedChange` says nothing about the file, so it fails, and `--json`
+    /// still prints one document.
+    #[test]
+    fn a_pass_without_an_answer_of_a_check_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = fake_roots(dir.path());
+        let file = dir.path().join("server.toml");
+        std::fs::write(&file, "max_retries = 3\n").unwrap();
+        let _seen = fake_server(dir.path(), |_| http("200 OK", "", "fine"));
+        assert!(matches!(
+            validate(&file, &roots, true, false),
+            Outcome::FailedQuietly
+        ));
+        let said = super::server_said(&file, &answer_of(200, "fine"));
+        assert_eq!(said.document["valid"], false);
+        assert_eq!(said.document["checked_by"], "server");
+        assert_eq!(said.document["status"], 200);
+        assert!(
+            said.document["problem"]
+                .as_str()
+                .is_some_and(|problem| problem.ends_with("valid: fine")),
+            "{}",
+            said.document
+        );
+    }
+
+    /// A server from before the dry run answers its 404 `not-found` or a 405, so the file is read
+    /// alone and the answer says why. The control is the 404 `file-missing` of the check itself,
+    /// which stays a failure.
+    #[test]
+    fn validate_reads_alone_when_the_server_has_no_dry_run() {
+        for (status, kind) in [
+            ("404 Not Found", "not-found"),
+            ("405 Method Not Allowed", "method-not-allowed"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let roots = fake_roots(dir.path());
+            let _seen = fake_server_of(dir.path(), move |_| {
+                problem(status, kind, "this server serves no POST /api/server/check")
+            });
+            let file = dir.path().join("server.toml");
+            std::fs::write(&file, "max_retries = 3\n").unwrap();
+            assert_eq!(
+                validate(&file, &roots, false, false).problem(),
+                None,
+                "{status}"
+            );
+            std::fs::write(&file, "max_retries = 900\n").unwrap();
+            let problem = validate(&file, &roots, false, false)
+                .problem()
+                .unwrap_or_default();
+            assert!(
+                problem.contains(
+                    "was read alone, because the running server has no dry run of this file"
+                ),
+                "{status}: {problem}"
+            );
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let roots = fake_roots(dir.path());
+        let _seen = fake_server(dir.path(), |_| {
+            problem("404 Not Found", "file-missing", "zones/lab is not there")
+        });
+        let file = dir.path().join("server.toml");
+        std::fs::write(&file, "max_retries = 3\n").unwrap();
+        let problem = validate(&file, &roots, false, false)
+            .problem()
+            .unwrap_or_default();
+        assert!(problem.contains("The running server refused"), "{problem}");
+    }
+
+    /// A socket that cannot be reached, a path too long for a socket address, reads the file
+    /// alone and names the reason.
+    #[test]
+    fn validate_reads_alone_when_the_socket_cannot_be_reached() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut roots = fake_roots(dir.path());
+        roots.runtime.path = dir.path().join("r".repeat(200));
+        let file = dir.path().join("server.toml");
+        std::fs::write(&file, "max_retries = 900\n").unwrap();
+        let problem = validate(&file, &roots, false, false)
+            .problem()
+            .unwrap_or_default();
+        assert!(problem.contains("max_retries"), "{problem}");
+        assert!(
+            problem.contains("was read alone, because the running server could not be asked: ")
+                && problem.contains("cannot tell whether a server is answering here"),
+            "{problem}"
+        );
+    }
+
+    /// A socket file that nobody listens on, left by a server that stopped, or a regular file
+    /// of that name, reads the file alone and names the reason.
+    #[test]
+    fn validate_reads_alone_beside_a_stale_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = fake_roots(dir.path());
+        let socket = dir.path().join(crate::socket::SOCKET);
+        drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+        assert!(socket.exists());
+        let file = dir.path().join("server.toml");
+        std::fs::write(&file, "max_retries = 900\n").unwrap();
+        let problem = validate(&file, &roots, false, false)
+            .problem()
+            .unwrap_or_default();
+        assert!(
+            problem.ends_with(&format!(
+                "was read alone, because no server answers on {}",
+                socket.display()
+            )),
+            "{problem}"
+        );
+
+        std::fs::remove_file(&socket).unwrap();
+        std::fs::write(&socket, b"not a socket").unwrap();
+        let problem = validate(&file, &roots, false, false)
+            .problem()
+            .unwrap_or_default();
+        assert!(problem.contains("max_retries"), "{problem}");
+        // `ECONNREFUSED` or `ENOTSOCK`, by the platform: no server, or one that cannot be asked.
+        assert!(
+            problem.contains(&format!(
+                "read alone, because no server answers on {}",
+                socket.display()
+            )) || problem.contains("read alone, because the running server could not be asked"),
+            "{problem}"
+        );
+    }
+
+    /// A server that takes the connection and gives no answer gave no check, so the file is
+    /// read alone and the answer says why.
+    #[test]
+    fn validate_reads_alone_when_the_server_gives_no_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = fake_roots(dir.path());
+        let file = dir.path().join("server.toml");
+        std::fs::write(&file, "max_retries = 900\n").unwrap();
+        let seen = fake_server_of(dir.path(), |_| String::new());
+        let problem = validate(&file, &roots, false, false)
+            .problem()
+            .unwrap_or_default();
+        assert!(problem.contains("max_retries"), "{problem}");
+        assert!(
+            problem.contains("was read alone, because the running server could not be asked"),
+            "{problem}"
+        );
+        assert_eq!(seen.lock().unwrap().len(), 1, "it did not ask");
+    }
+
+    /// A file that a running server has no dry run of is read alone, and the server is not
+    /// asked.
+    #[test]
+    fn validate_reads_a_file_the_server_does_not_check_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = fake_roots(dir.path());
+        let seen = fake_server(dir.path(), |_| {
+            http(
+                "200 OK",
+                "",
+                r#"{"unchanged":false,"waits_for_restart":[],"results_owed":false}"#,
+            )
+        });
+        let file = dir.path().join("blocking.toml");
+        std::fs::write(&file, "this is not toml [[[\n").unwrap();
+        let problem = validate(&file, &roots, false, false)
+            .problem()
+            .unwrap_or_default();
+        assert!(
+            problem.contains(
+                "was read alone, because a running server checks server.toml and node.toml \
+                 over its socket, and not this file"
+            ),
+            "{problem}"
+        );
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    /// The lines of a pass name the revision, what the save would make, the settings that wait
+    /// for a restart, an answer that a zone can change, and the bind that a check does not see.
+    #[test]
+    fn a_pass_of_the_server_says_what_the_save_would_do() {
+        let passed = serde_json::json!({
+            "revision": 41, "unchanged": false, "waits_for_restart": ["udp_workers", "tcp_workers"],
+            "results_owed": true,
+        });
+        assert_eq!(
+            super::passed_lines("node.toml", &passed),
+            [
+                "node.toml: valid. The running server checked it against revision 41",
+                "Applied, these wait for a restart: udp_workers, tcp_workers",
+                "This answer is provisional: a zone owes the result of a change of its records, \
+                 and the save settles that first, which can change the answer",
+                "The check binds no listener, so a port in use, or a port that the server may \
+                 not take, is refused only when the change is applied",
+            ]
+        );
+        let unchanged = serde_json::json!({
+            "revision": 7, "unchanged": true, "waits_for_restart": [], "results_owed": false,
+        });
+        assert_eq!(
+            super::passed_lines("server.toml", &unchanged),
+            [
+                "server.toml: valid. The running server checked it against revision 7",
+                "Revision 7 runs this already, so applying it makes no revision",
+                "The check binds no listener, so a port in use, or a port that the server may \
+                 not take, is refused only when the change is applied",
+            ]
+        );
+        let repeated = serde_json::json!({
+            "revision": 9, "unchanged": true, "command": "api-1f", "waits_for_restart": [],
+            "results_owed": false,
+        });
+        assert_eq!(
+            super::passed_lines("server.toml", &repeated)[1],
+            "Revision 9 holds this change already, as command api-1f, so applying it makes no \
+             revision"
+        );
+        assert_eq!(
+            super::passed_json("server.toml", &passed),
+            serde_json::json!({
+                "file": "server.toml", "valid": true, "checked_by": "server",
+                "listeners_bound": false, "revision": 41, "unchanged": false,
+                "waits_for_restart": ["udp_workers", "tcp_workers"], "results_owed": true,
+            })
         );
     }
 
