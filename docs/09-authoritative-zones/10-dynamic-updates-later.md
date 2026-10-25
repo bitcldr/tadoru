@@ -274,12 +274,14 @@ the design of each stays in `05-dynamic-updates.md`.
       reader of a journal holds the file once while it reads it: an update over a journal of
       9.0 MB held 9.0 MB (`benchmarks.md`). A read error can then come in the middle of a
       reading, and a reader outside the lock reads over a longer time (plan Q2 B of the outline).
-      Not part of the outline.
+      Not part of the outline. (Parked on 2026-10-25 at the maintainer's call: the gain is a few
+      megabytes at a start.)
 - [ ] The replay decodes only the frames past the point that it replays from. Today it decodes
       every record, those below its floor too, which a journal keeps until a prune. That is one
       decoded reading at a start: 9.5 MB for 50,000 short records (`benchmarks.md`). The replay
       chooses which frames it replays, so this needs a plan of its own (plan Q3 B of the
-      outline). Not part of the outline.
+      outline). Not part of the outline. (Parked on 2026-10-25 at the maintainer's call: the gain
+      is about 9.5 MB at a start of 50,000 records.)
 - [x] The check of a pruned journal, 1 of 4: a reading under the lock takes a new head of a zone
       only where the journal holds what this process wrote: where this process holds a head `At` of
       the journal of the file, the file ends at its place and holds its history. Otherwise it
