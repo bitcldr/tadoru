@@ -49,6 +49,12 @@
 //!   are the ones that end at or before the ceiling, each with its octets, and the stop is the
 //!   one that a second reading of the layout gives. No octet past the ceiling is read. A source
 //!   that fails stops the reading with its error, after the frames that end before the failure.
+//! - The outline, the extent and the decoded reading give what the reading gives, or its refusal
+//!   of the header (`check_outline`): for each frame its fields, its checksum, the count of its
+//!   records of each flag, worked out here, and its length as its length field says. Those
+//!   lengths add up, with the header, to where the reading stopped, and the outline says the marks
+//!   as `state` says them. No bound of a frame comes from the writer, whose bound a frame that
+//!   reads can pass.
 //!
 //! The seeds come from `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds`.
 
@@ -61,8 +67,9 @@ use zone::ZoneId;
 
 use dns_proto::{Name, RData, Record};
 use zone::journal::{
-    Added, Addition, Damage, End, Frames, Header, HeaderError, JournalId, Kind, OrderError,
-    Reading, Removal, Removed, Stop, Transaction, read, state,
+    Added, Addition, Counts, Damage, End, Extent, Frames, Header, HeaderError, JournalId, Kind,
+    OrderError, Outline, Reading, Removal, Removed, Stop, Summary, Transaction, decode, extent,
+    outline, read, state,
 };
 
 /// The magic of the format, written here a second time.
@@ -570,6 +577,14 @@ fn frames_expected(
     (read, stop, at)
 }
 
+/// The octets of the whole frame at `at` of `data`, its length and check included, as its length
+/// field says. The bounds of a frame come from the journal and never from the writer, whose bound
+/// a frame that reads can pass (ADR-168, review RAU-001).
+fn frame_at(data: &[u8], at: usize) -> usize {
+    let field: [u8; 4] = data[at..at + 4].try_into().expect("the length of a frame that read");
+    8 + u32::from_be_bytes(field) as usize
+}
+
 /// Read the journal `data` with [`Frames`] from the frame that `choice` picks, over a source of
 /// reads of the sizes it picks, and hold it to [`frames_expected`]: the same frames, each with its
 /// octets as `data` holds them, and the same stop. With a ceiling, no octet past it is read. A
@@ -579,10 +594,9 @@ fn check_frames(data: &[u8], reading: &Reading, choice: &[u8]) {
     let mut frames = Vec::new();
     let mut offset = HEADER;
     for (transaction, _) in &reading.transactions {
-        let mut written = Vec::new();
-        let _ = transaction.write(&mut written);
-        frames.push((offset, offset + written.len(), transaction.sequence));
-        offset += written.len();
+        let length = frame_at(data, offset);
+        frames.push((offset, offset + length, transaction.sequence));
+        offset += length;
     }
     let octet = |at: usize| usize::from(choice.get(at).copied().unwrap_or(0));
     let mode = octet(0);
@@ -657,6 +671,69 @@ fn check_frames(data: &[u8], reading: &Reading, choice: &[u8]) {
     );
 }
 
+/// The outline, the extent and the decoded reading of `data` against its reading `read`: the same
+/// refusal of the header, or a summary of each whole frame that gives the fields and the checksum
+/// of its transaction, the count of its records of each flag, worked out here, and its length from
+/// its length field. The lengths add up, with the header, to where the reading stopped.
+fn check_outline(data: &[u8], read: Result<&Reading, HeaderError>) {
+    let read = match read {
+        Ok(read) => read,
+        Err(error) => {
+            let refused = [outline(data).err(), extent(data).err(), decode(data).err()];
+            assert_eq!(refused, [Some(error); 3], "each reader refuses the header");
+            return;
+        }
+    };
+    let (mut at, mut frames) = (HEADER, Vec::new());
+    for (transaction, checksum) in &read.transactions {
+        let removed = |how| transaction.removed.iter().filter(|r| r.how == how).count() as u32;
+        let added = |how| transaction.added.iter().filter(|a| a.how == how).count() as u32;
+        let length = frame_at(data, at);
+        at += length;
+        frames.push(Summary {
+            kind: transaction.kind,
+            sequence: transaction.sequence,
+            serial_before: transaction.serial_before,
+            serial_after: transaction.serial_after,
+            time: transaction.time,
+            command: transaction.command,
+            checksum: *checksum,
+            length: length as u64,
+            counts: Counts {
+                deleted: removed(Removal::Deleted),
+                turned_off: removed(Removal::TurnedOff),
+                deleted_while_off: removed(Removal::DeletedWhileOff),
+                new: added(Addition::New),
+                turned_on: added(Addition::TurnedOn),
+                added_off: added(Addition::AddedOff),
+            },
+        });
+    }
+    let expected = Outline {
+        header: read.header.clone(),
+        frames,
+        end: read.end.clone(),
+    };
+    let outlined = outline(data).expect("an outline where the reading reads");
+    assert_eq!(outlined, expected, "the outline gives what the reading gives");
+    let stop = match read.end {
+        End::Whole => data.len(),
+        End::Short { offset } | End::Damaged { offset, .. } => offset,
+    };
+    assert_eq!(at, stop, "the frames end where the reading stops");
+    assert_eq!(outlined.state(), state(read), "the outline says the marks as `state` does");
+    let decoded = decode(data).expect("a decoded reading where the reading reads");
+    assert_eq!(decoded.outline(), &expected, "decode gives the outline");
+    let records = read.transactions.iter().map(|(t, _)| t);
+    assert!(decoded.frames().map(|(_, t)| t).eq(records), "decode gives the records");
+    let sequence = read
+        .transactions
+        .last()
+        .map_or(read.header.base, |(transaction, _)| transaction.sequence);
+    let (header, end) = (read.header.clone(), read.end.clone());
+    assert_eq!(extent(data).ok(), Some(Extent { header, sequence, end }), "the extent");
+}
+
 fuzz_target!(|data: &[u8]| {
     let Some((mode, rest)) = data.split_first() else {
         return;
@@ -696,6 +773,7 @@ fuzz_target!(|data: &[u8]| {
                 );
             }
             let read = read(&bytes).expect("a header this target writes");
+            check_outline(&bytes, Ok(&read));
             assert_eq!(read.end, End::Whole, "valid transactions read whole");
             assert_eq!(read.header, header);
             check_marks(&read);
@@ -725,7 +803,9 @@ fuzz_target!(|data: &[u8]| {
         }
     };
     let valid = data.get(..HEADER).is_some_and(valid_header);
-    let read = match read(data) {
+    let reading = read(data);
+    check_outline(data, reading.as_ref().map_err(|error| *error));
+    let read = match reading {
         Ok(read) => read,
         Err(error) => {
             assert!(!valid, "a valid header was refused: {error:?}");

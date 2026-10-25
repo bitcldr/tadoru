@@ -227,12 +227,14 @@ the design of each stays in `05-dynamic-updates.md`.
       both, so each refuses what the other refuses, with the same damage at the same offset. Today
       each caller of `journal::read` holds every record of the journal at once, and most take none
       (review JFFP-007 of the decoded size). Hand tests of each field, and of the marks.
-- [ ] The outline, 2 of 7: `journal::extent` gives the header, the last sequence and the end
-      alone, and `journal::decode` the outline and the records in one pass, by the same loop. The
-      three held to the reading that keeps every record: each end and each refusal of a header,
-      every seed of `journal_read`, and each octet of a frame of every type, flipped and sealed
-      again. The fuzz target `journal_read` holds them to the reading. A memory test of the
-      outline of a frame of short records, with its control.
+- [x] The outline, 2 of 7: `journal::extent` gives the header, the last sequence and the end
+      alone. `journal::decode` gives the outline and the records in one pass, by the same loop, and
+      pairs each record with its summary. The three are held to the reading that keeps every
+      record. The tests hold them at each end and each refusal of a header, and over every seed of
+      `journal_read`. They hold them over each octet of a frame of every type, flipped and sealed
+      again, and over frames past the bound of the writer. The fuzz target `journal_read` holds
+      them to the reading. The bounds of each frame come from the journal, not from the writer
+      (review RAU-001). A memory test of the outline of a frame of short records, with its control.
 - [ ] The outline, 3 of 7: the readers that write nothing read no record: the frozen journals of
       a restore, the chain and the marks of a generation, the header and the freeze of a journal
       command, the export, the serial of a rollback, and the gauge. A memory test of the frozen
