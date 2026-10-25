@@ -2269,6 +2269,17 @@ impl ConfigManager {
             }
             let marked = marks.zones.iter().find(|marks| marks.zone == id.as_str());
             let refuses = marked.is_some() && changed(id);
+            // A zone that this process holds stopped because its journal differs from what it
+            // wrote refuses each generation that changes and marks it, with the reason of its
+            // stop. Its head went unsettled with the stop, so the reading below no longer sees the
+            // difference, and would take marks from octets that this process did not write
+            // (ADR-172). Review found a later generation that took them (RJGA-003).
+            if refuses && let Some(reason) = self.stopped_for_difference(id) {
+                return Err(refused(format!(
+                    "zone {id} changes, and {}",
+                    Stop::Differs(reason.to_string()).refusal()
+                )));
+            }
             let reading = self.replay_one(
                 &zones_dir,
                 served,
@@ -2465,6 +2476,11 @@ impl ConfigManager {
                 .any(|zone| zone.origin() == Origin::Operator && zone.id() == id)
         };
         self.stopped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|id, _| held(id));
+        // The cause of a stop goes with the stop (ADR-172, RJG-003).
+        self.differing
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(|id, _| held(id));
@@ -3536,6 +3552,16 @@ impl ConfigManager {
         if let Stop::Differs(reason) = stop {
             self.stop_for_difference(id, reason);
         }
+    }
+
+    /// The reason of the stop of zone `id`, where this process holds it stopped because its
+    /// journal differs from what it wrote.
+    fn stopped_for_difference(&self, id: &zone::ZoneId) -> Option<Arc<str>> {
+        self.differing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(id)
+            .cloned()
     }
 
     /// Whether the ledger, or a head of this process, knows a sequence of `journal` past `last`:
@@ -29110,6 +29136,143 @@ pub(super) mod tests {
                 "{case}: {refused}"
             );
         }
+    }
+
+    /// A zone that this process stops because its journal differs from what it wrote refuses each
+    /// later generation that changes it, with the reason of its stop, and stays stopped (ADR-172,
+    /// RJGA-003). The first generation that finds the difference and changes the zone is refused,
+    /// and stops it too. The words say that this process stops the zone until a start reads the
+    /// journal again, and never what the next start does (RJG-002, RJGA-002). That is true: with
+    /// the journal kept, a start has no head, and serves the journal as the disk holds it, frame 6
+    /// written again included.
+    #[test]
+    fn a_zone_stopped_for_a_journal_that_differs_refuses_each_change_of_it() {
+        crate::command::hand_edit::uncheck_hand_edits();
+        let words = "zone example-test changes, and this process stops it for its journal until \
+                     a start of the server reads the journal again: the journal differs from \
+                     what this process wrote: the file holds another history up to transaction 6";
+        for first in ["note", "edit"] {
+            let (dir, manager, live, _journal) = due_for_a_prune();
+            assert!(
+                matches!(
+                    prune_now(&manager),
+                    Some(super::super::Pruned::Done { base: 5, .. })
+                ),
+                "{first}"
+            );
+            let path = journal(&dir);
+            std::fs::write(&path, rewritten_journal(&path)).unwrap();
+            if first == "note" {
+                generation(
+                    &manager,
+                    "note-first",
+                    super::super::tests::replace("notes/a.md", "after\n"),
+                    510,
+                );
+                assert!(matches!(stop_of(&live), Some(Some(_))), "{first}");
+            }
+            let records = dir.path().join("config/zones/example-test/records.zone");
+            for turn in 0..2 {
+                let text = std::fs::read_to_string(&records).unwrap();
+                let edit = super::super::tests::replace(
+                    "zones/example-test/records.zone",
+                    &format!("{text}host{turn} IN A 192.0.2.80\n"),
+                );
+                let refused = manager
+                    .submit(
+                        super::super::tests::command(&format!("edit-{turn}"), edit),
+                        520 + turn,
+                    )
+                    .unwrap_err()
+                    .to_string();
+                assert!(refused.contains(words), "{first} {turn}: {refused}");
+                assert!(!refused.contains("next start"), "{first} {turn}: {refused}");
+                assert!(
+                    matches!(stop_of(&live), Some(Some(_))),
+                    "{first} {turn}: the zone stays stopped"
+                );
+            }
+            let refused = manager
+                .checkpoint(&example_test(), crate::command::tests::by_hand(), 540)
+                .unwrap_err()
+                .to_string();
+            assert!(!refused.contains("next start"), "{first}: {refused}");
+            drop(manager);
+            let (_manager, live, replayed) = restarted(&dir);
+            assert!(
+                replayed.stopped.is_empty(),
+                "{first}: {:?}",
+                replayed.stopped
+            );
+            assert!(holds_seven(&live), "{first}");
+        }
+    }
+
+    /// A published deletion takes the stop of a zone for a journal that differs, and its head,
+    /// with the zone (ADR-172, RJG-003). A zone made again under the id is another zone: it is not
+    /// stopped, it serves its files and not frame 6 written again, and a change of it goes
+    /// through.
+    #[test]
+    fn a_zone_made_again_after_a_stop_for_its_journal_is_another_zone() {
+        crate::command::hand_edit::uncheck_hand_edits();
+        let (dir, manager, live, _journal) = due_for_a_prune();
+        assert!(matches!(
+            prune_now(&manager),
+            Some(super::super::Pruned::Done { base: 5, .. })
+        ));
+        let path = journal(&dir);
+        std::fs::write(&path, rewritten_journal(&path)).unwrap();
+        generation(
+            &manager,
+            "note-first",
+            super::super::tests::replace("notes/a.md", "after\n"),
+            510,
+        );
+        assert!(matches!(stop_of(&live), Some(Some(_))));
+        let files = |name: &str| std::path::PathBuf::from(format!("zones/example-test/{name}"));
+        generation(
+            &manager,
+            "delete",
+            Payload::Batch(vec![
+                Payload::DeleteFile {
+                    path: files("zone.toml"),
+                },
+                Payload::DeleteFile {
+                    path: files("records.zone"),
+                },
+            ]),
+            520,
+        );
+        assert_eq!(stop_of(&live), None);
+        assert_eq!(manager.head(&example_test()), None);
+        assert_eq!(manager.stopped_for_difference(&example_test()), None);
+        generation(
+            &manager,
+            "again",
+            Payload::Batch(vec![
+                Payload::CreateFile {
+                    path: files("zone.toml"),
+                    content: ZONE_META.into(),
+                },
+                Payload::CreateFile {
+                    path: files("records.zone"),
+                    content: ZONE_RECORDS.into(),
+                },
+            ]),
+            530,
+        );
+        assert_eq!(stop_of(&live), Some(None));
+        assert!(!holds_seven(&live));
+        generation(
+            &manager,
+            "edit",
+            super::super::tests::replace(
+                "zones/example-test/records.zone",
+                &format!("{ZONE_RECORDS}host IN A 192.0.2.80\n"),
+            ),
+            540,
+        );
+        assert_eq!(stop_of(&live), Some(None));
     }
 
     /// A copy that does not read back as the copy wrote it gives the prune up before the rename:
