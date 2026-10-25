@@ -166,6 +166,10 @@ thread_local! {
     /// Set by a test to run once on the renamed journal, before the check of it reads it.
     pub(crate) static AFTER_RENAME: std::cell::RefCell<Option<OnFile>> =
         const { std::cell::RefCell::new(None) };
+    /// Set by a test to run once on the renamed journal, after the check of it opened it and before
+    /// it looks at the open file and at the name.
+    pub(crate) static AFTER_RENAMED_OPEN: std::cell::RefCell<Option<OnFile>> =
+        const { std::cell::RefCell::new(None) };
     /// Set by a test to run once on the copy, before the check of the copy with this index reads
     /// it: 0 for the first check, which reads it whole.
     pub(crate) static BEFORE_CHECK: std::cell::RefCell<Option<(usize, OnFile)>> =
@@ -602,9 +606,12 @@ impl Copy {
 
 /// Check that `updates.jnl` of zone `zone` is the copy that a prune renamed over it, as its last
 /// check `checked` read it: the same file, with the length of that check, and the header `header`
-/// (ADR-151 point 4 step 6). It reads the header alone, so the last hold of the lock of the applier
-/// stays bounded by the last delta. [`Copy::check`] read the frames of the same file before.
-/// Another file, another length or another header changed.
+/// (ADR-151 point 4 step 6, ADR-172 point 1). It reads the header alone, so the last hold of the
+/// lock of the applier stays bounded by the last delta. [`Copy::check`] read the frames of the same
+/// file before. Another file, another length or another header changed. Last, the name, read with
+/// no link followed, must still give the file that the check opened, so a rename of another file
+/// over the name after the open, or a link in place of it, changed too, on a Unix target. Review
+/// found the open file checked and the name never looked at again (JFG-002).
 pub fn check_renamed(
     zones: &Path,
     zone: &ZoneId,
@@ -617,6 +624,10 @@ pub fn check_renamed(
         after(&path);
     }
     let mut file = File::open(&path).map_err(|source| io(&path, "open the journal", source))?;
+    #[cfg(test)]
+    if let Some(after) = AFTER_RENAMED_OPEN.with(|hook| hook.borrow_mut().take()) {
+        after(&path);
+    }
     let metadata = file
         .metadata()
         .map_err(|source| io(&path, "measure the journal", source))?;
@@ -624,15 +635,29 @@ pub fn check_renamed(
         return Err(changed(&path, "is not the copy that the prune read again"));
     }
     match Header::read_from(&mut file) {
-        Ok(read) if read == *header => Ok(()),
+        Ok(read) if read == *header => {}
         Ok(_) | Err(HeaderReadError::Header(_)) => {
-            Err(changed(&path, "holds another header after the rename"))
+            return Err(changed(&path, "holds another header after the rename"));
         }
-        Err(HeaderReadError::Io(source)) => Err(read(&path, source)),
+        Err(HeaderReadError::Io(source)) => return Err(read(&path, source)),
     }
+    // The name last. Only a Unix target gives a file a device and an inode here, so the compare
+    // of the two holds there alone, and a link is refused on every target (ADR-172 point 1). The
+    // docs name no other target. A check that fails closed elsewhere would stop every zone at each
+    // prune, because a failed check stops the zone (RJG-001).
+    let named = std::fs::symlink_metadata(&path)
+        .map_err(|source| io(&path, "look at the name of the journal", source))?;
+    if !named.file_type().is_file() || identity(&named) != identity(&metadata) {
+        return Err(changed(
+            &path,
+            "names another file than the copy that the check opened, or a link",
+        ));
+    }
+    Ok(())
 }
 
-/// The device and the inode of a file, which a rename keeps.
+/// The device and the inode of a file, which a rename keeps. A target other than Unix gives
+/// `(0, 0)` for every file, so a compare of two of them says nothing there.
 fn identity(metadata: &std::fs::Metadata) -> (u64, u64) {
     #[cfg(unix)]
     {
