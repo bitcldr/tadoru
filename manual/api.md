@@ -1734,12 +1734,15 @@ What was done to the accounts, and by whom.
 
 Role: `admin`.
 
-This takes no parameters and no body.
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| query | `before` | integer | no | List the changes with a smaller `seq` than this one. The next page takes the smallest `seq` of the page before. Absent, the page starts at the newest change. |
+| query | `limit` | integer | no | The most rows the page holds, from 1 to 1000, and 200 by default. |
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | array of [`AccountChangeRow`](#schema-accountchangerow) as `application/json` | The newest changes first, and at most 200 of them |
-| 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 200 | array of [`AccountChangeRow`](#schema-accountchangerow) as `application/json` | One page of the changes, newest first, in the order of the writes. An empty array is the end of the history |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | `before` is not a `seq`, or `limit` is not a number from 1 to 1000. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
@@ -1747,7 +1750,7 @@ This takes no parameters and no body.
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
-  http://localhost/api/accounts/history
+  "http://localhost/api/accounts/history?before=38&limit=200"
 ```
 
 ```json
@@ -1758,7 +1761,8 @@ curl -s --unix-socket $S -H "$A" \
     "actor": "b470dfe3a6d01b92",
     "actor_name": "alice",
     "at": 1789137416,
-    "name": "bob"
+    "name": "bob",
+    "seq": 42
   },
   {
     "account": "7de6046c6554b95c",
@@ -1767,7 +1771,8 @@ curl -s --unix-socket $S -H "$A" \
     "actor_name": "alice",
     "at": 1789137404,
     "detail": "operator",
-    "name": "bob"
+    "name": "bob",
+    "seq": 41
   }
 ]
 ```
@@ -2473,6 +2478,7 @@ One account change, as a read answers it.
 | `at` | integer | yes | When it happened, in seconds since the Unix epoch. |
 | `detail` | string | no | What changed, in a few words: the new role, the new name, or a token's label. Never a secret. |
 | `name` | string | yes | The name that account had at the time. |
+| `seq` | integer | yes | The place of the change in the order of the writes: it grows with each change and does not move. The next page takes the smallest `seq` of a page as `before`. |
 
 <a id="schema-accountrow"></a>
 

@@ -489,6 +489,19 @@ impl AccountChange {
 }
 
 /// The accounts, and what proves one: verifiers, tokens, sessions.
+///
+/// # No full `VACUUM`
+///
+/// `account_changes` has no `INTEGER PRIMARY KEY`, and `GET /api/accounts/history` hands out its
+/// `rowid` as `seq`, which a client holds as a cursor. A full `VACUUM` may number the rows of such
+/// a table again, so nothing runs one on this store (only the telemetry store does).
+/// `auto_vacuum = INCREMENTAL` moves pages and keeps every `rowid`, and the online backup copies
+/// the pages as they are. A change that runs a full `VACUUM` here first gives `account_changes` an
+/// `INTEGER PRIMARY KEY` of its own. No code deletes a row of the history, so while the store runs
+/// a `seq` never moves and is never handed out twice. A restore of an older backup puts the whole
+/// file back: the history is then the archive's, later changes take the numbers after it, and a
+/// reader starts again at the first page. A `seq` is a cursor of one server, as each node writes
+/// its own `auth.sqlite` (ADR-023).
 #[derive(Debug)]
 pub struct AuthStore {
     connection: Mutex<Connection>,
@@ -687,38 +700,63 @@ impl AuthStore {
 
     /// What was done to the accounts, newest first.
     ///
+    /// The order of the writes: see [`AuthStore::account_changes_page`].
+    pub fn account_changes(&self, limit: usize) -> Result<Vec<AccountChange>, StoreError> {
+        Ok(self
+            .account_changes_page(None, limit)?
+            .into_iter()
+            .map(|(_, change)| change)
+            .collect())
+    }
+
+    /// One page of what was done to the accounts, newest first, each change with its `seq`.
+    ///
+    /// `seq` is the `rowid` of the row, and the order is `rowid DESC`, which is the order of the
+    /// writes. `before` keeps the rows with a smaller `seq`, so the next page takes the smallest
+    /// `seq` of this one. A row written after a read has a larger `seq` than any row on it and
+    /// moves none of the older pages.
+    ///
     /// `limit` is capped at [`crate::MAX_AUDIT_ROWS`], which is the cap the command audit
     /// already applies for the same reason: a number past `i64` wraps into a negative one
     /// on the way into SQLite, and `LIMIT -1` is every row. Found by review, which saw
-    /// the cast here without the clamp beside it.
-    pub fn account_changes(&self, limit: usize) -> Result<Vec<AccountChange>, StoreError> {
+    /// the cast here without the clamp beside it. A `before` past `i64` is no `rowid`, so it
+    /// keeps every row.
+    pub fn account_changes_page(
+        &self,
+        before: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<(u64, AccountChange)>, StoreError> {
         let limit = i64::try_from(limit.min(crate::MAX_AUDIT_ROWS)).unwrap_or(i64::MAX);
+        let before = before.map_or(i64::MAX, |before| i64::try_from(before).unwrap_or(i64::MAX));
         let connection = self.locked();
         let mut statement = connection
             .prepare(
-                "SELECT at, actor, actor_name, action, account, name, detail
-                 FROM account_changes ORDER BY at DESC, rowid DESC LIMIT ?1",
+                "SELECT rowid, at, actor, actor_name, action, account, name, detail
+                 FROM account_changes WHERE rowid < ?1 ORDER BY rowid DESC LIMIT ?2",
             )
             .map_err(|error| StoreError::failed("reading the account history", &error))?;
         let rows = statement
-            .query_map(params![limit], |row| {
-                Ok(AccountChange {
-                    at: row.get(0)?,
-                    actor: row.get(1)?,
-                    actor_name: row.get(2)?,
-                    action: row.get(3)?,
-                    account: row.get(4)?,
-                    name: row.get(5)?,
-                    detail: row.get(6)?,
-                })
+            .query_map(params![before, limit], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    AccountChange {
+                        at: row.get(1)?,
+                        actor: row.get(2)?,
+                        actor_name: row.get(3)?,
+                        action: row.get(4)?,
+                        account: row.get(5)?,
+                        name: row.get(6)?,
+                        detail: row.get(7)?,
+                    },
+                ))
             })
             .map_err(|error| StoreError::failed("reading the account history", &error))?;
 
         let mut changes = Vec::new();
         for row in rows {
-            changes.push(
-                row.map_err(|error| StoreError::failed("reading the account history", &error))?,
-            );
+            let (seq, change) =
+                row.map_err(|error| StoreError::failed("reading the account history", &error))?;
+            changes.push((u64::try_from(seq).unwrap_or(0), change));
         }
         Ok(changes)
     }
@@ -2903,6 +2941,101 @@ pub(crate) mod tests {
             .into_iter()
             .any(|row| row.action != "create");
         assert!(!changed, "a refused change is in the history");
+    }
+
+    /// `count` token changes on one account, each at the time `at(n)` gives; the history then holds
+    /// the `create` row first.
+    fn token_changes(store: &AuthStore, count: usize, at: impl Fn(usize) -> i64) {
+        let account = made(store, "alice", Role::Admin, Some(verifier()));
+        for n in 0..count {
+            let token = api_token(&format!("t{n}"), &account);
+            store.put_token(&token, Some(&by()), at(n)).unwrap();
+        }
+    }
+
+    /// The pages of the history cover each change once, in the order of the writes, and a change
+    /// written between two reads moves no row of the older pages.
+    #[test]
+    fn the_pages_of_the_account_history_cover_each_change_once() {
+        let (_dir, store) = store();
+        token_changes(&store, 249, |n| 1000 + i64::try_from(n).unwrap());
+        let mut seen = Vec::new();
+        let mut before = None;
+        let mut lengths = Vec::new();
+        // Bounded, so a cursor that does not move fails here rather than looping.
+        for _ in 0..10 {
+            let page = store.account_changes_page(before, 100).unwrap();
+            if page.is_empty() {
+                break;
+            }
+            lengths.push(page.len());
+            before = page.last().map(|(seq, _)| *seq);
+            seen.extend(page.into_iter().map(|(seq, _)| seq));
+        }
+        assert_eq!(lengths, [100, 100, 50]);
+        assert_eq!(seen, (1..=250).rev().collect::<Vec<u64>>());
+
+        let top = store.account_changes_page(None, 100).unwrap();
+        let cursor = top.last().map(|(seq, _)| *seq);
+        let account = store.account_named("alice").unwrap().unwrap();
+        store
+            .put_token(&api_token("late", &account), Some(&by()), 5000)
+            .unwrap();
+        let next = store.account_changes_page(cursor, 100).unwrap();
+        let seqs: Vec<u64> = next.iter().map(|(seq, _)| *seq).collect();
+        assert_eq!(seqs, (51..=150).rev().collect::<Vec<u64>>());
+        let newest = store.account_changes_page(None, 1).unwrap();
+        assert_eq!(
+            newest[0].0, 251,
+            "control: the new row is on the first page"
+        );
+        assert!(
+            store.account_changes_page(Some(1), 10).unwrap().is_empty(),
+            "nothing is older than the first row"
+        );
+        let all = store.account_changes_page(None, 1000).unwrap();
+        for before in [252, u64::MAX, u64::try_from(i64::MAX).unwrap() + 1] {
+            assert_eq!(
+                store.account_changes_page(Some(before), 1000).unwrap(),
+                all,
+                "before {before}"
+            );
+        }
+    }
+
+    /// The order is the order of the writes: a row written after the clock stepped back is listed
+    /// first, though its `at` is the oldest.
+    #[test]
+    fn the_account_history_follows_the_writes_and_not_the_clock() {
+        let (_dir, store) = store();
+        token_changes(&store, 3, |n| 2000 - i64::try_from(n).unwrap() * 100);
+        let page = store.account_changes_page(None, 10).unwrap();
+        let ats: Vec<i64> = page.iter().map(|(_, change)| change.at).collect();
+        assert_eq!(ats, [1800, 1900, 2000, 100], "{page:?}");
+    }
+
+    /// A backup, restored, answers the same `seq` for each row, so a page that a reader had open
+    /// goes on after the restore.
+    #[test]
+    fn a_backup_keeps_the_seq_of_the_account_history() {
+        let (dir, store) = store();
+        token_changes(&store, 49, |n| 1000 + i64::try_from(n).unwrap());
+        // A gap in the middle, so a copy that numbered the rows again would show.
+        rusqlite::Connection::open(store.path())
+            .unwrap()
+            .execute("DELETE FROM account_changes WHERE rowid = 25", [])
+            .unwrap();
+        let copy = tempfile::tempdir().unwrap();
+        let target = copy.path().join("auth.sqlite");
+        crate::backup::online_backup(store.path(), &target).unwrap();
+        let restored = AuthStore::open(copy.path()).unwrap();
+        let kept = restored.account_changes_page(None, 1000).unwrap();
+        assert_eq!(kept, store.account_changes_page(None, 1000).unwrap());
+        let seqs: Vec<u64> = kept.iter().map(|(seq, _)| *seq).collect();
+        let at = seqs.iter().position(|seq| *seq == 26).unwrap();
+        assert_eq!(seqs[at + 1], 24, "the copy closed the gap");
+        assert_eq!(seqs.len(), 49);
+        drop(dir);
     }
 
     /// A change that happens writes its audit rows in the same transaction, with the
