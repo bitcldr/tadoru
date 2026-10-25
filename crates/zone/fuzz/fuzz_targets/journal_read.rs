@@ -26,10 +26,10 @@
 //! - Each sequence number is one more than the one before, from the base of the header.
 //! - A freeze, a thaw and a base that read hold no record, and a freeze that reads records one
 //!   serial: the writer refuses any other, so the reader reads it as damage of its fields.
-//! - The order of the marks reads as `state` says, and as a second reading of the marks gives,
-//!   the kind and the fields of a refusal included: a freeze stands until the thaw that follows it
-//!   at once from its serial, and a thaw that is the first transaction is in order only past a
-//!   header base of 0, where a prune dropped its freeze.
+//! - The order of the marks reads as `Outline::state` says, and as a second reading of the marks
+//!   gives, the kind and the fields of a refusal included: a freeze stands until the thaw that
+//!   follows it at once from its serial, and a thaw that is the first transaction is in order only
+//!   past a header base of 0, where a prune dropped its freeze.
 //! - The reading stops where it says, and for the reason a second reading of the frame gives:
 //!   `Whole` reads every octet. A frame shorter than its length and its check, or whose length
 //!   passes its check, says a size a transaction has, and asks for more octets than the file
@@ -52,9 +52,8 @@
 //! - The outline, the extent and the decoded reading give what the reading gives, or its refusal
 //!   of the header (`check_outline`): for each frame its fields, its checksum, the count of its
 //!   records of each flag, worked out here, and its length as its length field says. Those
-//!   lengths add up, with the header, to where the reading stopped, and the outline says the marks
-//!   as `state` says them. No bound of a frame comes from the writer, whose bound a frame that
-//!   reads can pass.
+//!   lengths add up, with the header, to where the reading stopped. No bound of a frame comes from
+//!   the writer, whose bound a frame that reads can pass.
 //!
 //! The seeds come from `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds`.
 
@@ -69,7 +68,7 @@ use dns_proto::{Name, RData, Record};
 use zone::journal::{
     Added, Addition, Counts, Damage, End, Extent, Frames, Header, HeaderError, JournalId, Kind,
     OrderError, Outline, Reading, Removal, Removed, Stop, Summary, Transaction, decode, extent,
-    outline, read, state,
+    outline, read,
 };
 
 /// The magic of the format, written here a second time.
@@ -358,8 +357,9 @@ fn order(transactions: &[Transaction], base: u64) -> Result<Option<(u64, u32, u6
     Ok(frozen.map(|freeze| (freeze.sequence, freeze.serial_before, freeze.time)))
 }
 
-/// `state` of `read`, held to [`order`] and to the rule of the marks.
-fn check_marks(read: &Reading) {
+/// The state of the marks of `data`, as its outline says it, held to [`order`] over its reading
+/// `read`, and to the rule of the marks.
+fn check_marks(data: &[u8], read: &Reading) {
     let transactions: Vec<Transaction> = read
         .transactions
         .iter()
@@ -376,7 +376,8 @@ fn check_marks(read: &Reading) {
             assert_eq!(transaction.serial_before, transaction.serial_after);
         }
     }
-    let said = state(read).map(|freezing| {
+    let outlined = outline(data).expect("an outline where the reading reads");
+    let said = outlined.state().map(|freezing| {
         freezing
             .frozen()
             .map(|frozen| (frozen.sequence, frozen.serial, frozen.since))
@@ -721,7 +722,6 @@ fn check_outline(data: &[u8], read: Result<&Reading, HeaderError>) {
         End::Short { offset } | End::Damaged { offset, .. } => offset,
     };
     assert_eq!(at, stop, "the frames end where the reading stops");
-    assert_eq!(outlined.state(), state(read), "the outline says the marks as `state` does");
     let decoded = decode(data).expect("a decoded reading where the reading reads");
     assert_eq!(decoded.outline(), &expected, "decode gives the outline");
     let records = read.transactions.iter().map(|(t, _)| t);
@@ -776,7 +776,7 @@ fuzz_target!(|data: &[u8]| {
             check_outline(&bytes, Ok(&read));
             assert_eq!(read.end, End::Whole, "valid transactions read whole");
             assert_eq!(read.header, header);
-            check_marks(&read);
+            check_marks(&bytes, &read);
             check_forms(&bytes, &read);
             check_frames(&bytes, &read, &choice);
             let mut again = Vec::new();
@@ -819,7 +819,7 @@ fuzz_target!(|data: &[u8]| {
         }
     };
     assert!(valid, "a header that is not valid was read");
-    check_marks(&read);
+    check_marks(data, &read);
     let mut again = Vec::new();
     read.header.write(&mut again);
     assert_eq!(again.len(), HEADER);

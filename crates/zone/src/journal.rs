@@ -538,8 +538,14 @@ impl Outline {
             .map_or(self.header.base, |frame| frame.sequence)
     }
 
-    /// Whether the zone of the journal is frozen, from the marks of its frames, by the rule of
-    /// [`state`].
+    /// Whether the zone of the journal is frozen, from the marks of its frames.
+    ///
+    /// A freeze stands until the thaw that follows it at once, because nothing else appends to a
+    /// frozen zone. A thaw starts from the serial of its freeze. A thaw that is the first frame of a
+    /// journal whose header base is past 0 follows a freeze that a prune dropped, so it is in order.
+    /// A cut keeps the base of the journal it cuts, and the first journal and a remake start at 0,
+    /// so no other journal can have dropped the freeze. Any other order is refused: no writer makes
+    /// it, and the start stops the zone.
     pub fn state(&self) -> Result<Freezing, OrderError> {
         let marks = self.frames.iter().map(|frame| Mark {
             kind: frame.kind,
@@ -1359,7 +1365,7 @@ pub struct Frozen {
     pub since: u64,
 }
 
-/// Whether a zone is frozen, as the marks of its journal say ([`state`]).
+/// Whether a zone is frozen, as the marks of its journal say ([`Outline::state`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Freezing {
     /// No freeze stands: the journal holds none, or a thaw after the last one.
@@ -1407,25 +1413,7 @@ pub enum OrderError {
     },
 }
 
-/// Whether the zone of `reading` is frozen, from the marks of its transactions.
-///
-/// A freeze stands until the thaw that follows it at once, because nothing else appends to a
-/// frozen zone. A thaw starts from the serial of its freeze. A thaw that is the first transaction of
-/// a journal whose header base is past 0 follows a freeze that a prune dropped, so it is in order. A
-/// cut keeps the base of the journal it cuts, and the first journal and a remake start at 0, so no
-/// other journal can have dropped the freeze. Any other order is refused: no writer makes it, and the
-/// start stops the zone.
-pub fn state(reading: &Reading) -> Result<Freezing, OrderError> {
-    let marks = reading.transactions.iter().map(|(transaction, _)| Mark {
-        kind: transaction.kind,
-        sequence: transaction.sequence,
-        serial_before: transaction.serial_before,
-        time: transaction.time,
-    });
-    freezing(reading.header.base, marks)
-}
-
-/// The fields of a frame that the rule of [`state`] reads.
+/// The fields of a frame that the rule of [`Outline::state`] reads.
 struct Mark {
     kind: Kind,
     sequence: u64,
@@ -1433,7 +1421,8 @@ struct Mark {
     time: u64,
 }
 
-/// The rule of [`state`] over the frames of a journal whose header base is `base`, in order.
+/// The rule of [`Outline::state`] over the frames of a journal whose header base is `base`, in
+/// order.
 fn freezing(base: u64, marks: impl Iterator<Item = Mark>) -> Result<Freezing, OrderError> {
     let mut freezing = Freezing::Thawed;
     let mut first = true;
@@ -1904,18 +1893,6 @@ mod tests {
         outlined
     }
 
-    /// The journal of `transactions` after a header of base 41, as a reading.
-    fn reading_of(transactions: Vec<Transaction>) -> Reading {
-        Reading {
-            header: header(false),
-            transactions: transactions
-                .into_iter()
-                .map(|transaction| (transaction, [0; 32]))
-                .collect(),
-            end: End::Whole,
-        }
-    }
-
     /// A freeze stands until the thaw that follows it at once, from its serial. A thaw that is the
     /// first transaction of a journal whose base is past 0 follows a freeze that a prune dropped,
     /// and a first thaw at base 0 has no freeze. Every other order is refused.
@@ -1929,12 +1906,9 @@ mod tests {
             sequence,
             ..base.clone()
         };
-        // Each order also as the outline of the journal written out says it.
-        let state_of = |transactions: Vec<Transaction>| {
-            let said = state(&reading_of(transactions.clone()));
-            assert_eq!(outline_of(&header(false), &transactions).state(), said);
-            said
-        };
+        // Each order as the outline of the journal, written out after a base of 41, says it.
+        let state_of =
+            |transactions: Vec<Transaction>| outline_of(&header(false), &transactions).state();
         assert_eq!(state_of(Vec::new()), Ok(Freezing::Thawed));
         assert_eq!(
             state_of(vec![transaction(42), freeze(43)]),
@@ -1953,17 +1927,14 @@ mod tests {
             Ok(Freezing::Thawed),
             "a thaw at base 41, whose freeze a prune dropped"
         );
-        let mut unpruned = reading_of(vec![thaw(1)]);
-        unpruned.header.base = 0;
+        let unpruned = Header {
+            base: 0,
+            ..header(false)
+        };
         assert_eq!(
-            state(&unpruned),
+            outline_of(&unpruned, &[thaw(1)]).state(),
             Err(OrderError::ThawWithoutFreeze { sequence: 1 }),
             "a first thaw at base 0"
-        );
-        assert_eq!(
-            outline_of(&unpruned.header, &[thaw(1)]).state(),
-            Err(OrderError::ThawWithoutFreeze { sequence: 1 }),
-            "a first thaw at base 0, outlined"
         );
         assert_eq!(
             state_of(vec![transaction(42), thaw(43)]),
