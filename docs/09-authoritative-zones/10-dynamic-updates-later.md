@@ -178,7 +178,7 @@ the design of each stays in `05-dynamic-updates.md`.
       or the record of a revision holds the floor as an `i64`. Test: a journal at base
       `i64::MAX - 1` with whole frames up to `i64::MAX + 1` is refused at its last good frame, and
       is cut at `i64::MAX`.
-- [ ] A cut that keeps a frame past `MAX_FRAME`, 3 of 7: the cut copies each kept frame as the file
+- [x] A cut that keeps a frame past `MAX_FRAME`, 3 of 7: the cut copies each kept frame as the file
       holds it (`Journal::copy_new`), as the prune does, and writes none again. It reads each frame
       up to its point with `Frames` and its checks, and keeps none. Then it writes the header and
       the octets of those frames, syncs once, reads the new file back, and holds it to those octets.

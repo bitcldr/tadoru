@@ -707,7 +707,8 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   largest transaction that a writer of today makes: the records of the zone before and of the zone
   after, about 335 MiB in wire form at the most (the comment of `MAX_FRAME` adds it up, and a test
   holds its ratio of wire to text). The reader takes any length that four octets say, as every
-  build did, so the frame of an older build reads as it did. No sequence follows `u64::MAX`, so
+  build did, so the frame of an older build reads as it did. The copy of a prune and the copy of a
+  cut keep such a frame as the file holds it, because neither writes a frame again. No sequence follows `u64::MAX`, so
   behind a header base of `u64::MAX` every frame is damage of its sequence. A transaction reads
   only where writing it again gives the same octets, so a name compressed into a record reads as
   damage. The reader checks this record by record (ADR-171). It reads each record from a slice
@@ -1334,10 +1335,19 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   the file again first, and compares the digests. Where the file is missing or differs, it refuses
   and makes nothing, and the cut must be decided again. So the cut copies only frames that the
   decision checked. A file that cannot be read answers as unreadable.
-  - Step 1 writes the new journal to `updates.jnl.new` through `Journal::write_new`. Its header
-    keeps the header base of the journal it cuts, and names the point and that journal. The frames
-    up to the point follow. Each must write the checksum that it was read with. Where one does
-    not, the new file is taken away again, and the directory of the zone is synced.
+  - Step 1 writes the new journal to `updates.jnl.new` through `Journal::copy_new`. Its header
+    keeps the header base of the journal it cuts, and names the point and that journal. The copy
+    holds the header to the file it copies: the same zone, base and base checksum, and a cut of
+    its id at a point at or past its base. It reads each frame up to the point with `Frames` and
+    checks it as `journal::read` does, and keeps none. Then it writes the header and the octets
+    of those frames as the file holds them, syncs once, reads the file back and holds it to
+    those octets. A header that is not the cut, a frame that stops before the point, and a read
+    that differs make nothing, and a file made is taken away again. The writer writes no kept
+    frame again, so a frame that an older build wrote past `MAX_FRAME` is kept too, below, at or
+    past the floor. The build before wrote each kept frame again through `Journal::append`, and
+    the bound of the writer refused such a frame at each run, so only a remake was left (review
+    JFFP-008). Each kept frame is checked twice, by the decision and by the copy. The decision
+    stops at the first bad frame, and the octets after it stay in `updates.jnl.replaced` alone.
   - Step 2 is `record_journal_command` with `Replacement::Cut`, which writes the journal, its link
     and the audit row in one transaction. Steps 3 to 5 are those of the remake. Both commands
     share them in `put_in_place`.
