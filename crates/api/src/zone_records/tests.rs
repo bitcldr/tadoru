@@ -128,6 +128,77 @@ async fn other_lines_under_a_key_are_key_reused() {
     assert_eq!(changes(&manager).len(), 1, "nothing stored");
 }
 
+/// The schema of `name` in the document of the API, with the names of its members.
+fn members(document: &serde_json::Value, name: &str) -> Vec<String> {
+    document["components"]["schemas"][name]["properties"]
+        .as_object()
+        .unwrap_or_else(|| panic!("{name} has members"))
+        .keys()
+        .cloned()
+        .collect()
+}
+
+/// The document of the API names the problems of this route, and not the shared problem of the
+/// guard, for every answer the handler declares; the `422` names a schema with `first`. A real
+/// `key-reused` and a real `400` hold only members of their schemas (review of task 10, R10B-2,
+/// R10B-3).
+#[tokio::test]
+async fn the_document_names_the_problems_of_the_route() {
+    use utoipa::OpenApi as _;
+
+    let document = serde_json::to_value(crate::routes::ApiDoc::openapi()).unwrap();
+    let answers = &document["paths"]["/api/zones/{id}/records"]["post"]["responses"];
+    let schema = |code: &str| {
+        answers[code]["content"]["application/problem+json"]["schema"]["$ref"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{code} names a schema"))
+            .to_owned()
+    };
+    for code in ["400", "404", "409", "413", "415", "429", "500", "503"] {
+        assert_eq!(
+            schema(code),
+            "#/components/schemas/RecordProblem",
+            "the {code} of the route"
+        );
+    }
+    assert_eq!(schema("422"), "#/components/schemas/RecordRefusal");
+    // The guard still adds the answers that the handler does not declare, with its own problem.
+    assert_eq!(schema("401"), "#/components/schemas/Problem");
+    let refusal = members(&document, "RecordRefusal");
+    assert!(refusal.contains(&String::from("first")), "{refusal:?}");
+    // `first` is an answer or the string `pending`, so its schema names no one type: it is one of
+    // an object and the string `pending`, and the page says so (review of task 10, R10C-003).
+    let first = &document["components"]["schemas"]["RecordRefusal"]["properties"]["first"];
+    assert_eq!(first.get("type"), None, "{first}");
+    assert_eq!(first["oneOf"][0]["type"], "object", "{first}");
+    assert_eq!(
+        first["oneOf"][1]["enum"],
+        serde_json::json!(["pending"]),
+        "{first}"
+    );
+    assert!(
+        crate::reference::page().contains("| `first` | object or string | no | For `key-reused`"),
+        "the page names both kinds of `first`"
+    );
+
+    let (_dir, state, _manager) = four_zones_state(Role::Operator);
+    let router = bare(state);
+    let (status, _, _) = call(&router, post("static-zone", "k1", ADD)).await;
+    assert_eq!(status, StatusCode::OK);
+    let other = r#"{"add": ["other.static.test. 300 IN A 192.0.2.51"]}"#;
+    let (status, _, body) = call(&router, post("static-zone", "k1", other)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    for member in json(&body).as_object().unwrap().keys() {
+        assert!(refusal.contains(member), "{member} of {body}");
+    }
+    let problem = members(&document, "RecordProblem");
+    let (status, _, body) = call(&router, post("static-zone", "k2", r#"{"add": 1}"#)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    for member in json(&body).as_object().unwrap().keys() {
+        assert!(problem.contains(member), "{member} of {body}");
+    }
+}
+
 /// The kernel's word on the socket proves an operator for the route: the change lands, and the
 /// audit names the uid. On a TCP door it proves nobody, even on a router with no guard in front,
 /// and nothing is written.

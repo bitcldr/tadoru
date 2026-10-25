@@ -6064,6 +6064,7 @@ pub(crate) fn now_seconds() -> i64 {
         crate::zone_freeze::ThawAsked,
         crate::zone_checkpoint::Checkpointed,
         crate::zone_records::RecordProblem,
+        crate::zone_records::RecordRefusal,
         crate::zone_records::RecordsChanged,
         crate::zone_records::ChangeResult,
         crate::zone_records::LineOutcome,

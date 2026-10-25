@@ -1551,21 +1551,24 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | Answer | Body | Means |
 | --- | --- | --- |
 | 200 | [`RecordsChanged`](#schema-recordschanged) as `application/json` | The change landed, or every line was in effect already. The ETag is the version of the records after it. Carries `etag`. |
-| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, or the key or `If-Match` does not read (`bad-request`). Or the body is not one this route can use (`unreadable-body`): JSON that does not read, an unknown field, no line, or a line that is not one record with every name absolute, which `list`, `index` and `excerpt` name. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 400 | [`RecordProblem`](#schema-recordproblem) as `application/problem+json` | The id is not the id of a zone, or the key or `If-Match` does not read (`bad-request`). Or the body is not one this route can use (`unreadable-body`): JSON that does not read, an unknown field, no line, or a line that is not one record with every name absolute, which `list`, `index` and `excerpt` name. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 404 | [`RecordProblem`](#schema-recordproblem) as `application/problem+json` | This server holds no zone with this id (`not-held`), kept under the key |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 409 | [`RecordProblem`](#schema-recordproblem) as `application/problem+json` | The records moved since the version of `If-Match` (`version-moved`), or the zone is off (`zone-off`), frozen (`zone-frozen`), at its files with nothing that marks its updates (`zone-listed`), or without its journal (`journal-lost`). Each is kept under the key |
-| 413 | [`Problem`](#schema-problem) as `application/problem+json` | More than 1,000 lines and `set_ttl` items (`too-many-lines`). Or: The body passes the limit of this route, 1 MiB (`body-too-large`). |
+| 413 | [`RecordProblem`](#schema-recordproblem) as `application/problem+json` | More than 1,000 lines and `set_ttl` items (`too-many-lines`). Or: The body passes the limit of this route, 1 MiB (`body-too-large`). |
 | 415 | [`RecordProblem`](#schema-recordproblem) as `application/problem+json` | The body is not sent as `application/json` (`wrong-content-type`) |
-| 422 | [`RecordProblem`](#schema-recordproblem) as `application/problem+json` | A rule refuses the change, which `rule` names, with the line where one caused it: of the request alone (`named-twice`, `two-lifetimes`, `soa`, `aname`, `signer-type`, `replaces-itself`), kept nowhere, or of the zone (`kind`, `outside-zone`, `turned-off`, `absent`, `two-lifetimes`, `lifetime-differs`, `replaces-record`, `cname-beside-data`, `data-at-cname`, `last-apex-ns`, `broken`, `change-too-large`, `too-large`, `cross-file`), kept under the key. Or the key names other lines (`key-reused`), with the first answer in `first` |
-| 429 | [`Problem`](#schema-problem) as `application/problem+json` | A quota of changes in 24 hours is full (`over-quota`). `Retry-After` says when its oldest change leaves the window. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Carries `retry-after`. |
+| 422 | [`RecordRefusal`](#schema-recordrefusal) as `application/problem+json` | A rule refuses the change, which `rule` names, with the line where one caused it: of the request alone (`named-twice`, `two-lifetimes`, `soa`, `aname`, `signer-type`, `replaces-itself`), kept nowhere, or of the zone (`kind`, `outside-zone`, `turned-off`, `absent`, `two-lifetimes`, `lifetime-differs`, `replaces-record`, `cname-beside-data`, `data-at-cname`, `last-apex-ns`, `broken`, `change-too-large`, `too-large`, `cross-file`), kept under the key. Or the key names other lines (`key-reused`), with the first answer in `first` |
+| 429 | [`RecordProblem`](#schema-recordproblem) as `application/problem+json` | A quota of changes in 24 hours is full (`over-quota`). `Retry-After` says when its oldest change leaves the window. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. Carries `retry-after`. |
 | 500 | [`RecordProblem`](#schema-recordproblem) as `application/problem+json` | The change did not land, or its outcome is not known: `not-in-journal`, `unknown`, `append-refused` and `unreplayable`, kept under the key. Or a defect of this server, kept nowhere: `row-unread`, `key-collision`, `start-refused` or `internal` |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The change cannot go in now, and nothing is kept: an earlier change has not settled (`unsettled`, with its `command`), a change under this key waits for a start (`recovery-owed`), the audit is full (`audit-full`), too many changes wait or are being read (`too-many-changes`), the change did not settle in the write timeout (`still-writing`), no command id was free (`ids-taken`), the server is stopping (`stopping`), or the zone or the server cannot take it now (`unavailable`). Send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Carries `retry-after`. |
+| 503 | [`RecordProblem`](#schema-recordproblem) as `application/problem+json` | The change cannot go in now, and nothing is kept: an earlier change has not settled (`unsettled`, with its `command`), a change under this key waits for a start (`recovery-owed`), the audit is full (`audit-full`), too many changes wait or are being read (`too-many-changes`), the change did not settle in the write timeout (`still-writing`), no command id was free (`ids-taken`), the server is stopping (`stopping`), or the zone or the server cannot take it now (`unavailable`). Send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Carries `retry-after`. |
 
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \
+  -H 'idempotency-key: add-www-1' \
+  -H 'content-type: application/json' \
+  -d '{"add":["www.example.com. IN A 192.0.2.10"],"remove":["old.example.com. 300 IN A 192.0.2.9"]}' \
   http://localhost/api/zones/{id}/records
 ```
 
@@ -3614,6 +3617,26 @@ the route, the command where the answer names one, and the line where one line c
 | `list` | string | no | The list of the line that caused the problem: `add`, `remove`, `turn_off`, `turn_on` or `set_ttl`. |
 | `rule` | string | no | The rule that the request breaks, where the problem is a rule of the route. |
 | `status` | integer | yes | The HTTP status. |
+| `title` | string | yes | The same sentence for every failure of this kind. |
+| `type` | string | yes | A stable identifier for the kind of failure, as a relative reference. |
+
+<a id="schema-recordrefusal"></a>
+
+### RecordRefusal
+
+The `422` of this route. A rule refuses the change, and `rule` names it. Or the key names a
+request with other lines (`key-reused`), and `first` holds the first answer of the key.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `command` | string | no | The command of a refusal that the key keeps, and of the first request under the key for `key-reused`. |
+| `detail` | string | yes | What went wrong with this request. |
+| `excerpt` | string | no | The line, cut at the last character boundary at or before octet 200. |
+| `first` | object or string | no | For `key-reused`: the first answer of the key, as `{"status": <status>, "body": <its body>}`, or the string `pending` where it has not settled. |
+| `index` | integer | no | The index of that line in its list, in the order sent. |
+| `list` | string | no | The list of the line that caused the refusal. |
+| `rule` | string | no | The rule that refuses the change. Absent for `key-reused`, where the key, and not the request, is at fault. |
+| `status` | integer | yes | The HTTP status, 422. |
 | `title` | string | yes | The same sentence for every failure of this kind. |
 | `type` | string | yes | A stable identifier for the kind of failure, as a relative reference. |
 
