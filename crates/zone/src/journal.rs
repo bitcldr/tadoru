@@ -57,20 +57,43 @@ pub const MAX_FRAME: usize = 512 * 1024 * 1024;
 // A frame at the most says its length in four octets, on every target.
 const _: () = assert!(MAX_FRAME - layout::LENGTH <= u32::MAX as usize);
 
-/// The bound of [`Transaction::write`]: [`MAX_FRAME`], or the smaller bound that a test sets.
+/// The bound of [`Transaction::write`]: [`MAX_FRAME`], or the smaller bound that a test sets. A
+/// test can only lower it, so no build writes a frame past [`MAX_FRAME`].
 fn writer_bound() -> usize {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(bound) = WRITER_BOUND.with(std::cell::Cell::get) {
-        return bound;
+        return bound.min(MAX_FRAME);
     }
     MAX_FRAME
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     /// Set by a test to hold the writer to fewer octets than [`MAX_FRAME`], so a test tells the
     /// bound of the writer from the reader with a frame of a few records.
     static WRITER_BOUND: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Run `run` with the writer of this thread held to `bound` octets of a frame, or to
+/// [`MAX_FRAME`] where `bound` is larger, and give the bound before it back when `run` returns or
+/// panics. For a test of another crate that needs a frame past the bound of the writer without a
+/// frame of 512 MiB, such as the cut of `config` (review JFFP-008). The feature `test-support`
+/// turns it on, which a crate names in its `[dev-dependencies]` alone.
+#[cfg(any(test, feature = "test-support"))]
+pub fn with_writer_bound<T>(bound: usize, run: impl FnOnce() -> T) -> T {
+    /// Gives the bound before it back on its drop, a panic included.
+    struct Held(Option<usize>);
+    impl Drop for Held {
+        fn drop(&mut self) {
+            WRITER_BOUND.with(|held| held.set(self.0));
+        }
+    }
+    let _held = Held(WRITER_BOUND.with(|held| held.replace(Some(bound))));
+    run()
+}
+
+#[cfg(test)]
+thread_local! {
     /// The largest capacity of the buffer in which the check of form writes a record again, since
     /// a test set it to zero, so a test sees that the check holds one record and not a frame.
     static SCRATCH_HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -2772,6 +2795,42 @@ mod tests {
         let reading = reading.unwrap();
         assert_eq!(reading.transactions.len(), 2);
         assert_eq!(reading.end, End::Whole);
+    }
+
+    /// A test of another crate holds the writer to a smaller bound while a closure runs
+    /// (`with_writer_bound`). The small change of [`FIXTURE`] takes 130 octets, so it is written
+    /// under a bound of 130 and refused under 129. The bound before comes back when the closure
+    /// returns, nested or after a panic. A bound past [`MAX_FRAME`] holds [`MAX_FRAME`], so no test
+    /// raises it (review JFFP-008, plan pass CBP-006).
+    #[test]
+    fn a_test_of_another_crate_runs_under_a_smaller_bound() {
+        let mut small = transaction(42);
+        small.removed = Vec::new();
+        small.added.truncate(1);
+        let write = |small: &Transaction| {
+            let mut out = Vec::new();
+            small.write(&mut out).map(|_| out.len())
+        };
+        let refused = Err(JournalError::TooLong { octets: 122 });
+        assert_eq!(with_writer_bound(130, || write(&small)), Ok(130));
+        assert_eq!(with_writer_bound(129, || write(&small)), refused);
+        let (inner, outer) = with_writer_bound(130, || {
+            let inner = with_writer_bound(129, || write(&small));
+            (inner, write(&small))
+        });
+        assert_eq!((inner, outer), (refused.clone(), Ok(130)));
+        assert_eq!(writer_bound(), MAX_FRAME);
+        let panicked = std::panic::catch_unwind(|| {
+            with_writer_bound::<()>(129, || panic!("a test that fails under the bound"))
+        });
+        assert!(panicked.is_err());
+        assert_eq!(writer_bound(), MAX_FRAME);
+        assert_eq!(with_writer_bound(usize::MAX, writer_bound), MAX_FRAME);
+        assert_eq!(with_writer_bound(MAX_FRAME + 1, writer_bound), MAX_FRAME);
+        assert_eq!(
+            with_writer_bound(MAX_FRAME - 1, writer_bound),
+            MAX_FRAME - 1
+        );
     }
 
     /// The public writer writes a frame of exactly 512 MiB and refuses one octet more: 8,190

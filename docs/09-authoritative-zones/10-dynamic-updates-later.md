@@ -160,17 +160,67 @@ the design of each stays in `05-dynamic-updates.md`.
       records of every type that `dns-proto` reads.
 - [x] The decoded size, 5 of 5: the benchmark of the readers of a journal, before and after, with
       their peaks of memory, in `docs/99-reference/benchmarks.md`.
+- [x] A cut that keeps a frame past `MAX_FRAME`, 1 of 7: a test of another crate runs a closure
+      under a smaller bound of the writer of a journal (`zone::journal::with_writer_bound`, feature
+      `test-support`). The bound only goes down, and the bound before comes back when the closure
+      returns or panics. A crate names the feature in its `[dev-dependencies]` alone. Before this
+      task, a cut whose point keeps a frame past `MAX_FRAME` failed at each run:
+      `Journal::write_new` wrote each kept frame again with the writer, whose bound refuses it.
+      That matters where the frame is at or below the floor of the running revision, which a cut
+      must keep, so only a remake was left (review JFFP-008 of the decoded size). Tests: a frame
+      one octet past the bound is refused and one at it is written, and the bound comes back after
+      the closure, nested or after a panic. A bound past `MAX_FRAME` gives `MAX_FRAME` (plan pass
+      CBP-006).
+- [ ] A cut that keeps a frame past `MAX_FRAME`, 2 of 7: the cut refuses a point past `i64::MAX`,
+      the highest sequence that the ledger records, before it says anything. The copy of 3 of 7
+      drops the check of `Journal::append`, so the ledger would refuse such a cut at each run (plan
+      pass CBP-002). The base needs no check of its own: the file holds the floor, and the ledger
+      or the record of a revision holds the floor as an `i64`. Test: a journal at base
+      `i64::MAX - 1` with whole frames up to `i64::MAX + 1` is refused at its last good frame, and
+      is cut at `i64::MAX`.
+- [ ] A cut that keeps a frame past `MAX_FRAME`, 3 of 7: the cut copies each kept frame as the file
+      holds it (`Journal::copy_new`), as the prune does, and writes none again. It reads each frame
+      up to its point with `Frames` and its checks, and keeps none. Then it writes the header and
+      the octets of those frames, syncs once, reads the new file back, and holds it to those octets.
+      A header that is not a cut of the file, a frame that stops before the point, and a read that
+      differs make nothing. So a frame that an older build wrote past `MAX_FRAME` no longer stops a
+      cut, below, at or past the floor. The decision stops at the first bad frame, and the octets
+      after it stay in `updates.jnl.replaced` alone (plan pass CBP-007). Tests: a cut that keeps a
+      frame past the bound of the writer below the floor, at it and past it, then a start and an
+      update, with the refusal of the writer as the control. The copy of such a frame holds its
+      octets, where the writer refuses it.
+- [ ] A cut that keeps a frame past `MAX_FRAME`, 4 of 7: `Journal::write_new` writes a new journal
+      with no frame, and `JournalFileError::Copied` goes, so no caller writes the frames of a file
+      again through the writer (plan pass CBP-004). A test that wrote frames to a new journal
+      copies them with `Journal::copy_new`.
+- [ ] A cut that keeps a frame past `MAX_FRAME`, 5 of 7: `finish_journal` reads the header alone of
+      an `updates.jnl.new` that no row names, before it moves it aside. A copy that a crash cut
+      short can be as long as the journal it copies, each frame up to 4 GiB, and the read took it
+      whole (plan pass CBP-001, review RCB-004). Tests: a sparse
+      `.new` of 1 TiB goes aside, and a copy cut short inside a frame goes aside at the next run,
+      which cuts again with one audit row.
+- [ ] A cut that keeps a frame past `MAX_FRAME`, 6 of 7: a cut or a remake whose new journal fails
+      before the ledger records anything says that nothing was recorded, and that a run again
+      decides afresh. A record of the ledger that fails says that the ledger may hold it or not, so
+      a run again finishes it or decides afresh. A later step that fails says that the next run
+      finishes it. Each command says what it drops once the new journal is made. The error of a run
+      that fails at its record or after it says that too, with the commands that wait, because the
+      run that finishes the work names only the new journal and the point (plan pass CBP-003,
+      review RCB-001, RCB-002). Tests: with the hooks `config::fail_next_new_journal_for_tests` and
+      `config::fail_journal_step_for_tests`, the cut and the remake fail at the write of the new
+      journal, at the record, after it, and after the placement. Each says its words, and a run
+      again finishes the work or decides afresh, with one audit row.
+- [ ] A cut that keeps a frame past `MAX_FRAME`, 7 of 7: tests of a copy that makes nothing: each
+      header that is not the cut, a source of another zone, a point past the whole frames, a
+      damaged or short frame before it, and a read that differs (plan pass CBP-005). Tests over
+      drawn journals, with a raised base, a damaged or short frame, junk after the frames, and a
+      smaller bound of the writer: `Journal::copy_new` writes the header of the cut and the octets
+      of the journal up to its point, or makes nothing.
 - [ ] An audit of every caller of `journal::read` outside the tests. Each gets a reading that gives
       what it takes, without the records. That can be the header, the end, the sequences, the kinds,
       the serials, the commands or the digests. The replay and the checkpoint keep the full reading. Today each
       caller holds every record of the journal at once, and most take none (review JFFP-007 of the
       decoded size). Not part of the decoded size.
-- [ ] A cut whose point keeps a frame past `MAX_FRAME` fails. `Journal::write_new` writes each kept
-      frame again with the writer, whose bound refuses it, so the cut stays unfinished. This matters
-      where the frame is at or below the floor of the running revision, which a cut must keep. Then
-      only a remake is left. A frame above the floor can be cut before it, as now. Look at a copy of
-      the kept frames as the file holds them, once read and checked. The prune copies them so
-      (review JFFP-008 of the decoded size). Not part of the decoded size.
 - [x] The check of a pruned journal, 1 of 4: a reading under the lock takes a new head of a zone
       only where the journal holds what this process wrote: where this process holds a head `At` of
       the journal of the file, the file ends at its place and holds its history. Otherwise it
