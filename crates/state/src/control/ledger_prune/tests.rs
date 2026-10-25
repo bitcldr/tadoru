@@ -271,6 +271,14 @@ fn used(dir: &std::path::Path) -> ControlStore {
 
 /// What undoes each migration of the prune, newest first, to take a ledger back to `version`.
 fn back_to(connection: &rusqlite::Connection, version: usize) {
+    if version < 16 {
+        connection
+            .execute_batch(
+                "ALTER TABLE commands DROP COLUMN changes;
+                 DELETE FROM schema_version WHERE version = 16;",
+            )
+            .unwrap();
+    }
     if version < 15 {
         connection.execute_batch(super::MIGRATION_13).unwrap();
         connection
@@ -482,8 +490,12 @@ fn migration_15_drops_the_index_of_13_alone() {
         objects,
         "the ledger is at version 14"
     );
-    let store = ControlStore::open(dir.path()).unwrap();
-    let connection = store.lock_for_tests();
+    let connection = super::super::open(
+        &dir.path().join(FILE),
+        super::super::Durability::Flush,
+        &super::super::MIGRATIONS[..15],
+    )
+    .unwrap();
     assert_eq!(snapshot(&connection), rows);
     let old = objects
         .iter()
@@ -509,7 +521,7 @@ fn a_build_before_14_refuses_a_ledger_of_this_build() {
         matches!(
             refused,
             Err(StoreError::SchemaFromTheFuture {
-                found: 15,
+                found: 16,
                 known: 13,
                 ..
             })

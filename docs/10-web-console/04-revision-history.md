@@ -169,8 +169,36 @@ write, so a dry run writes nothing. So a refused change keeps it too. A failure 
 logged and does not fail the command: the row is a record for a reader, and the configuration does
 not depend on it. The text is TOML, which `config` writes and reads and `state` keeps as opaque
 text, the way it keeps the record of a generation. `control.sqlite` gains a column, `changes TEXT`,
-in migration 9. `ALTER TABLE ADD COLUMN` touches no row, so the migration costs the same for any
-size of history. A row of an older version has none.
+in migration 16. This file first said migration 9, and migrations 9 to 15 went to the record
+changes (ADR-095) and the prune of the ledger (ADR-157, ADR-166), which landed first.
+`ALTER TABLE ADD COLUMN` touches no row, so the migration costs the same for any size of history.
+A row of an older version has none.
+
+What was built: `ConfigManager::write_changes`, in `crates/config/src/command/row_changes.rs`. It
+runs `changes_between` on the digests alone first, which gives the bounded list of files. Then
+each listed file of settings takes its running text, through the reader that holds it to its
+record, one file at a time, so the save holds one running text beside its set. The plan pass found
+that holding all of them could take 64 times 4 MiB. Where the record of the running revision does
+not read, which only a rollback gets past step 1 with, the row gets no `changed`, and a warning is
+logged. `ControlStore::set_changes` writes once, and only while the row is at `received`, so
+nothing rewrites what a revision changed afterwards. It refuses a text over 64 KiB
+(`MAX_CHANGES_BYTES`) and the id of a record change. The column lives and goes with the row of its
+command, and only the reads of the history and of one command select it: the audit, the last
+failure and the recovery do not.
+
+The review found a name with no bound: one refused `PUT` with a key of 200 KiB kept it in its row,
+and a page of 1000 rows could hold 256 MiB. So `changes_between` drops a name longer than 256
+bytes (`Changes::MAX_NAME_BYTES`) and counts it in `more_settings`. It does not cut the name,
+because a cut name names no setting, and the difference route gives it whole. A text that is still
+over 64 KiB, as names that TOML escapes several times over can make it, is written again with the
+files alone, so the row still names each file. Where long paths keep even that over the bound,
+the last files go one at a time into `more`, so the row always fits.
+
+The review also found the whole next set hashed once more under the lock. A payload that builds on
+the running files takes the digest of the record for each path that it does not name, since step 1
+checked that directory against its record (`verified_base`), and hashes only the paths that it
+names. A checkpoint hashes its `records.zone` alone. A rollback, whose set is another revision's,
+hashes every file. In the tests, each save holds this answer to the hash of the whole set.
 
 The bounds keep a row small: 64 files, then `more`, and 32 settings per file, then
 `more_settings`. A revision that adds a thousand zones still writes one short row.
@@ -314,9 +342,9 @@ the build. It also updates the manual page that names the route.
       rollback cannot reach it".
 - [x] `changes_between` in `crates/config/src/changes.rs`, with `Side`, `Changes`, the bounds and
       the TOML form, and its tests.
-- [ ] `control.sqlite` migration 9, `ControlStore::set_changes`, the write between step 1 and step 2
-      of the save, which the dry run skips (needs task 12 of `03-settings-forms.md`, the three steps
-      of the save), and `changed` in `Revision`. `docs/00-project/05-storage-layout.md` says that
+- [x] `control.sqlite` migration 16, `ControlStore::set_changes`, the write between step 1 and
+      step 2 of the save, which the dry run skips (needs task 12 of `03-settings-forms.md`, the
+      three steps of the save), and `changed` in `Revision`. `docs/00-project/05-storage-layout.md` says that
       the row of a command holds what it changed, by file and setting. `manual/api.md` written
       again.
 - [ ] `GET /api/revisions/{revision}/difference` with `Difference`, its pages, the reads by digest,

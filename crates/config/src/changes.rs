@@ -71,27 +71,28 @@ impl<'a> Side<'a> {
     }
 }
 
-/// What changed in the files of one revision, bounded, as the row of a command keeps it.
-///
-/// Its TOML form, from [`Changes::to_text`], is what `control.sqlite` keeps:
-///
-/// ```toml
-/// more = 3
-///
-/// [[files]]
-/// file = "server.toml"
-/// change = "replaced"
-/// settings = ["max_retries", "zones.retry"]
-///
-/// [[files]]
-/// file = "zones/home-arpa/records.zone"
-/// change = "replaced"
-/// ```
+/// What changed in the files of one revision: each file, and the settings of each, by name and
+/// with no value. At most 64 files, and 32 settings for each file.
+//
+// Its TOML form, from `Changes::to_text`, is what `control.sqlite` keeps:
+//
+// ```toml
+// more = 3
+//
+// [[files]]
+// file = "server.toml"
+// change = "replaced"
+// settings = ["max_retries", "zones.retry"]
+//
+// [[files]]
+// file = "zones/home-arpa/records.zone"
+// change = "replaced"
+// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct Changes {
-    /// The files that changed, in the order of their paths, at most [`Changes::MAX_FILES`].
+    /// The files that changed, in the order of their paths, at most 64.
     pub files: Vec<FileChange>,
-    /// How many files past the first [`Changes::MAX_FILES`] changed. Absent at 0.
+    /// How many files past the first 64 changed. Absent at 0.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub more: u64,
 }
@@ -102,16 +103,18 @@ pub struct FileChange {
     /// The path in the config root.
     #[schema(value_type = String)]
     pub file: PathBuf,
+    /// `added`, `replaced` or `removed`.
     pub change: Change,
     /// The settings that differ, by dotted name, for a file of settings whose texts both read as
     /// TOML. A table that one side alone holds gives its keys, or its own name where it is empty,
     /// because an empty table can mean something, as an empty `[update.aging]` turns aging on. An
-    /// empty list means that only comments or the layout changed. Absent for a master file, and
-    /// for a file whose text did not read.
+    /// empty list means that only comments or the layout changed. Absent for a master file, for a
+    /// file whose text did not read, and where the names did not fit in the row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub settings: Option<Vec<String>>,
-    /// How many settings past the first [`Changes::MAX_SETTINGS`] differ. Absent at 0.
+    /// How many settings past the first 32 differ, with each name longer than 256 bytes. Absent
+    /// at 0.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub more_settings: u64,
 }
@@ -143,6 +146,20 @@ impl Changes {
 
     /// How many settings a row names for one file.
     pub const MAX_SETTINGS: usize = 32;
+
+    /// The longest name of a setting that a row names, in bytes. A longer one is counted in
+    /// `more_settings`, so one refused change with a huge key keeps a short row.
+    pub const MAX_NAME_BYTES: usize = 256;
+
+    /// This, with the files alone: no file names its settings. The form that a row keeps where
+    /// the names do not fit in it.
+    pub fn without_settings(mut self) -> Self {
+        for file in &mut self.files {
+            file.settings = None;
+            file.more_settings = 0;
+        }
+        self
+    }
 
     /// The TOML form, which `state` keeps as opaque text.
     pub fn to_text(&self) -> Result<String, ConfigError> {
@@ -202,11 +219,15 @@ pub fn changes_between(before: &Side<'_>, after: &Side<'_>) -> Changes {
         else {
             continue;
         };
-        if let Some(settings) = &mut file.settings
-            && settings.len() > Changes::MAX_SETTINGS
-        {
-            file.more_settings = (settings.len() - Changes::MAX_SETTINGS) as u64;
+        if let Some(settings) = &mut file.settings {
+            // A name past the bound is dropped and counted, not cut: a cut name names no
+            // setting, and the difference of a rollback gives it whole.
+            let named = settings.len();
+            settings.retain(|name| name.len() <= Changes::MAX_NAME_BYTES);
+            let long = named - settings.len();
+            let over = settings.len().saturating_sub(Changes::MAX_SETTINGS);
             settings.truncate(Changes::MAX_SETTINGS);
+            file.more_settings = (long + over) as u64;
         }
         changes.files.push(file);
     }
@@ -490,6 +511,36 @@ mod tests {
         let expected: Vec<String> = (0..32).map(|i| format!("s{i:02}")).collect();
         assert_eq!(file.settings, Some(expected));
         assert_eq!(file.more_settings, 8);
+    }
+
+    /// A name past 256 bytes is dropped and counted, and the bound of 32 counts what stays: a
+    /// name of 256 bytes is kept whole. `file_change` keeps the long name.
+    #[test]
+    fn a_long_name_is_counted_and_not_kept() {
+        let long = "k".repeat(Changes::MAX_NAME_BYTES + 1);
+        let edge = "e".repeat(Changes::MAX_NAME_BYTES);
+        let text =
+            |value: u32| format!("{long} = {value}\n{edge} = {value}\nmax_retries = {value}\n");
+        let (before, after) = (text(1), text(2));
+        let file = one(&[("server.toml", &before)], &[("server.toml", &after)]);
+        assert_eq!(settings(&file), [edge.as_str(), "max_retries"]);
+        assert_eq!(file.more_settings, 1);
+        let whole = file_change(
+            Path::new("server.toml"),
+            Some(before.as_bytes()),
+            Some(after.as_bytes()),
+        )
+        .expect("a change");
+        assert!(whole.settings.expect("settings").contains(&long));
+
+        // 40 short names and one long one: 32 kept, 8 over and 1 long.
+        let (before, after) = (
+            forty(1) + &format!("{long} = 1\n"),
+            forty(2) + &format!("{long} = 2\n"),
+        );
+        let file = one(&[("server.toml", &before)], &[("server.toml", &after)]);
+        assert_eq!(file.settings.as_ref().map(Vec::len), Some(32));
+        assert_eq!(file.more_settings, 9);
     }
 
     #[test]

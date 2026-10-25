@@ -2051,7 +2051,15 @@ are their own operations, and they use neither `If-Match` nor an idempotency key
   row that says `failed` is refused with "revision N failed, so a rollback cannot reach it". The
   server keeps the 10 configurations before the one that runs. The list comes one page at a time,
   newest first: 200 rows by default, and `limit` takes 1 to 1000. To read an older page, send the
-  smallest `revision` of a page as `before`. An empty page is the end of the history.
+  smallest `revision` of a page as `before`. An empty page is the end of the history. Each row
+  names what it changed in `changed`: each file, with `added`, `replaced` or `removed`, and the
+  settings of a settings file, such as `zones.retry`, by name and with no value. An empty list of
+  settings means that only comments or the layout changed. A refused change names what it tried
+  to change. `changed` is absent for a row recorded by a version before 10.04, for a change
+  refused before it built a set of files (such as a stale `If-Match`), and where the server could
+  not record it, which it logs as a warning. A row names at most 64 files and 32 settings of each,
+  and `more` and `more_settings` count the rest. A setting whose name is longer than 256 bytes is
+  counted and not named.
 - A change that writes what is already there is not a change. The answer names the
   revision that already holds it, and no new revision is made. That covers a `PUT` and a
   `PATCH` sent without an idempotency key, and `tadoru config apply`. A rollback always
