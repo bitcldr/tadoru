@@ -40,6 +40,8 @@ pub fn router() -> Router<ApiState> {
             get(read_server).patch(patch_server).put(replace_server),
         )
         .route("/node", get(read_node).patch(patch_node).put(replace_node))
+        .route("/server/check", post(crate::dry_run::check_server))
+        .route("/node/check", post(crate::dry_run::check_node))
         .route("/revisions", get(revisions))
         .route("/revisions/{revision}/rollback", post(rollback))
         .route("/accounts", get(read_accounts).post(create_account))
@@ -113,6 +115,8 @@ pub const PATHS: &[&str] = &[
     "/api/openapi.json",
     "/api/server",
     "/api/node",
+    "/api/server/check",
+    "/api/node/check",
     "/api/accounts",
     "/api/accounts/{account}",
     "/api/accounts/{account}/password",
@@ -5872,6 +5876,8 @@ pub(crate) fn now_seconds() -> i64 {
         read_node,
         patch_node,
         replace_node,
+        crate::dry_run::check_server,
+        crate::dry_run::check_node,
         read_accounts,
         create_account,
         patch_account,
@@ -5931,6 +5937,7 @@ pub(crate) fn now_seconds() -> i64 {
         ClientGroup,
         Revision,
         Applied,
+        crate::dry_run::CheckedChange,
         Problem,
         setup_token::SetupState,
         Setup,

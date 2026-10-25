@@ -24,6 +24,7 @@ pub mod auth;
 pub mod cache;
 #[cfg(any(feature = "console", test))]
 pub mod console;
+pub mod dry_run;
 mod entity_tag;
 pub mod guard;
 pub mod info;
@@ -943,6 +944,9 @@ pub(crate) mod testing {
     /// A write path that a test can hold: the check before a generation is published counts
     /// itself in `entered`, then waits while `held` is set. A test waits on `entered` to know that
     /// a change holds the lock of the applier, rather than on time.
+    ///
+    /// While `refusing` is set, both halves of the preflight refuse a set with `max_retries = 7`,
+    /// as the binary refuses a certificate file that does not read, for a test of the dry run.
     #[derive(Debug, Default)]
     pub(crate) struct Hold {
         pub(crate) held: std::sync::atomic::AtomicBool,
@@ -951,6 +955,19 @@ pub(crate) mod testing {
         /// clears this. The check runs before the stage, so that change stages and then fails to
         /// write the pointer: a change refused after its stage, whose row says `failed`.
         pub(crate) pointer_in_the_way: std::sync::atomic::AtomicBool,
+        pub(crate) refusing: std::sync::atomic::AtomicBool,
+    }
+
+    impl Hold {
+        /// The refusal of the preflight where `refusing` is set, of both halves alike.
+        fn refusal(&self, snapshot: &config::Snapshot) -> Result<(), String> {
+            if self.refusing.load(std::sync::atomic::Ordering::SeqCst)
+                && snapshot.server.max_retries() == 7
+            {
+                return Err(String::from("the certificate file does not read"));
+            }
+            Ok(())
+        }
     }
 
     /// The same, with a write path that `hold` can hold. For a test of what a route answers while
@@ -979,11 +996,12 @@ pub(crate) mod testing {
 
         let live = Arc::new(Live::starting());
         let pointer = roots.state.path.join("generations").join("current");
+        let checking = Arc::clone(&hold);
         let manager = Arc::new(
             ConfigManager::open(&roots)
                 .unwrap()
                 .with_live(Arc::clone(&live))
-                .with_preflight(Box::new(move |_| {
+                .with_preflight(Box::new(move |snapshot| {
                     hold.entered
                         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     if hold
@@ -996,8 +1014,9 @@ pub(crate) mod testing {
                     while hold.held.load(std::sync::atomic::Ordering::SeqCst) {
                         std::thread::sleep(std::time::Duration::from_millis(1));
                     }
-                    Ok(())
-                })),
+                    hold.refusal(snapshot)
+                }))
+                .with_check(Box::new(move |snapshot| checking.refusal(snapshot))),
         );
         manager.adopt(100).unwrap();
 

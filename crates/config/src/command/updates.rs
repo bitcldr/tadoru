@@ -7226,7 +7226,7 @@ pub(super) mod tests {
             ("11", "max_retries"),
             ("7", "the certificate does not read"),
         ] {
-            let checked = invalid(manager.check(&set("dry", value), 200));
+            let checked = invalid(manager.check(&set("dry", value), true, 200).outcome);
             assert!(checked.contains(says), "{checked}");
             assert_eq!(invalid(manager.submit(set(value, value), 200)), checked);
         }
@@ -7238,7 +7238,7 @@ pub(super) mod tests {
         other.tags[0].record[0] ^= 1;
         stale.revision = Some(other);
         for answer in [
-            manager.check(&stale, 210).map(drop),
+            manager.check(&stale, true, 210).outcome.map(drop),
             manager.submit(stale, 210).map(drop),
         ] {
             let said = format!("revision {current}");
@@ -7248,7 +7248,7 @@ pub(super) mod tests {
             );
         }
 
-        let checked = manager.check(&set("dry", "4"), 220).unwrap();
+        let checked = manager.check(&set("dry", "4"), true, 220).outcome.unwrap();
         let crate::CheckedChange::Passed { revision, .. } = checked else {
             panic!("the good change did not pass: {checked:?}");
         };
@@ -7258,7 +7258,9 @@ pub(super) mod tests {
             setting: "udp_workers".into(),
             value: "3".into(),
         };
-        let checked = manager.check(&super::super::tests::command("dry", workers), 220);
+        let checked = manager
+            .check(&super::super::tests::command("dry", workers), true, 220)
+            .outcome;
         let Ok(crate::CheckedChange::Passed { node, .. }) = checked else {
             panic!("the change of node.toml did not pass: {checked:?}");
         };
@@ -7275,7 +7277,7 @@ pub(super) mod tests {
             manager.generations.current().unwrap(),
             Some(applied.revision)
         );
-        let again = manager.check(&set("dry", "4"), 230).unwrap();
+        let again = manager.check(&set("dry", "4"), true, 230).outcome.unwrap();
         assert!(
             matches!(again, crate::CheckedChange::Unchanged { revision } if revision == applied.revision),
             "{again:?}"
@@ -7297,8 +7299,15 @@ pub(super) mod tests {
             "server.toml",
             "[[forward]]\nsuffix = \"iot.example.test\"\nto = [\"192.0.2.53\"]\n",
         );
-        let checked =
-            invalid(manager.check(&super::super::tests::command("dry", forward.clone()), 260));
+        let checked = invalid(
+            manager
+                .check(
+                    &super::super::tests::command("dry", forward.clone()),
+                    true,
+                    260,
+                )
+                .outcome,
+        );
         assert!(checked.contains("forward"), "{checked}");
         let saved = manager.submit(super::super::tests::command("forward", forward), 260);
         assert_eq!(invalid(saved), checked);
@@ -7311,15 +7320,22 @@ pub(super) mod tests {
                 head,
             },
         ] {
-            let refused =
-                invalid(manager.check(&super::super::tests::command("dry", payload), 270));
+            let refused = invalid(
+                manager
+                    .check(&super::super::tests::command("dry", payload), true, 270)
+                    .outcome,
+            );
             assert!(
                 refused.contains("a dry run checks a change of the files"),
                 "{refused}"
             );
         }
         // A payload that makes no revision meets the words of its save.
-        let checked = invalid(manager.check(&command("u2", add("b", 2)), 280));
+        let checked = invalid(
+            manager
+                .check(&command("u2", add("b", 2)), true, 280)
+                .outcome,
+        );
         assert!(
             checked.contains("an update of a zone changes no file"),
             "{checked}"
@@ -7332,7 +7348,7 @@ pub(super) mod tests {
         // A manager that is stopping refuses both.
         manager.close();
         for answer in [
-            manager.check(&set("dry", "5"), 290).map(drop),
+            manager.check(&set("dry", "5"), true, 290).outcome.map(drop),
             manager.submit(set("closed", "5"), 290).map(drop),
         ] {
             assert!(matches!(answer, Err(CommandError::Stopping)), "{answer:?}");
@@ -7340,6 +7356,9 @@ pub(super) mod tests {
 
         // A thaw whose append failed waits for the start, and holds back both.
         let (dir, manager, _live, frozen) = frozen_serving();
+        // A command in the ledger, whose key the thaw that waits still holds back, as the record
+        // of its save comes after the thaw.
+        manager.submit(set("early", "3"), 390).unwrap();
         std::fs::write(
             root_records(&dir),
             records_at(frozen.serial + 1, "new IN A 192.0.2.9\n"),
@@ -7355,12 +7374,193 @@ pub(super) mod tests {
                 crate::ThawSerial::AsWritten,
             )
             .unwrap();
-        let checked = invalid(manager.check(&set("dry", "5"), 410));
+        let checked = invalid(manager.check(&set("dry", "5"), true, 410).outcome);
         assert!(
             checked.contains("a thaw of zone example-test waits for the start to append it"),
             "{checked}"
         );
         assert_eq!(invalid(manager.submit(set("waiting", "5"), 410)), checked);
+        assert_eq!(
+            invalid(manager.check(&set("early", "3"), false, 410).outcome),
+            checked
+        );
+        assert_eq!(invalid(manager.submit(set("early", "3"), 410)), checked);
+    }
+
+    /// A dry run for a save with a key answers as that save (DRY-001): a key that names a command
+    /// gets the answer of its repeat, applied or refused, and a key that names none runs every
+    /// check, though the change writes what runs, where the dry run without a key answers
+    /// unchanged. It records nothing, so the save of a key that a dry run checked makes its
+    /// revision. The answer says where a zone owes the result of a change of records.
+    #[test]
+    fn a_keyed_dry_run_answers_as_the_keyed_save() {
+        let (dir, manager, _live) = serving();
+        let set = |name: &str, value: &str| {
+            super::super::tests::command(
+                name,
+                Payload::Set {
+                    path: std::path::PathBuf::from("server.toml"),
+                    setting: "max_retries".into(),
+                    value: value.into(),
+                },
+            )
+        };
+        let applied = manager.submit(set("first", "4"), 200).unwrap();
+        let refused = invalid(manager.submit(set("bad", "11"), 210));
+        let before = (
+            tree(dir.path()),
+            ledger(&dir),
+            manager.generations.current().unwrap(),
+        );
+
+        for answer in [
+            manager
+                .check(&set("first", "4"), false, 220)
+                .outcome
+                .map(drop),
+            manager.submit(set("first", "4"), 220).map(drop),
+        ] {
+            assert!(
+                matches!(&answer, Err(CommandError::AlreadyApplied(done)) if *done == applied),
+                "{answer:?}"
+            );
+        }
+        // A repeat of a refused change gets that refusal, with a key and without, as the save of
+        // it does: the keyless save of the same body against the same revision is the same
+        // command.
+        for answer in [
+            manager
+                .check(&set("bad", "11"), false, 220)
+                .outcome
+                .map(drop),
+            manager.submit(set("bad", "11"), 220).map(drop),
+            manager
+                .check(&set("bad", "11"), true, 220)
+                .outcome
+                .map(drop),
+            manager.submit_if_changed(set("bad", "11"), 220).map(drop),
+        ] {
+            assert!(
+                matches!(&answer, Err(CommandError::AlreadyFailed { problem, .. }) if refused.contains(problem.as_str())),
+                "{answer:?}"
+            );
+        }
+        // The same change under a key that names nothing: no shortcut, where the dry run without
+        // a key answers unchanged.
+        let unkeyed = manager.check(&set("other", "4"), true, 220);
+        assert!(
+            matches!(unkeyed.outcome, Ok(crate::CheckedChange::Unchanged { revision }) if revision == applied.revision),
+            "{unkeyed:?}"
+        );
+        assert!(!unkeyed.results_owed);
+        let keyed = manager.check(&set("fresh", "4"), false, 220);
+        assert!(
+            matches!(
+                keyed.outcome,
+                Ok(crate::CheckedChange::Passed { revision: Some(revision), .. })
+                    if revision == applied.revision
+            ),
+            "{keyed:?}"
+        );
+        assert!(!keyed.results_owed);
+        let after = (
+            tree(dir.path()),
+            ledger(&dir),
+            manager.generations.current().unwrap(),
+        );
+        assert!(before == after, "a keyed dry run wrote something");
+        // The key stayed free: its save makes a revision of the same content.
+        let saved = manager.submit(set("fresh", "4"), 230).unwrap();
+        assert!(saved.revision > applied.revision, "{saved:?}");
+
+        // A stale `If-Match` without a key, refused by its save: its repeat gets that refusal.
+        let current = manager.generations.current().unwrap().expect("a revision");
+        let stale = || {
+            let mut stale = set("stale", "5");
+            let mut other = super::super::tests::against(&manager, current);
+            other.tags[0].record[0] ^= 1;
+            stale.revision = Some(other);
+            stale
+        };
+        let first = manager.submit_if_changed(stale(), 240);
+        assert!(
+            matches!(first, Err(CommandError::Stale { .. })),
+            "{first:?}"
+        );
+        for answer in [
+            manager.check(&stale(), true, 250).outcome.map(drop),
+            manager.submit_if_changed(stale(), 250).map(drop),
+        ] {
+            assert!(
+                matches!(&answer, Err(CommandError::AlreadyFailed { .. })),
+                "{answer:?}"
+            );
+        }
+    }
+
+    /// A dry run says where the try of the save can change its answer: a zone owes a result of its
+    /// own that the try settles. That holds for a refusal as for a pass. An entry of every zone,
+    /// which the try holds as it is, says nothing, and neither does no entry.
+    #[test]
+    fn a_dry_run_says_where_the_try_of_the_save_can_change_it() {
+        let (_dir, manager, live) = serving();
+        let set = real_bytes(&manager, &live) + 1500;
+        manager.set_room_for_tests(u64::MAX, set);
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        let big = || super::super::tests::command("big", sized_note("big", 1000));
+        let small = || super::super::tests::command("small", sized_note("small", 10));
+        assert!(!manager.check(&small(), true, 210).results_owed);
+
+        manager.owed.lock().unwrap().insert(
+            None,
+            crate::command::Owed::Unread {
+                row: "the test's".into(),
+            },
+        );
+        let every = manager.check(&small(), true, 210);
+        assert!(!every.results_owed, "{every:?}");
+        manager.owed.lock().unwrap().clear();
+
+        let room = "once each zone with updates is checkpointed";
+        let refused = manager.check(&big(), true, 215);
+        assert!(
+            matches!(&refused.outcome, Err(CommandError::Invalid(error)) if error.to_string().contains(room)),
+            "{refused:?}"
+        );
+        assert!(!refused.results_owed);
+
+        // The zone owes a result that the try settles. The dry run judges the zone as it holds
+        // it, owing, so the room passes, and the save settles it first and refuses. The answer
+        // says so, on a refusal as on a pass.
+        let head = manager.head(&example_test()).unwrap();
+        manager.owe_audited_change_for_tests(&example_test(), head);
+        let out_of_range = super::super::tests::command(
+            "range",
+            Payload::Set {
+                path: std::path::PathBuf::from("server.toml"),
+                setting: "max_retries".into(),
+                value: "11".into(),
+            },
+        );
+        let refused = manager.check(&out_of_range, true, 220);
+        assert!(
+            matches!(&refused.outcome, Err(CommandError::Invalid(_))),
+            "{refused:?}"
+        );
+        assert!(
+            refused.results_owed,
+            "a refusal said nothing of the owed result"
+        );
+        let passed = manager.check(&big(), true, 220);
+        assert!(
+            matches!(passed.outcome, Ok(crate::CheckedChange::Passed { .. }))
+                && passed.results_owed,
+            "{passed:?}"
+        );
+        let saved = invalid(manager.submit(big(), 230));
+        assert!(saved.contains(room), "{saved}");
     }
 
     /// A dry run over a journal that the next start stops logs no error that the zone is stopped,
@@ -7381,7 +7581,7 @@ pub(super) mod tests {
         let note = || super::super::tests::command("note", sized_note("note", 10));
         let mut checked = None;
         let logged = warnings("the zone is stopped", || {
-            checked = Some(manager.check(&note(), 210));
+            checked = Some(manager.check(&note(), true, 210).outcome);
         });
         assert_eq!(logged, 0, "the dry run logged a stop");
         assert!(
@@ -7413,12 +7613,12 @@ pub(super) mod tests {
         );
         let big = || super::super::tests::command("big", sized_note("big", 1000));
         let small = || super::super::tests::command("small", sized_note("small", 10));
-        let refused = invalid(manager.check(&big(), 210));
+        let refused = invalid(manager.check(&big(), true, 210).outcome);
         assert!(
             refused.contains("once each zone with updates is checkpointed"),
             "{refused}"
         );
-        let passed = manager.check(&small(), 210).unwrap();
+        let passed = manager.check(&small(), true, 210).outcome.unwrap();
         assert!(
             matches!(passed, crate::CheckedChange::Passed { .. }),
             "{passed:?}"

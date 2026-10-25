@@ -322,6 +322,20 @@ pub const ROUTES: &[Route] = &[
     ),
     change(
         Method::POST,
+        "/api/server/check",
+        Needs::Operator,
+        true,
+        SETTINGS_BODY,
+    ),
+    change(
+        Method::POST,
+        "/api/node/check",
+        Needs::Operator,
+        true,
+        SETTINGS_BODY,
+    ),
+    change(
+        Method::POST,
         "/api/revisions/{revision}/rollback",
         Needs::Operator,
         true,
