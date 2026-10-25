@@ -9724,6 +9724,7 @@ mod tests {
         crate::socket::Answer {
             status,
             tag: None,
+            retry_after: None,
             body: body.to_string(),
         }
     }
