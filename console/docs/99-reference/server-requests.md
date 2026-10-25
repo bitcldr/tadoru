@@ -11,6 +11,7 @@ maintainer decides where each request goes there. This file only tracks what the
 | SHA-256 of inline scripts in `script-src`, Sonner's style in `style-src`   | none    | Every page                            |
 | A dry run of a change: the forms use it, and wait for the server release   | C5      | The forms of phase 04                 |
 | What each revision changed: History uses it, and waits for the release     | C8      | The What column of the History page   |
+| What a rollback changes: History uses it, and waits for the release        | C8      | The question of a History rollback    |
 | Paging of the account history: the page uses it, and waits for the release | E14     | The Accounts page                     |
 | Reads and writes of `blocking.toml` and `clients.toml`                     | C1, C11 | The blocklists and devices pages      |
 | A route that refreshes every blocklist source in one request (ADR-021)     | none    | Refresh all of the blocklists page    |
@@ -113,8 +114,11 @@ back to this" on those rows only (ADR-035). A server without the field keeps the
 
 A row of `GET /api/revisions` holds a summary in the words of the server, but not the files or
 the settings that the revision changed. A `PUT` or an edit by hand says only "replace
-server.toml". So the History page cannot show what a rollback restores. `GET /api/revisions` now
-gives the list in pages, and the History page reads older rows with `before` (ADR-034).
+server.toml". So the History page could not show what a rollback restores. Note: the server now
+names the files and the settings of each row in `changed`, and
+`GET /api/revisions/{revision}/difference` gives what a rollback changes, with both values of each
+setting. The question of a rollback shows it (ADR-039). `GET /api/revisions` now gives the list in
+pages, and the History page reads older rows with `before` (ADR-034).
 `GET /api/accounts/history` held only the newest 200 changes, with no paging, so an older change
 could not be reached. Note: the server now gives the account history in pages, and the Accounts
 page reads older changes with `before` (ADR-037).

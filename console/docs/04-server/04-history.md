@@ -8,7 +8,8 @@
 The History page lists every revision of the settings files, newest first. Each row says when,
 who, what changed, and whether the server applied it. What changed is the summary of the server,
 then each file that changed, with the settings that changed in it. An `operator`
-or an `admin` rolls the settings back to an older revision. A `viewer` reads the list.
+or an `admin` rolls the settings back to an older revision, after the question shows what the
+rollback changes. A `viewer` reads the list.
 
 ## Why
 
@@ -17,13 +18,14 @@ who changed what, and cannot go back to a revision that worked.
 
 ## Routes
 
-| Route                                     | Role                  | What the page does with the answer |
-| ----------------------------------------- | --------------------- | ---------------------------------- |
-| `GET /api/revisions`                      | Any role              | Shows the rows                     |
-| `POST /api/revisions/{revision}/rollback` | `operator` or `admin` | Rolls back, then reads the list    |
+| Route                                      | Role                  | What the page does with the answer |
+| ------------------------------------------ | --------------------- | ---------------------------------- |
+| `GET /api/revisions`                       | Any role              | Shows the rows                     |
+| `GET /api/revisions/{revision}/difference` | Any role              | Shows what a rollback changes      |
+| `POST /api/revisions/{revision}/rollback`  | `operator` or `admin` | Rolls back, then reads the list    |
 
-- `lib/api/revisions.ts` holds `readRevisions(page, signal?, send?)` and
-  `rollBack(revision, guard, send?)`. `page` is the query of the route in the API types,
+- `lib/api/revisions.ts` holds `readRevisions(page, signal?, send?)`,
+  `readDifference(revision, page, signal?, send?)` and `rollBack(revision, guard, send?)`. `page` is the query of the route in the API types,
   `{ before?, limit? }`. `guard` is the one of `01-forms.md`: `{ ifMatch, idempotencyKey,
 signal? }`. The revision goes in the path with `encodeURIComponent`.
 - `GET /api/revisions` gives one page, the newest first, with no `ETag`. `before` asks for the
@@ -59,11 +61,29 @@ running, restorable, changed? }`. `tag` is the entity tag of the revision, as a 
 - The server keeps the 10 generations before the one that runs. An older revision, a refused one
   and the running one answer 422. The 409 and 503 answers are the ones of a `PATCH`
   (`01-forms.md`).
+- `GET /api/revisions/{revision}/difference` gives a `Difference`: `{ revision, running, tag,
+files, next? }`. `files` is one page of the files that a rollback changes, in the order of their
+  paths, with no bound of settings. Each is `{ file, change, settings? }`, and each setting is
+  `{ setting, running?, restored? }` with the values as JSON. An absent value means that the
+  default applies. `settings` is absent for a master file such as `records.zone`, and empty where
+  only comments or the layout differ. The running revision gives no files.
+- The page of the preview takes `after`, the `next` of the page before, and `limit`, from 1 to
+  1000 and 200 without it. A later page can name another `running`, where a change landed in
+  between. Then the reader starts again.
+- `tag` is the entity tag of the running revision. A rollback that sends it in `If-Match` after
+  the preview answers 409 where anything changed in between.
+- The preview answers 404 for a revision that the server does not keep, and 422 for a `failed`
+  row, the refusal of the rollback. It answers 503 `busy-comparing` when two comparisons run
+  already, and 503 `unavailable` when the running revision went while it read. A server without
+  the route answers 404 too.
+- The preview does not check a frozen zone or a thaw that waits. The rollback can still refuse
+  them, with 409 `zone-frozen` or a 422. A rollback can also move the serial of a zone, which the
+  preview does not show.
 
 C8: the server gives the pages of the list, marks the running row, and marks each row that a
 rollback can reach with `restorable`. Each row names the files and the settings that it changed
-in `changed` (tadoru#431), which no release of the server has yet. It gives no file text and no
-value of a setting. An older server of
+in `changed` (tadoru#431). The preview gives what a rollback changes, with both values of each
+setting. No release of the server has these two yet. The server gives no file text. An older server of
 contract 2 sends no `restorable`. Then the page guesses the 10 generations from the rows loaded,
 as before. A 422 of the server stays the fallback in both cases.
 
@@ -163,13 +183,18 @@ The design stays small, so a change after the review is cheap.
 - If no row carries `restorable` at all, as from an older server of contract 2, `canRollBack`
   keeps the old guess: one of the 10 newest `activated` rows below the running revision
   (`marksRestorable`). When any row carries the field, only the field counts.
-- "Roll back to this" asks with `Ask`: "Roll back to revision 38?" The description says "Every
-  settings file goes back to its content at revision 38, as a new revision. The changes after it
-  are undone. Accounts do not change." The action is "Roll back".
-- The rollback sends `rollBack` with a key, and with the `tag` of the running row in `If-Match`,
-  from `rollBackTag(revisions)`. So the user rolls back from the list that they see. If a newer
-  change came first, the server answers 409. The console never builds a tag from a revision
-  number (ADR-029).
+- "Roll back to this" opens the question `RollBack` of `components/revisions/roll-back.tsx`:
+  "Roll back to revision 38?" The description says "Every settings file goes back to its content
+  at revision 38, as a new revision. The changes after it are undone. Accounts do not change."
+  The action is "Roll back". The focus starts on "Cancel".
+- Under the description, "What the rollback changes" shows the preview (ADR-039). See
+  [The preview](#the-preview).
+- The rollback sends `rollBack` with a key, and with the `tag` of the running row of the list in
+  `If-Match`, from `previewTag(preview, listedRunning(revisions))`. It sends it only where the
+  `tag` of the preview is the same. So the user rolls back from the list that they see, and the
+  preview compared with that list. If a newer change came first, the server answers 409. Where
+  the server shows no preview, the tag of the list goes alone. The console never builds a tag
+  from a revision number (ADR-029).
 - The rollback uses the resend rule and the outcomes of `sendGuarded` in `01-forms.md`. The toast
   says "Rolled back to revision 38 as revision 44". A rollback that leaves settings in
   `waits_for_restart` also gives the toast of `restartNotices`. Then the page reads the list
@@ -181,6 +206,47 @@ The design stays small, so a change after the review is cheap.
 - A 422 shows the words of the server. An example is a revision that the server no longer keeps.
 - A 500 `/problems/storage` of the list shows the words of the server, as every other read error
   does. The page does not fall back to the guess then.
+
+### The preview
+
+- The question reads the first page of the preview as it opens, with `limit=200`
+  (`PREVIEW_PAGE` in `lib/revisions/preview.ts`). The page gives the question a new `key` at
+  each "Roll back to this", so each question reads again. Closing the question stops the read.
+- `previewOf(outcome)` gives the state: `ready`, `unknown` for a 404 or a 405, or `failed`. While
+  it reads, gray rows and the line "Loading" for a screen reader show, and the section is
+  `aria-busy`. "Roll back" waits until the preview has a tag that the list has too.
+- `ready`: "Compared with revision 43, which runs now." Then each file, in the words of the What
+  column (`previewFiles`): "Changed server.toml" with the file name in the mono face. Under it,
+  each setting: its name, then "Now" and "After" with the two values. A value is the JSON of the
+  server in the mono face, so a string keeps its quotes, and a long value breaks anywhere. An
+  absent value says "Default". A file with only comments or layout changed says so, and a master
+  file shows its line alone. No file says "No settings file changes." The line "Compared with"
+  and the line of no file are in a `role="status"` element, so a screen reader hears them. That
+  element stays mounted while the preview reads, is ready, or is not shown, and only its text
+  changes.
+- Where the `tag` of the preview differs from the tag of the list, a change landed after the list
+  was read (`staleList`). Then the line "Revision 45 runs now. The list shows revision 43. Read
+  the list again to see the changes in between." shows, with the button "Read the list again".
+  The button closes the question and reads the first page. "Roll back" waits, because the
+  rollback would also undo changes that the list does not show. Where the preview names the same
+  running revision as the list with another tag, a restore brought the number back. Then the
+  line says "The list is out of date. Read the list again before you roll back."
+- A page with `next` offers "Show more files", which reads the page after it (`nextPage`,
+  `afterPage`). A next page with another `running` or another `tag` starts the preview again,
+  and so does a 503 `unavailable`. Another failed next page, such as a 503 `busy-comparing`,
+  keeps the files, and shows the words of the server above the button.
+- A line under the list says "This list does not show a change of a zone serial. The server can
+  still refuse the rollback, for example for a frozen zone."
+- `unknown`: "The server did not show what this rollback changes.", then the `detail` of the
+  server where the 404 has one, such as "revision 38 is not kept". "Roll back" works, with the
+  tag of the list. A revision that the server no longer keeps then gets the 422 of the rollback,
+  or the 409 where a change came first.
+- `failed`: the words of the server and "Try again", which reads the first page again. A 422
+  says that the revision failed, and a 503 that the server is busy. "Roll back" waits.
+- The list scrolls inside the question, and the title and the buttons stay. The section that
+  scrolls takes the focus with `tabIndex={0}`, so a keyboard can scroll it. The question is
+  36rem wide at most, and fills a phone. Its title and description are left-aligned at every
+  width.
 
 ### The link from a save
 
@@ -246,6 +312,18 @@ The design stays small, so a change after the review is cheap.
 | `revisions.change.filesCount_one`    | {{count, number}} file changed                                                                                                                     |
 | `revisions.change.showAll`           | Show all changes                                                                                                                                   |
 | `revisions.change.showFewer`         | Show fewer changes                                                                                                                                 |
+| `revisions.preview.title`            | What the rollback changes                                                                                                                          |
+| `revisions.preview.compared`         | Compared with revision {{running}}, which runs now.                                                                                                |
+| `revisions.preview.now`              | Now                                                                                                                                                |
+| `revisions.preview.after`            | After                                                                                                                                              |
+| `revisions.preview.default`          | Default                                                                                                                                            |
+| `revisions.preview.same`             | No settings file changes.                                                                                                                          |
+| `revisions.preview.unknown`          | The server did not show what this rollback changes.                                                                                                |
+| `revisions.preview.staleList`        | Revision {{running}} runs now. The list shows revision {{listed}}. Read the list again to see the changes in between.                              |
+| `revisions.preview.outOfDate`        | The list is out of date. Read the list again before you roll back.                                                                                 |
+| `revisions.preview.readList`         | Read the list again                                                                                                                                |
+| `revisions.preview.more`             | Show more files                                                                                                                                    |
+| `revisions.preview.note`             | This list does not show a change of a zone serial. The server can still refuse the rollback, for example for a frozen zone.                        |
 
 ## Tasks
 
@@ -272,6 +350,10 @@ The design stays small, so a change after the review is cheap.
 - [x] Show what changed under the summary in the What column, with "Show all changes" for a
       long list, and on a phone. Update `manual/history.md`, and the C8 row of
       `server-requests.md`, which stays until the server release.
+- [x] Take the API types of `GET /api/revisions/{revision}/difference`. Show what a rollback
+      changes in its question, and send the `tag` of the preview in `If-Match`, with the tests of
+      `lib/revisions/preview.ts`. Write ADR-039, update `manual/history.md`, and add the C8 row
+      of the preview to `server-requests.md`, which stays until the server release.
 
 ## Testing
 
@@ -304,8 +386,20 @@ The design stays small, so a change after the review is cheap.
   leaves out a name. No file with a count says the count alone, and no file with no count gives
   no what. A name that looks like markup comes out of i18next and `lineParts` as it is. A row
   with `changed` keeps its summary, and a row without it has no what.
+- `tests/lib/revisions/preview.test.ts`: the first page asks for 200 files. A first page gives
+  the files, the running revision, its tag and the next page. A 404 or a 405 shows no preview,
+  with the detail of the server, and a 422, a 503 and a 500 keep the problem. The rollback sends
+  the tag of the list where the preview has the same tag. A preview of a newer running revision
+  sends nothing and gives the line of `staleList`. The tag of the list goes alone only where the
+  server shows no preview. `listedRunning` gives the running row and its tag, or null. A next
+  page adds its files, and a next page of another running revision or tag, or a 503
+  `unavailable`, starts again. A 503 `busy-comparing` or another failed next page keeps the
+  files. Each
+  file gives the words of the What column, and each value its JSON or "Default".
+- `tests/lib/api/revisions.test.ts` also: `readDifference` sends `GET` to the path of the
+  revision with `limit` and `after`, and a 404, a 422 and a 503 give the problem of the server.
 - `tests/lib/revisions/words.test.ts`: holds `common.json` to the table above, with each key of
-  the files that a revision changed.
+  the files that a revision changed, and of the preview.
 - By hand: a rollback, a stale rollback from a second tab, a row of `?revision=` in the list and
   out of it, and a `viewer` with no "Roll back to this". The page at 360 px and wide, in both
   themes, and with the keyboard only.

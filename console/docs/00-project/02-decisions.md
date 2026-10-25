@@ -922,3 +922,42 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
     applies twice.
   - The route has no dry run, so the review cannot say before the save that a line is refused.
   - `docs/06-serve/01-zones.md` designs the screens, under "Change the records".
+
+## ADR-039: The question of a rollback shows what the rollback changes (extends ADR-026, keeps ADR-029.5)
+
+- **Context:** The question of "Roll back to this" said only that every settings file goes back to
+  revision N. The user could not see what that changes (C8). The server now has
+  `GET /api/revisions/{revision}/difference`. It gives, a page of files at a time, each file that
+  a rollback changes, and each setting with the value that runs and the value that comes back. Its
+  `tag` is the entity tag of the running revision. A rollback sent with it answers 409 where
+  anything changed after the preview. The preview does not check a frozen zone or a thaw that
+  waits, and does not show a zone serial that the rollback moves. A server without the route
+  answers 404, and so does a revision that the server no longer keeps.
+- **Decision:**
+  1. "Roll back to this" opens the question at once, and the question reads the first page of
+     the preview, 200 files, as it opens. Each question reads again, and closing it stops the
+     read. "Show more files" reads the next page. A next page with another running revision or
+     another tag, or a 503 `unavailable`, starts the preview again at the first page.
+  2. The rollback still sends the tag of the running row of the list in `If-Match`, as ADR-026.2
+     and ADR-029.5 say: the user rolls back from the list that they see. The `tag` of the preview
+     must equal that tag. Then a change after the preview gets the 409. Where the two differ, a
+     change landed after the list was read. The question then names both running revisions,
+     "Roll back" waits, and "Read the list again" closes the question and reads the list. A
+     rollback with the tag of the preview would undo changes that the list never showed. "Roll
+     back" also waits while the preview reads, and after a failed preview. The words of the
+     server and "Try again" say why.
+  3. A 404 or a 405 means that the server shows no preview. The question says so, with the
+     `detail` of the server where the 404 has one, and the rollback sends the tag of the list,
+     as before. A revision that the server no longer keeps then gets the 422 of the rollback, or
+     the 409 where a change came first. The console sends no probe of the OpenAPI document, as
+     ADR-036.6 does not.
+  4. A value shows as the JSON of the server, in the mono face, so a string keeps its quotes. An
+     absent value says "Default". A file of records shows its line alone. A line under the list
+     says that a zone serial does not show, and that the server can still refuse the rollback.
+- **Consequences:**
+  - The rules are in `lib/revisions/preview.ts`, and the question is
+    `components/revisions/roll-back.tsx`. The question no longer uses `Ask`, because its action
+    waits for the preview.
+  - Each question sends one more read. The server compares two revisions at a time, so a third
+    question can get 503 `busy-comparing`, and "Try again".
+  - A server that keeps an older contract still rolls back, with no preview.
