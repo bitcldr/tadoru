@@ -74,6 +74,7 @@ abbreviations on first use; this is the quick lookup.
 | Journal chain                         | The journals of a zone from the journal of its anchor, each linked to the one it replaces by a cut or a remake (ADR-079). Not a chain of trust |
 | Journal cut                           | A journal that keeps the frames of another up to a point, made by `tadoru zone journal cut` (ADR-079). Not a zone cut |
 | Journal floor                         | The point the current journal starts from over the files: the header base of the last remake after the journal of the anchor, or else the anchor (ADR-079) |
+| Journal outline                       | A reading of a journal that checks every frame as the full reading does and keeps no record: the header, the end, and a summary of each frame (`journal::outline`, `05-dynamic-updates.md`) |
 | Key tag                               | A 16-bit number that names a DNSKEY in a DS record and an RRSIG. Two keys can share one (RFC 4034 appendix B) |
 | KeyTrap                               | An attack (CVE-2023-50387) with many keys that share a tag and many signatures, which costs a validator billions of checks. ADR-048 bounds it |
 | KSK                                   | Key Signing Key: signs the DNSKEY record set                                                                                                                                                            |

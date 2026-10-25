@@ -5,7 +5,11 @@
 //! `config`, which opens, appends and syncs it, and which decides what a short last frame means
 //! by reading the ledger. The reader here only says where the whole frames end and why.
 //!
-//! [`read`] reads a journal from its bytes. [`Frames`] reads one from a source a frame at a time,
+//! [`read`] reads a journal from its bytes, every record of it. [`outline`] reads it the same way
+//! for a reader that takes no record. It decodes and checks one record at a time, and keeps none
+//! past it. One loop reads both, so they refuse the same journals alike.
+//!
+//! [`Frames`] reads a journal from a source a frame at a time,
 //! with one frame in memory, for a reader that does not hold the whole file: the copy of a prune.
 //! It opens no file: the caller hands it one.
 
@@ -455,6 +459,105 @@ pub struct Reading {
     pub end: End,
 }
 
+/// The journal as [`outline`] reads it: what [`read`] reads, with no record kept. A reader that
+/// takes no record reads this, so it holds a [`Summary`] for each frame and not the records. While
+/// the reading checks a frame, it holds one decoded record and that record written again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outline {
+    pub header: Header,
+    pub frames: Vec<Summary>,
+    pub end: End,
+}
+
+/// One whole frame as [`outline`] reads it: the fields before its records, its checksum, its
+/// octets and how many records of each flag it holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Summary {
+    pub kind: Kind,
+    pub sequence: u64,
+    pub serial_before: u32,
+    pub serial_after: u32,
+    pub time: u64,
+    pub command: [u8; 16],
+    pub checksum: [u8; 32],
+    /// How many octets the frame takes in the journal, its length and check included.
+    pub length: u64,
+    pub counts: Counts,
+}
+
+/// How many records of a frame carry each flag: the removed records by their [`Removal`], and the
+/// added ones by their [`Addition`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub deleted: u32,
+    pub turned_off: u32,
+    pub deleted_while_off: u32,
+    pub new: u32,
+    pub turned_on: u32,
+    pub added_off: u32,
+}
+
+impl Outline {
+    /// The sequence of the last whole frame, or the base of the header where there is none.
+    pub fn sequence(&self) -> u64 {
+        self.frames
+            .last()
+            .map_or(self.header.base, |frame| frame.sequence)
+    }
+
+    /// Whether the zone of the journal is frozen, from the marks of its frames, by the rule of
+    /// [`state`].
+    pub fn state(&self) -> Result<Freezing, OrderError> {
+        let marks = self.frames.iter().map(|frame| Mark {
+            kind: frame.kind,
+            sequence: frame.sequence,
+            serial_before: frame.serial_before,
+            time: frame.time,
+        });
+        freezing(self.header.base, marks)
+    }
+}
+
+impl Counts {
+    /// The counts of the records of `transaction`.
+    pub fn of(transaction: &Transaction) -> Self {
+        let mut counts = Self::default();
+        for removed in &transaction.removed {
+            counts.note_removal(removed.how);
+        }
+        for added in &transaction.added {
+            counts.note_addition(added.how);
+        }
+        counts
+    }
+
+    /// Count the record of `entry`, as [`walk`] read it.
+    fn note(&mut self, entry: &Entry<'_>) {
+        match entry {
+            Entry::Removed(_, how) => self.note_removal(*how),
+            Entry::Added(_, _, how) => self.note_addition(*how),
+        }
+    }
+
+    fn note_removal(&mut self, how: Removal) {
+        let count = match how {
+            Removal::Deleted => &mut self.deleted,
+            Removal::TurnedOff => &mut self.turned_off,
+            Removal::DeletedWhileOff => &mut self.deleted_while_off,
+        };
+        *count = count.saturating_add(1);
+    }
+
+    fn note_addition(&mut self, how: Addition) {
+        let count = match how {
+            Addition::New => &mut self.new,
+            Addition::TurnedOn => &mut self.turned_on,
+            Addition::AddedOff => &mut self.added_off,
+        };
+        *count = count.saturating_add(1);
+    }
+}
+
 /// Why a journal has no header to read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum HeaderError {
@@ -678,25 +781,11 @@ impl Transaction {
 /// read. A transaction reads only where each of its records, written again on its own, gives the
 /// octets it was read from, so a name compressed into a record reads as damage (ADR-171).
 pub fn read(bytes: &[u8]) -> Result<Reading, HeaderError> {
-    let (header, mut offset) = Header::read(bytes)?;
-    let mut transactions = Vec::new();
-    let mut sequence = header.base;
-    let mut scratch = Vec::new();
-    let end = loop {
-        let rest = &bytes[offset..];
-        if rest.is_empty() {
-            break End::Whole;
-        }
-        match frame(rest, sequence, &mut scratch) {
-            Ok((transaction, checksum, length)) => {
-                sequence = transaction.sequence;
-                transactions.push((transaction, checksum));
-                offset += length;
-            }
-            Err(None) => break End::Short { offset },
-            Err(Some(why)) => break End::Damaged { offset, why },
-        }
-    };
+    let (header, transactions, _, end) = scan(bytes, |frame, sequence, scratch| {
+        let (transaction, checksum) = transaction_of(frame, sequence, scratch)?;
+        let sequence = transaction.sequence;
+        Ok(((transaction, checksum), sequence))
+    })?;
     Ok(Reading {
         header,
         transactions,
@@ -704,18 +793,67 @@ pub fn read(bytes: &[u8]) -> Result<Reading, HeaderError> {
     })
 }
 
-/// The transaction that starts `rest`, its checksum and its octets, after the one of `sequence`,
-/// with `scratch` for the check of its form. `Err(None)` for a short frame, and the damage
-/// otherwise.
-fn frame(
-    rest: &[u8],
-    sequence: u64,
-    scratch: &mut Vec<u8>,
-) -> Result<(Transaction, [u8; 32], usize), Option<Damage>> {
-    let total = frame_octets(rest)?;
-    let frame = rest.get(..total).ok_or(None)?;
-    let (transaction, checksum) = transaction_of(frame, sequence, scratch).map_err(Some)?;
-    Ok((transaction, checksum, total))
+/// Read a journal as [`read`] does, and keep no record: the header, where the reading stopped,
+/// and a [`Summary`] of each whole frame. Each record is still read and checked, so a journal
+/// reads, or is damage of the same kind at the same offset, as [`read`] says. The check holds one
+/// decoded record and that record written again, and drops both before the next record.
+pub fn outline(bytes: &[u8]) -> Result<Outline, HeaderError> {
+    let (header, frames, _, end) = scan(bytes, |frame, sequence, scratch| {
+        let summary = summary_of(frame, sequence, scratch)?;
+        Ok((summary, summary.sequence))
+    })?;
+    Ok(Outline {
+        header,
+        frames,
+        end,
+    })
+}
+
+/// The one loop of [`read`] and [`outline`]: the header, then each whole
+/// frame as `frame_of` keeps it, the sequence of the last of them or the base, and where the
+/// reading stopped. `frame_of` gets the octets of one frame whose length read, the sequence before
+/// it and the buffer of the check of its form, and gives what it keeps with the sequence of the
+/// frame, or its damage. Each `frame_of` checks the frame with [`frame_body`], so the readers
+/// refuse alike, at the same offset, and differ only in what they keep.
+fn scan<T>(
+    bytes: &[u8],
+    mut frame_of: impl FnMut(&[u8], u64, &mut Vec<u8>) -> Result<(T, u64), Damage>,
+) -> Result<(Header, Vec<T>, u64, End), HeaderError> {
+    let (header, mut offset) = Header::read(bytes)?;
+    let mut kept = Vec::new();
+    let mut sequence = header.base;
+    let mut scratch = Vec::new();
+    let end = loop {
+        let Some(rest) = bytes.get(offset..).filter(|rest| !rest.is_empty()) else {
+            break End::Whole;
+        };
+        let total = match frame_octets(rest) {
+            Ok(total) => total,
+            Err(None) => break End::Short { offset },
+            Err(Some(why)) => break End::Damaged { offset, why },
+        };
+        let Some(frame) = rest.get(..total) else {
+            break End::Short { offset };
+        };
+        match frame_of(frame, sequence, &mut scratch) {
+            Ok((one, next)) => {
+                kept.push(one);
+                sequence = next;
+                offset += total;
+            }
+            Err(why) => break End::Damaged { offset, why },
+        }
+    };
+    Ok((header, kept, sequence, end))
+}
+
+/// The summary of `frame`, the octets of one frame whose length [`frame_octets`] read, where it
+/// follows the transaction of `sequence`: [`frame_body`], with each record counted by its flag and
+/// dropped.
+fn summary_of(frame: &[u8], sequence: u64, scratch: &mut Vec<u8>) -> Result<Summary, Damage> {
+    let mut counts = Counts::default();
+    let (head, checksum) = frame_body(frame, sequence, scratch, |entry| counts.note(&entry))?;
+    Ok(head.summary(checksum, frame.len(), counts))
 }
 
 /// The octets of the frame whose length and check start `head`, those eight included. `Err(None)`
@@ -1011,6 +1149,22 @@ struct Head {
 }
 
 impl Head {
+    /// The summary of a frame of these fields, read with `checksum` from `length` octets, whose
+    /// records carry the flags of `counts`.
+    fn summary(self, checksum: [u8; 32], length: usize, counts: Counts) -> Summary {
+        Summary {
+            kind: self.kind,
+            sequence: self.sequence,
+            serial_before: self.serial_before,
+            serial_after: self.serial_after,
+            time: self.time,
+            command: self.command,
+            checksum,
+            length: u64::try_from(length).unwrap_or(u64::MAX),
+            counts,
+        }
+    }
+
     /// The transaction of these fields and of `removed` and `added`.
     fn into_transaction(self, removed: Vec<Removed>, added: Vec<Added>) -> Transaction {
         Transaction {
@@ -1177,15 +1331,34 @@ pub enum OrderError {
 /// other journal can have dropped the freeze. Any other order is refused: no writer makes it, and the
 /// start stops the zone.
 pub fn state(reading: &Reading) -> Result<Freezing, OrderError> {
+    let marks = reading.transactions.iter().map(|(transaction, _)| Mark {
+        kind: transaction.kind,
+        sequence: transaction.sequence,
+        serial_before: transaction.serial_before,
+        time: transaction.time,
+    });
+    freezing(reading.header.base, marks)
+}
+
+/// The fields of a frame that the rule of [`state`] reads.
+struct Mark {
+    kind: Kind,
+    sequence: u64,
+    serial_before: u32,
+    time: u64,
+}
+
+/// The rule of [`state`] over the frames of a journal whose header base is `base`, in order.
+fn freezing(base: u64, marks: impl Iterator<Item = Mark>) -> Result<Freezing, OrderError> {
     let mut freezing = Freezing::Thawed;
     let mut first = true;
-    for (transaction, _) in &reading.transactions {
-        let sequence = transaction.sequence;
-        freezing = match (transaction.kind, freezing) {
+    for mark in marks {
+        let sequence = mark.sequence;
+        freezing = match (mark.kind, freezing) {
             (Kind::Freeze, Freezing::Thawed) => Freezing::Frozen(Frozen {
                 sequence,
-                serial: transaction.serial_before,
-                since: transaction.time,
+                serial: mark.serial_before,
+                since: mark.time,
             }),
             (Kind::Freeze, Freezing::Frozen(frozen)) => {
                 return Err(OrderError::FrozenTwice {
@@ -1194,16 +1367,16 @@ pub fn state(reading: &Reading) -> Result<Freezing, OrderError> {
                 });
             }
             (Kind::Thaw, Freezing::Frozen(Frozen { serial, .. })) => {
-                if transaction.serial_before != serial {
+                if mark.serial_before != serial {
                     return Err(OrderError::ThawSerial {
                         sequence,
-                        thaw: transaction.serial_before,
+                        thaw: mark.serial_before,
                         freeze: serial,
                     });
                 }
                 Freezing::Thawed
             }
-            (Kind::Thaw, Freezing::Thawed) if first && reading.header.base > 0 => Freezing::Thawed,
+            (Kind::Thaw, Freezing::Thawed) if first && base > 0 => Freezing::Thawed,
             (Kind::Thaw, Freezing::Thawed) => {
                 return Err(OrderError::ThawWithoutFreeze { sequence });
             }
@@ -1444,6 +1617,99 @@ mod tests {
         assert_eq!(read.transactions[0].0.added[1].refreshed, None);
     }
 
+    /// The outline gives each field of each frame as it was written, the checksum that the writer
+    /// gave, the length of the frame and how many records carry each flag. A frame of no
+    /// record takes 89 octets: the length and its check, the smallest transaction and its checksum.
+    #[test]
+    fn an_outline_gives_each_field_of_each_frame() {
+        let mut turned = transaction(43);
+        turned.removed = vec![
+            Removed {
+                record: record("a.home.arpa", 1),
+                how: Removal::TurnedOff,
+            },
+            Removed {
+                record: record("b.home.arpa", 2),
+                how: Removal::Deleted,
+            },
+        ];
+        turned.added = vec![Added {
+            record: record("c.home.arpa", 3),
+            refreshed: None,
+            how: Addition::TurnedOn,
+        }];
+        let mut base = transaction(46);
+        (base.kind, base.removed, base.added) = (Kind::Base, Vec::new(), Vec::new());
+        let mut empty = transaction(47);
+        (empty.removed, empty.added) = (Vec::new(), Vec::new());
+        let written = vec![
+            transaction(42),
+            turned,
+            Transaction::freeze(44, 8, 1_791_374_500, [6; 16]),
+            Transaction::thaw(45, 8, 9, 1_791_374_600, [7; 16]),
+            base,
+            empty,
+        ];
+        let mut bytes = Vec::new();
+        header(true).write(&mut bytes);
+        let (mut starts, mut sums) = (vec![bytes.len()], Vec::new());
+        for transaction in &written {
+            sums.push(transaction.write(&mut bytes).unwrap());
+            starts.push(bytes.len());
+        }
+        let lengths: Vec<u64> = starts
+            .windows(2)
+            .map(|pair| u64::try_from(pair[1] - pair[0]).unwrap())
+            .collect();
+        assert_eq!(lengths[2..], [89; 4], "frames of no record");
+        // Deleted, turned off, deleted while off; new, turned on, added off.
+        let counts = |flags: [u32; 6]| Counts {
+            deleted: flags[0],
+            turned_off: flags[1],
+            deleted_while_off: flags[2],
+            new: flags[3],
+            turned_on: flags[4],
+            added_off: flags[5],
+        };
+        let summary =
+            |at: usize, kind, (serial_before, serial_after), time, command, flags| Summary {
+                kind,
+                sequence: 42 + u64::try_from(at).unwrap(),
+                serial_before,
+                serial_after,
+                time,
+                command,
+                checksum: sums[at],
+                length: lengths[at],
+                counts: counts(flags),
+            };
+        let (at, none) = (1_791_374_400, [0; 6]);
+        let expected = Outline {
+            header: header(true),
+            frames: vec![
+                summary(0, Kind::Change, (7, 8), at, [5; 16], [0, 0, 1, 1, 0, 1]),
+                summary(1, Kind::Change, (7, 8), at, [5; 16], [1, 1, 0, 0, 1, 0]),
+                summary(2, Kind::Freeze, (8, 8), 1_791_374_500, [6; 16], none),
+                summary(3, Kind::Thaw, (8, 9), 1_791_374_600, [7; 16], none),
+                summary(4, Kind::Base, (7, 8), at, [5; 16], none),
+                summary(5, Kind::Change, (7, 8), at, [5; 16], none),
+            ],
+            end: End::Whole,
+        };
+        let outlined = outline(&bytes).unwrap();
+        assert_eq!(outlined, expected);
+        assert_eq!(outlined.sequence(), 47);
+        assert_eq!(Counts::of(&written[0]), counts([0, 0, 1, 1, 0, 1]));
+        assert_eq!(Counts::of(&written[1]), counts([1, 1, 0, 0, 1, 0]));
+
+        // The header alone: no frame, and the last sequence is the base.
+        let alone = outline(&bytes[..layout::HEADER]).unwrap();
+        assert_eq!(
+            (alone.frames.len(), alone.sequence(), alone.end),
+            (0, 41, End::Whole)
+        );
+    }
+
     /// A freeze, a thaw and a base hold no record, and a freeze records one serial. The writer
     /// refuses each one that does not, and the reader reads such a frame as damage of its fields,
     /// because it does not write again.
@@ -1502,6 +1768,18 @@ mod tests {
         assert_eq!(damaged(empty, 1), (true, at), "a freeze from 7 to 8");
     }
 
+    /// The outline of the journal of `header` and `transactions`, written out.
+    fn outline_of(header: &Header, transactions: &[Transaction]) -> Outline {
+        let mut bytes = Vec::new();
+        header.write(&mut bytes);
+        for transaction in transactions {
+            transaction.write(&mut bytes).unwrap();
+        }
+        let outlined = outline(&bytes).unwrap();
+        assert_eq!(outlined.end, End::Whole);
+        outlined
+    }
+
     /// The journal of `transactions` after a header of base 41, as a reading.
     fn reading_of(transactions: Vec<Transaction>) -> Reading {
         Reading {
@@ -1527,7 +1805,12 @@ mod tests {
             sequence,
             ..base.clone()
         };
-        let state_of = |transactions| state(&reading_of(transactions));
+        // Each order also as the outline of the journal written out says it.
+        let state_of = |transactions: Vec<Transaction>| {
+            let said = state(&reading_of(transactions.clone()));
+            assert_eq!(outline_of(&header(false), &transactions).state(), said);
+            said
+        };
         assert_eq!(state_of(Vec::new()), Ok(Freezing::Thawed));
         assert_eq!(
             state_of(vec![transaction(42), freeze(43)]),
@@ -1552,6 +1835,11 @@ mod tests {
             state(&unpruned),
             Err(OrderError::ThawWithoutFreeze { sequence: 1 }),
             "a first thaw at base 0"
+        );
+        assert_eq!(
+            outline_of(&unpruned.header, &[thaw(1)]).state(),
+            Err(OrderError::ThawWithoutFreeze { sequence: 1 }),
+            "a first thaw at base 0, outlined"
         );
         assert_eq!(
             state_of(vec![transaction(42), thaw(43)]),

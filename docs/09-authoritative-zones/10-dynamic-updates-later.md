@@ -220,11 +220,48 @@ the design of each stays in `05-dynamic-updates.md`.
       drawn journals, with a raised base, a damaged or short frame, junk after the frames, and a
       smaller bound of the writer: `Journal::copy_new` writes the header of the cut and the octets
       of the journal up to its point, or makes nothing.
-- [ ] An audit of every caller of `journal::read` outside the tests. Each gets a reading that gives
-      what it takes, without the records. That can be the header, the end, the sequences, the kinds,
-      the serials, the commands or the digests. The replay and the checkpoint keep the full reading. Today each
-      caller holds every record of the journal at once, and most take none (review JFFP-007 of the
-      decoded size). Not part of the decoded size.
+- [x] The outline, 1 of 7: `journal::outline` reads a journal as `journal::read` does, and keeps
+      no record. It gives the header, the end, and a summary of each whole frame. Each summary
+      holds the kind, the sequence, the two serials, the time, the command and the checksum. It
+      also holds the length of the frame and the count of records of each flag. One loop reads
+      both, so each refuses what the other refuses, with the same damage at the same offset. Today
+      each caller of `journal::read` holds every record of the journal at once, and most take none
+      (review JFFP-007 of the decoded size). Hand tests of each field, and of the marks.
+- [ ] The outline, 2 of 7: `journal::extent` gives the header, the last sequence and the end
+      alone, and `journal::decode` the outline and the records in one pass, by the same loop. The
+      three held to the reading that keeps every record: each end and each refusal of a header,
+      every seed of `journal_read`, and each octet of a frame of every type, flipped and sealed
+      again. The fuzz target `journal_read` holds them to the reading. A memory test of the
+      outline of a frame of short records, with its control.
+- [ ] The outline, 3 of 7: the readers that write nothing read no record: the frozen journals of
+      a restore, the chain and the marks of a generation, the header and the freeze of a journal
+      command, the export, the serial of a rollback, and the gauge. A memory test of the frozen
+      journals, with its control.
+- [ ] The outline, 4 of 7: the tests that take the records of a journal read them with the
+      full reading. They read it through `Journal::open_reading`, a helper of the tests, or
+      through `journal::read`. So the move of the next task leaves those tests as they are. The
+      tests of the triggers write their journal and read it, in place of a reading built by hand.
+      A test holds a journal put in place with frames to its last frame. Another holds the wait of
+      a thaw to the checksum of its frame, which no test held before (review RAVA-006).
+- [ ] The outline, 5 of 7: the open and the replay. The writers open a journal with its outline,
+      and the place of a new journal keeps nothing of its frames. Each update, the append of a
+      waiting thaw, the lost reading of a replay, the scans of the start and the recovery of the
+      changes of records read no record. The replay of a start, of a generation and of a
+      checkpoint reads its records with its outline in one pass.
+- [ ] The outline, 6 of 7: the other readers of the metadata: the triggers of a checkpoint, the
+      wait of a thaw, the freeze, and the check of a hand edit read no record. The triggers keep
+      counting no octet for a frame past `MAX_FRAME`. The checkpoint keeps its full reading, as
+      the replay does. The free `journal::state` goes, and its tests move to `Outline::state`.
+- [ ] The outline, 7 of 7: a memory test of an update over a journal with a frame of many short
+      records, with its control. The peak and the time of a start, and the time of an update
+      over a long journal, before and after, in `docs/99-reference/benchmarks.md`.
+- [ ] The trigger of a checkpoint counts the octets of a frame past `MAX_FRAME` as the file holds
+      them. Today it learns the length of each frame by writing it again, and the writer refuses
+      a frame past 512 MiB, so such a frame counts no octet. Only a journal of an older build or
+      one made by hand holds such a frame. Counting it makes its zone due, as ADR-070 and
+      ADR-081 say ("more than 4 MiB of them"). An operator sees that change, so it waits for the
+      maintainer. A regression test of a summary past `MAX_FRAME` (plan pass AUP-003 of the
+      outline). Not part of the outline.
 - [x] The check of a pruned journal, 1 of 4: a reading under the lock takes a new head of a zone
       only where the journal holds what this process wrote: where this process holds a head `At` of
       the journal of the file, the file ends at its place and holds its history. Otherwise it
