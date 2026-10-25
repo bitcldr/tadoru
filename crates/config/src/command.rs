@@ -375,6 +375,9 @@ impl From<Closed> for CommandError {
     }
 }
 
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod absent_files;
 pub mod acme;
 mod audit_prune;
 mod blocks;
@@ -2884,6 +2887,22 @@ fn scope_of(relative: &std::path::Path) -> Scope {
     }
 }
 
+/// Whether a file that the set does not hold reads as the empty file for a [`Payload::Set`] and a
+/// [`Payload::ReplaceFile`], and is already at every default for a [`Payload::Unset`]:
+/// `blocking.toml` and `clients.toml`, whose absence means every default
+/// (`00-project/05-storage-layout.md`). Every other path that the set does not hold is refused, so
+/// a zone file still needs [`Payload::CreateFile`] and a mistake in a path is still refused.
+///
+/// The exact spelling, and not `Path` equality, which compares components: `blocking.toml/` equals
+/// `blocking.toml` there, and the set would then hold the file under the spelling it was sent with.
+/// `node.toml` and `server.toml` are not here, because `validate` refuses a set without them.
+fn reads_empty_when_absent(relative: &std::path::Path) -> bool {
+    matches!(
+        relative.to_str(),
+        Some(crate::blocking::FILE | crate::clients::FILE)
+    )
+}
+
 /// Why [`ConfigManager::zone_unchanged`] cannot answer: the `zone.toml` of the parent does not
 /// read, or does not match its manifest. Where the marks follow the parent, it refuses the
 /// generation. A rollback, a restore and the recovery count the zone as changed instead.
@@ -3210,15 +3229,18 @@ fn apply_payload(
 ) -> Result<(), CommandError> {
     match payload {
         Payload::ReplaceFile { path, content } => {
-            if !files.contains_key(path) {
+            if !files.contains_key(path) && !reads_empty_when_absent(path) {
                 return Err(missing(roots, path, "replaced"));
             }
             let scope = scope_of(path);
             files.insert(path.clone(), (content.clone().into_bytes(), scope));
         }
         Payload::Set { path, .. } => {
-            let Some((current, scope)) = files.get(path) else {
-                return Err(missing(roots, path, "changed"));
+            let (current, scope) = match files.get(path) {
+                Some((current, scope)) => (current.as_slice(), *scope),
+                // The empty file, which is what an absent file of these two names means.
+                None if reads_empty_when_absent(path) => (&[][..], scope_of(path)),
+                None => return Err(missing(roots, path, "changed")),
             };
             let text = std::str::from_utf8(current).map_err(|_| {
                 CommandError::Invalid(ConfigError::invalid(
@@ -3228,10 +3250,18 @@ fn apply_payload(
                 ))
             })?;
             let changed = edit_text(&roots.config.path.join(path), text, payload)?;
-            files.insert(path.clone(), (changed.into_bytes(), *scope));
+            files.insert(path.clone(), (changed.into_bytes(), scope));
         }
         Payload::Unset { path, .. } => {
             let Some((current, scope)) = files.get(path) else {
+                // Every setting of an absent file of these two names is at its default already, so
+                // there is nothing to take out, and no file joins the set. The edit of the empty
+                // file still runs for its refusals alone, so a key that the file does not take is
+                // refused as on the present file.
+                if reads_empty_when_absent(path) {
+                    edit_text(&roots.config.path.join(path), "", payload)?;
+                    return Ok(());
+                }
                 return Err(missing(roots, path, "changed"));
             };
             let text = std::str::from_utf8(current).map_err(|_| {
