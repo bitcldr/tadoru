@@ -253,14 +253,11 @@ impl ConfigManager {
             .join(crate::zones::DIR)
             .join(id.as_str())
             .join(crate::journal::FILE);
-        let reading = zone::journal::read(&std::fs::read(path).ok()?).ok()?;
+        let reading = zone::journal::outline(&std::fs::read(path).ok()?).ok()?;
         if reading.header.zone != *id || reading.header.id.octets() != marks.head.journal {
             return None;
         }
-        reading
-            .transactions
-            .last()
-            .map(|(transaction, _)| transaction.serial_after)
+        reading.frames.last().map(|frame| frame.serial_after)
     }
 }
 
@@ -811,7 +808,7 @@ mod tests {
 
     /// A dynamic zone after three updates past its files, a revision after them, and a manager
     /// with no server, as after a stop. Gives the first revision, and the serials of the zone at
-    /// its files and at the head of its journal.
+    /// its files, 1, and at the head of its journal, 4.
     fn three_updates() -> (tempfile::TempDir, super::ConfigManager, u64, u32, u32) {
         use super::super::updates::tests::{add, command, serving};
         let (dir, manager, _live) = serving();
@@ -828,9 +825,12 @@ mod tests {
         let at_files = example_serial(&manager, &manager.files_of(running).unwrap());
         let record = manager.recorded_generation(running).unwrap().unwrap();
         let head = manager.marked_head(&record, &example()).expect("a journal");
-        assert!(
-            zone::is_ahead(head, at_files),
-            "the journal is past the files"
+        // The files are at serial 1 and each update moves the serial by one, so the head is the
+        // serial after the third update, and not the serial before it.
+        assert_eq!(
+            (at_files, head),
+            (1, 4),
+            "the serial after the last whole frame"
         );
         drop(manager);
         let manager = super::ConfigManager::open(&super::super::tests::roots_of(&dir)).unwrap();

@@ -12,7 +12,9 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use zone::ZoneId;
-use zone::journal::{End, Header, HeaderError, JournalError, JournalId, Reading, Transaction};
+use zone::journal::{
+    End, Header, HeaderError, JournalError, JournalId, Outline, Reading, Transaction,
+};
 
 pub mod chain;
 mod copy;
@@ -89,11 +91,11 @@ pub fn frozen_zones(state_root: &Path) -> Vec<(ZoneId, FrozenJournal)> {
         .filter_map(|entry| {
             let id = ZoneId::new(entry.file_name().to_str()?).ok()?;
             let bytes = std::fs::read(entry.path().join(FILE)).ok()?;
-            let reading = zone::journal::read(&bytes).ok()?;
+            let reading = zone::journal::outline(&bytes).ok()?;
             if reading.header.zone != id {
                 return None;
             }
-            let Ok(zone::journal::Freezing::Frozen(freeze)) = zone::journal::state(&reading) else {
+            let Ok(zone::journal::Freezing::Frozen(freeze)) = reading.state() else {
                 return None;
             };
             Some(match reading.end {
@@ -160,10 +162,11 @@ pub struct ChainReading {
     pub known: lost::Known,
 }
 
-/// The file of a zone as the chain reads it: the journal it holds, whole up to a short last frame,
-/// of this zone and with no damage, or whether it is missing or its header is cut short.
+/// The file of a zone as the chain reads it: the outline of the journal it holds, whole up to a
+/// short last frame, of this zone and with no damage, or whether it is missing or its header is
+/// cut short.
 struct ChainFile {
-    reading: Option<Reading>,
+    reading: Option<Outline>,
     missing: bool,
     short: bool,
 }
@@ -187,7 +190,7 @@ impl ChainFile {
         let bytes = read.ok();
         let reading = bytes
             .as_deref()
-            .and_then(|bytes| zone::journal::read(bytes).ok())
+            .and_then(|bytes| zone::journal::outline(bytes).ok())
             .filter(|reading| reading.header.zone == *zone)
             .filter(|reading| !matches!(reading.end, End::Damaged { .. }));
         let short = bytes
@@ -205,10 +208,7 @@ impl ChainFile {
         match (&self.reading, self.missing, self.short) {
             (Some(reading), _, _) => Some(lost::FileReading::Holds {
                 header: &reading.header,
-                end: reading
-                    .transactions
-                    .last()
-                    .map_or(reading.header.base, |(transaction, _)| transaction.sequence),
+                end: reading.sequence(),
             }),
             (None, true, _) => Some(lost::FileReading::Missing),
             (None, false, true) => Some(lost::FileReading::HeaderCutShort),
@@ -349,10 +349,10 @@ fn unmarked_by_chain(
     let base = (reading.header.base, reading.header.base_checksum);
     let frame = |sequence: u64| {
         reading
-            .transactions
+            .frames
             .iter()
-            .find(|(transaction, _)| transaction.sequence == sequence)
-            .map(|(_, checksum)| *checksum)
+            .find(|frame| frame.sequence == sequence)
+            .map(|frame| frame.checksum)
     };
     let floor = chain.floor();
     if !chain.holds(&floor, base, frame) {
@@ -361,25 +361,25 @@ fn unmarked_by_chain(
     // A journal with nothing past its floor replays nothing, so it is marked onto whatever files
     // the generation holds (ADR-077). The lost reading above already refused a pair past its end.
     let past_floor = reading
-        .transactions
+        .frames
         .iter()
-        .any(|(transaction, _)| transaction.sequence > floor.sequence);
+        .any(|frame| frame.sequence > floor.sequence);
     if past_floor && !unchanged(zone) {
         return list(
             "the records or the apex changed, and the journal holds a transaction past its floor",
         );
     }
     let journal = reading.header.id.octets();
-    let head = reading.transactions.last().map_or(
+    let head = reading.frames.last().map_or(
         crate::generation::JournalMark {
             journal,
             sequence: reading.header.base,
             checksum: reading.header.base_checksum,
         },
-        |(transaction, checksum)| crate::generation::JournalMark {
+        |frame| crate::generation::JournalMark {
             journal,
-            sequence: transaction.sequence,
-            checksum: *checksum,
+            sequence: frame.sequence,
+            checksum: frame.checksum,
         },
     );
     Some(ByChain::Mark(ZoneMarks {
@@ -394,17 +394,13 @@ fn unmarked_by_chain(
 /// the parent whose pair counts. Otherwise the reason, and the zone keeps the parent's marks.
 fn moved_base(
     read: &ChainReading,
-    reading: &Reading,
+    reading: &Outline,
     parent: &crate::generation::ZoneMarks,
 ) -> Result<crate::generation::JournalMark, String> {
     let chain = &read.chain;
-    let end = reading
-        .transactions
-        .last()
-        .map_or(reading.header.base, |(transaction, _)| transaction.sequence);
     let file = lost::FileReading::Holds {
         header: &reading.header,
-        end,
+        end: reading.sequence(),
     };
     if let Some(reason) = lost::lost(chain, file, read.pairs.iter().copied(), read.known) {
         return Err(format!("the journal is lost: {reason}"));
@@ -412,10 +408,10 @@ fn moved_base(
     let base = (reading.header.base, reading.header.base_checksum);
     let frame = |sequence: u64| {
         reading
-            .transactions
+            .frames
             .iter()
-            .find(|(transaction, _)| transaction.sequence == sequence)
-            .map(|(_, checksum)| *checksum)
+            .find(|frame| frame.sequence == sequence)
+            .map(|frame| frame.checksum)
     };
     let unheld = [&parent.base, &parent.head]
         .into_iter()
@@ -581,7 +577,7 @@ pub fn marks(
                 continue;
             }
         };
-        let reading = match zone::journal::read(&bytes) {
+        let reading = match zone::journal::outline(&bytes) {
             Ok(reading) => reading,
             // A header cut short that the parent neither marks nor lists is taken as a create that
             // did not finish, because the header is synced before any append: it records nothing,
@@ -626,12 +622,12 @@ pub fn marks(
             checksum: reading.header.base_checksum,
         };
         let head = reading
-            .transactions
+            .frames
             .last()
-            .map_or(header_base, |(transaction, checksum)| JournalMark {
+            .map_or(header_base, |frame| JournalMark {
                 journal,
-                sequence: transaction.sequence,
-                checksum: *checksum,
+                sequence: frame.sequence,
+                checksum: frame.checksum,
             });
         let mark = |base: JournalMark| ZoneMarks {
             zone: zone.as_str().to_string(),

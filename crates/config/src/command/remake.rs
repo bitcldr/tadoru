@@ -135,10 +135,11 @@ pub(super) struct Read {
 }
 
 /// The header that the reading of the start takes of `bytes`, the journal of zone `id`: a whole
-/// reading of this zone that is not damaged, so the two readings of one run build one chain.
+/// reading of this zone that is not damaged, so the two readings of one run build one chain. The
+/// extent reads every frame as the start does, and keeps none.
 fn start_header(id: &zone::ZoneId, bytes: Option<&[u8]>) -> Option<Header> {
     bytes
-        .and_then(|bytes| zone::journal::read(bytes).ok())
+        .and_then(|bytes| zone::journal::extent(bytes).ok())
         .filter(|reading| reading.header.zone == *id)
         .filter(|reading| !matches!(reading.end, zone::journal::End::Damaged { .. }))
         .map(|reading| reading.header)
@@ -153,10 +154,10 @@ impl ConfigManager {
         id: &zone::ZoneId,
         bytes: Option<&[u8]>,
     ) -> Result<Option<zone::journal::Frozen>, CommandError> {
-        let Some(Ok(reading)) = bytes.map(zone::journal::read) else {
+        let Some(Ok(reading)) = bytes.map(zone::journal::outline) else {
             return Ok(None);
         };
-        let Ok(zone::journal::Freezing::Frozen(frozen)) = zone::journal::state(&reading) else {
+        let Ok(zone::journal::Freezing::Frozen(frozen)) = reading.state() else {
             return Ok(None);
         };
         if reading.header.zone != *id
