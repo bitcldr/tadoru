@@ -74,7 +74,7 @@ function savedStep(answer: RecordsChanged, name: string): RecordsStep {
     return {
       kind: "saved",
       tone: "info",
-      phrase: { key: "zones.records.unchanged", values: { name } },
+      phrase: { key: "zones.edit.unchanged", values: { name } },
       description: null,
     }
   }
@@ -83,8 +83,8 @@ function savedStep(answer: RecordsChanged, name: string): RecordsStep {
   return {
     kind: "saved",
     tone: "saved",
-    phrase: { key: "zones.records.saved", values: { name, serial: answer.serial } },
-    description: inEffect.length > 0 ? { key: "zones.records.inEffect", values: { count: inEffect.length } } : null,
+    phrase: { key: "zones.edit.saved", values: { name, serial: answer.serial } },
+    description: inEffect.length > 0 ? { key: "zones.edit.inEffect", values: { count: inEffect.length } } : null,
   }
 }
 

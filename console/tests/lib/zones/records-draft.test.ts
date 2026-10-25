@@ -4,10 +4,13 @@ import { test } from "node:test"
 import {
   absoluteName,
   changeBody,
+  dataExample,
   editId,
   editOfProblem,
   editOfRow,
+  editedParts,
   emptyDraft,
+  holdsName,
   lineCount,
   MAX_RECORD_LINES,
   newRecordLine,
@@ -59,15 +62,15 @@ test("recordFieldErrors names an empty name, a name with a space, a bad TTL and 
   const key = (errors: ReturnType<typeof recordFieldErrors>) =>
     Object.fromEntries(Object.entries(errors).map(([field, phrase]) => [field, phrase?.key]))
   assert.deepEqual(key(recordFieldErrors({ name: " ", type: "A", ttl: "-1", data: "" })), {
-    name: "zones.recordForm.nameEmpty",
-    ttl: "zones.recordForm.ttlNumber",
-    data: "zones.recordForm.dataEmpty",
+    name: "zones.form.nameEmpty",
+    ttl: "zones.form.ttlNumber",
+    data: "zones.form.dataEmpty",
   })
   assert.deepEqual(key(recordFieldErrors({ ...FIELDS, name: "a b", ttl: "2147483648" })), {
-    name: "zones.recordForm.nameSpace",
-    ttl: "zones.recordForm.ttlNumber",
+    name: "zones.form.nameSpace",
+    ttl: "zones.form.ttlNumber",
   })
-  assert.deepEqual(key(recordFieldErrors({ ...FIELDS, ttl: "1h" })), { ttl: "zones.recordForm.ttlNumber" })
+  assert.deepEqual(key(recordFieldErrors({ ...FIELDS, ttl: "1h" })), { ttl: "zones.form.ttlNumber" })
 })
 
 test("recordFieldErrors names a name in the data with no final dot, by the type", () => {
@@ -79,7 +82,7 @@ test("recordFieldErrors names a name in the data with no final dot, by the type"
     ["MX", "10 mx"],
     ["SRV", "0 5 5060 sip"],
   ] as const) {
-    assert.equal(recordFieldErrors({ ...FIELDS, type, data }).data?.key, "zones.recordForm.dataName", type)
+    assert.equal(recordFieldErrors({ ...FIELDS, type, data }).data?.key, "zones.form.dataName", type)
   }
   assert.deepEqual(recordFieldErrors({ ...FIELDS, type: "TXT", data: '"nas"' }), {})
 })
@@ -198,4 +201,21 @@ test("recordsSave gives null with no tag, with no change, and past one request",
   }))
   assert.equal(recordsSave(draft(...many), TAG), null)
   assert.ok(recordsSave(draft(...many.slice(1)), TAG))
+})
+
+test("dataExample puts a name under the apex, and gives null for a type with no example", () => {
+  assert.equal(dataExample("A", APEX), "192.168.1.10")
+  assert.equal(dataExample("MX", "home.arpa"), "10 mail.home.arpa.")
+  assert.equal(dataExample("DHCID", APEX), null)
+  assert.equal(holdsName("SRV"), true)
+  assert.equal(holdsName("TXT"), false)
+})
+
+test("editedParts gives the new data with its spaces, and the new TTL of the set", () => {
+  const data = editOfRow('txt.home.arpa. 300 IN TXT "a"', '"hello  world"', "600")
+  assert.ok(data?.kind === "edit")
+  assert.deepEqual(editedParts(data), { data: '"hello  world"', ttl: 600 })
+  const ttl = editOfRow(WWW, "192.168.1.10", "900")
+  assert.ok(ttl?.kind === "edit")
+  assert.deepEqual(editedParts(ttl), { data: null, ttl: 900 })
 })

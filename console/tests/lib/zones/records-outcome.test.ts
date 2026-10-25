@@ -33,7 +33,7 @@ test("an applied change gives the saved toast with the serial", () => {
   assert.deepEqual(recordsStep(changed({ outcomes }), NAME, ORIGINS), {
     kind: "saved",
     tone: "saved",
-    phrase: { key: "zones.records.saved", values: { name: NAME, serial: 7 } },
+    phrase: { key: "zones.edit.saved", values: { name: NAME, serial: 7 } },
     description: null,
   })
 })
@@ -42,7 +42,10 @@ test("an applied change counts the lines that were in effect already", () => {
   const outcomes = { ...NO_LINES, add: ["applied" as const, "in_effect" as const], set_ttl: ["in_effect" as const] }
   const step = recordsStep(changed({ outcomes }), NAME, ORIGINS)
   assert.equal(step.kind, "saved")
-  assert.deepEqual(step.kind === "saved" && step.description, { key: "zones.records.inEffect", values: { count: 2 } })
+  assert.deepEqual(step.kind === "saved" && step.description, {
+    key: "zones.edit.inEffect",
+    values: { count: 2 },
+  })
 })
 
 test("an unchanged change gives the info toast", () => {
@@ -50,7 +53,7 @@ test("an unchanged change gives the info toast", () => {
   assert.deepEqual(recordsStep(changed({ result: "unchanged", outcomes }), NAME, ORIGINS), {
     kind: "saved",
     tone: "info",
-    phrase: { key: "zones.records.unchanged", values: { name: NAME } },
+    phrase: { key: "zones.edit.unchanged", values: { name: NAME } },
     description: null,
   })
 })

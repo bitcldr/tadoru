@@ -69,8 +69,44 @@ export const RECORD_TYPES = [
 // The server reads a line with no origin, so such a name needs its final dot.
 const NAME_FIELDS: Readonly<Record<string, number>> = { NS: 0, CNAME: 0, DNAME: 0, PTR: 0, MX: 1, SRV: 3 }
 
+// An example of the data of each common type, for the help text of Data.
+// A name in an example is under the apex. A type with no example gets a
+// help text with none.
+export function dataExample(type: string, apex: string): string | null {
+  const zone = apex.endsWith(".") ? apex : `${apex}.`
+  switch (type) {
+    case "A":
+      return "192.168.1.10"
+    case "AAAA":
+      return "2001:db8::10"
+    case "CNAME":
+    case "PTR":
+      return `nas.${zone}`
+    case "NS":
+      return `ns.${zone}`
+    case "MX":
+      return `10 mail.${zone}`
+    case "SRV":
+      return `0 5 5060 sip.${zone}`
+    case "TXT":
+      return '"v=spf1 -all"'
+    case "CAA":
+      return '0 issue "letsencrypt.org"'
+    default:
+      return null
+  }
+}
+
+// True for a type whose data holds a name that needs its final dot.
+export function holdsName(type: string): boolean {
+  return NAME_FIELDS[type] !== undefined
+}
+
 // owner, TTL, class, type and data, as the server writes a line.
 const LINE = /^(\S+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\S.*?)\s*$/s
+
+// The data of the line of an edit, which has no TTL: owner, class, type, data.
+const NEW_LINE = /^\S+\s+\S+\s+\S+\s+(\S.*?)\s*$/s
 
 export function emptyDraft(): RecordsDraft {
   return { edits: [], pending: null }
@@ -143,15 +179,15 @@ export function newRecordLine(fields: RecordFields, apex: string): string {
 export function recordFieldErrors(fields: RecordFields, checkName = true): RecordFieldErrors {
   const errors: RecordFieldErrors = {}
   const name = fields.name.trim()
-  if (checkName && name === "") errors.name = phrase("zones.recordForm.nameEmpty")
-  else if (checkName && /\s/.test(name)) errors.name = phrase("zones.recordForm.nameSpace")
+  if (checkName && name === "") errors.name = phrase("zones.form.nameEmpty")
+  else if (checkName && /\s/.test(name)) errors.name = phrase("zones.form.nameSpace")
   const ttl = fields.ttl.trim()
-  if (ttl !== "" && !validTtl(ttl)) errors.ttl = phrase("zones.recordForm.ttlNumber")
+  if (ttl !== "" && !validTtl(ttl)) errors.ttl = phrase("zones.form.ttlNumber")
   const data = fields.data.trim()
   const place = NAME_FIELDS[fields.type]
   const target = place === undefined ? undefined : data.split(/\s+/)[place]
-  if (data === "") errors.data = phrase("zones.recordForm.dataEmpty")
-  else if (target !== undefined && !target.endsWith(".")) errors.data = phrase("zones.recordForm.dataName")
+  if (data === "") errors.data = phrase("zones.form.dataEmpty")
+  else if (target !== undefined && !target.endsWith(".")) errors.data = phrase("zones.form.dataName")
   return errors
 }
 
@@ -169,6 +205,13 @@ export function editOfRow(old: string, data: string, ttl: string): RecordEdit | 
   const setTtl = seconds === Number(oldTtl) ? null : { owner, type, ttl: seconds }
   if (line === null && setTtl === null) return null
   return { kind: "edit", old, line, ttl: setTtl }
+}
+
+// What an edit changes, for the row of the table: the new data, or null where
+// it stays, and the new TTL of the set, or null where it stays.
+export function editedParts(edit: Extract<RecordEdit, { kind: "edit" }>): { data: string | null; ttl: number | null } {
+  const data = edit.line === null ? null : (NEW_LINE.exec(edit.line)?.[1] ?? edit.line)
+  return { data, ttl: edit.ttl?.ttl ?? null }
 }
 
 // Where a line of the body came from: the list, its index, and the id of its

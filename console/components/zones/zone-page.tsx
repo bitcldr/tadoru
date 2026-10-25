@@ -1,6 +1,6 @@
 "use client"
 
-import { RiDownloadLine, RiRefreshLine } from "@remixicon/react"
+import { RiAddLine, RiDownloadLine, RiRefreshLine } from "@remixicon/react"
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
 import { useCallback, useMemo, useRef, useState } from "react"
@@ -10,7 +10,9 @@ import { Ask } from "@/components/feedback/ask"
 import { Failure, Loading, StaleProblem } from "@/components/feedback/states"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { AnameTable } from "@/components/zones/aname-table"
-import { RecordsTable } from "@/components/zones/records-table"
+import { NewRecords } from "@/components/zones/new-records"
+import { RecordDialog, type RecordDialogMode } from "@/components/zones/record-dialog"
+import { RecordsTable, type RecordsEditing } from "@/components/zones/records-table"
 import { StubPanel } from "@/components/zones/stub-panel"
 import { ReplaceDialog } from "@/components/zones/replace-dialog"
 import { ThawDialog } from "@/components/zones/thaw-dialog"
@@ -19,7 +21,7 @@ import { useSession } from "@/contexts/session"
 import { useRead } from "@/hooks/use-read"
 import { useZoneChange } from "@/hooks/use-zone-change"
 import { useZoneRecords } from "@/hooks/use-zone-records"
-import { exportZone, readZone } from "@/lib/api/zones"
+import { exportZone, type RecordLine, readZone } from "@/lib/api/zones"
 import { failed } from "@/lib/feedback/toast"
 import { textOf } from "@/lib/phrase"
 import type { ZonePending } from "@/lib/zones/add"
@@ -27,8 +29,18 @@ import { questionKeys, stampZone } from "@/lib/zones/change"
 import { zoneFileName } from "@/lib/zones/download"
 import { zoneHeader } from "@/lib/zones/header"
 import { loadMoreCount } from "@/lib/zones/paging"
+import { editId, emptyDraft, type RecordsDraft, rowEdits, withEdit, withoutEdit } from "@/lib/zones/records-draft"
 import { anameLines, stubPanel } from "@/lib/zones/stub"
-import { withoutFinalDot, zoneGone, zoneIdOf, zoneMenu } from "@/lib/zones/view"
+import {
+  canChangeRecords,
+  type RecordMenuItem,
+  recordMenu,
+  turnOnToEdit,
+  withoutFinalDot,
+  zoneGone,
+  zoneIdOf,
+  zoneMenu,
+} from "@/lib/zones/view"
 
 // The page of one zone: its header, its records page by page, and "Download
 // zone file". The id comes from ?id=, because the export has no dynamic
@@ -65,6 +77,10 @@ function ZoneBody({ id }: { id: string }) {
     pendingRef: pending,
     reload,
   })
+  // The changes of the records that the review sends as one request
+  // (ADR-038), and the dialog that adds or edits one record.
+  const [draft, setDraft] = useState<RecordsDraft>(emptyDraft)
+  const [dialog, setDialog] = useState<RecordDialogMode | null>(null)
   const header = useMemo(
     () => (zone ? zoneHeader(zone.data, zone.at, i18n.language, t) : null),
     [zone, i18n.language, t],
@@ -88,6 +104,18 @@ function ZoneBody({ id }: { id: string }) {
   const menu = zoneMenu(zone.data, role)
   const keys = questionKeys(change.asked ?? "turnOff")
   const { stub: stubRow, anames } = zone.data
+  const editable = canChangeRecords(zone.data, role)
+  const editing: RecordsEditing | undefined = editable
+    ? {
+        menu: (line) => recordMenu(line, zone.data.name),
+        edits: rowEdits(draft),
+        onAction: (line: RecordLine, item: RecordMenuItem) => {
+          if (item === "edit") return setDialog({ kind: "edit", line })
+          setDraft(withEdit(draft, { kind: item, line: line.record }))
+        },
+        onUndo: (line) => setDraft(withoutEdit(draft, editId({ kind: "remove", line: line.record }))),
+      }
+    : undefined
   return (
     <Shell>
       <header className="flex flex-wrap items-start justify-between gap-3">
@@ -98,8 +126,14 @@ function ZoneBody({ id }: { id: string }) {
             {header.records ? ` ${header.records}` : ""}
           </p>
         </div>
-        <div className="flex gap-2">
-          {stub ? null : <Download id={id} name={zone.data.name} />}
+        <div className="flex flex-wrap gap-2">
+          {editable ? (
+            <Button size="sm" onClick={() => setDialog({ kind: "add" })}>
+              <RiAddLine aria-hidden="true" data-icon="inline-start" />
+              {t("zones.edit.add")}
+            </Button>
+          ) : null}
+          {stub ? null : <Download id={id} name={zone.data.name} variant={editable ? "outline" : "default"} />}
           <Button variant="outline" size="sm" disabled={reading} onClick={reload}>
             <RiRefreshLine aria-hidden="true" data-icon="inline-start" />
             {t("zones.readAgain")}
@@ -119,7 +153,24 @@ function ZoneBody({ id }: { id: string }) {
       <StaleProblem problem={panel.problem} />
       {stub && stubRow ? <StubPanel panel={stubPanel(stubRow, i18n.language)} /> : null}
       {anames && anames.length > 0 ? <AnameTable lines={anameLines(anames, zone.data.name)} /> : null}
-      {stub ? null : <Records key={round} id={id} apex={zone.data.name} />}
+      {turnOnToEdit(zone.data, role) ? (
+        <div className="flex flex-wrap items-center gap-3">
+          <p className="text-muted-foreground text-sm">{t("zones.edit.turnOnFirst")}</p>
+          <Button size="sm" variant="outline" disabled={change.busy || reading} onClick={change.turnOn}>
+            {t("zones.turnOn")}
+          </Button>
+        </div>
+      ) : null}
+      {editable ? <NewRecords edits={draft.edits} onUndo={(undone) => setDraft(withoutEdit(draft, undone))} /> : null}
+      {stub ? null : <Records key={round} id={id} apex={zone.data.name} editing={editing} />}
+      {editable ? (
+        <RecordDialog
+          mode={dialog}
+          apex={zone.data.name}
+          onClose={() => setDialog(null)}
+          onEdit={(edit) => setDraft(withEdit(draft, edit))}
+        />
+      ) : null}
       {menu.length > 0 ? (
         <>
           <Ask
@@ -187,7 +238,7 @@ function Gone({ text }: { text: string }) {
 // The records of the zone: the table, the line about a restart, and the
 // button for the next page. A failed page keeps the lines loaded and names
 // the problem above the button.
-function Records({ id, apex }: { id: string; apex: string }) {
+function Records({ id, apex, editing }: { id: string; apex: string; editing?: RecordsEditing }) {
   const { t } = useTranslation()
   const { records, pageSize, next, problem, notice, loading, loadNext, restart } = useZoneRecords(id)
   if (records.length === 0 && loading) return <Loading rows={6} className="h-10" />
@@ -195,7 +246,7 @@ function Records({ id, apex }: { id: string; apex: string }) {
   return (
     <>
       {notice ? <p className="text-muted-foreground text-sm">{textOf(notice, t)}</p> : null}
-      <RecordsTable records={records} apex={apex} />
+      <RecordsTable records={records} apex={apex} editing={editing} />
       <StaleProblem problem={problem} />
       {next ? (
         <div>

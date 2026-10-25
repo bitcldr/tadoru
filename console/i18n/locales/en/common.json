@@ -1429,7 +1429,42 @@
     "replaceAction": "Replace records",
     "replaced": "Records of {{name}} replaced",
     "replaceStale": "{{name}} changed after the page read it. Look at its records, then click \"Replace records\" again.",
-    "replaceUnknown": "The server did not say whether it replaced the records. Click \"Replace records\" to ask again. The same request cannot apply twice."
+    "replaceUnknown": "The server did not say whether it replaced the records. Click \"Replace records\" to ask again. The same request cannot apply twice.",
+    "edit": {
+      "add": "Add record",
+      "actions": "More actions for {{record}}",
+      "edit": "Edit",
+      "remove": "Remove",
+      "removed": "Removed",
+      "changed": "Changed",
+      "turningOff": "Turning off",
+      "turningOn": "Turning on",
+      "undo": "Undo",
+      "undoLabel": "Undo the change of {{record}}",
+      "newTitle": "New records",
+      "turnOnFirst": "Turn the zone on to change its records.",
+      "saved": "Changes saved to {{name}}, serial {{serial}}",
+      "inEffect_one": "{{count}} change was in effect already.",
+      "inEffect": "{{count}} changes were in effect already.",
+      "unchanged": "{{name}} already had these records. Nothing changed."
+    },
+    "form": {
+      "addTitle": "Add a record",
+      "editTitle": "Edit a record",
+      "fixed": "To change the name or the type, remove the record and add a new one.",
+      "nameHelp": "Write @ for the zone itself, a name in the zone such as www, or a whole name with a final dot.",
+      "ttlHelp": "In seconds. Leave it empty to use the TTL of the other records of this name and type. A new name and type gets the default of the zone.",
+      "ttlSetHelp": "In seconds. Every record of this name and type takes this TTL.",
+      "dataHelp": "Write the data as in a zone file.",
+      "example": "For example:",
+      "dataNameHelp": "Write each name with a final dot.",
+      "addToChanges": "Add to changes",
+      "nameEmpty": "Enter a name.",
+      "nameSpace": "A name has no spaces.",
+      "ttlNumber": "Enter a whole number of seconds, from 0 to 2147483647.",
+      "dataEmpty": "Enter the data of the record.",
+      "dataName": "Write the name in the data with a final dot."
+    }
   },
   "settingsTableMembers": {
     "forward": {

@@ -4,37 +4,58 @@ import { useVirtualizer } from "@tanstack/react-virtual"
 import { useMemo, useRef } from "react"
 import { useTranslation } from "react-i18next"
 
+import { RecordActions } from "@/components/zones/record-actions"
 import { useDomHeight } from "@/hooks/use-dom-height"
 import { useIsMobile } from "@/hooks/use-mobile"
 import type { RecordLine } from "@/lib/api/zones"
 import { spacerHeights } from "@/lib/virtual"
-import { splitRecord } from "@/lib/zones/view"
+import { editedParts, type RecordEdit } from "@/lib/zones/records-draft"
+import { type RecordMenuItem, splitRecord } from "@/lib/zones/view"
 
 // The height of a row in pixels before the browser measures it. A record with
 // long data wraps, so the table measures each row it draws.
 const ROW_HEIGHT = 40
 const PHONE_ROW_HEIGHT = 56
 
-type Line = ReturnType<typeof splitRecord> & { off: boolean }
+type Line = ReturnType<typeof splitRecord> & { off: boolean; source: RecordLine }
+
+// The draft of the page, for a role that can change the records: the menu of
+// each record, the change of each row by its line, and what the menu and
+// "Undo" do. Without it the table only shows the records.
+export type RecordsEditing = {
+  menu: (line: RecordLine) => RecordMenuItem[]
+  edits: ReadonlyMap<string, RecordEdit>
+  onAction: (line: RecordLine, item: RecordMenuItem) => void
+  onUndo: (line: RecordLine) => void
+}
 
 // The records of a zone in a real table. Only the rows near the view are
 // drawn, and a spacer row above and one below hold the height of the rest
 // (up to 100,000 records). Names, types, TTLs and data use the mono face. On
-// a phone, each record stacks in two lines in one cell.
-export function RecordsTable({ records, apex }: { records: readonly RecordLine[]; apex: string }) {
+// a phone, each record stacks in two lines in one cell. With `editing`, a
+// last column holds the change of a row, "Undo" and the menu.
+export function RecordsTable({
+  records,
+  apex,
+  editing,
+}: {
+  records: readonly RecordLine[]
+  apex: string
+  editing?: RecordsEditing
+}) {
   const phone = useIsMobile()
   const lines = useMemo<Line[]>(
-    () => records.map((line) => ({ ...splitRecord(line.record, apex), off: line.off })),
+    () => records.map((line) => ({ ...splitRecord(line.record, apex), off: line.off, source: line })),
     [records, apex],
   )
   // A new layout counts new row heights, so the table mounts again.
-  return <Rows key={phone ? "phone" : "wide"} lines={lines} phone={phone} />
+  return <Rows key={phone ? "phone" : "wide"} lines={lines} phone={phone} editing={editing} />
 }
 
 // Rows draws the scroll box itself. The virtualizer reads the box in a layout
 // effect, and React sets the ref of a box that a parent draws only after that
 // effect. Such a box is still empty at the first draw, and no row shows.
-function Rows({ lines, phone }: { lines: Line[]; phone: boolean }) {
+function Rows({ lines, phone, editing }: { lines: Line[]; phone: boolean; editing?: RecordsEditing }) {
   const { t } = useTranslation()
   const box = useRef<HTMLDivElement>(null)
   const headerHeight = phone ? 0 : ROW_HEIGHT
@@ -52,7 +73,7 @@ function Rows({ lines, phone }: { lines: Line[]; phone: boolean }) {
   const { above, below } = spacerHeights(items, virtualizer.getTotalSize(), headerHeight)
   const aboveRef = useDomHeight(above)
   const belowRef = useDomHeight(below)
-  const span = phone ? 1 : 4
+  const span = phone ? 1 : editing ? 5 : 4
 
   return (
     // The browser does not move the view when rows come in above it.
@@ -71,6 +92,7 @@ function Rows({ lines, phone }: { lines: Line[]; phone: boolean }) {
               <col className="w-24" />
               <col className="w-20" />
               <col />
+              {editing ? <col className="w-52" /> : null}
             </colgroup>
             <thead className="bg-background text-muted-foreground sticky top-0 z-10 text-left">
               <tr className="h-10 border-b">
@@ -86,6 +108,11 @@ function Rows({ lines, phone }: { lines: Line[]; phone: boolean }) {
                 <th scope="col" className="px-3 font-medium">
                   {t("zones.data")}
                 </th>
+                {editing ? (
+                  <th scope="col" className="px-3 font-medium">
+                    <span className="sr-only">{t("zones.actions")}</span>
+                  </th>
+                ) : null}
               </tr>
             </thead>
           </>
@@ -97,9 +124,40 @@ function Rows({ lines, phone }: { lines: Line[]; phone: boolean }) {
           {items.map((item) => {
             const line = lines[item.index]
             if (line === undefined) return null
-            const muted = line.off ? "text-muted-foreground" : ""
+            const edit = editing?.edits.get(line.source.record)
+            const removed = edit?.kind === "remove"
+            const muted = line.off || removed ? "text-muted-foreground" : ""
+            const struck = removed ? "line-through" : ""
+            // An edit shows the old value struck through, and the new one
+            // under it.
+            const next = edit?.kind === "edit" ? editedParts(edit) : null
+            const data = (
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className={`wrap-anywhere ${struck} ${next?.data ? "text-muted-foreground line-through" : ""}`}>
+                  {line.data}
+                </span>
+                {next?.data ? <span className="wrap-anywhere">{next.data}</span> : null}
+              </span>
+            )
+            const ttl = (
+              <span className="flex flex-col tabular-nums">
+                <span className={next?.ttl != null ? "text-muted-foreground line-through" : ""}>{line.ttl}</span>
+                {next?.ttl != null ? <span>{next.ttl}</span> : null}
+              </span>
+            )
             const off = line.off ? (
               <span className="text-muted-foreground shrink-0 font-sans font-medium">{t("zones.off")}</span>
+            ) : null
+            const actions = editing ? (
+              <RecordActions
+                line={line.source}
+                owner={line.owner}
+                type={line.type}
+                menu={editing.menu(line.source)}
+                edit={edit}
+                onAction={editing.onAction}
+                onUndo={editing.onUndo}
+              />
             ) : null
             return (
               <tr
@@ -110,27 +168,29 @@ function Rows({ lines, phone }: { lines: Line[]; phone: boolean }) {
               >
                 {phone ? (
                   <td className="flex flex-col gap-0.5 px-3 py-2">
-                    <div className="flex items-baseline gap-3">
-                      <span className="min-w-0 font-medium wrap-anywhere">{line.owner}</span>
+                    <div className="flex items-center gap-3">
+                      <span className={`min-w-0 font-medium wrap-anywhere ${struck}`}>{line.owner}</span>
                       <span className="text-muted-foreground shrink-0">{line.type}</span>
+                      {actions ? <div className="ml-auto">{actions}</div> : null}
                     </div>
                     <div className="flex items-baseline gap-3">
-                      <span className="shrink-0 tabular-nums">{line.ttl}</span>
-                      <span className="min-w-0 flex-1 wrap-anywhere">{line.data}</span>
+                      <span className="shrink-0">{ttl}</span>
+                      {data}
                       {off}
                     </div>
                   </td>
                 ) : (
                   <>
-                    <td className="px-3 py-2 font-medium wrap-anywhere">{line.owner}</td>
+                    <td className={`px-3 py-2 font-medium wrap-anywhere ${struck}`}>{line.owner}</td>
                     <td className="px-3 py-2">{line.type}</td>
-                    <td className="px-3 py-2 text-right tabular-nums">{line.ttl}</td>
+                    <td className="px-3 py-2 text-right [&>span]:items-end">{ttl}</td>
                     <td className="px-3 py-2">
                       <div className="flex items-baseline gap-3">
-                        <span className="min-w-0 flex-1 wrap-anywhere">{line.data}</span>
+                        {data}
                         {off}
                       </div>
                     </td>
+                    {actions ? <td className="px-3 py-1">{actions}</td> : null}
                   </>
                 )}
               </tr>
