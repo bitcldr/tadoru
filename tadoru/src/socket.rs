@@ -408,6 +408,7 @@ mod tests {
         let answer = Answer {
             status: 422,
             tag: None,
+            retry_after: None,
             body: r#"{"detail":"900 is outside 0 to 10","file":"/var/lib/tadoru/config/server.toml","setting":"max_retries","line":2}"#
                 .to_string(),
         };
