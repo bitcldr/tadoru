@@ -1654,7 +1654,8 @@ keeps every octet, and the zone keeps serving and taking updates. A disk that do
 what it took is the usual cause, so check the disk and its log.
 
 After the prune renames its copy over the journal, it checks that the journal is that copy. Where it
-is another file, or holds another length or header, the server stops the zone, and the health report
+is another file, holds another length or header, or its name gives another file or a link by the end
+of the check, the server stops the zone, and the health report
 names it `stopped` with the reason
 `the journal differs from what this process wrote: the pruned journal is not the copy that the prune read again`.
 The zone answers SERVFAIL until the server stops. Start the server again, as below.

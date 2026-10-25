@@ -202,7 +202,7 @@ the design of each stays in `05-dynamic-updates.md`.
       let the next generation serve the file (ADR-172 point 1, review RJGA-001). Tests: a renamed
       journal that is another file of the same octets or with frame 6 written again, cut to its
       header, or with another header stops the zone, and the next generation serves none of it.
-- [ ] The check of a pruned journal, 4 of 4: the check after the rename also reads the name with
+- [x] The check of a pruned journal, 4 of 4: the check after the rename also reads the name with
       no link followed, and the name must give the file that the check opened, on a Unix target
       (ADR-172 point 1, review RJG-001). A check that fails stops the zone. Tests: a swap of the
       name after its open, to a file of the same octets or to frame 6 written again, and a link in

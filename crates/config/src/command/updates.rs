@@ -28999,18 +28999,51 @@ pub(super) mod tests {
             std::fs::write(path, bytes).unwrap();
         };
         for change in [rewritten, other_file, cut, header] {
-            renamed_and_changed(Box::new(change));
+            renamed_and_changed(Box::new(change), &crate::journal::rewrite::AFTER_RENAME);
         }
     }
 
-    /// A prune whose renamed journal `change` alters before the check of it.
-    fn renamed_and_changed(change: Box<dyn FnOnce(&std::path::Path)>) {
+    /// The check after the rename looks at the name last, with no link followed (ADR-172 point
+    /// 1). A file of the same octets renamed over the name after the check opened the copy, a file
+    /// whose frame 6 is written again with a valid checksum renamed so, and a link to a file of the
+    /// same octets put in place of the name, each stop the zone, though the open file is the copy
+    /// and reads as it should. The next generation serves none of the octets of that file. Review
+    /// found the name never looked at again after the open (JFG-002), and then a zone left to
+    /// serve such a file after the check found it (RJGA-001).
+    #[cfg(unix)]
+    #[test]
+    fn a_name_that_changes_after_the_open_of_the_check_stops_the_zone() {
+        let swapped = |path: &std::path::Path| swap_in(path, &std::fs::read(path).unwrap());
+        let rewritten = |path: &std::path::Path| swap_in(path, &rewritten_journal(path));
+        let linked = |path: &std::path::Path| {
+            let target = path.with_extension("target");
+            std::fs::copy(path, &target).unwrap();
+            let link = path.with_extension("link");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            std::fs::rename(&link, path).unwrap();
+        };
+        for change in [rewritten, swapped, linked] {
+            renamed_and_changed(
+                Box::new(change),
+                &crate::journal::rewrite::AFTER_RENAMED_OPEN,
+            );
+        }
+    }
+
+    /// A prune whose renamed journal `change` alters at the step of the check of it that `hook`
+    /// names.
+    fn renamed_and_changed(
+        change: Box<dyn FnOnce(&std::path::Path)>,
+        hook: &'static std::thread::LocalKey<
+            std::cell::RefCell<Option<crate::journal::rewrite::OnFile>>,
+        >,
+    ) {
         let (dir, manager, live, journal) = due_for_a_prune();
         let Some(Head::At { place, .. }) = manager.head(&example_test()) else {
             panic!("a head");
         };
         let kept = manager.kept_history(&example_test());
-        crate::journal::rewrite::AFTER_RENAME.with(|hook| *hook.borrow_mut() = Some(change));
+        hook.with(|hook| *hook.borrow_mut() = Some(change));
         assert!(matches!(
             prune_now(&manager),
             Some(super::super::Pruned::Done { base: 5, .. })
