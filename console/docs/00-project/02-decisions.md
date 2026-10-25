@@ -769,3 +769,60 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
     older server apart.
   - The server added `restorable` without a new contract number, so the fallback keeps an older
     server of contract 2 working.
+
+## ADR-036: The review checks the change with the server before the save (extends ADR-016 and ADR-023)
+
+- **Context:** ADR-016 shows each change in a review list before the save. The server checked a
+  value only in the save, so a value out of range showed after "Save changes", and the server
+  recorded a refused revision (C5). The server now has a dry run: `POST /api/server/check` and
+  `POST /api/node/check` take the body of the `PATCH` with its `If-Match` and its
+  `Idempotency-Key`. They run every check of the save that binds nothing, and record nothing.
+  A check of a key answers as the save of that key: a key of an applied change gives
+  `unchanged` with its `command`, and a key of a refused change gives 409 `already-refused`. The
+  answer is provisional where `results_owed` is true. A check cannot see the bind of a listener.
+  Phase 07 planned a "Test this change" button. On 2026-10-25, the maintainer decided that the
+  review runs the check as it opens, with no new button.
+- **Decision:**
+  1. "Review and save" sends the check as the dialog opens. The dialog shows "Checking the change
+     with the server", then the answer above the list.
+  2. The check takes the key and the body of `saveRequest`, and keeps the key in a slot of its
+     own on the draft, `checked`. It never writes `pending`. A save or a check takes the key of
+     `pending` while its body is the same, then the key of `checked` while its body is the same,
+     else a new key. So "Save changes" after a check of the same body sends the key of the check,
+     and the check answers as that save. A save with no answer keeps its key, also after a check
+     of another body, so the rule of ADR-023 stays. Each outcome of a save removes `checked`.
+  3. A refused setting shows the words of the server in its row. "Cancel" makes it the refusal
+     of the form and removes the check: the words show under the field, the tab gets the error
+     mark, the tab opens and the field takes the focus. A 409 `stale-revision` is no refusal. It
+     says that another change came first, and that the save reads it and keeps the edits.
+  4. No answer of the check locks "Save changes". A save after a refused check gets the answer of
+     the save, and the form handles it as ADR-023 says. A port in use passes the check, so the
+     save keeps its own refusal handling.
+  5. A check has one try with the deadline of one try of a save, and no resend. The refusals of
+     the save are a 422, a 409 other than `unfinished`, and a 400, 403, 413 or 415. Only a 503,
+     such as `still-checking` or `too-many-changes`, a network problem and the deadline say that
+     the check did not finish. Any other problem, such as a 500, a 408, a 429 or a 409
+     `unfinished`, shows the words of the server and no line of the console. The save stays
+     open in each case.
+  6. A 404 or a 405 of a check route means that the server has no dry run. The review then shows
+     no line about a check, and the save works as before. The console sends no probe of the
+     OpenAPI document for the check routes.
+  7. `results_owed` on the answer or on the refusal adds a line that says the answer can change.
+  8. On `node.toml`, the rows and the line of the restart follow `waits_for_restart` of an
+     accepted check. Before the answer, and on `server.toml`, they follow the marks of the
+     schema (ADR-031).
+  9. An edit, "Discard", a closed dialog and a save each stop a check that runs, and drop its
+     answer, because the answer is for the body that it checked. A read that lands while the
+     dialog is open runs the check again on the new revision, but only while the new draft can
+     save. Else the run closes. A save that cannot start closes the run, and so does the review
+     when the form removes it with the dialog open. So no read sends a check that nobody asked
+     for. A token on each check drops a late
+     answer. These steps are pure functions of `lib/settings/check.ts`, and the hook only wires
+     them.
+- **Consequences:**
+  - Each review sends one more request. A check takes the lock of the changes of the server as a
+    save does, so a slow check can delay a save of another user.
+  - A server without the check routes answers 404 or 405. The review then looks as it did before
+    this decision, and the save works as before. Note: the console needs the routes only in the
+    release that ships them, so `server-requests.md` keeps row C5 until then.
+  - Phase 07 gets no "Test this change" button.

@@ -9,7 +9,7 @@ maintainer decides where each request goes there. This file only tracks what the
 | -------------------------------------------------------------------------- | ------- | ------------------------------------- |
 | `console_listen` with TLS, and the console embedded behind a Cargo feature | A1, A2  | Every page                            |
 | SHA-256 of inline scripts in `script-src`, Sonner's style in `style-src`   | none    | Every page                            |
-| A dry run of a change                                                      | C5      | The forms of phase 04                 |
+| A dry run of a change: the forms use it, and wait for the server release   | C5      | The forms of phase 04                 |
 | The files and the settings that each revision changed                      | C8      | The What column of the History page   |
 | Paging of `GET /api/accounts/history`                                      | E14     | The Accounts page                     |
 | Reads and writes of `blocking.toml` and `clients.toml`                     | C1, C11 | The blocklists and devices pages      |

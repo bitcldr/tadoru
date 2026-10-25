@@ -187,6 +187,20 @@
     "waitsRestart": "{{count, number}} saved settings of This node wait for a restart of the server.",
     "save": "Save changes",
     "saving": "Saving",
+    "check": {
+      "checking_one": "Checking the change with the server",
+      "checking": "Checking the changes with the server",
+      "accepted_one": "The server accepts this change.",
+      "accepted": "The server accepts these changes.",
+      "already": "The server already saved these changes as revision {{revision}}. A save gives that revision again.",
+      "refused_one": "The server refuses this change. You can fix it, or save to get the answer of the save.",
+      "refused": "The server refuses these changes. You can fix them, or save to get the answer of the save.",
+      "provisional": "This answer can change. The save first finishes an earlier change of the records of a zone.",
+      "unsettled": "The server did not finish the check. You can still save the changes.",
+      "stale": "Another change came first. A save reads it again and keeps your changes on top of it.",
+      "waits_one": "After this save, {{count, number}} setting of This node waits for a restart of the server.",
+      "waits": "After this save, {{count, number}} settings of This node wait for a restart of the server."
+    },
     "savedAs": "Changes saved as revision {{revision}}",
     "showInHistory": "Show in History",
     "stillStored": {

@@ -14,13 +14,15 @@ size or of a forwarder needs a shell on the server. The user then edits the TOML
 
 ## Routes
 
-| Route                | Role                  | What the page does with the answer                  |
-| -------------------- | --------------------- | --------------------------------------------------- |
-| `GET /api/server`    | Any role              | Shows each setting, with the revision from `ETag`   |
-| `PATCH /api/server`  | `operator` or `admin` | Saves the changed settings                          |
-| `GET /api/revisions` | Any role              | Gives who made the running revision, for the header |
+| Route                    | Role                  | What the page does with the answer                  |
+| ------------------------ | --------------------- | --------------------------------------------------- |
+| `GET /api/server`        | Any role              | Shows each setting, with the revision from `ETag`   |
+| `PATCH /api/server`      | `operator` or `admin` | Saves the changed settings                          |
+| `POST /api/server/check` | `operator` or `admin` | Checks the changes in the review, and saves nothing |
+| `GET /api/revisions`     | Any role              | Gives who made the running revision, for the header |
 
-- `readServerSettings` and `changeServerSettings` in `lib/api/settings.ts` call them.
+- `readServerSettings`, `changeServerSettings` and `checkServerSettings` in `lib/api/settings.ts`
+  call them.
 - `server.toml` is a list of plain settings, one `[zones]` table of ten settings, and two arrays
   of tables: `[[forward]]` and `[[negative_trust_anchor]]`.
 - The answer holds `zones` as an object. A `PATCH` sends a setting of `[zones]` by its dotted
@@ -33,7 +35,9 @@ The server could not do four things when this page was built. Each one shapes th
   (ADR-008), but it sends the whole list of a table that changed (ADR-033).
 - C4: done. The schema gives the limits, the defaults and the closed choices, and the form reads
   them at run time (ADR-031).
-- C5: no dry run. A refused value shows only after "Save changes".
+- C5: the dry run comes in the next release of the server. "Review and save" sends
+  `POST /api/server/check` as it opens, so a refused value shows before "Save changes"
+  (`01-forms.md`, "The check in the review", ADR-036).
 - C6: done. A `null` in a `PATCH` puts a setting back to its default, and "Use the default" sends
   it (ADR-032).
 

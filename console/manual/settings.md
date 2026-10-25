@@ -137,15 +137,46 @@ To save your changes:
 1. In the save bar, click "Review and save". The button waits while a field has an error.
 2. The dialog "Review your changes" opens. It has one row for each change: the name of the
    setting, the old value and the new value. A list shows one entry on each line.
-3. Read the list. Click "Cancel" to go back to the form and keep your changes.
-4. Click "Save changes". The dialog says "Saving" until the server answers.
+3. The server checks the changes at once, and saves nothing. Above the list, the dialog says
+   "Checking the change with the server", then gives the answer. "The check before the save"
+   below tells what each answer means.
+4. Read the list. Click "Cancel" to go back to the form and keep your changes.
+5. Click "Save changes". The dialog says "Saving" until the server answers.
 
 The console sends all the changes in one request. The server writes them as one new revision.
+
+### The check before the save
+
+The check runs every test of the save, and makes no revision. The answer shows above the list:
+
+- "The server accepts this change." The save passes the same tests. One test is left: the server
+  opens a new address only when it saves. So an address that another program uses passes the
+  check, and the save refuses it.
+- "The server refuses this change." The words of the server show in the row of the setting, in
+  red. Click "Cancel" to go to the field and change the value. The words then show under the
+  field, and the tab of the field has a mark. A refusal that names no row shows its words above
+  the list.
+- "Another change came first." Someone saved a change after your last read. Click "Save changes":
+  the form reads the new revision and keeps your changes on top of it.
+- "This answer can change." A zone has a change of its records that the server has not finished.
+  The save finishes it first, so the save can give another answer.
+- "The server did not finish the check. You can still save the changes." The server was busy for
+  20 seconds, or it did not answer. The cause shows under the line.
+- Only the words of the server, above the list. The check stopped on another error, such as an
+  error of the server. You can still save the changes.
+- No line about a check. The server has no check. The save works as before.
+- "The server already saved these changes as revision 42." An earlier save of the same changes
+  worked. A save gives that revision again, and nothing applies twice.
+
+No answer of the check stops "Save changes". If you save a refused change, the server refuses the
+save, and the form shows its words as for any refused save.
 
 Some changes apply only after a restart of the server: a new count of UDP workers, a new address
 of the metrics, the stop of the metrics, and a longer clock wait after a start. The row of such a setting says "Applies after a
 restart". A line above the list gives the count of these settings, such as "1 setting applies only
-after a restart of the server". The server saves the value at once. It uses the value only after
+after a restart of the server". On the This node page, the check then gives the list of the server:
+"After this save, 1 setting of This node waits for a restart of the server." The rows follow that
+list. The server saves the value at once. It uses the value only after
 the next restart. After the save, a message at the edge of the screen counts the saved settings
 that wait for a restart, such as "1 saved setting of This node waits for a restart of the
 server.". The overview says so too, until the server restarts.
@@ -361,7 +392,8 @@ Three settings on this page can apply only after a restart of the server:
   metrics were off, a new address turns them on at once.
 - "Clock wait after a start": a longer wait. A shorter wait applies at once.
 
-The review list marks these three settings with "Applies after a restart". The server saves the new
+The review list marks these three settings with "Applies after a restart". When the check of the
+server answers, the marks follow its list, so a change that applies at once loses its mark. The server saves the new
 value at once, but it uses the value only after the next restart.
 
 A save on this page makes a new revision of all the settings files. So after a save here, the DNS

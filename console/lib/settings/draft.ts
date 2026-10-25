@@ -31,6 +31,11 @@ export type Draft = {
   // value is here.
   edits: Readonly<Record<string, Input>>
   pending: Pending | null
+  // The key and the body of the last dry run of the review (ADR-036). The
+  // check records nothing, so its key is free: a save of the same body takes
+  // it, and the server answers the check as it answers that save. It never
+  // replaces pending, so the key of a save with no answer stays (ADR-023).
+  checked?: Pending | null
 }
 
 // One row of the review list.

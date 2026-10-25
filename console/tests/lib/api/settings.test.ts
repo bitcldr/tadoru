@@ -5,6 +5,8 @@ import { NETWORK_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
 import {
   changeNodeSettings,
   changeServerSettings,
+  checkNodeSettings,
+  checkServerSettings,
   readNodeSettings,
   readServerSettings,
 } from "../../../lib/api/settings.ts"
@@ -156,5 +158,62 @@ for (const [name, change, path, body] of CHANGES) {
     const result = await change(body, GUARD, send)
     assert.ok(!result.ok)
     assert.equal(result.problem.type, NETWORK_PROBLEM_TYPE)
+  })
+}
+
+const CHECKED = { revision: 41, unchanged: false, waits_for_restart: ["udp_workers"], results_owed: false }
+
+const CHECKS = [
+  ["checkServerSettings", checkServerSettings, "/api/server/check", { max_retries: 4, "zones.retry": 900 }],
+  ["checkNodeSettings", checkNodeSettings, "/api/node/check", { udp_workers: 4 }],
+] as const
+
+for (const [name, check, path, body] of CHECKS) {
+  test(`${name} sends POST ${path} with the forgery token, If-Match, Idempotency-Key and the body`, async () => {
+    session.set({ identity: OPERATOR, csrf: "token-1" })
+    const { calls, send } = stubFetch(() => json(CHECKED))
+    const result = await check(body, GUARD, send)
+    assert.equal(calls[0]?.url, path)
+    assert.equal(calls[0]?.init.method, "POST")
+    const headers = headersOf(calls[0])
+    assert.equal(headers.get("x-csrf-token"), "token-1")
+    assert.equal(headers.get("if-match"), '"41"')
+    assert.equal(headers.get("idempotency-key"), "key-1")
+    assert.equal(headers.get("content-type"), "application/json")
+    assert.deepEqual(JSON.parse(String(calls[0]?.init.body)), body)
+    assert.deepEqual(result, { ok: true, data: CHECKED, etag: undefined })
+  })
+
+  test(`${name} passes the signal of its guard to fetch`, async () => {
+    const { calls, send } = heldFetch()
+    const controller = new AbortController()
+    void check(body, { ...GUARD, signal: controller.signal }, send)
+    await Promise.resolve()
+    assert.equal(calls[0]?.init.signal, controller.signal)
+  })
+
+  test(`${name} keeps setting, file and results_owed of a 422`, async () => {
+    const { send } = stubFetch(() =>
+      problem(422, {
+        type: "/problems/invalid-configuration",
+        title: "Invalid configuration",
+        setting: "max_retries",
+        file: "server.toml",
+        results_owed: true,
+      }),
+    )
+    const result = await check(body, GUARD, send)
+    assert.ok(!result.ok)
+    assert.equal(result.problem.setting, "max_retries")
+    assert.equal(result.problem.file, "server.toml")
+    assert.equal(result.problem.results_owed, true)
+  })
+
+  test(`${name} keeps the type of a 503 still-checking`, async () => {
+    const { send } = stubFetch(() => problem(503, { type: "/problems/still-checking", title: "Still checking" }))
+    const result = await check(body, GUARD, send)
+    assert.ok(!result.ok)
+    assert.equal(result.problem.status, 503)
+    assert.equal(result.problem.type, "/problems/still-checking")
   })
 }

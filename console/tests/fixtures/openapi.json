@@ -2339,6 +2339,191 @@
         }
       }
     },
+    "/api/node/check": {
+      "post": {
+        "tags": ["configuration"],
+        "summary": "Check a change of `node.toml` as its save would check it, and change nothing.",
+        "description": "Role: `operator` or `admin`, or the server's own uid or root on the socket.",
+        "operationId": "check_node",
+        "parameters": [
+          {
+            "name": "if-match",
+            "in": "header",
+            "description": "The ETag of a read of the configuration, as the save takes it. A check against a tag that does not run is refused with 409, as its save is",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "description": "The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change, the same body against the same revision, gets that refusal, as the save does. The check records nothing, so the key stays free for the save",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "description": "The forgery token from the session, required for a cookie-authenticated check and ignored for a bearer token",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "The change, as its save takes it: the settings to change as JSON, as `PATCH /api/node` takes them, or the whole file as text, as `PUT /api/node` takes it. The content type picks one",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NodePatch"
+              },
+              "example": {
+                "udp_workers": 4
+              }
+            },
+            "text/plain": {
+              "schema": {
+                "type": "string"
+              },
+              "example": "listen = [\"127.0.0.1:5300\"]\nudp_workers = 4\n"
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The change passed every check of its save that binds nothing, or its save would make no new revision (`unchanged`). The bind of a listener is not checked, so a port in use passes here and the save refuses it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckedChange"
+                },
+                "example": {
+                  "results_owed": false,
+                  "revision": 41,
+                  "unchanged": false,
+                  "waits_for_restart": ["udp_workers"]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A body or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`), by its key or as the same body without a key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 1 MiB (`body-too-large`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "A content type other than `application/json` and `text/plain`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A setting the server cannot use, with its file, setting and line, as the save refuses it. Where a zone owes a result of a change of records that the save tries first, this and a 409 of the state of a zone carry `\"results_owed\": true`, because the save can answer otherwise",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Reading the ledger failed, or reading the credential failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes wait (`too-many-changes`), or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/openapi.json": {
       "get": {
         "tags": ["health"],
@@ -2737,8 +2922,8 @@
     "/api/revisions/{revision}/rollback": {
       "post": {
         "tags": ["revisions"],
-        "summary": "Put an older revision's content back, as a new revision.",
-        "description": "Role: `operator` or `admin`.",
+        "summary": "Put an older revision's content back, as a new revision (ADR-019).",
+        "description": "The revisions that a rollback reaches are the rows of `GET /api/revisions` that read\n`restorable`: a revision whose record and configuration are kept, that does not run, and whose\nrow does not say `failed`. A row that says `failed` is refused.\n\nRole: `operator` or `admin`.",
         "operationId": "rollback",
         "parameters": [
           {
@@ -2857,11 +3042,19 @@
             }
           },
           "422": {
-            "description": "There is no such revision to restore",
+            "description": "The revision is not one to go back to (`invalid-configuration`), and the `detail` says why: `revision N failed, so a rollback cannot reach it` for a row that says `failed`, `revision N is already running`, `there is no revision N in the command log` for a revision with no record, or a directory of its configuration that is gone or does not match its record. The `file` names the directory of the revision, or the configuration root for one that runs, and for the first three the `setting` is `payload`. The refused rollback is a revision of its own, which says `failed`",
             "content": {
               "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
+                },
+                "example": {
+                  "detail": "revision 4 failed, so a rollback cannot reach it",
+                  "file": "/var/lib/tadoru/generations/4",
+                  "setting": "payload",
+                  "status": 422,
+                  "title": "The configuration would not be valid",
+                  "type": "/problems/invalid-configuration"
                 }
               }
             }
@@ -3336,6 +3529,191 @@
           },
           "503": {
             "description": "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/server/check": {
+      "post": {
+        "tags": ["configuration"],
+        "summary": "Check a change of `server.toml` as its save would check it, and change nothing.",
+        "description": "Role: `operator` or `admin`, or the server's own uid or root on the socket.",
+        "operationId": "check_server",
+        "parameters": [
+          {
+            "name": "if-match",
+            "in": "header",
+            "description": "The ETag of a read of the configuration, as the save takes it. A check against a tag that does not run is refused with 409, as its save is",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "description": "The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change, the same body against the same revision, gets that refusal, as the save does. The check records nothing, so the key stays free for the save",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "description": "The forgery token from the session, required for a cookie-authenticated check and ignored for a bearer token",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "The change, as its save takes it: the settings to change as JSON, as `PATCH /api/server` takes them, or the whole file as text, as `PUT /api/server` takes it. The content type picks one",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServerPatch"
+              },
+              "example": {
+                "max_retries": 4
+              }
+            },
+            "text/plain": {
+              "schema": {
+                "type": "string"
+              },
+              "example": "forwarders = [\"1.1.1.1\"]\nmax_retries = 3\n"
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The change passed every check of its save that binds nothing, or its save would make no new revision (`unchanged`). The bind of a listener is not checked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckedChange"
+                },
+                "example": {
+                  "results_owed": false,
+                  "revision": 41,
+                  "unchanged": false,
+                  "waits_for_restart": []
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A body or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`), by its key or as the same body without a key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 1 MiB (`body-too-large`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "A content type other than `application/json` and `text/plain`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A setting the server cannot use, with its file, setting and line, as the save refuses it. Where a zone owes a result of a change of records that the save tries first, this and a 409 of the state of a zone carry `\"results_owed\": true`, because the save can answer otherwise",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Reading the ledger failed, or reading the credential failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes wait (`too-many-changes`), or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6620,6 +6998,38 @@
           "role": {
             "type": ["string", "null"],
             "description": "A new role: `admin`, `operator` or `viewer`."
+          }
+        }
+      },
+      "CheckedChange": {
+        "type": "object",
+        "description": "What a dry run of a change answers: what the save of the same request would do.",
+        "required": ["unchanged", "waits_for_restart", "results_owed"],
+        "properties": {
+          "command": {
+            "type": ["string", "null"],
+            "description": "The command that the request names, where the ledger holds it as applied: the change of the\n`Idempotency-Key`, or without a key the same body against the same revision. The save\nanswers with that command and its revision again. Absent otherwise."
+          },
+          "results_owed": {
+            "type": "boolean",
+            "description": "Whether a zone owes a result of a change of records that the save tries to settle first.\nThe try can change the answer both ways, so this answer is provisional while it is true. A\nrefusal of the checks carries the same member, `\"results_owed\": true`, where it holds."
+          },
+          "revision": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "The revision that ran where the change was checked. For an `unchanged` change, the revision\nthat holds what it writes. Where `command` is present, the revision that command became.\nAbsent where no revision runs.",
+            "minimum": 0
+          },
+          "unchanged": {
+            "type": "boolean",
+            "description": "Whether the save would make no new revision. Without an `Idempotency-Key`, that is a change\nthat writes what already runs. With a key, that is a key that names a change already\napplied, and a save with a key makes a revision even where the change writes what runs."
+          },
+          "waits_for_restart": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The settings of `node.toml` whose change would wait for a restart, against what the process\nserves now, in the order of its rules. Empty where none would."
           }
         }
       },

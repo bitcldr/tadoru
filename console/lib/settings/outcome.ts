@@ -12,9 +12,10 @@ import { type Conflict, waiting } from "./conflicts.ts"
 import { bodyOf, changesOf, type Draft, editDraft, fieldOfProblem, newDraft, type Pending } from "./draft.ts"
 import type { SettingsFile } from "./fields.ts"
 import { canSave, savedPhrase, stillStoredPhrase } from "./form.ts"
-import { keyFor, pendingAfter, type Random } from "./key.ts"
+import { newKey, pendingAfter, type Random } from "./key.ts"
 import { NO_RULES, type RuleBook } from "./rules.ts"
 import type { SaveOutcome, StillStored } from "./save.ts"
+import { sameValue } from "./values.ts"
 
 // The refusal of the last save. field is the key of the setting that the
 // server named, or null for a problem with no field of this form, such as
@@ -54,8 +55,20 @@ export function saveRequest(draft: Draft | null, conflicts: readonly Conflict[],
   const changes = changesOf(draft)
   if (!canSave(draft, changes)) return null
   const body = bodyOf(changes.changes)
-  const pending = { key: keyFor(draft.pending, body, random), body }
+  const pending = { key: draftKey(draft, body, random), body }
   return { draft: { ...draft, pending }, pending, etag: draft.etag }
+}
+
+// The key of a save or a check of this body: the key of the pending save
+// while its body is the same, then the key of the last check while its body
+// is the same, else a new key. So a save with no answer keeps its key
+// (ADR-023), and a save after a check of the same body sends the key of the
+// check (ADR-036).
+export function draftKey(draft: Draft, body: SettingsBody, random?: Random): string {
+  const { pending, checked } = draft
+  if (pending !== null && sameValue(pending.body, body)) return pending.key
+  if (checked != null && sameValue(checked.body, body)) return checked.key
+  return newKey(random)
 }
 
 // The form after the outcome of the save that sent this pending save. state
@@ -69,7 +82,10 @@ export function afterSave(
   outcome: Settled,
   rules: RuleBook = NO_RULES,
 ): AfterSave {
+  // The save used its key, so the key of a check goes: a later save of the
+  // same body after an applied save would get the replay of the first one.
   const draft: Draft = { ...state.draft, pending: pendingAfter(outcome, sent) }
+  delete draft.checked
   const known = { ...state, draft, unknown: false, refusal: null, readAgain: false, notices: [] }
   switch (outcome.kind) {
     case "saved":

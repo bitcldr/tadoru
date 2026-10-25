@@ -14,8 +14,9 @@ route (ADR-007). The plan is a draft for the review of the maintainer.
 
 - [ ] Each new setting of server phase 11 is a field in a tab of the DNS page or the This node
       page. A secret setting is a field that never shows its value.
-- [ ] "Review and save" offers "Test this change". It sends the dry run of the server, and shows
-      each refusal under its field before a revision exists.
+- [x] "Review and save" sends the dry run of the server as it opens, and shows each refusal under
+      its field before a revision exists. Note: phase 04 built it as a follow-up, with no new
+      button (ADR-036).
 - [ ] The forwarders field adds a public forwarder from a picker, over each transport that the
       server speaks.
 - [ ] The Blocklists page uploads a list file, adds an allow list, adds a known list from a
@@ -33,8 +34,8 @@ route (ADR-007). The plan is a draft for the review of the maintainer.
 1. `01-new-settings.md` - the settings of server features 11.01 and 11.04 to 11.09, as fields in the
    tabs that exist (ADR-024). The table of `lib/settings/fields.ts` gets an entry for each. A deny
    entry of `allow_recursion`, `api_trust` or `http_trust` is a row with the choice "Allow" or
-   "Deny", not a `!` that the user types. The review list gets "Test this change", which sends the
-   dry run of server feature 10.03. A secret setting, such as the password of a PKCS #12 file (a
+   "Deny", not a `!` that the user types. The review list already sends the dry run of server
+   feature 10.03 as it opens (ADR-036). A secret setting, such as the password of a PKCS #12 file (a
    certificate file with its key), goes through its own write route, never through `PATCH` (server
    ADR-012).
 2. `02-forwarders.md` - "Add a public forwarder" on the `forwarders` field, which the DNS page
@@ -131,7 +132,7 @@ whole time. The account functions also share one task, who can do what, so they 
   "Optional Protocols" or "Proxy & Forwarders". The console keeps the five tabs of the DNS page and
   the four of the This node page, and adds no tab for parity.
 - **Where the console does better than the reference server.**
-  - A change is tested before it is saved: "Test this change" sends the dry run of the server.
+  - A change is checked before it is saved: "Review and save" sends the dry run of the server.
   - A save is a revision, and History rolls it back. When server feature 10.04 lands, History
     shows what a rollback restores before it runs.
   - Plain names with a unit: "Wait for a forwarder" in milliseconds, not "Forwarder Timeout". A

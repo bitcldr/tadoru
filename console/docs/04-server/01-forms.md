@@ -5,7 +5,8 @@
 A settings form shows one settings file of the server and changes it. The DNS page shows
 `server.toml`, and the This node page shows `node.toml`. Both pages are the same form with
 another file. Each save goes through a review list and one `PATCH` with `If-Match` and an
-`Idempotency-Key`. A save that meets another change keeps the edits of the user on top of the
+`Idempotency-Key`. As the review list opens, the server checks the change with no save, so a
+refused value shows before any revision exists. A save that meets another change keeps the edits of the user on top of the
 newer revision. The form asks only where both changes touched the same setting.
 
 ## Why
@@ -16,25 +17,29 @@ network. So every save shows its changes first (ADR-016), and a save can never a
 
 ## Routes
 
-| Route                | Role                  | What the form does with the answer                  |
-| -------------------- | --------------------- | --------------------------------------------------- |
-| `GET /api/server`    | Any role              | Shows `server.toml`, with the tag from `ETag`       |
-| `PATCH /api/server`  | `operator` or `admin` | Saves the changed settings of `server.toml`         |
-| `GET /api/node`      | Any role              | Shows `node.toml`, with the tag from `ETag`         |
-| `PATCH /api/node`    | `operator` or `admin` | Saves the changed settings of `node.toml`           |
-| `GET /api/revisions` | Any role              | Gives who made the running revision, for the header |
+| Route                    | Role                  | What the form does with the answer                             |
+| ------------------------ | --------------------- | -------------------------------------------------------------- |
+| `GET /api/server`        | Any role              | Shows `server.toml`, with the tag from `ETag`                  |
+| `PATCH /api/server`      | `operator` or `admin` | Saves the changed settings of `server.toml`                    |
+| `POST /api/server/check` | `operator` or `admin` | Shows in the review what the save of `server.toml` will answer |
+| `GET /api/node`          | Any role              | Shows `node.toml`, with the tag from `ETag`                    |
+| `PATCH /api/node`        | `operator` or `admin` | Saves the changed settings of `node.toml`                      |
+| `POST /api/node/check`   | `operator` or `admin` | Shows in the review what the save of `node.toml` will answer   |
+| `GET /api/revisions`     | Any role              | Gives who made the running revision, for the header            |
 
-- `lib/api/settings.ts` holds four functions, one for each route of a file:
+- `lib/api/settings.ts` holds six functions, three for each file:
 
-  | Function                                   | Route               |
-  | ------------------------------------------ | ------------------- |
-  | `readServerSettings(signal?, send?)`       | `GET /api/server`   |
-  | `changeServerSettings(body, guard, send?)` | `PATCH /api/server` |
-  | `readNodeSettings(signal?, send?)`         | `GET /api/node`     |
-  | `changeNodeSettings(body, guard, send?)`   | `PATCH /api/node`   |
+  | Function                                   | Route                    |
+  | ------------------------------------------ | ------------------------ |
+  | `readServerSettings(signal?, send?)`       | `GET /api/server`        |
+  | `changeServerSettings(body, guard, send?)` | `PATCH /api/server`      |
+  | `checkServerSettings(body, guard, send?)`  | `POST /api/server/check` |
+  | `readNodeSettings(signal?, send?)`         | `GET /api/node`          |
+  | `changeNodeSettings(body, guard, send?)`   | `PATCH /api/node`        |
+  | `checkNodeSettings(body, guard, send?)`    | `POST /api/node/check`   |
 
 - `guard` is `{ ifMatch: string; idempotencyKey: string; signal?: AbortSignal }`. A change of a
-  settings file always sends all three.
+  settings file always sends all three. So does its check.
 - A read gives `{ settings, etag }` as its data. `useRead` takes an `Outcome<T>`, which has no
   `etag`. So the tag travels inside the data.
 - Every setting is in the answer, with its default filled in. `root_hints` is the one exception.
@@ -71,6 +76,22 @@ still_stored? }`. `still_stored` lists `{ column, rows?, clear_with }` for each 
   same body is the same command. A 200 replay has an empty `still_stored`.
 - `setting` of a 422 is the name in the file, such as `max_retries`, `forwarders[2]` or
   `zones.retry`.
+- A check takes the body of the `PATCH` as JSON, with the `If-Match` and the `Idempotency-Key`
+  that the save reads. It runs every check of the save that binds nothing, and records nothing.
+  So the key stays free for the save, and the server answers the check as it answers the save of
+  the same key. A success answers 200 with `CheckedChange`: `{ revision?, unchanged, command?,
+waits_for_restart, results_owed }`.
+- `unchanged` with `command` means that the key names a change that the server applied. The
+  save then gives that revision again. With any other key, `unchanged` is false.
+- `results_owed` is true where a zone owes the result of a change of records. The save tries it
+  first, so the save can answer otherwise, and the answer of the check is provisional. A 422, a
+  409 `zone-frozen` and a 409 `zone-state` can carry `"results_owed": true` too. `Problem` in
+  `lib/api/problem.ts` keeps it.
+- A refusal of a check is the refusal of the save: a 422 with `setting`, or a 409 such as
+  `stale-revision` or `already-refused`. A 503 `still-checking` comes after 20 seconds, and a
+  503 `too-many-changes` while 8 changes wait. Both say that the check did not finish.
+- A check cannot see the bind of a listener. A port in use passes the check, and the save
+  refuses it.
 - Four changes apply only after a restart: a move of `metrics_listen`, turning it off, a new
   `udp_workers`, and a longer `clock_grace_minutes`. Turning `metrics_listen` on applies at once.
   The schema marks these three settings with `x-restart` (ADR-031).
@@ -200,7 +221,7 @@ time, and `withRules` puts them on the field (ADR-031):
   - `ports`: a line of digits becomes a number, and any other line stays text.
   - `text` and `choice`: the text as it is. `switch`: the boolean.
 - The console checks the shape only. The server checks the range, because its rules decide and a
-  copy can drift. There is no dry run (C5), so a range error shows after "Save changes".
+  copy can drift. The check of the review shows a range error before "Save changes" (ADR-036).
 - `sameValue(a, b)` compares two values in depth. A list compares entry by entry, in order.
 
 ### The draft
@@ -213,6 +234,8 @@ time, and `withRules` puts them on the field (ADR-031):
 - `revision` is the revision of `base`, for the header and the merge. A read takes it from its
   tag. A save gives it from `Applied` until the next read.
 - `pending` is `{ key, body }` of the last save with no known outcome, or `null`.
+- `checked` is `{ key, body }` of the last check of the review, or absent ("The check in the
+  review").
 - `edits` maps a key to the input of the user. If an input gives the value of `base` again, it
   is no change, and its key leaves `edits`.
 - An empty input on a field whose `base` is `null` is no change. An input of `null` puts the
@@ -336,6 +359,8 @@ at the side.
   turns the metrics off.
 - A setting that applies only after a restart has "Applies after a restart" in its row. The line
   of `restartPhrase` is above the list.
+- As the dialog opens, it sends the check of the server. "The check in the review" below gives
+  the rules.
 - "Save changes" takes the key of `keyFor` through `saveRequest` and runs `sendGuarded`. While it runs, the dialog says
   "Saving", and its buttons wait.
 - "Review and save" and "Save changes" wait while a field has an error. A draft with no tag cannot
@@ -361,6 +386,91 @@ at the side.
   This node waits for a restart of the server." (`restartNotices`). The list is of the revision
   that runs, so it can name a setting of an earlier save. A rollback on the History page shows
   the same toast.
+
+### The check in the review
+
+The maintainer decided on 2026-10-25 that "Review and save" sends the dry run of the server as
+it opens (ADR-036). The review shows each refusal before any revision exists. "Save changes"
+stays one click, and no new button comes.
+
+- The steps of the check are pure functions of `lib/settings/check.ts`, and
+  `useSettingsForm` only wires them. A run is `{ token, open, check }`. Each step that ends a
+  check gives a new token, so a late answer of an older check never shows.
+
+  | Function                               | Step                                                       |
+  | -------------------------------------- | ---------------------------------------------------------- |
+  | `checkStart(run, draft, conflicts)`    | The review opens, or a read lands while it is open         |
+  | `afterCheck(run, token, file, result)` | The answer comes. An answer of an ended check is dropped   |
+  | `dropCheck(run, open)`                 | An edit, "Discard", and a save, which closes the dialog    |
+  | `closeCheck(run, refusal)`             | The dialog closes with no save                             |
+  | `checkSignal(signals, deadline?)`      | The signal of the request, with the deadline of 25 seconds |
+
+- `checkStart` takes the key and the body of `saveRequest`, as the save does. It keeps the key
+  in `checked` of the draft, never in `pending`. `draftKey(draft, body)` in
+  `lib/settings/outcome.ts` gives the key of a save or a check: the key of `pending` while its
+  body is the same, then the key of `checked` while its body is the same, else a new key. So
+  "Save changes" sends the key of the check, and the server answers the check as it answers that
+  save. A save with no answer keeps its key, also after a check of another body (ADR-023). A
+  check records nothing, so its key stays free. Each outcome of a save removes `checked`, and so
+  does "Discard".
+- A form that cannot save sends no check: a draft with no tag, a field that does not parse, or a
+  conflict that waits for a pick.
+- The check has the deadline of one try of a save, 25 seconds, and no resend. A closed dialog,
+  an edit and a save each stop a check that runs, and its answer never shows. A read that lands
+  while the dialog is open runs the check again on the new revision, but only while the new
+  draft can save: `afterReadRun(run, draft, conflicts)`. A read that leaves no change, no tag, a
+  field that does not parse or a conflict that waits closes the run. A save that cannot start
+  closes the run too. The review closes the run when the form removes it with the dialog open,
+  such as after a read that leaves no change or a new role.
+- `checkOutcome(file, result)` in `lib/settings/check.ts` gives the state of the check:
+
+  | State       | When                                                                                   |
+  | ----------- | -------------------------------------------------------------------------------------- |
+  | `checking`  | The check runs                                                                         |
+  | `accepted`  | A 200. It holds `already`, `waits` and `provisional`                                   |
+  | `refused`   | A 422 with the field of `fieldOfProblem`, or a 400, 403, 409, 413 or 415 with no field |
+  | `stale`     | A 409 `stale-revision`: another change came first                                      |
+  | `unsettled` | A 503, a network problem or the deadline: the check did not finish                     |
+  | `failed`    | Any other problem, such as a 500, a 408, a 429 or a 409 `unfinished`                   |
+
+- A 404 or a 405 means that the server has no dry run, and `checkOutcome` gives `null`. The
+  review then shows no line about a check, as before the dry run, and the save works as before.
+  The console sends no probe of the OpenAPI document for the check routes.
+- A `failed` check shows the title and the detail of the server above the list, and no line of
+  the console.
+- `provisional` is `results_owed` of the answer or of the problem. `already` is the revision of
+  an answer with `unchanged` and `command`.
+- `checkLines(check, count)` gives the lines above the list, each with a tone: the answer, then
+  the line of a provisional answer. The tone is the state color and its icon:
+
+  | Tone      | Icon                                   | Lines                                                 |
+  | --------- | -------------------------------------- | ----------------------------------------------------- |
+  | `busy`    | A turning circle in `muted-foreground` | "Checking the change with the server"                 |
+  | `pine`    | A check mark in `pine`                 | Accepted, and saved before                            |
+  | `crimson` | A warning icon in `crimson`            | Refused                                               |
+  | `ochre`   | A clock in `ochre`                     | Provisional, another change first, and did not finish |
+
+- The lines sit in a region with `role="status"`, so a screen reader reads the answer when it
+  comes. The turning circle stops under `prefers-reduced-motion`.
+- A refused field shows the words of the server in its row of the list, under the new value.
+  `shownProblem(check, changes)` gives the problem that shows above the list, with its title and
+  its detail: a refusal with no row in the list, and a `failed` check. A setting of the other
+  file and a 403 are examples.
+- "Cancel" after a refused check makes it the refusal of the form, and the check goes. The words
+  of the server show under the field, the tab gets the error mark, the tab opens, and the field
+  takes the focus, as after a refused save.
+- A `stale` check says "Another change came first. A save reads it again and keeps your changes
+  on top of it." The save gets the same 409, and runs the merge.
+- An unsettled check shows the title and the detail of its problem under its line, from
+  `problemMessage`. A network problem and the deadline give the words of the console, with the
+  words of the browser as the detail.
+- An accepted check of `node.toml` gives the settings that wait for a restart. The rows say
+  "Applies after a restart" from that list, and the line above the list counts it:
+  `restartLine(file, check, changes)` and `waitsForRestart(file, check, change)`. Before the
+  answer, and on the DNS form, the rows keep the marks of the schema.
+- No answer of the check locks "Save changes". A save after a refused check gets the answer of
+  the save, and the form handles it as before. A port in use passes the check, and the save
+  refuses it.
 
 ### Use the default
 
@@ -546,6 +656,18 @@ These are the words of the frame of the form. The words of each page, section an
 | `settings.waitsRestart`           | {{count, number}} saved settings of This node wait for a restart of the server.                                    |
 | `settings.save`                   | Save changes                                                                                                       |
 | `settings.saving`                 | Saving                                                                                                             |
+| `settings.check.checking_one`     | Checking the change with the server                                                                                |
+| `settings.check.checking`         | Checking the changes with the server                                                                               |
+| `settings.check.accepted_one`     | The server accepts this change.                                                                                    |
+| `settings.check.accepted`         | The server accepts these changes.                                                                                  |
+| `settings.check.already`          | The server already saved these changes as revision {{revision}}. A save gives that revision again.                 |
+| `settings.check.refused_one`      | The server refuses this change. You can fix it, or save to get the answer of the save.                             |
+| `settings.check.refused`          | The server refuses these changes. You can fix them, or save to get the answer of the save.                         |
+| `settings.check.provisional`      | This answer can change. The save first finishes an earlier change of the records of a zone.                        |
+| `settings.check.unsettled`        | The server did not finish the check. You can still save the changes.                                               |
+| `settings.check.stale`            | Another change came first. A save reads it again and keeps your changes on top of it.                              |
+| `settings.check.waits_one`        | After this save, {{count, number}} setting of This node waits for a restart of the server.                         |
+| `settings.check.waits`            | After this save, {{count, number}} settings of This node wait for a restart of the server.                         |
 | `settings.savedAs`                | Changes saved as revision {{revision}}                                                                             |
 | `settings.showInHistory`          | Show in History                                                                                                    |
 | `settings.stillStored.name_one`   | The query log still holds the names of {{count, number}} row                                                       |
@@ -602,6 +724,9 @@ These are the words of the frame of the form. The words of each page, section an
 - [x] Give the toast of `waits_for_restart` after a save and a rollback, with its tests.
 - [x] Write "Use the default", with `canReset`, `shownInput` and a `null` input, and their tests.
       Write ADR-032.
+- [x] Send the dry run of the server as "Review and save" opens, with the key of the draft. Show
+      the answer, each refusal under its field and the settings that wait for a restart, with
+      `checkOutcome`, `checkLines` and their tests. Write ADR-036 (C5).
 
 ## Testing
 
@@ -645,6 +770,26 @@ These are the words of the frame of the form. The words of each page, section an
   for an empty list. Each outcome, the resends with the same
   key and body, a page abort and a deadline abort, and the three replays. `keyFor` with no
   `pending`, with the same body and with another body. The key across two saves.
+- `tests/lib/settings/check.test.ts`: `checkStart` sends the body and the guard of the save, keeps
+  the key in `checked` and leaves `pending`, and the save then sends that key. An edit gives a new
+  key. A save with no answer of B, a check of B', then B again: the save and the check send the
+  first key. Each outcome of a save drops `checked`. A form that cannot save sends no check.
+  `afterCheck` shows the answer of the check that runs, and drops a late answer after an edit, a
+  read, a close and a save, and a second answer. `dropCheck` and `closeCheck` end and close the
+  run. `closeCheck` turns a refused field into the refusal of the form, and keeps the refusal of
+  the form for a refusal with no field. `checkSignal` asks for the deadline of 25 seconds and
+  follows each signal. `checkOutcome` of a pass, of `results_owed`, of `waits_for_restart`, and of
+  a key of an applied change. A 422 with its field, of the other file and with no setting. A
+  refusal with `results_owed`, also a 409 `zone-state`. A 409 other than `stale-revision` and
+  `unfinished`, a 403, a 400, a 413 and a 415, each with no field. A 409 `stale-revision` and its
+  line. A 503 of each type, a network problem and a timeout give `unsettled`. A 404 and a 405
+  give no check and no line. A 409 `unfinished`, a 500, a 408 and a 429 give `failed`.
+  `shownProblem`, `checkRefusal`, `checkLines` of each state, and `restartLine` and
+  `waitsForRestart` with and without an answer of `node.toml`. `afterReadRun` runs the check again only while the review is open and the draft can save. The hook only wires these
+  functions, and no test renders it.
+- `tests/lib/api/settings.test.ts` also holds the checks: each sends `POST` with the forgery
+  token, `If-Match`, `Idempotency-Key` and the JSON body, and gives `CheckedChange`. A 422 keeps
+  `results_owed`, and a 503 keeps `still-checking`.
 - `tests/lib/settings/outcome.test.ts`: after `saved`, the draft has the new revision and no tag.
   The form cannot save until the read again gives the tag. That read shows no toast of a merge
   for the revision of the save (ADR-029).
@@ -696,3 +841,11 @@ These are the words of the frame of the form. The words of each page, section an
 - The check found that a toast covered "Review and save" in the save bar. Sonner keeps a toast
   while the pointer is on it, so a pointer on the button kept the toast. The toasts now sit above
   the save bar.
+- The check of the dry run tested both forms in headless Chrome against a scratch Tadoru of the
+  branch of the dry run routes. "Review and save" sent `POST /api/server/check`, and "Save
+  changes" then sent the `PATCH` with the same `Idempotency-Key` and `If-Match`. A value out of
+  range showed the words of the server in its row, marked the tab, and "Cancel" focused the
+  field. A save after it got the 422 of the save. On This node, `udp_workers` said "Applies after
+  a restart" from the answer. The CDP Fetch domain held a check for the turning circle, answered
+  `results_owed: true` for the provisional line, and answered 503 `still-checking` for the line
+  of a check that did not finish. Each state was checked at 1280 px and 360 px in both themes.

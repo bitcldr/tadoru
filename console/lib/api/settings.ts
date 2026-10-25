@@ -1,5 +1,6 @@
 // GET and PATCH /api/server and /api/node: read the settings that run, and
-// change some of them. Each read gives the tag of its revision in its ETag,
+// change some of them. POST /api/server/check and /api/node/check run the
+// checks of the save on the same body, and change nothing (the dry run). Each read gives the tag of its revision in its ETag,
 // and each change sends that tag back in If-Match as it came (ADR-029).
 // Tests give their own fetch as the last parameter.
 import { type Result, request } from "./client.ts"
@@ -8,6 +9,7 @@ import type { components } from "./schema.d.ts"
 export type ServerSettings = components["schemas"]["Server"]
 export type NodeSettings = components["schemas"]["Node"]
 export type Applied = components["schemas"]["Applied"]
+export type CheckedChange = components["schemas"]["CheckedChange"]
 
 // The settings and the tag of the answer. useRead takes an Outcome,
 // which has no tag, so the tag travels inside the data.
@@ -49,6 +51,25 @@ export function changeNodeSettings(body: SettingsBody, guard: Guard, send?: type
   return changeSettings("/api/node", body, guard, send)
 }
 
+// The dry run of a change: the body of the PATCH, with the If-Match and the
+// key that the save sends. A check records nothing, so the key stays free
+// for the save, and the server answers the check as it answers that save.
+export function checkServerSettings(
+  body: SettingsBody,
+  guard: Guard,
+  send?: typeof fetch,
+): Promise<Result<CheckedChange>> {
+  return checkSettings("/api/server/check", body, guard, send)
+}
+
+export function checkNodeSettings(
+  body: SettingsBody,
+  guard: Guard,
+  send?: typeof fetch,
+): Promise<Result<CheckedChange>> {
+  return checkSettings("/api/node/check", body, guard, send)
+}
+
 async function readSettings<T>(
   path: string,
   signal: AbortSignal | undefined,
@@ -68,4 +89,14 @@ function changeSettings(
 ): Promise<Result<Applied>> {
   const { ifMatch, idempotencyKey, signal } = guard
   return request<Applied>("PATCH", path, { body, ifMatch, idempotencyKey, signal }, send)
+}
+
+function checkSettings(
+  path: string,
+  body: SettingsBody,
+  guard: Guard,
+  send: typeof fetch | undefined,
+): Promise<Result<CheckedChange>> {
+  const { ifMatch, idempotencyKey, signal } = guard
+  return request<CheckedChange>("POST", path, { body, ifMatch, idempotencyKey, signal }, send)
 }
