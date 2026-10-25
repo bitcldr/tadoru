@@ -193,7 +193,7 @@ the design of each stays in `05-dynamic-updates.md`.
       with no frame, and `JournalFileError::Copied` goes, so no caller writes the frames of a file
       again through the writer (plan pass CBP-004). A test that wrote frames to a new journal
       copies them with `Journal::copy_new`.
-- [ ] A cut that keeps a frame past `MAX_FRAME`, 5 of 7: `finish_journal` reads the header alone of
+- [x] A cut that keeps a frame past `MAX_FRAME`, 5 of 7: `finish_journal` reads the header alone of
       an `updates.jnl.new` that no row names, before it moves it aside. A copy that a crash cut
       short can be as long as the journal it copies, each frame up to 4 GiB, and the read took it
       whole (plan pass CBP-001, review RCB-004). Tests: a sparse

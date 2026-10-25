@@ -1166,12 +1166,15 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   current journal of the chain under that revision, out of place, moves into place after the old
   file moves to `updates.jnl.replaced`, and the ledger records it in place. Any other `.new` moves
   to `updates.jnl.replaced`, so no writer meets it again: a first journal left in `.new` under an
-  earlier revision has no anchor after a generation, and the update makes a journal of its own. A
-  journal that `updates.jnl` holds, recorded and out of place, is recorded in place by `bound`, with
-  an anchor or without one, once every check passed. So no append goes to a journal that the ledger
-  records out of place. A journal that the ledger does not record at all is read as the file holds
-  it, as before. A crash after any step is finished by the next update, with a start between them or
-  not. A torn `.new`, cut short before its row, moves aside the same way.
+  earlier revision has no anchor after a generation, and the update makes a journal of its own.
+  `finish_journal` reads the header of a `.new` alone to tell the two apart. A copy of a cut that
+  a crash cut short can be as long as the journal it copies, and a read of it whole would hold
+  every octet first (plan pass CBP-001). A journal that `updates.jnl` holds, recorded and out of
+  place, is recorded in place by `bound`, with an anchor or without one, once every check passed. So
+  no append goes to a journal that the ledger records out of place. A journal that the ledger does
+  not record at all is read as the file holds it, as before. A crash after any step is finished by
+  the next update, with a start between them or not. A torn `.new`, cut short before its row, moves
+  aside the same way.
 - `remake_missing` makes a missing current journal again as a remake, before the row of the update,
   so a remake that fails writes no row and answers SERVFAIL (ADR-079). The finish of a `.new` that
   an earlier writer left comes first (`finish_journal`), so a remake that failed or stopped after
