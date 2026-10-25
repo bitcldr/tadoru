@@ -780,8 +780,10 @@ tadoru zone journal remake home-arpa
 ```
 
 The command says how many updates that the server knew are gone, and names each update that waits
-for the zone. The zone then serves its files without those updates, and takes updates again. Send
-the lost updates again where you know them.
+for the zone. Where it fails after it writes the new journal, its error still says how many
+updates are gone and names each command that waits. The run that finishes it names the new journal
+alone. The zone then serves its files without those updates, and takes updates again. Send the lost
+updates again where you know them.
 
 Where the file is damaged or ends short, but its first frames read, keep them instead:
 
@@ -790,6 +792,8 @@ tadoru zone journal cut home-arpa
 ```
 
 The cut keeps the whole frames up to the last good one, and says how many updates past it are gone.
+Where it fails after it writes the new journal, its error still says how many updates are gone and
+names each command that waits. The run that finishes it names the new journal and the point alone.
 The remake keeps none. Both are refused where the zones that the next start serves after them break
 a rule. See "A target that is an alias".
 

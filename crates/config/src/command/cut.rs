@@ -516,22 +516,24 @@ impl ConfigManager {
         };
         let journal = header.id.octets();
         Journal::copy_new(&zones_dir, &header, &bytes)
-            .map_err(|error| Work::Cut.unfinished(zone, "write its new journal", &error))?;
+            .map_err(|error| Work::Cut.unmade(zone, &error))?;
         if last < 2 {
             return Ok(journal);
         }
-        self.control.record_journal_command(
-            command,
-            journal,
-            zone.as_str(),
-            cut.base,
-            cut.base_checksum,
-            cut.revision,
-            state::Replacement::Cut {
-                from: cut.from,
-                at: cut.at,
-            },
-        )?;
+        self.control
+            .record_journal_command(
+                command,
+                super::remake::recorded(journal),
+                zone.as_str(),
+                cut.base,
+                cut.base_checksum,
+                cut.revision,
+                state::Replacement::Cut {
+                    from: cut.from,
+                    at: cut.at,
+                },
+            )
+            .map_err(|error| Work::Cut.uncertain(zone, &error))?;
         self.put_in_place(Work::Cut, zone, journal, last)?;
         Ok(journal)
     }
