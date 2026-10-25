@@ -2485,24 +2485,36 @@ mod tests {
         }
     }
 
+    /// The journal of `example-test` after a base of 0, which holds `transactions`, written out and
+    /// read.
+    fn journal_of(transactions: &[Transaction]) -> Reading {
+        let mut bytes = Vec::new();
+        Header {
+            zone: zone::ZoneId::new("example-test").unwrap(),
+            id: JournalId::new([1; 16]),
+            base: 0,
+            base_checksum: [0; 32],
+            replacement: None,
+        }
+        .write(&mut bytes);
+        for transaction in transactions {
+            transaction.write(&mut bytes).unwrap();
+        }
+        let reading = zone::journal::read(&bytes).unwrap();
+        assert_eq!(
+            reading.transactions.len(),
+            transactions.len(),
+            "every frame reads"
+        );
+        reading
+    }
+
     /// The triggers count each transaction past the base, by the bytes of its frame and by the
     /// size of the zone after it, and a checkpoint is due only past 1,000 transactions, past
     /// 4 MiB, or past a replay work of 4,000,000.
     #[test]
     fn the_triggers_count_past_the_base_and_fire_past_their_limits() {
-        let reading = Reading {
-            header: Header {
-                zone: zone::ZoneId::new("example-test").unwrap(),
-                id: JournalId::new([1; 16]),
-                base: 0,
-                base_checksum: [0; 32],
-                replacement: None,
-            },
-            transactions: (1..=3)
-                .map(|sequence| (transaction(sequence), [0; 32]))
-                .collect(),
-            end: zone::journal::End::Whole,
-        };
+        let reading = journal_of(&[transaction(1), transaction(2), transaction(3)]);
         let mut frame = Vec::new();
         transaction(2).write(&mut frame).unwrap();
         let length = u64::try_from(frame.len()).unwrap();
@@ -2621,20 +2633,7 @@ mod tests {
             let one = flagged(1, removal, addition);
             after.append(&one);
             assert_eq!(after.size(), size, "{removal:?} {addition:?}");
-            let reading = Reading {
-                header: Header {
-                    zone: zone::ZoneId::new("example-test").unwrap(),
-                    id: JournalId::new([1; 16]),
-                    base: 0,
-                    base_checksum: [0; 32],
-                    replacement: None,
-                },
-                transactions: vec![
-                    (transaction(1), [0; 32]),
-                    (flagged(2, removal, addition), [0; 32]),
-                ],
-                end: zone::journal::End::Whole,
-            };
+            let reading = journal_of(&[transaction(1), flagged(2, removal, addition)]);
             // The zone held `size` records after the flagged one, so it held 10 before it, and
             // the work counts both sizes.
             assert_eq!(
@@ -2693,21 +2692,7 @@ mod tests {
     #[test]
     fn the_quiet_timer_counts_from_the_last_change_past_the_base() {
         let freeze = Transaction::freeze(3, 2, 1_791_374_400, [5; 16]);
-        let reading = Reading {
-            header: Header {
-                zone: zone::ZoneId::new("example-test").unwrap(),
-                id: JournalId::new([1; 16]),
-                base: 0,
-                base_checksum: [0; 32],
-                replacement: None,
-            },
-            transactions: vec![
-                (transaction(1), [0; 32]),
-                (transaction(2), [0; 32]),
-                (freeze, [0; 32]),
-            ],
-            end: zone::journal::End::Whole,
-        };
+        let reading = journal_of(&[transaction(1), transaction(2), freeze]);
         let sequence = |base| last_change(&reading, base).map(|change| change.sequence);
         assert_eq!(sequence(0), Some(2));
         assert_eq!(sequence(1), Some(2));

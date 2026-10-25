@@ -1018,6 +1018,17 @@ impl Journal {
         Ok((journal, reading))
     }
 
+    /// [`Journal::open`], with the reading that keeps every record, for a test that takes records.
+    /// A test that takes the records of a journal reads them here, so a reader of `open` that takes
+    /// less does not change it.
+    #[cfg(test)]
+    pub(crate) fn open_reading(
+        zones: &Path,
+        zone: &ZoneId,
+    ) -> Result<(Self, Reading), JournalFileError> {
+        Self::open(zones, zone)
+    }
+
     /// The sequence number of the last whole transaction, or the base where there is none.
     pub fn sequence(&self) -> u64 {
         self.sequence
@@ -1414,6 +1425,25 @@ mod tests {
         };
         assert_eq!(held(FILE).id, old.id);
         assert_eq!(held(&format!("{FILE}.new")).id, new.id);
+    }
+
+    /// A journal put in place with frames stands after its last frame, as `Journal::open` would
+    /// stand it, and takes the next transaction in order. No caller of the place keeps such a
+    /// journal today: a cut copies its frames and drops the journal that the place gives.
+    #[test]
+    fn a_journal_put_in_place_stands_after_its_last_frame() {
+        let dir = tempfile::tempdir().unwrap();
+        let zones = dir.path().join("zones");
+        let mut new = Journal::create_named(&zones, &header(), &format!("{FILE}.new")).unwrap();
+        for sequence in 1..=2 {
+            new.append(&transaction(sequence)).unwrap();
+        }
+        drop(new);
+        let (mut placed, _) = Journal::place(&zones, &zone()).unwrap();
+        assert_eq!((placed.sequence(), placed.tail()), (2, Tail::None));
+        placed.append(&transaction(3)).unwrap();
+        let (opened, reading) = Journal::open(&zones, &zone()).unwrap();
+        assert_eq!((opened.sequence(), reading.transactions.len()), (3, 3));
     }
 
     /// A header that would not read back as it is, such as a cut of the journal itself, is refused
