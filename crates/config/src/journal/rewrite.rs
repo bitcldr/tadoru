@@ -261,8 +261,8 @@ impl Copy {
             let Some(frame) = frames.next_frame().map_err(|source| read(&old, source))? else {
                 return Err(ended(&old, &frames));
             };
-            history = history_step(history, frame.transaction.sequence, &frame.checksum);
-            if frame.transaction.sequence == base {
+            history = history_step(history, frame.sequence, &frame.checksum);
+            if frame.sequence == base {
                 break frame.checksum;
             }
         };
@@ -311,7 +311,7 @@ impl Copy {
             else {
                 return Err(ended(&copy.old, &frames));
             };
-            let sequence = frame.transaction.sequence;
+            let sequence = frame.sequence;
             out.write_all(frame.octets).map_err(written)?;
             history = history_step(history, sequence, &frame.checksum);
             copy.history = history_step(copy.history, sequence, &frame.checksum);
@@ -416,7 +416,7 @@ impl Copy {
         let (mut count, mut end) = (0, self.end);
         while let Some(frame) = frames.next_frame().map_err(|source| read(old, source))? {
             count += 1;
-            end = (frame.transaction.sequence, frame.checksum);
+            end = (frame.sequence, frame.checksum);
         }
         #[cfg(test)]
         note_read(frames.offset() - self.end_offset);
@@ -455,8 +455,8 @@ impl Copy {
         let (mut end, mut history) = (self.end, self.history);
         while let Some(frame) = frames.next_frame().map_err(|source| read(old, source))? {
             out.write_all(frame.octets).map_err(written)?;
-            history = history_step(history, frame.transaction.sequence, &frame.checksum);
-            end = (frame.transaction.sequence, frame.checksum);
+            history = history_step(history, frame.sequence, &frame.checksum);
+            end = (frame.sequence, frame.checksum);
         }
         #[cfg(test)]
         note_read(frames.offset() - self.end_offset);
@@ -547,7 +547,7 @@ impl Copy {
             .next_frame()
             .map_err(|source| io(path, "read the copy of a prune again", source))?
         {
-            let sequence = frame.transaction.sequence;
+            let sequence = frame.sequence;
             at = (sequence, history_step(at.1, sequence, &frame.checksum));
         }
         #[cfg(test)]

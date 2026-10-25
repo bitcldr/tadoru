@@ -74,6 +74,10 @@ thread_local! {
     /// The largest capacity of the buffer in which the check of form writes a record again, since
     /// a test set it to zero, so a test sees that the check holds one record and not a frame.
     static SCRATCH_HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The largest capacity of the lists of records of a frame that [`read`] decoded, noted after
+    /// each frame, read or refused, since a test set it to zero: the lists take no size from a
+    /// count of the frame (ADR-171).
+    static LISTS_HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The random id of one journal, which each outcome row of the ledger records beside the sequence
@@ -715,6 +719,8 @@ fn frame_octets(head: &[u8]) -> Result<usize, Option<Damage>> {
 
 /// The transaction of `frame`, the octets of one frame whose length [`frame_octets`] read, and its
 /// checksum, where it follows the transaction of `sequence`: [`frame_body`], with each record kept.
+/// The lists grow as records decode, so a count that the frame says costs nothing until its
+/// records are there.
 fn transaction_of(
     frame: &[u8],
     sequence: u64,
@@ -732,6 +738,8 @@ fn transaction_of(
             how,
         }),
     });
+    #[cfg(test)]
+    LISTS_HELD.with(|held| held.set(held.get().max(removed.capacity().max(added.capacity()))));
     let (head, checksum) = read?;
     Ok((head.into_transaction(removed, added), checksum))
 }
@@ -792,10 +800,11 @@ pub enum Stop {
     Ceiling,
 }
 
-/// One whole frame that [`Frames`] read.
+/// One whole frame that [`Frames`] read: what its readers take of it, and no record (ADR-171).
 #[derive(Debug)]
 pub struct Frame<'a> {
-    pub transaction: Transaction,
+    /// The sequence of its transaction.
+    pub sequence: u64,
     pub checksum: [u8; 32],
     /// Where the frame starts in the journal.
     pub offset: u64,
@@ -806,9 +815,9 @@ pub struct Frame<'a> {
 /// The frames of a journal read from a source one at a time, as [`read`] reads them, with one frame
 /// in memory. Its buffer holds the largest frame that it read so far: a frame grows it to its own
 /// length and no further, and to no more than the source holds, and a smaller frame after it keeps
-/// it as it is. At its peak, the reading of a frame holds the octets of the frame, the records that
-/// it decodes from them, and the frame written again for the check of its form. Many short records
-/// decode to several times their octets, so the peak is no fixed multiple of the frame (ADR-168).
+/// it as it is. Each record of a frame is read, checked against its octets and dropped, so at its
+/// peak the reading of a frame holds the octets of the frame, one decoded record, and that record
+/// written again for the check of its form (ADR-171).
 ///
 /// A ceiling makes it read no octet at or past an offset, so a reader that measured a file reads
 /// what it measured and none of the frames that land after. A source that fails stops the reading:
@@ -861,7 +870,7 @@ impl<R: Read> Frames<R> {
         if self.progress != Progress::Reading {
             return Ok(None);
         }
-        let (transaction, checksum) = match self.step() {
+        let (sequence, checksum) = match self.step() {
             Ok(Ok(read)) => read,
             Ok(Err(stop)) => {
                 self.progress = Progress::Stopped(stop);
@@ -875,9 +884,9 @@ impl<R: Read> Frames<R> {
         let offset = self.offset;
         // A frame holds 4 GiB at most, so its length fits any offset.
         self.offset = offset.saturating_add(self.buffer.len() as u64);
-        self.sequence = transaction.sequence;
+        self.sequence = sequence;
         Ok(Some(Frame {
-            transaction,
+            sequence,
             checksum,
             offset,
             octets: &self.buffer,
@@ -903,7 +912,7 @@ impl<R: Read> Frames<R> {
     }
 
     /// The frame at the offset into the buffer, or why there is none.
-    fn step(&mut self) -> io::Result<Result<(Transaction, [u8; 32]), Stop>> {
+    fn step(&mut self) -> io::Result<Result<(u64, [u8; 32]), Stop>> {
         let room = self
             .ceiling
             .map(|ceiling| ceiling.saturating_sub(self.offset));
@@ -941,7 +950,10 @@ impl<R: Read> Frames<R> {
                 return Ok(Err(Stop::Short));
             }
         }
-        Ok(transaction_of(&self.buffer, self.sequence, &mut self.scratch).map_err(Stop::Damaged))
+        let read = frame_body(&self.buffer, self.sequence, &mut self.scratch, drop);
+        Ok(read
+            .map(|(head, checksum)| (head.sequence, checksum))
+            .map_err(Stop::Damaged))
     }
 }
 
@@ -2666,6 +2678,35 @@ mod tests {
         assert!((65_548..=131_072).contains(&held), "{held}");
     }
 
+    /// A count that a frame says takes no memory before its records are there: a change whose
+    /// removed count is `u32::MAX`, with three records, and a change of 4 MiB whose first record
+    /// does not read, both behind a checksum that holds, are damage of their fields, and the lists
+    /// of the second hold nothing (JFFP-002). The control: the change of three records says three.
+    #[test]
+    fn a_count_of_the_frame_takes_no_memory_before_its_records() {
+        let address = wire(&record("a.home.arpa", 1));
+        let mut three = head_octets(0, 42, 7, 8);
+        three.extend_from_slice(&u32::MAX.to_be_bytes());
+        for _ in 0..3 {
+            three.extend_from_slice(&address);
+            three.push(0);
+        }
+        three.extend_from_slice(&0u32.to_be_bytes());
+        assert_eq!(verdict(&sealed_frame(&three), 41), Err(Damage::Fields));
+        three[41..45].copy_from_slice(&3u32.to_be_bytes());
+        let (read, _) = verdict(&sealed_frame(&three), 41).unwrap();
+        assert_eq!(read.removed.len(), 3);
+        // A label of 64 octets, one past the most, so the first record does not read.
+        let mut large = head_octets(0, 42, 7, 8);
+        large.extend_from_slice(&u32::MAX.to_be_bytes());
+        large.push(64);
+        large.resize(4 * 1024 * 1024, 0);
+        let frame = sealed_frame(&large);
+        LISTS_HELD.with(|held| held.set(0));
+        assert_eq!(verdict(&frame, 41), Err(Damage::Fields));
+        assert_eq!(LISTS_HELD.with(std::cell::Cell::get), 0);
+    }
+
     /// The writer refuses a frame past its largest: the small change of [`FIXTURE`] takes 130
     /// octets, its length 122, so it writes within 130 and not within 129, and leaves no octet.
     #[test]
@@ -2818,7 +2859,8 @@ mod tests {
     }
 
     /// The offsets and sequences of the frames of `frames`, each held to the octets of `journal`
-    /// at its offset, and where and why it stopped.
+    /// at its offset and to the transaction that [`read`] reads there, and where and why it
+    /// stopped.
     fn frames_of(
         frames: &mut Frames<impl Read>,
         journal: &[u8],
@@ -2827,10 +2869,15 @@ mod tests {
         while let Some(frame) = frames.next_frame().unwrap() {
             let start = usize::try_from(frame.offset).unwrap();
             assert_eq!(frame.octets, &journal[start..start + frame.octets.len()]);
+            let (transaction, checksum) = verdict(frame.octets, frame.sequence - 1).unwrap();
+            assert_eq!(
+                (transaction.sequence, checksum),
+                (frame.sequence, frame.checksum)
+            );
             let mut again = Vec::new();
-            assert_eq!(frame.transaction.write(&mut again).unwrap(), frame.checksum);
+            assert_eq!(transaction.write(&mut again).unwrap(), frame.checksum);
             assert_eq!(again, frame.octets);
-            read.push((frame.offset, frame.transaction.sequence));
+            read.push((frame.offset, frame.sequence));
         }
         (read, frames.stopped(), frames.offset())
     }
@@ -2934,13 +2981,16 @@ mod tests {
         let mut small = transaction(43);
         small.removed = Vec::new();
         let mut both = bytes.clone();
-        small.write(&mut both).unwrap();
+        let checksum = small.write(&mut both).unwrap();
         let mut frames = Frames::new(Chunks::new(&both, 4096), 0, 41);
         assert!(frames.next_frame().unwrap().is_some());
         let largest = frames.buffer.capacity();
         assert!((196_736..262_144).contains(&largest), "{largest}");
-        let second = frames.next_frame().unwrap().map(|frame| frame.transaction);
-        assert_eq!(second, Some(small));
+        let second = frames
+            .next_frame()
+            .unwrap()
+            .map(|frame| (frame.sequence, frame.checksum));
+        assert_eq!(second, Some((43, checksum)));
         assert_eq!(frames.buffer.len(), both.len() - bytes.len());
         assert_eq!(frames.buffer.capacity(), largest);
         assert_eq!(frames.stopped(), None);

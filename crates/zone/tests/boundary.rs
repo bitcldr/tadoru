@@ -84,3 +84,94 @@ fn a_hidden_crate_of_the_server_is_found() {
         Vec::<String>::new()
     );
 }
+
+/// The paths that `text` takes files from: the path of each `#[path]` of a module, and of each
+/// `include!`, `include_str!` and `include_bytes!` of a literal.
+fn taken_paths(text: &str) -> Vec<String> {
+    let markers = [
+        "#[path = \"",
+        "include!(\"",
+        "include_str!(\"",
+        "include_bytes!(\"",
+    ];
+    let mut paths = Vec::new();
+    for marker in markers {
+        for (at, _) in text.match_indices(marker) {
+            let rest = &text[at + marker.len()..];
+            let end = rest.find('"').expect("a closing quote");
+            paths.push(rest[..end].to_string());
+        }
+    }
+    paths
+}
+
+/// `path` with each `.` and `..` taken out, by its text alone.
+fn normal(path: &std::path::Path) -> std::path::PathBuf {
+    let mut out = std::path::PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            part => out.push(part),
+        }
+    }
+    out
+}
+
+/// The Rust sources under `directory`.
+fn sources(directory: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(directory).expect("a directory") {
+        let path = entry.expect("an entry").path();
+        if path.is_dir() {
+            sources(&path, out);
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// No source of `zone` takes a file from another crate of the workspace. The path of a module and
+/// of an include stays out of the directory of every other crate, from its library, its tests, its
+/// benchmarks and its fuzz targets. The manifest of the workspace belongs to no crate. A test of
+/// `zone` once took the harness of the memory tests from `config/src`, which `zone` must never
+/// name (review RJF-002).
+#[test]
+fn no_source_takes_a_file_of_another_crate() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workspace = normal(&root.join("../.."));
+    let mut others: Vec<std::path::PathBuf> = std::fs::read_dir(workspace.join("crates"))
+        .expect("the crates")
+        .map(|entry| entry.expect("an entry").path())
+        .filter(|path| path.is_dir() && path != root)
+        .collect();
+    others.push(workspace.join("tadoru"));
+    assert!(
+        others.contains(&workspace.join("crates/config")),
+        "{others:?}"
+    );
+    let mut found = Vec::new();
+    for directory in ["src", "tests", "benches", "fuzz/fuzz_targets"] {
+        sources(&root.join(directory), &mut found);
+    }
+    let mut taken = Vec::new();
+    for source in &found {
+        let text = std::fs::read_to_string(source).expect("a source");
+        let directory = source.parent().expect("a directory");
+        for path in taken_paths(&text) {
+            let file = normal(&directory.join(&path));
+            let other = others.iter().find(|other| file.starts_with(other));
+            assert!(
+                other.is_none(),
+                "{} takes {path}, in {other:?}",
+                source.display()
+            );
+            taken.push(file);
+        }
+    }
+    // The control: the scan sees the includes that are there.
+    for held in ["tests/support/peak.rs", "tests/support/stub_rules.rs"] {
+        assert!(taken.contains(&root.join(held)), "{held}: {taken:?}");
+    }
+}

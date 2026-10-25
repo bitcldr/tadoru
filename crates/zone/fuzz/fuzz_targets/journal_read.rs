@@ -415,7 +415,7 @@ fn check_frames(data: &[u8], reading: &Reading, choice: &[u8]) {
                 Ok(Some(frame)) => {
                     let at = usize::try_from(frame.offset).unwrap_or(usize::MAX);
                     assert_eq!(Some(frame.octets), data.get(at..at + frame.octets.len()));
-                    read.push((at, frame.transaction.sequence));
+                    read.push((at, frame.sequence));
                 }
                 Ok(None) => break false,
                 Err(_) => break true,

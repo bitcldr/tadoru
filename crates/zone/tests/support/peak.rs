@@ -13,8 +13,10 @@
 //! the case rather than passing it. A process that cannot read or reset its own numbers skips
 //! with the reason.
 //!
-//! One file for two test binaries: the library's tests hold it as a module, and
-//! `tests/memory.rs` includes it by its path. So it names nothing of either crate.
+//! One file for the memory tests of two crates. The tests of `zone` hold it in `tests/support`.
+//! `config` includes it by its path, from the tests of its library and from its `tests/memory.rs`.
+//! That follows the direction of the dependency, because `config` depends on `zone` and `zone`
+//! never on `config`. So the file names nothing of any crate.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::{Path, PathBuf};

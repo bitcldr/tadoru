@@ -33,8 +33,10 @@ pub mod watcher;
 pub mod zone_defaults;
 pub mod zone_import;
 pub mod zones;
-// How far a step raises the resident memory, for the tests that bound what a reader holds.
+// How far a step raises the resident memory, for the tests that bound what a reader holds. The
+// harness lives with the memory tests of `zone`, which `config` depends on.
 #[cfg(all(test, target_os = "linux"))]
+#[path = "../../zone/tests/support/peak.rs"]
 mod peak;
 
 use std::path::Path;
