@@ -2047,9 +2047,10 @@ are their own operations, and they use neither `If-Match` nor an idempotency key
 - Every change is a revision. `GET /api/revisions` says what was applied, what was refused
   and why, and which account asked. The row with `running` set to `true` is the revision that
   runs. A row with `restorable` set to `true` is one that a rollback can reach now: its
-  configuration is still kept on disk, it does not run, and it was not refused. The server keeps
-  the 10 configurations before the one that runs. The list comes one page at a time, newest
-  first: 200 rows by default, and `limit` takes 1 to 1000. To read an older page, send the
+  configuration is still kept on disk, it does not run, and it was not refused. A rollback to a
+  row that says `failed` is refused with "revision N failed, so a rollback cannot reach it". The
+  server keeps the 10 configurations before the one that runs. The list comes one page at a time,
+  newest first: 200 rows by default, and `limit` takes 1 to 1000. To read an older page, send the
   smallest `revision` of a page as `before`. An empty page is the end of the history.
 - A change that writes what is already there is not a change. The answer names the
   revision that already holds it, and no new revision is made. That covers a `PUT` and a

@@ -947,6 +947,10 @@ pub(crate) mod testing {
     pub(crate) struct Hold {
         pub(crate) held: std::sync::atomic::AtomicBool,
         pub(crate) entered: std::sync::atomic::AtomicUsize,
+        /// Set, the next check puts a directory where the pointer of the generations is, and
+        /// clears this. The check runs before the stage, so that change stages and then fails to
+        /// write the pointer: a change refused after its stage, whose row says `failed`.
+        pub(crate) pointer_in_the_way: std::sync::atomic::AtomicBool,
     }
 
     /// The same, with a write path that `hold` can hold. For a test of what a route answers while
@@ -974,6 +978,7 @@ pub(crate) mod testing {
         config::prepare(&roots).unwrap();
 
         let live = Arc::new(Live::starting());
+        let pointer = roots.state.path.join("generations").join("current");
         let manager = Arc::new(
             ConfigManager::open(&roots)
                 .unwrap()
@@ -981,6 +986,13 @@ pub(crate) mod testing {
                 .with_preflight(Box::new(move |_| {
                     hold.entered
                         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if hold
+                        .pointer_in_the_way
+                        .swap(false, std::sync::atomic::Ordering::SeqCst)
+                    {
+                        std::fs::remove_file(&pointer).unwrap();
+                        std::fs::create_dir_all(pointer.join("in-the-way")).unwrap();
+                    }
                     while hold.held.load(std::sync::atomic::Ordering::SeqCst) {
                         std::thread::sleep(std::time::Duration::from_millis(1));
                     }
