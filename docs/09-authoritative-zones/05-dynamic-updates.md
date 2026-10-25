@@ -1982,9 +1982,11 @@ reads the frames past the end of the copy. So that hold stays bounded by the fra
 the copy. Review found a first version that read every journal whole under the lock.
 
 The copy and the count of the octets read the journal a frame at a time, as ADR-151 says, with
-`zone::journal::Frames`, which holds one frame in memory. The copy writes each frame as the file
-holds it, stops at the end that the zone served at the plan, and syncs once. A file of the same
-journal that ends before that end, or that holds another history there, lasts as damage does. A
+`zone::journal::Frames`, which holds one frame in memory. It reads each record of a frame, checks it
+against its octets and drops it. So it holds one decoded record too, and no list of records. A frame
+gives its sequence, its checksum, its offset and its octets (ADR-171). The copy writes each frame as
+the file holds it, stops at the end that the zone served at the plan, and syncs once. A file of the
+same journal that ends before that end, or that holds another history there, lasts as damage does. A
 delta measures the length of the file first, and reads the frames up to that length alone, so a
 frame that lands during its read is the next round's. The append of a delta reads the same range
 again, and the range must end at the same frame. The copy keeps the history of the new journal as it
