@@ -3961,7 +3961,7 @@ impl ConfigManager {
             base_checksum: [0; 32],
             replacement: None,
         };
-        Journal::write_new(&zones_dir, &header, &[])
+        Journal::write_new(&zones_dir, &header)
             .map_err(|error| UpdateFailed::failed(error.to_string()))?;
         self.control
             .record_journal(
@@ -4248,7 +4248,7 @@ impl ConfigManager {
                 "the missing journal of zone {id} cannot be made again: {error}"
             ))
         };
-        Journal::write_new(&zones_dir, &header, &[]).map_err(|error| failed(&error))?;
+        Journal::write_new(&zones_dir, &header).map_err(|error| failed(&error))?;
         self.control
             .record_replacement(
                 header.id.octets(),
@@ -5864,7 +5864,7 @@ pub(super) mod tests {
                 base_checksum: [0; 32],
                 replacement: None,
             };
-            Journal::write_new(&zones, &header, &[]).unwrap();
+            Journal::write_new(&zones, &header).unwrap();
             if step >= 2 {
                 manager
                     .control
@@ -5918,7 +5918,7 @@ pub(super) mod tests {
             base_checksum: [0; 32],
             replacement: None,
         };
-        Journal::write_new(&zones, &stray, &[]).unwrap();
+        Journal::write_new(&zones, &stray).unwrap();
         manager
             .submit_update(command("u2", add("b", 2)), 210)
             .unwrap();
@@ -6011,7 +6011,7 @@ pub(super) mod tests {
             base_checksum: [0; 32],
             replacement: None,
         };
-        Journal::write_new(&zones, &header, &[]).unwrap();
+        Journal::write_new(&zones, &header).unwrap();
         manager
             .control
             .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
@@ -6084,7 +6084,7 @@ pub(super) mod tests {
                             },
                         )
                         .unwrap();
-                    Journal::write_new(&zones, &remake, &[]).unwrap();
+                    Journal::write_new(&zones, &remake).unwrap();
                     // The update can be refused after the finish; the files are what count here.
                     let _ = manager.submit_update(command("u2", add("b", 2)), 300);
                     let (_, placed) = Journal::open(&zones, &example_test()).unwrap();
@@ -6100,7 +6100,7 @@ pub(super) mod tests {
                     assert_eq!(old.id, first, "{case}");
                 }
                 "the same journal" => {
-                    Journal::write_new(&zones, &reading.header, &[]).unwrap();
+                    Journal::write_new(&zones, &reading.header).unwrap();
                     manager
                         .submit_update(command("u2", add("b", 2)), 300)
                         .unwrap();
@@ -6123,7 +6123,7 @@ pub(super) mod tests {
                         .control
                         .record_journal(stray.id.octets(), "example-test", 0, [0; 32], running)
                         .unwrap();
-                    Journal::write_new(&zones, &stray, &[]).unwrap();
+                    Journal::write_new(&zones, &stray).unwrap();
                     manager
                         .submit_update(command("u2", add("b", 2)), 300)
                         .unwrap();
@@ -6187,7 +6187,7 @@ pub(super) mod tests {
             base_checksum: [0; 32],
             replacement: None,
         };
-        Journal::write_new(&zones, &header, &[]).unwrap();
+        Journal::write_new(&zones, &header).unwrap();
         let new = zones.join("example-test").join(format!("{FILE}.new"));
         let bytes = std::fs::read(&new).unwrap();
         std::fs::write(&new, &bytes[..10]).unwrap();
@@ -8763,7 +8763,7 @@ pub(super) mod tests {
                     from: zone::journal::JournalId::new(old),
                 }),
             };
-            Journal::write_new(&zones, &header, &reading.transactions).unwrap();
+            Journal::copy_new(&zones, &header, &std::fs::read(journal(&dir)).unwrap()).unwrap();
             if step != "written" {
                 let revision = manager.generations.current().unwrap().unwrap();
                 manager
@@ -19073,7 +19073,7 @@ pub(super) mod tests {
     fn a_remake_left_by_an_earlier_run_is_finished_by_the_next() {
         for left in ["new", "placed"] {
             let (dir, remake, ledger) = remade(false, |zones, header, _| match left {
-                "new" => Journal::write_new(zones, header, &[]).unwrap(),
+                "new" => Journal::write_new(zones, header).unwrap(),
                 _ => drop(Journal::create(zones, header).unwrap()),
             });
             drop(ledger);
@@ -19111,7 +19111,7 @@ pub(super) mod tests {
             let (dir, journal_id) = match case {
                 "damaged" | "new, damaged" | "placed, lost" => {
                     let (dir, remake, ledger) = remade(false, |zones, header, _| match case {
-                        "new, damaged" => Journal::write_new(zones, header, &[]).unwrap(),
+                        "new, damaged" => Journal::write_new(zones, header).unwrap(),
                         _ => drop(Journal::create(zones, header).unwrap()),
                     });
                     let file = match case {
@@ -19157,7 +19157,7 @@ pub(super) mod tests {
                             .unwrap();
                     }
                     match case {
-                        "new" => Journal::write_new(&zones, &header, &[]).unwrap(),
+                        "new" => Journal::write_new(&zones, &header).unwrap(),
                         "placed" => drop(Journal::create(&zones, &header).unwrap()),
                         _ => {}
                     }
@@ -19232,7 +19232,7 @@ pub(super) mod tests {
                 from: Some(header.id),
             }),
         };
-        Journal::write_new(&zones, &remake, &[]).unwrap();
+        Journal::write_new(&zones, &remake).unwrap();
         manager
             .control
             .record_replacement(
@@ -19929,7 +19929,7 @@ pub(super) mod tests {
                 .unwrap();
             std::fs::remove_file(journal(&dir)).unwrap();
             match left {
-                "new" => Journal::write_new(&zones, &cut, &[]).unwrap(),
+                "new" => Journal::write_new(&zones, &cut).unwrap(),
                 _ => {
                     let mut kept = Journal::create(&zones, &cut).unwrap();
                     kept.append(&reading.transactions[0].0).unwrap();

@@ -738,7 +738,7 @@ impl ConfigManager {
             }),
         };
         let journal = header.id.octets();
-        crate::journal::Journal::write_new(&zones_dir, &header, &[])
+        crate::journal::Journal::write_new(&zones_dir, &header)
             .map_err(|error| Work::Remake.unfinished(zone, "write its new journal", &error))?;
         if last < 2 {
             return Ok(journal);

@@ -239,11 +239,11 @@ mod tests {
         zones.join(zone().as_str()).join(format!("{FILE}.new"))
     }
 
-    /// A cut that keeps a frame past the bound of the writer copies it as the file holds it. Frame
-    /// 2 holds 40 records and the others one, and the writer is held to one octet less than frame
-    /// 2. The control: `Journal::write_new` of the same two frames, which writes them again, is
-    /// refused with `TooLong` and leaves no file. The copy then holds the header of the cut and the
-    /// octets of frames 1 and 2 as the old file holds them, and reads as those two frames
+    /// A cut that keeps a frame past the bound of the writer copies it as the file holds it. The
+    /// second frame holds 40 records and the others one, and the writer is held to one octet less
+    /// than the second frame. The control: under that bound the writer refuses the second frame
+    /// with `TooLong`, and takes the first. The copy then holds the header of the cut and the
+    /// octets of the first two frames as the old file holds them, and reads as those two frames
     /// (review JFFP-008).
     #[test]
     fn a_frame_past_the_bound_of_the_writer_is_copied_as_the_file_holds_it() {
@@ -254,24 +254,19 @@ mod tests {
         let header = cut_of(&old, 2);
         let bound = ends[1] - ends[0] - 1;
         assert!(bound > ends[0] - Header::OCTETS && bound > ends[2] - ends[1]);
-        let (refused, copied) = zone::journal::with_writer_bound(bound, || {
-            let refused = Journal::write_new(&zones, &header, &frames[..2]);
-            let gone = !new_file(&zones).exists();
+        let (refused, taken, copied) = zone::journal::with_writer_bound(bound, || {
+            let write = |at: usize| frames[at].0.write(&mut Vec::new()).map(|_| ());
             (
-                refused.map(|()| gone),
+                write(1),
+                write(0),
                 Journal::copy_new(&zones, &header, &source),
             )
         });
         assert!(
-            matches!(
-                refused,
-                Err(JournalFileError::Encode {
-                    source: JournalError::TooLong { .. },
-                    ..
-                })
-            ),
+            matches!(refused, Err(JournalError::TooLong { .. })),
             "{refused:?}"
         );
+        assert_eq!(taken, Ok(()));
         copied.unwrap();
         let mut expected = Vec::new();
         header.write(&mut expected);

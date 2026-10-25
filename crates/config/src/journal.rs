@@ -783,9 +783,6 @@ pub enum JournalFileError {
     /// itself as the journal it replaces. Nothing is made.
     #[error("{path}: the header of the new journal would not read back as it is")]
     Unreadable { path: PathBuf },
-    /// A frame that a new journal copies wrote another checksum than the one it came with.
-    #[error("{path}: transaction {sequence} does not write the checksum that it comes with")]
-    Copied { path: PathBuf, sequence: u64 },
     /// The journal changed under the copy of a prune, which gives the copy up (ADR-151): another
     /// journal in place, or a file cut below the end of the copy.
     #[error("{path}: the journal {what}, so the prune gives its copy up")]
@@ -888,38 +885,14 @@ impl Journal {
     }
 
     /// Write the new journal that `header` names to `updates.jnl.new` in the directory of its
-    /// zone, as `Journal::create` writes a journal, synced with both directories: step 1 of the
-    /// order of ADR-079. The `frames` follow the header, each written again by the writer and
-    /// synced, so each is held to the bound of the writer. A remake gives none. A cut copies its
-    /// frames as the file holds them with `Journal::copy_new` instead. An existing
-    /// `updates.jnl.new` is an error.
-    ///
-    /// Each frame must write the checksum that it comes with, or the new journal would not hold
-    /// the transactions it copies. On an error the new file is taken away again where it can be,
-    /// and the directory of the zone is synced.
-    pub(crate) fn write_new(
-        zones: &Path,
-        header: &Header,
-        frames: &[(Transaction, [u8; 32])],
-    ) -> Result<(), JournalFileError> {
-        let mut journal = Self::create_named(zones, header, &format!("{FILE}.new"))?;
-        let written = frames.iter().try_for_each(|(transaction, checksum)| {
-            if journal.append(transaction)? == *checksum {
-                Ok(())
-            } else {
-                Err(JournalFileError::Copied {
-                    path: journal.path.clone(),
-                    sequence: transaction.sequence,
-                })
-            }
-        });
-        if written.is_err() {
-            let _ = std::fs::remove_file(&journal.path);
-            if let Some(directory) = journal.path.parent() {
-                let _ = sync_directory(directory);
-            }
-        }
-        written
+    /// zone, with no frame, as `Journal::create` writes a journal, synced with both directories:
+    /// step 1 of the order of ADR-079 for the applier and a remake. A cut copies its frames as the
+    /// file holds them with `Journal::copy_new`, so no caller writes the frames of a file again
+    /// through the writer and its bound (review JFFP-008, plan pass CBP-004). An existing
+    /// `updates.jnl.new` is an error. A write that fails takes the new file away again where it
+    /// can.
+    pub(crate) fn write_new(zones: &Path, header: &Header) -> Result<(), JournalFileError> {
+        Self::create_named(zones, header, &format!("{FILE}.new")).map(drop)
     }
 
     /// Move `updates.jnl.new` of zone `zone` into place, sync the directory of the zone, and open
@@ -1394,46 +1367,6 @@ mod tests {
         }
     }
 
-    /// A copied frame that writes another checksum, or an append that fails, takes the new file
-    /// away again. A second write of the new journal then works.
-    #[test]
-    fn a_new_journal_whose_copy_fails_leaves_no_file() {
-        let frame = transaction(1);
-        let checksum = frame.write(&mut Vec::new()).unwrap();
-        for case in ["checksum", "append"] {
-            let dir = tempfile::tempdir().unwrap();
-            let zones = dir.path().join("zones");
-            let new = zones.join(zone().as_str()).join(format!("{FILE}.new"));
-            let error = match case {
-                "checksum" => Journal::write_new(&zones, &header(), &[(frame.clone(), [0; 32])]),
-                _ => {
-                    FAIL_NEXT_APPEND.with(|fail| fail.set(true));
-                    Journal::write_new(&zones, &header(), &[(frame.clone(), checksum)])
-                }
-            }
-            .expect_err("the copy fails");
-            match case {
-                "checksum" => assert!(
-                    matches!(error, JournalFileError::Copied { sequence: 1, .. }),
-                    "{error}"
-                ),
-                _ => assert!(
-                    matches!(
-                        error,
-                        JournalFileError::Append {
-                            stage: AppendStage::Write,
-                            ..
-                        }
-                    ),
-                    "{error}"
-                ),
-            }
-            assert!(!new.exists(), "{case}");
-            Journal::write_new(&zones, &header(), &[(frame.clone(), checksum)]).unwrap();
-            assert!(new.exists(), "{case}");
-        }
-    }
-
     /// The move of a new journal into place refuses a journal in place, and leaves both files.
     #[test]
     fn a_new_journal_does_not_replace_a_journal_in_place() {
@@ -1442,7 +1375,7 @@ mod tests {
         let old = header();
         drop(Journal::create(&zones, &old).unwrap());
         let new = header();
-        Journal::write_new(&zones, &new, &[]).unwrap();
+        Journal::write_new(&zones, &new).unwrap();
         assert!(Journal::place(&zones, &zone()).is_err());
         let directory = zones.join(zone().as_str());
         let held = |name: &str| {
