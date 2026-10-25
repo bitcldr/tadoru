@@ -12,7 +12,7 @@ use dns_proto::Rcode;
 use state::{JournalPlace, Outcome};
 use tadoru_core::CommandState;
 use zone::Origin;
-use zone::journal::{Header, Transaction};
+use zone::journal::{Header, Summary, Transaction};
 
 use super::{Command, CommandError, ConfigManager, Payload};
 pub(in crate::command) use crate::journal::AppendStage;
@@ -285,25 +285,27 @@ impl ConfigManager {
 /// step over the one before. The checksum of a frame covers that frame alone, so this is what ties
 /// a journal to every frame it holds. Review found a valid frame replaced before the last one
 /// passing a check of the last checksum.
-pub(super) fn history_of(reading: &zone::journal::Reading) -> [u8; 32] {
-    reading.transactions.iter().fold(
-        history_start(&reading.header),
-        |history, (transaction, checksum)| history_step(history, transaction.sequence, checksum),
-    )
+pub(super) fn history_of(reading: &zone::journal::Outline) -> [u8; 32] {
+    reading
+        .frames
+        .iter()
+        .fold(history_start(&reading.header), |history, frame| {
+            history_step(history, frame.sequence, &frame.checksum)
+        })
 }
 
 /// The steps of the digest, which the copy of a prune takes too.
 pub(super) use crate::journal::{history_start, history_step};
 
 /// The digest of a journal up to `sequence`, where it holds that sequence.
-pub(super) fn history_at(reading: &zone::journal::Reading, sequence: u64) -> Option<[u8; 32]> {
+pub(super) fn history_at(reading: &zone::journal::Outline, sequence: u64) -> Option<[u8; 32]> {
     let mut history = history_start(&reading.header);
     if sequence == reading.header.base {
         return Some(history);
     }
-    for (transaction, checksum) in &reading.transactions {
-        history = history_step(history, transaction.sequence, checksum);
-        if transaction.sequence == sequence {
+    for frame in &reading.frames {
+        history = history_step(history, frame.sequence, &frame.checksum);
+        if frame.sequence == sequence {
             return Some(history);
         }
     }
@@ -720,12 +722,9 @@ impl Scan {
     }
 }
 
-/// A whole frame of a journal, with its checksum, as `zone::journal::read` gives it.
-pub(super) type Frame = (Transaction, [u8; 32]);
-
 /// The judge of a zone in the scan of the journals: why the scan of the zone is incomplete, from
-/// its name, what its file holds and the whole frames of the file, or `None`.
-type Judge<'a> = dyn Fn(&str, FileReading<'_>, &[Frame]) -> Option<String> + 'a;
+/// its name, what its file holds and the summaries of the whole frames of the file, or `None`.
+type Judge<'a> = dyn Fn(&str, FileReading<'_>, &[Summary]) -> Option<String> + 'a;
 
 /// Why the file of the current journal of `chain` does not hold what a replay starts from, or
 /// `None`: the base of its header against the base that the ledger records for it (`row`), each
@@ -777,12 +776,12 @@ fn broken_base(row: Option<(u64, [u8; 32])>, header: &Header) -> Option<String> 
 }
 
 /// The checksum of the whole frame at a sequence of `frames`, as [`Chain::holds`] reads it.
-pub(super) fn frame_in(frames: &[Frame]) -> impl Fn(u64) -> Option<[u8; 32]> + '_ {
+pub(super) fn frame_in(frames: &[Summary]) -> impl Fn(u64) -> Option<[u8; 32]> + '_ {
     move |sequence| {
         frames
             .iter()
-            .find(|(transaction, _)| transaction.sequence == sequence)
-            .map(|(_, checksum)| *checksum)
+            .find(|frame| frame.sequence == sequence)
+            .map(|frame| frame.checksum)
     }
 }
 
@@ -924,7 +923,7 @@ pub(super) fn journaled_commands(
             unread(&error);
             continue;
         }
-        let reading = match zone::journal::read(&bytes) {
+        let reading = match zone::journal::outline(&bytes) {
             Ok(reading) => reading,
             // A create syncs its header before any append, so a header cut short of a journal
             // that the ledger does not record in place holds no transaction. The judge says
@@ -952,15 +951,12 @@ pub(super) fn journaled_commands(
             continue;
         }
         let journal = reading.header.id.octets();
-        let last = reading
-            .transactions
-            .last()
-            .map_or(reading.header.base, |(transaction, _)| transaction.sequence);
+        let last = reading.sequence();
         let file = FileReading::Holds {
             header: &reading.header,
             end: last,
         };
-        if let Some(why) = judge(&name, file, &reading.transactions) {
+        if let Some(why) = judge(&name, file, &reading.frames) {
             unread(&why);
             continue;
         }
@@ -970,13 +966,13 @@ pub(super) fn journaled_commands(
             unread(&"a sequence past what the ledger records");
             continue;
         }
-        for (transaction, _) in &reading.transactions {
-            if wanted.contains(&transaction.command) {
-                scan.places.entry(transaction.command).or_default().push((
+        for frame in &reading.frames {
+            if wanted.contains(&frame.command) {
+                scan.places.entry(frame.command).or_default().push((
                     name.clone(),
                     JournalPlace {
                         journal,
-                        sequence: transaction.sequence,
+                        sequence: frame.sequence,
                     },
                 ));
             }
@@ -1085,7 +1081,7 @@ impl ConfigManager {
                 }
             }
         }
-        let judge = |name: &str, file: FileReading<'_>, frames: &[Frame]| {
+        let judge = |name: &str, file: FileReading<'_>, frames: &[Summary]| {
             let waiting = every_zone || named.contains(name);
             self.scan_judge(name, file, frames, running.as_ref(), waiting)
         };
@@ -1112,7 +1108,7 @@ impl ConfigManager {
         &self,
         name: &str,
         file: FileReading<'_>,
-        frames: &[Frame],
+        frames: &[Summary],
         running: Option<&(u64, crate::generation::ConfigGeneration)>,
         waiting: bool,
     ) -> Option<String> {
@@ -2981,7 +2977,7 @@ impl ConfigManager {
         };
         let header = bytes
             .as_deref()
-            .and_then(|bytes| zone::journal::read(bytes).ok())
+            .and_then(|bytes| zone::journal::outline(bytes).ok())
             .filter(|reading| reading.header.zone == *id)
             .filter(|reading| !matches!(reading.end, zone::journal::End::Damaged { .. }));
         // A thaw that the revision commits and the journal does not hold yet: the flip of the
@@ -3013,13 +3009,13 @@ impl ConfigManager {
         let short = bytes.as_deref().is_some_and(|bytes| {
             matches!(Header::read(bytes), Err(zone::journal::HeaderError::Short))
         });
+        // The octets of this first reading are no longer needed: the replay below reads the file
+        // again, so the start holds one copy of it at a time (review RAVA-009).
+        drop(bytes);
         let file = match (&header, missing, short) {
             (Some(reading), _, _) => Some(FileReading::Holds {
                 header: &reading.header,
-                end: reading
-                    .transactions
-                    .last()
-                    .map_or(reading.header.base, |(transaction, _)| transaction.sequence),
+                end: reading.sequence(),
             }),
             (None, true, _) => Some(FileReading::Missing),
             (None, false, true) => Some(FileReading::HeaderCutShort),
@@ -3179,7 +3175,7 @@ impl ConfigManager {
         if listed && chain.is_none() {
             let bytes = std::fs::read(&path)
                 .map_err(|error| journal_stop(format!("the journal cannot be read: {error}")))?;
-            let reading = zone::journal::read(&bytes).map_err(|error| {
+            let reading = zone::journal::outline(&bytes).map_err(|error| {
                 journal_stop(format!("the header of the journal does not read: {error}"))
             })?;
             if reading.header.zone != *id {
@@ -3192,10 +3188,7 @@ impl ConfigManager {
             if let Some(reason) = self.base_without_anchor(&reading.header)? {
                 return Err(journal_stop(reason));
             }
-            let last = reading
-                .transactions
-                .last()
-                .map_or(reading.header.base, |(transaction, _)| transaction.sequence);
+            let last = reading.sequence();
             if let zone::journal::End::Damaged { .. } = reading.end {
                 return Err(journal_stop(format!(
                     "the journal is damaged after transaction {last}"
@@ -3224,12 +3217,12 @@ impl ConfigManager {
         // The start opens the journal for its appends. The check of a generation opens it as the
         // start does, and writes nothing.
         let opened = match reader {
-            ReadFor::Start => Journal::open(zones_dir, id).map(|(journal, reading)| {
-                ((journal.sequence(), journal.tail()), reading, Some(journal))
+            ReadFor::Start => Journal::open_decoded(zones_dir, id).map(|(journal, decoded)| {
+                ((journal.sequence(), journal.tail()), decoded, Some(journal))
             }),
             ReadFor::Generation => read_without_writes(zones_dir, id),
         };
-        let ((last, tail), reading, mut journal) = match opened {
+        let ((last, tail), decoded, mut journal) = match opened {
             Ok(opened) => opened,
             // A header cut short where nothing names the journal is taken as a create that the
             // last run did not finish: the header is synced before any append. Another cause can
@@ -3270,8 +3263,9 @@ impl ConfigManager {
         }
         // The marks in the order that a writer makes them, and the freeze that stands. Every
         // reader holds the same rule, so the check of a generation stops the zone as the start
-        // does.
-        let frozen = frozen_of(&reading).map_err(journal_stop)?;
+        // does. The outline came in the same pass as the records that the replay takes.
+        let reading = decoded.outline();
+        let frozen = frozen_of(reading).map_err(journal_stop)?;
         let journal_id = reading.header.id.octets();
         let header_base = crate::generation::JournalMark {
             journal: journal_id,
@@ -3283,8 +3277,8 @@ impl ConfigManager {
         let holds = |mark: &crate::generation::JournalMark| {
             mark.journal == journal_id
                 && (*mark == header_base
-                    || reading.transactions.iter().any(|(transaction, checksum)| {
-                        transaction.sequence == mark.sequence && *checksum == mark.checksum
+                    || reading.frames.iter().any(|frame| {
+                        frame.sequence == mark.sequence && frame.checksum == mark.checksum
                     }))
         };
         // With an anchor, a mark whose pair counts must be held, and a mark whose pair does not
@@ -3304,7 +3298,7 @@ impl ConfigManager {
                 current_row,
                 &reading.header,
                 marks,
-                frame_in(&reading.transactions),
+                frame_in(&reading.frames),
             ) {
                 return Err(journal_stop(reason));
             }
@@ -3319,7 +3313,7 @@ impl ConfigManager {
                 ));
             }
             (Some(marks), None) => marks.base.sequence,
-            (None, None) if reading.transactions.is_empty() => reading.header.base,
+            (None, None) if reading.frames.is_empty() => reading.header.base,
             // History past the header that no revision marked was written onto these files only
             // where the journal was made while this revision was served (ADR-076). Otherwise
             // nothing places the files against the journal, and the zone serves them (ADR-078).
@@ -3368,12 +3362,12 @@ impl ConfigManager {
             ));
         }
         // The whole run past the base, folded, with the zone built once (`Zone::replay_all`).
-        let past = reading
-            .transactions
-            .iter()
-            .map(|(transaction, _)| transaction)
-            .filter(|transaction| transaction.sequence > base);
-        let count = past.clone().count();
+        let past: Vec<&Transaction> = decoded
+            .frames()
+            .filter(|(frame, _)| frame.sequence > base)
+            .map(|(_, transaction)| transaction)
+            .collect();
+        let count = past.len();
         // A generation takes a new head only where the file holds what the head of this process
         // says: the journal, its end and its history (ADR-172). Otherwise it would serve octets that
         // this process never wrote under a head that names them, and nothing would tell them apart
@@ -3381,12 +3375,12 @@ impl ConfigManager {
         // prune (JFG-002).
         if reader == ReadFor::Generation
             && count > 0
-            && let Some(reason) = self.differs_from_head(id, &reading, last)
+            && let Some(reason) = self.differs_from_head(id, reading, last)
         {
             return Err(Stop::Differs(reason));
         }
         let zone = served
-            .replay_all(past)
+            .replay_all(past.iter().copied())
             .map_err(|error| Stop::of_replay(&error, chain_unread))?;
         // A torn append is cut once the whole frames before it replayed.
         let cut = match (tail, &mut journal) {
@@ -3424,7 +3418,7 @@ impl ConfigManager {
                     journal: journal_id,
                     sequence: last,
                 },
-                history: history_of(&reading),
+                history: history_of(reading),
                 revision,
                 header_base: reading.header.base,
             };
@@ -3536,7 +3530,7 @@ impl ConfigManager {
     fn differs_from_head(
         &self,
         id: &zone::ZoneId,
-        reading: &zone::journal::Reading,
+        reading: &zone::journal::Outline,
         last: u64,
     ) -> Option<String> {
         let Some(Head::At { place, history, .. }) = self.head(id) else {
@@ -3836,10 +3830,10 @@ impl ConfigManager {
                 return Some(reading.header.base_checksum);
             }
             reading
-                .transactions
+                .frames
                 .iter()
-                .find(|(transaction, _)| transaction.sequence == at)
-                .map(|(_, checksum)| *checksum)
+                .find(|frame| frame.sequence == at)
+                .map(|frame| frame.checksum)
         };
         let holds_mark = |mark: &crate::generation::JournalMark| {
             mark.journal == journal_id && checksum_at(mark.sequence) == Some(mark.checksum)
@@ -3851,10 +3845,10 @@ impl ConfigManager {
         // count is no reason for a refusal (ADR-079).
         let frame = |at: u64| {
             reading
-                .transactions
+                .frames
                 .iter()
-                .find(|(transaction, _)| transaction.sequence == at)
-                .map(|(_, checksum)| *checksum)
+                .find(|frame| frame.sequence == at)
+                .map(|frame| frame.checksum)
         };
         let header_base = (reading.header.base, reading.header.base_checksum);
         match (&chain, marks) {
@@ -3972,7 +3966,7 @@ impl ConfigManager {
                 revision,
             )
             .map_err(super::CommandError::from)?;
-        let (journal, _) = Journal::place(&zones_dir, id)
+        let journal = Journal::place(&zones_dir, id)
             .map_err(|error| UpdateFailed::failed(error.to_string()))?;
         self.control
             .record_in_place(header.id.octets())
@@ -4598,11 +4592,13 @@ thread_local! {
         const { std::cell::Cell::new(false) };
 }
 
-/// A journal as `replay_one` reads it: the last sequence and what follows it, and the reading. The
-/// journal opened for its appends comes with them where the reader opened one.
-type Opened = ((u64, Tail), zone::journal::Reading, Option<Journal>);
+/// A journal as `replay_one` reads it: the last sequence and what follows it, and the decoded
+/// reading, every record with the outline. The journal opened for its appends comes with them
+/// where the reader opened one.
+type Opened = ((u64, Tail), zone::journal::Decoded, Option<Journal>);
 
-/// The journal of zone `id` under `zones_dir` as `Journal::open` reads it. It opens the file for
+/// The journal of zone `id` under `zones_dir` as `Journal::open_decoded` reads it, every record
+/// with the outline, for the replay of a generation. It opens the file for
 /// writing and each directory that the start syncs, as the start does. It writes and syncs
 /// nothing. So it gives no failed write or sync of the start. Those are the cut of a torn append,
 /// a move aside, and the sync of a directory. No journal comes back.
@@ -4642,15 +4638,16 @@ fn read_without_writes(
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)
         .map_err(io("read the journal"))?;
-    let reading = zone::journal::read(&bytes).map_err(|source| JournalFileError::Header {
+    let decoded = zone::journal::decode(&bytes).map_err(|source| JournalFileError::Header {
         path: path.to_path_buf(),
         source,
     })?;
+    let reading = decoded.outline();
     if reading.header.zone != *id {
         return Err(JournalFileError::OtherZone {
             path: path.to_path_buf(),
             expected: id.clone(),
-            found: reading.header.zone,
+            found: reading.header.zone.clone(),
         });
     }
     let tail = match reading.end {
@@ -4658,11 +4655,8 @@ fn read_without_writes(
         zone::journal::End::Short { .. } => Tail::Short,
         zone::journal::End::Damaged { .. } => Tail::Damaged,
     };
-    let last = reading
-        .transactions
-        .last()
-        .map_or(reading.header.base, |(transaction, _)| transaction.sequence);
-    Ok(((last, tail), reading, None))
+    let last = reading.sequence();
+    Ok(((last, tail), decoded, None))
 }
 
 /// Who reads a journal through `ConfigManager::replay_one`. The start can cut a torn append and
@@ -4764,8 +4758,9 @@ impl std::fmt::Display for Stop {
 
 /// The freeze that stands in `reading`, or why the order of its marks is one that no writer makes
 /// (`zone::journal::state`), as the reason of a stop.
-fn frozen_of(reading: &zone::journal::Reading) -> Result<Option<zone::journal::Frozen>, String> {
-    zone::journal::state(reading)
+fn frozen_of(reading: &zone::journal::Outline) -> Result<Option<zone::journal::Frozen>, String> {
+    reading
+        .state()
         .map(zone::journal::Freezing::frozen)
         .map_err(|error| format!("the marks of the journal are out of order: {error}"))
 }
@@ -4778,7 +4773,7 @@ pub(super) fn freeze_in(
     id: &zone::ZoneId,
     bytes: &[u8],
 ) -> Result<Option<zone::journal::Frozen>, String> {
-    let reading = zone::journal::read(bytes)
+    let reading = zone::journal::outline(bytes)
         .map_err(|error| format!("the journal does not read: {error}"))?;
     if reading.header.zone != *id {
         return Err(format!(
@@ -4798,17 +4793,14 @@ pub(super) fn freeze_in(
 /// thaw made again from its record has the checksum of the marks (`06-freeze-thaw.md`). A journal
 /// that holds the thaw already, or that differs in any of these, is read by the rules of its marks.
 pub(super) fn thaw_pending(
-    reading: &zone::journal::Reading,
+    reading: &zone::journal::Outline,
     marks: &crate::generation::ZoneMarks,
     thaw: &crate::generation::ThawRecord,
 ) -> bool {
     let Ok(mark) = thaw.mark(reading.header.id.octets()) else {
         return false;
     };
-    let freeze = reading
-        .transactions
-        .last()
-        .map(|(transaction, _)| transaction);
+    let freeze = reading.frames.last();
     marks.base == mark
         && marks.head == mark
         && thaw.zone == reading.header.zone.as_str()
@@ -10517,7 +10509,9 @@ pub(super) mod tests {
                     journal: reading.header.id.octets(),
                     sequence: last.sequence,
                 },
-                history: history_of(&reading),
+                history: history_of(
+                    &zone::journal::outline(&std::fs::read(journal(dir)).unwrap()).unwrap(),
+                ),
                 revision,
                 header_base: reading.header.base,
             },
@@ -28439,7 +28433,10 @@ pub(super) mod tests {
         };
         assert_eq!((place.sequence, header_base), (6, 5));
         let bytes = std::fs::read(super::tests::journal(&dir)).unwrap();
-        assert_eq!(history, history_of(&zone::journal::read(&bytes).unwrap()));
+        assert_eq!(
+            history,
+            history_of(&zone::journal::outline(&bytes).unwrap())
+        );
         assert_eq!(manager.kept_history(&example_test()), Some(history));
         let pruned = records_version(&manager).unwrap();
         assert_ne!(pruned, before, "a prune moves the version once");

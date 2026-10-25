@@ -116,7 +116,7 @@ impl ConfigManager {
             .join(crate::journal::FILE);
         let bytes = read_synced(&path);
         let reading = match &bytes {
-            Ok(Some(bytes)) => Some(zone::journal::read(bytes)),
+            Ok(Some(bytes)) => Some(zone::journal::outline(bytes)),
             _ => None,
         };
         let header = reading
@@ -182,7 +182,7 @@ impl ConfigManager {
             row,
             &reading.header,
             marks,
-            super::super::updates::frame_in(&reading.transactions),
+            super::super::updates::frame_in(&reading.frames),
         ) {
             return unread(why, base);
         }
@@ -196,10 +196,7 @@ impl ConfigManager {
                 ));
             }
         };
-        let last = reading
-            .transactions
-            .last()
-            .map_or(reading.header.base, |(transaction, _)| transaction.sequence);
+        let last = reading.sequence();
         let file = crate::journal::lost::FileReading::Holds {
             header: &reading.header,
             end: last,

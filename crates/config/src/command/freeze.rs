@@ -581,11 +581,11 @@ impl ConfigManager {
         if std::fs::symlink_metadata(self.journal_path(zone)).is_err() {
             return Ok(false);
         }
-        let reading = self.journal_reading(zone)?;
+        let reading = self.journal_decoded(zone)?;
         let record = self
             .recorded_generation(revision)?
             .ok_or_else(|| refused(self, zone, "the running revision has no record"))?;
-        self.changes_in(zone, &record, &reading)
+        self.changes_in(zone, &record, reading.outline())
     }
 
     /// Whether `reading`, the journal of `zone`, holds a change transaction past the point that
@@ -595,7 +595,7 @@ impl ConfigManager {
         &self,
         zone: &zone::ZoneId,
         record: &crate::generation::ConfigGeneration,
-        reading: &zone::journal::Reading,
+        reading: &zone::journal::Outline,
     ) -> Result<bool, CommandError> {
         let revision = record.revision;
         let marks = record
@@ -611,9 +611,10 @@ impl ConfigManager {
             marks,
             reading.header.base,
         );
-        Ok(reading.transactions.iter().any(|(transaction, _)| {
-            transaction.sequence > base && transaction.kind == zone::journal::Kind::Change
-        }))
+        Ok(reading
+            .frames
+            .iter()
+            .any(|frame| frame.sequence > base && frame.kind == zone::journal::Kind::Change))
     }
 }
 
