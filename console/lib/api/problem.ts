@@ -12,6 +12,10 @@ export type Problem = {
   line?: number
   file?: string
   current_revision?: number
+  // A refusal of a dry run (POST /api/server/check and /api/node/check)
+  // carries true where the save tries an owed result of a zone first. The
+  // save can then answer otherwise.
+  results_owed?: boolean
 }
 
 const PROBLEM_CONTENT_TYPE = "application/problem+json"
@@ -98,5 +102,6 @@ function readProblem(value: unknown): Problem | undefined {
   if (typeof fields.line === "number") problem.line = fields.line
   if (typeof fields.file === "string") problem.file = fields.file
   if (typeof fields.current_revision === "number") problem.current_revision = fields.current_revision
+  if (typeof fields.results_owed === "boolean") problem.results_owed = fields.results_owed
   return problem
 }

@@ -52,6 +52,17 @@ test("a conflict keeps file and current_revision, and a null field is dropped", 
   assert.deepEqual(problem, expected)
 })
 
+test("a refusal of a dry run keeps results_owed, and a value that is not a boolean is dropped", async () => {
+  const owed = { type: "/problems/invalid-configuration", title: "Invalid", status: 422, results_owed: true }
+  assert.deepEqual(await toProblem(answer(JSON.stringify(owed), 422, PROBLEM_JSON)), owed)
+  const odd = { type: "/problems/invalid-configuration", title: "Invalid", status: 422, results_owed: "yes" }
+  assert.deepEqual(await toProblem(answer(JSON.stringify(odd), 422, PROBLEM_JSON)), {
+    type: "/problems/invalid-configuration",
+    title: "Invalid",
+    status: 422,
+  })
+})
+
 test("fields that are not part of a problem are dropped", async () => {
   const document = { type: "x", title: "X", status: 400, extra: true, line: "twelve" }
   const problem = await toProblem(answer(JSON.stringify(document), 400, PROBLEM_JSON))

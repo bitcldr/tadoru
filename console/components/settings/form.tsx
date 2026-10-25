@@ -49,7 +49,7 @@ export function SettingsForm({ file }: { file: SettingsFile }) {
   const { leave } = useLeaveGuard()
   const form = useSettingsForm(file)
   const { panel, reading, readAgain, header, fields, noRules, draft, changes, count, edit, discard } = form
-  const { conflicts, merged, waiting, pick, saving, save, refusal, unknown } = form
+  const { conflicts, merged, waiting, pick, saving, save, refusal, unknown, check, startCheck, closeCheck } = form
   const writer = session !== null && canWrite(session.identity.role)
 
   // A refusal with no field scrolls to the line above the form. The tabs
@@ -140,6 +140,9 @@ export function SettingsForm({ file }: { file: SettingsFile }) {
               blocked={Object.keys(changes.errors).length > 0 || waiting.length > 0}
               tagged={draft.etag !== undefined}
               saving={saving}
+              check={check}
+              onOpen={startCheck}
+              onClose={closeCheck}
               onSave={onSave}
             />
           }

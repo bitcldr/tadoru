@@ -14,6 +14,9 @@ import {
   type Applied,
   changeNodeSettings,
   changeServerSettings,
+  type CheckedChange,
+  checkNodeSettings,
+  checkServerSettings,
   type Guard,
   readNodeSettings,
   readServerSettings,
@@ -34,6 +37,17 @@ import {
 } from "@/lib/settings/conflicts"
 import { changesOf, type Changes, type Draft, editDraft } from "@/lib/settings/draft"
 import { type Field, fieldsOf, type SettingsFile } from "@/lib/settings/fields"
+import {
+  afterCheck,
+  afterReadRun,
+  type Check,
+  type CheckRun,
+  checkSignal,
+  checkStart,
+  closeCheck as closeRun,
+  dropCheck,
+  NO_CHECK,
+} from "@/lib/settings/check"
 import { afterRead, changeCount } from "@/lib/settings/form"
 import { afterSave, type Refusal, saveRequest } from "@/lib/settings/outcome"
 import { NO_RULES, rulesOf, withRules } from "@/lib/settings/rules"
@@ -50,6 +64,11 @@ const READS: Record<SettingsFile, Read> = {
 const CHANGES: Record<SettingsFile, (body: SettingsBody, guard: Guard) => Promise<Result<Applied>>> = {
   server: changeServerSettings,
   node: changeNodeSettings,
+}
+
+const CHECKS: Record<SettingsFile, (body: SettingsBody, guard: Guard) => Promise<Result<CheckedChange>>> = {
+  server: checkServerSettings,
+  node: checkNodeSettings,
 }
 
 export type SettingsForm = {
@@ -92,6 +111,15 @@ export type SettingsForm = {
   refusal: Refusal | null
   // The last save gave no outcome, and its key waits on the draft.
   unknown: boolean
+  // The dry run of the review (ADR-036), or null before the review opens,
+  // and after an edit, a read or a save.
+  check: Check | null
+  // Sends the dry run, as "Review and save" opens.
+  startCheck: () => Promise<void>
+  // The review closed with no save. A check that runs stops. A refused field
+  // of the check opens its tab and takes the focus, as a refusal of a save
+  // does.
+  closeCheck: () => void
 }
 
 const NO_CHANGES: Changes = { changes: [], errors: {} }
@@ -109,6 +137,9 @@ export function useSettingsForm(file: SettingsFile): SettingsForm {
   const [saving, setSaving] = useState(false)
   const [refusal, setRefusal] = useState<Refusal | null>(null)
   const [unknown, setUnknown] = useState(false)
+  const [run, setRun] = useState<CheckRun>(NO_CHECK)
+  // Stops the request of the check that runs, when its run ends.
+  const checking = useRef<AbortController | null>(null)
   // The rows of GET /api/revisions, for the who and the summary of the
   // header. A failed read keeps the rows before, and the header then gives
   // the revision alone.
@@ -118,7 +149,7 @@ export function useSettingsForm(file: SettingsFile): SettingsForm {
   // The read and the save read the draft, the conflicts and the words when
   // their answer comes. Each write of the draft or the conflicts goes
   // through put or putConflicts, which set this at once.
-  const latest = useRef({ draft, conflicts, unknown, t })
+  const latest = useRef({ draft, conflicts, unknown, run, t })
   useEffect(() => {
     latest.current = { ...latest.current, t }
   }, [t])
@@ -135,6 +166,34 @@ export function useSettingsForm(file: SettingsFile): SettingsForm {
     latest.current = { ...latest.current, conflicts: next }
     setConflicts(next)
   }, [])
+
+  // Sets the run of the check now. A new token ends the check before it,
+  // so its request stops, and afterCheck drops its answer.
+  const putRun = useCallback((next: CheckRun) => {
+    if (next.token !== latest.current.run.token) {
+      checking.current?.abort()
+      checking.current = null
+    }
+    latest.current = { ...latest.current, run: next }
+    setRun(next)
+  }, [])
+
+  // The dry run of the review (ADR-036), as it opens and after a read while
+  // it is open. checkStart takes the key of the draft, as the save does, and
+  // keeps it in checked, never in pending (ADR-023). The deadline of one try
+  // of a save, or a network problem, gives unsettled.
+  const runCheck = useCallback(async (): Promise<void> => {
+    const start = checkStart(latest.current.run, latest.current.draft, latest.current.conflicts)
+    putRun(start.run)
+    if (start.request === null) return
+    put(start.draft)
+    const controller = new AbortController()
+    checking.current = controller
+    const { token, body, guard } = start.request
+    const result = await CHECKS[file](body, { ...guard, signal: checkSignal([life(), controller.signal]) })
+    if (life().aborted) return
+    putRun(afterCheck(latest.current.run, token, file, result))
+  }, [file, life, put, putRun])
 
   // Sets the line of a save with no answer now, for the next outcome.
   const putUnknown = useCallback((next: boolean) => {
@@ -156,11 +215,16 @@ export function useSettingsForm(file: SettingsFile): SettingsForm {
         put(next.draft)
         putConflicts(kept)
         setMerged(next.conflicts)
+        // A check answers for the revision of its If-Match. While the review
+        // is open, the check runs again on the new read.
+        const now = afterReadRun(latest.current.run, latest.current.draft, latest.current.conflicts)
+        if (now.kind === "again") void runCheck()
+        else putRun(now.run)
         notify(next.notices, latest.current.t)
       }
       return result
     },
-    [file, put, putConflicts],
+    [file, put, putConflicts, putRun, runCheck],
   )
   const { panel, reading, readAgain } = useRead(read)
 
@@ -184,8 +248,10 @@ export function useSettingsForm(file: SettingsFile): SettingsForm {
       put(editDraft(now, key, input))
       setRefusal((old) => (old?.field === key ? null : old))
       putConflicts(editConflict(latest.current.conflicts, key, input))
+      // The check answered for the body before the edit.
+      putRun(dropCheck(latest.current.run, latest.current.run.open))
     },
-    [put, putConflicts],
+    [put, putConflicts, putRun],
   )
 
   // The pick of a value for a setting in conflict.
@@ -204,12 +270,22 @@ export function useSettingsForm(file: SettingsFile): SettingsForm {
   // with the edits, and so do the refusal and the line of no answer.
   const discard = useCallback(() => {
     const now = latest.current.draft
-    put(now ? { ...now, edits: {}, pending: null } : now)
+    put(now ? { ...now, edits: {}, pending: null, checked: null } : now)
     putConflicts([])
     setMerged([])
     setRefusal(null)
     putUnknown(false)
-  }, [put, putConflicts, putUnknown])
+    putRun(dropCheck(latest.current.run, false))
+  }, [put, putConflicts, putRun, putUnknown])
+
+  // The review closed with no save. The refused field of the check becomes
+  // the refusal of the form, so its tab opens and the field takes the focus.
+  // The check goes with the dialog.
+  const closeCheck = useCallback(() => {
+    const next = closeRun(latest.current.run, null)
+    putRun(next.run)
+    if (next.refusal !== null) setRefusal(next.refusal)
+  }, [putRun])
 
   // The save of the form (ADR-023). The key stays on the draft until the
   // outcome is known or the body changes: a save after no answer sends the
@@ -218,11 +294,18 @@ export function useSettingsForm(file: SettingsFile): SettingsForm {
   const save = useCallback(
     async (show: (revision: number) => ToastAction): Promise<void> => {
       const request = saveRequest(latest.current.draft, latest.current.conflicts)
-      if (request === null) return
+      if (request === null) {
+        // The dialog closes with no save, so the run closes too.
+        putRun(dropCheck(latest.current.run, false))
+        return
+      }
       const { pending: sent, etag } = request
       put(request.draft)
       setSaving(true)
       setRefusal(null)
+      // The save gives its own answer, so the check goes, and the dialog
+      // closes after the save.
+      putRun(dropCheck(latest.current.run, false))
       const change = CHANGES[file]
       const outcome = await sendGuarded((guard) => change(sent.body, guard), etag, sent.key, { signal: life() })
       if (outcome.kind === "aborted") return
@@ -245,7 +328,7 @@ export function useSettingsForm(file: SettingsFile): SettingsForm {
       if (file === "node" && outcome.kind === "saved") nodeSaved()
       if (after.readAgain) readAgain()
     },
-    [file, life, put, putConflicts, putUnknown, readAgain, rules],
+    [file, life, put, putConflicts, putRun, putUnknown, readAgain, rules],
   )
 
   return {
@@ -268,5 +351,8 @@ export function useSettingsForm(file: SettingsFile): SettingsForm {
     save,
     refusal,
     unknown: unknown && draft !== null && draft.pending !== null,
+    check: run.check,
+    startCheck: runCheck,
+    closeCheck,
   }
 }
