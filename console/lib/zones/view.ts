@@ -5,7 +5,7 @@
 // server. The server gives `frozen_since` in seconds since the Unix epoch, and
 // `now` is in milliseconds.
 import type { Problem } from "../api/problem.ts"
-import type { ZoneRow } from "../api/zones.ts"
+import type { RecordLine, ZoneRow } from "../api/zones.ts"
 import { DAY_MS, HOUR_MS, MINUTE_MS, SECOND_MS } from "../hours.ts"
 import type { Phrase } from "../phrase.ts"
 import { canWrite, type Role } from "../session/store.ts"
@@ -224,6 +224,36 @@ export function relativeOwner(owner: string, apex: string): string {
 // two to a primary zone.
 export function canChangeZone(row: Pick<ZoneRow, "kind" | "state">, role: Role): boolean {
   return canWrite(role) && row.kind === "primary" && row.state !== "frozen"
+}
+
+// The records of a zone change through the draft for an `operator` or an
+// `admin`, on a primary zone that is on and not frozen. The route refuses a
+// stub, a frozen zone and a zone that is off.
+export function canChangeRecords(zone: Pick<ZoneRow, "kind" | "state" | "enabled">, role: Role | null): boolean {
+  return role !== null && canChangeZone(zone, role) && zone.enabled
+}
+
+// True where the page says to turn the zone on to change its records: a
+// zone that is off and could change them once on. The page shows no edit
+// control there (ADR-007).
+export function turnOnToEdit(zone: Pick<ZoneRow, "kind" | "state" | "enabled">, role: Role | null): boolean {
+  return role !== null && canChangeZone(zone, role) && !zone.enabled
+}
+
+// One item of the menu of a record, in the order it shows.
+export type RecordMenuItem = "edit" | "turnOff" | "turnOn" | "remove"
+
+// The types that a change of records refuses: the SOA moves by the scheme of
+// the zone, an ANAME changes through an edit of the zone file, and a signer
+// makes the rest.
+const FIXED_TYPES = new Set(["SOA", "ANAME", "RRSIG", "NSEC", "DNSKEY", "NSEC3", "NSEC3PARAM"])
+
+// What the menu of a record offers: "Edit", "Turn off" or "Turn on", and
+// "Remove". A record of a type that the route refuses gets no menu.
+export function recordMenu(line: RecordLine, apex: string): RecordMenuItem[] {
+  const { type } = splitRecord(line.record, apex)
+  if (type === "" || FIXED_TYPES.has(type.toUpperCase())) return []
+  return ["edit", line.off ? "turnOn" : "turnOff", "remove"]
 }
 
 // What the menu of a row offers: "Remove zone" where canChangeZone holds, the

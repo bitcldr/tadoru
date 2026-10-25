@@ -4,7 +4,10 @@ import { test } from "node:test"
 import type { ZoneRow } from "../../../lib/api/zones.ts"
 import { DAY_MS, HOUR_MS } from "../../../lib/hours.ts"
 import {
+  canChangeRecords,
   canChangeZone,
+  recordMenu,
+  turnOnToEdit,
   rowMenu,
   zoneMenu,
   forgottenFreeze,
@@ -372,4 +375,43 @@ test("oneLabel gives null for the apex itself and for a label that is no host na
   assert.equal(oneLabel("@", "corp.example"), null)
   assert.equal(oneLabel("dc_1", "corp.example"), null)
   assert.equal(oneLabel("dc-1", "corp.example"), "dc-1.corp.example")
+})
+
+test("canChangeRecords holds for a writer on a primary zone that is on and not frozen", () => {
+  assert.equal(canChangeRecords(zone(), "operator"), true)
+  assert.equal(canChangeRecords(zone({ state: "static" }), "admin"), true)
+  assert.equal(canChangeRecords(zone(), "viewer"), false)
+  assert.equal(canChangeRecords(zone(), null), false)
+  assert.equal(canChangeRecords(zone({ kind: "stub", state: "static" }), "admin"), false)
+  assert.equal(canChangeRecords(zone({ state: "frozen" }), "admin"), false)
+  assert.equal(canChangeRecords(zone({ enabled: false }), "admin"), false)
+})
+
+test("turnOnToEdit holds for a writer on a primary zone that is off, and nowhere else", () => {
+  assert.equal(turnOnToEdit(zone({ enabled: false }), "operator"), true)
+  assert.equal(turnOnToEdit(zone(), "operator"), false)
+  assert.equal(turnOnToEdit(zone({ enabled: false }), "viewer"), false)
+  assert.equal(turnOnToEdit(zone({ enabled: false }), null), false)
+  assert.equal(turnOnToEdit(zone({ enabled: false, state: "frozen" }), "admin"), false)
+  assert.equal(turnOnToEdit(zone({ enabled: false, kind: "stub", state: "static" }), "admin"), false)
+})
+
+test("recordMenu offers edit, a turn and remove, by the off mark of the record", () => {
+  const on = { record: "www.home.arpa. 300 IN A 192.168.1.10", off: false }
+  assert.deepEqual(recordMenu(on, "home.arpa."), ["edit", "turnOff", "remove"])
+  assert.deepEqual(recordMenu({ ...on, off: true }, "home.arpa."), ["edit", "turnOn", "remove"])
+})
+
+test("recordMenu offers nothing for the SOA, an ANAME, the types of a signer and a line that does not read", () => {
+  const lines = [
+    "home.arpa. 3600 IN SOA ns.home.arpa. hostmaster.home.arpa. 1 3600 900 1209600 300",
+    "home.arpa. 300 IN ANAME lb.example.net.",
+    "home.arpa. 300 IN rrsig A 13 2 300 20261101000000 20261001000000 1 home.arpa. AAAA",
+    "home.arpa. 300 IN NSEC www.home.arpa. A NS SOA",
+    "home.arpa. 300 IN DNSKEY 257 3 13 AAAA",
+    "home.arpa. 300 IN NSEC3 1 0 0 - AAAA A",
+    "home.arpa. 0 IN NSEC3PARAM 1 0 0 -",
+    "broken",
+  ]
+  for (const record of lines) assert.deepEqual(recordMenu({ record, off: false }, "home.arpa."), [], record)
 })
