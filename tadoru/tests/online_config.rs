@@ -1565,3 +1565,97 @@ fn a_version_from_before_a_restore_is_a_conflict_after_it() {
     assert_eq!(status, 200, "{body}");
     assert_ne!(version_of(&body), old);
 }
+
+/// `zone change` beside a running server reads the version, lands the change under a key of its
+/// own, and `zone records` shows it. A change written against the version from before it is a
+/// `409 version-moved`, and a second run makes a new key: it lands another change, where one key
+/// for two bodies would be a `422 key-reused` (ADR-095 Decision 11).
+#[test]
+fn zone_change_lands_while_the_server_runs() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let (_config, runtime) = roots(dir.path());
+    let _server = start(dir.path(), &runtime);
+    let (status, before, body) =
+        over_the_socket(&runtime, "/api/zones/example-test/records?limit=1");
+    assert_eq!(status, 200, "{body}");
+    let before = before.expect("an entity tag");
+
+    let first = [
+        "zone",
+        "change",
+        "example-test",
+        "--add",
+        "www.example.test. IN A 127.0.0.2",
+        "--ttl",
+        "ns.example.test.",
+        "A",
+        "600",
+    ];
+    let (ok, said) = run(dir.path(), &runtime, &first);
+    assert!(ok, "the change was refused: {said}");
+    assert!(said.contains("2 lines acted"), "{said}");
+    let (ok, records) = run(dir.path(), &runtime, &["zone", "records", "example-test"]);
+    assert!(ok, "{records}");
+    assert!(
+        records.contains("www.example.test. 3600 IN A 127.0.0.2"),
+        "{records}"
+    );
+    assert!(
+        records.contains("ns.example.test. 600 IN A 127.0.0.1"),
+        "{records}"
+    );
+
+    // The version from before the change is stale now.
+    let (status, body) = {
+        use std::io::Read as _;
+        let request = r#"{"add":["old.example.test. IN A 127.0.0.3"]}"#;
+        let mut stream = std::os::unix::net::UnixStream::connect(runtime.join("api.sock"))
+            .expect("the socket answers");
+        write!(
+            stream,
+            "POST /api/zones/example-test/records HTTP/1.0\r\nHost: localhost\r\n\
+             Content-Type: application/json\r\nIdempotency-Key: stale-1\r\nIf-Match: {before}\r\n\
+             Content-Length: {}\r\n\r\n{request}",
+            request.len()
+        )
+        .expect("the request goes");
+        let mut answer = String::new();
+        stream
+            .read_to_string(&mut answer)
+            .expect("the answer reads");
+        let (head, body) = answer.split_once("\r\n\r\n").expect("a head and a body");
+        let status: u16 = head
+            .split_whitespace()
+            .nth(1)
+            .and_then(|code| code.parse().ok())
+            .expect("a status");
+        (status, body.to_owned())
+    };
+    assert_eq!(status, 409, "{body}");
+    assert!(body.contains("version-moved"), "{body}");
+
+    // Another run, another body, another key.
+    let second = [
+        "zone",
+        "change",
+        "example-test",
+        "--off",
+        "www.example.test. IN A 127.0.0.2",
+    ];
+    let (ok, said) = run(dir.path(), &runtime, &second);
+    assert!(ok, "the second change was refused: {said}");
+    let (_, records) = run(dir.path(), &runtime, &["zone", "records", "example-test"]);
+    assert!(records.contains(";off www.example.test."), "{records}");
+
+    // A line that names no record of the zone is refused and says which.
+    let absent = [
+        "zone",
+        "change",
+        "example-test",
+        "--off",
+        "nope.example.test. IN A 127.0.0.9",
+    ];
+    let (ok, said) = run(dir.path(), &runtime, &absent);
+    assert!(!ok, "{said}");
+    assert!(said.contains("line 1 of --off"), "{said}");
+}
