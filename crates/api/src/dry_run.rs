@@ -22,7 +22,10 @@ use config::{Command, CommandError, Payload};
 use serde::Serialize;
 
 use crate::problem::Problem;
-use crate::routes::{keyed_id, now_seconds, settings_payload, too_many_changes, waits_for_restart};
+use crate::routes::{
+    keyed_id, now_seconds, replace_payload, settings_payload, too_many_changes, waits_for_restart,
+};
+use crate::settings_file::SettingsFile;
 use crate::{ApiState, WRITE_TIMEOUT, auth};
 
 /// What a dry run of a change answers: what the save of the same request would do.
@@ -77,15 +80,15 @@ fn says_text(headers: &HeaderMap) -> bool {
 /// The payload of `body` for `file`: the whole file as `text/plain`, as the `PUT` makes it, or the
 /// settings of a JSON object, as the `PATCH` makes it. The content type picks one, so another type
 /// is refused with 415.
-fn payload_of(headers: &HeaderMap, file: &str, body: &[u8]) -> Result<Payload, Problem> {
-    let text = crate::problem::text_of(body)?;
+///
+/// From the body and the file alone, as the save makes it: the applier decides, under its lock,
+/// whether the generation holds the file.
+fn payload_of(headers: &HeaderMap, file: SettingsFile, body: &[u8]) -> Result<Payload, Problem> {
     if says_text(headers) {
-        return Ok(Payload::ReplaceFile {
-            path: std::path::PathBuf::from(file),
-            content: text,
-        });
+        return replace_payload(file, body);
     }
-    settings_payload(headers, file, &text).map_err(|problem| {
+    let text = crate::problem::text_of(body)?;
+    settings_payload(headers, file.path(), &text).map_err(|problem| {
         if problem.status == StatusCode::UNSUPPORTED_MEDIA_TYPE.as_u16() {
             Problem::new(
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -101,11 +104,11 @@ fn payload_of(headers: &HeaderMap, file: &str, body: &[u8]) -> Result<Payload, P
 }
 
 /// Check the change of `file` in `body` as its save would check it.
-async fn check_file(
+pub(crate) async fn check_file(
     state: &ApiState,
     headers: &HeaderMap,
     caller: &auth::Caller,
-    file: &str,
+    file: SettingsFile,
     body: &[u8],
 ) -> axum::response::Response {
     let payload = match payload_of(headers, file, body) {
@@ -263,7 +266,7 @@ pub(crate) async fn check_server(
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
-    check_file(&state, &headers, &caller, config::server::FILE, &body).await
+    check_file(&state, &headers, &caller, SettingsFile::Server, &body).await
 }
 
 /// Check a change of `node.toml` as its save would check it, and change nothing.
@@ -309,7 +312,7 @@ pub(crate) async fn check_node(
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
-    check_file(&state, &headers, &caller, config::node::FILE, &body).await
+    check_file(&state, &headers, &caller, SettingsFile::Node, &body).await
 }
 
 #[cfg(test)]
