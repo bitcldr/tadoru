@@ -343,9 +343,53 @@ in bytes.
 
 The shard's **table** is counted too, and separately. A `HashMap` allocates
 buckets it has not filled and rehashes without telling anybody, so its size
-cannot be tracked incrementally the way an entry's can. It is measured from the
-map's capacity when the total is asked for. Leaving it out would let a large,
-mostly expired table sit outside the bound entirely. Found by review.
+cannot be tracked incrementally the way an entry's can. Leaving it out would let
+a large, mostly expired table sit outside the bound entirely. Found by review.
+
+The table is counted at every bucket it holds: filled, spare, kept in reserve,
+or left as a tombstone by a removal. Each bucket costs a slot and a control
+byte, and a group of sixteen control bytes follows the last one. The map's
+capacity is not that number. A tombstone lowers the capacity by one and frees
+nothing, and the capacity leaves out the eighth of the buckets that std keeps
+free. The first version counted the capacity, so under churn the count fell
+below the memory, and the bound was softer than it said. So the shard keeps the
+number of names its map holds before it must resize. It keeps the largest
+capacity read after a write. A resize leaves no tombstone, so right after one
+the capacity is exact, and at other times it is lower. A new budget rebuilds the
+map for its names, which resets the number.
+
+The map of types inside each name is counted by the same rule, so "every bucket"
+holds for both maps. Each name keeps the number of types its map holds before it
+must resize, beside the map. When the sweep of a write takes a type out and
+leaves a tombstone, the name moves its few types into a new map of the same
+size. Then the tombstone cannot make the map grow at its next insert. The
+estimate admission makes of a newcomer counts the first map std allocates, four
+buckets with their control bytes, which is what one record set needs.
+
+The map grows for names alone, and only where the shard can pay for the larger
+map. std rehashes a map in place only while it is at most half full. Past that,
+a map with no free slot doubles, whether names or tombstones took the slots. A
+shard that admits one name for each one it evicts leaves tombstones, so its map
+doubled with no more names than before. Eviction then took the names that the
+doubled map had no room for: a shard of 32 kibibytes fell from 43 names to 14,
+and it stayed there. Two rules stop that:
+
+- When the next insert resizes the map, and the names alone fit in seven eighths
+  of its slots, the shard moves its names into a new map of the same size. It
+  does so below half full too, where std would rehash in place, so the rule does
+  not rest on where std draws that line. That gives back the slots of the
+  tombstones. With an eighth left free, a rebuild comes at most once in an
+  eighth of the slots. So it costs at most eight moves per insert, spread over
+  the inserts between.
+- For a map past seven eighths of its slots, room for a newcomer needs a shard
+  that can pay for the doubled map with the newcomer in it. Otherwise the map is
+  full, the same way the budget can be full: the newcomer needs the place of a
+  name it was asked for more often than, or it is refused.
+
+The other ways out cost more. A shrink after eviction lets the map refill and
+double again, so the shard loses most of its names at each turn. A map sized
+from the budget at the start has to hold twice the names to never double. That
+spends most of a small shard on empty buckets.
 
 Expiry is per name, not per shard. Sweeping the whole shard on every insert
 would put the size of the shard under its write lock, so filling one costs the
@@ -617,6 +661,17 @@ needs a reason from a measurement.
       such an answer earns. A question in every class is left alone as well.
       Found by review, which then found a DNAME nobody tested, a second DNAME at
       one owner, and the DO bit standing in for validation.
+- [x] Count each map of the cache at the buckets it holds, the shard's map of
+      names and each name's map of types, and grow the shard's map only for
+      names the shard can pay for. The count read each map's capacity, which a
+      tombstone lowers while the memory stays. Under churn the shard's map also
+      doubled with no name more, and a small shard kept a third of its names for
+      good. Found by a test that failed in two or three runs of a hundred. The
+      design is under "The bound is on bytes, not entries".
+- [ ] Follow-up hardening: the cost of a name that a restore of the snapshot
+      brings back leaves out its tables, so admission can price it under its
+      memory. The byte bound still holds, because the count of the shard reads
+      the tables. The restore prices a name as a store does, with its test.
 
 ## Testing
 
