@@ -54,6 +54,10 @@ const TWO_FORWARDS: &str = "max_retries = 3\n\n# The router.\n[[forward]]\nsuffi
     to = [\"192.168.1.1\"]\n\n[[forward]]\nsuffix = \"1.168.192.in-addr.arpa\"\n\
     to = [\"192.168.1.1\"]\n";
 
+/// The two sources that the seed of an `Unset` of them starts from, one at a URL and one at a path.
+const TWO_SOURCES: &str = "# lists\n[[source]]\nid = \"a\"\nurl = \"https://lists.example/a\"\n\n\
+    [[source]]\nid = \"b\"\npath = \"lists/b.txt\"\n";
+
 const ZONE: &str = "name = \"home.arpa\"\nkind = \"primary\"\n";
 
 /// The bytes that `setting_write::decode` reads as this input, with the file of slot `file`.
@@ -100,6 +104,7 @@ fn seeds() -> Vec<Seed> {
     let node = ConfigFile::Node.default_text();
     let blocking = ConfigFile::Blocking.default_text();
     let forward = "[{ suffix = \"lan\", to = [\"192.168.1.1\"] }]";
+    let source = "[{ id = \"ads\", url = \"https://lists.example/ads.txt\", format = \"abp\" }]";
     let kept = "#: why\nmax_retries = 4 # mine\n";
     let zone_ttl = format!("{ZONE}default_ttl = 600\n");
     vec![
@@ -125,6 +130,8 @@ fn seeds() -> Vec<Seed> {
             Some("[\"127.0.0.1:53\"]"),
         ),
         gives("blocking-set", 2, blocking, "refresh_hours", Some("12")),
+        gives("blocking-set-source", 2, blocking, "source", Some(source)),
+        gives("blocking-unset-source", 2, TWO_SOURCES, "source", None),
         gives("zone-set", 3, ZONE, "default_ttl", Some("600")),
         gives("zone-unset", 3, &zone_ttl, "default_ttl", None),
         refused("zone-unset-unknown", 3, ZONE, "no_such_key"),

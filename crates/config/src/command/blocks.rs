@@ -57,6 +57,17 @@ fn same_tables(file: &Path, old: &str, new: &str, array: &ArrayOfTables) -> bool
                 _ => false,
             }
         }
+        Same::Blocking(same) => {
+            let checked = |text: &str| {
+                toml::from_str::<crate::raw::Blocking>(text)
+                    .ok()
+                    .and_then(|raw| crate::Blocking::validate(raw, file).ok())
+            };
+            match (checked(old), checked(new)) {
+                (Some(old), Some(new)) => same(&old, &new),
+                _ => false,
+            }
+        }
     }
 }
 
@@ -357,6 +368,148 @@ mod tests {
     fn write(text: &str, value: Option<&str>) -> String {
         let file = Path::new("/c/server.toml");
         replace_blocks(file, text, forward(), value).unwrap()
+    }
+
+    /// The text of `blocking.toml` after a `Set` of `setting` to `value`, or an `Unset` of it.
+    fn blocking(text: &str, setting: &str, value: Option<&str>) -> Result<String, CommandError> {
+        let path = std::path::PathBuf::from("blocking.toml");
+        let setting = setting.to_string();
+        let payload = match value {
+            Some(value) => crate::Payload::Set {
+                path,
+                setting,
+                value: value.to_string(),
+            },
+            None => crate::Payload::Unset { path, setting },
+        };
+        crate::edit_text(Path::new("/c/blocking.toml"), text, &payload)
+    }
+
+    /// Two sources with comments above and inside, a setting before them and a block after.
+    const SOURCES: &str = "refresh_hours = 12 # mine\n\n# first\n[[source]]\nid = \"a\"\n\
+                           # inside\nurl = \"https://lists.example/a\"\n\n# second\n[[source]]\n\
+                           id = \"b\"\nurl = \"https://lists.example/b\"\n\n[[block]]\n\
+                           name = \"ads.example\"\n";
+
+    /// The arrays of `blocking.toml` are written as blocks (ADR-092): the comments above a block
+    /// stay by place, the comments inside a replaced block go, the blocks take the order sent,
+    /// and every other value stays.
+    #[test]
+    fn the_sources_of_blocking_toml_are_written_as_blocks() {
+        let two = r#"[{ id = "d", url = "https://lists.example/d", format = "abp" }, { url = "https://lists.example/c", id = "c", subtree = true }]"#;
+        assert_eq!(
+            blocking(SOURCES, "source", Some(two)).unwrap(),
+            "refresh_hours = 12 # mine\n\n# first\n[[source]]\nid = \"d\"\n\
+             url = \"https://lists.example/d\"\nformat = \"abp\"\n\n# second\n[[source]]\n\
+             id = \"c\"\nurl = \"https://lists.example/c\"\n\n[[block]]\n\
+             name = \"ads.example\"\n"
+        );
+        let one = r#"[{ id = "c", url = "https://lists.example/c" }]"#;
+        assert_eq!(
+            blocking(SOURCES, "source", Some(one)).unwrap(),
+            "refresh_hours = 12 # mine\n\n# first\n[[source]]\nid = \"c\"\n\
+             url = \"https://lists.example/c\"\n\n[[block]]\nname = \"ads.example\"\n"
+        );
+        let block = r#"[{ name = "ads.example", note = "why" }]"#;
+        assert_eq!(
+            blocking(SOURCES, "block", Some(block)).unwrap(),
+            SOURCES.replace(
+                "name = \"ads.example\"\n",
+                "name = \"ads.example\"\nnote = \"why\"\n"
+            )
+        );
+    }
+
+    /// An `Unset` and an empty list take every source out and keep the comment above the first,
+    /// and the setting and the block of the file. A list equal to the one of the file after the
+    /// check, with each default written, keeps the bytes. A key that no rule names is refused.
+    #[test]
+    fn an_unset_of_the_sources_keeps_the_comment_above_the_first() {
+        let without = "refresh_hours = 12 # mine\n\n# first\n\n[[block]]\nname = \"ads.example\"\n";
+        assert_eq!(blocking(SOURCES, "source", None).unwrap(), without);
+        assert_eq!(blocking(SOURCES, "source", Some("[]")).unwrap(), without);
+        let same = r#"[{ id = "a", url = "https://lists.example/a", subtree = true, exceptions = "source", format = "auto" }, { id = "b", url = "https://lists.example/b" }]"#;
+        assert_eq!(blocking(SOURCES, "source", Some(same)).unwrap(), SOURCES);
+        let error = blocking(
+            SOURCES,
+            "regex",
+            Some(r#"[{ pattern = "ads", nosuch = 1 }]"#),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("regex[0].nosuch"), "{error}");
+    }
+
+    /// A change of `block`, of `allow` or of `regex` alone is written as blocks of that array,
+    /// and the other arrays and settings stay. A list equal to the one of the file after the
+    /// check, with each default written, keeps the bytes.
+    #[test]
+    fn each_other_array_of_blocking_toml_is_written_alone() {
+        let text = "refresh_hours = 12\n\n[[block]]\nname = \"ads.example\"\n\n\
+                    [[allow]]\nname = \"ok.example\"\n\n[[regex]]\npattern = \"^ad\"\n";
+        for (setting, changed, same, from, to) in [
+            (
+                "block",
+                r#"[{ name = "track.example" }]"#,
+                r#"[{ name = "ADS.example." }]"#,
+                "name = \"ads.example\"",
+                "name = \"track.example\"",
+            ),
+            (
+                "allow",
+                r#"[{ name = "fine.example", note = "why" }]"#,
+                r#"[{ name = "ok.example" }]"#,
+                "name = \"ok.example\"",
+                "name = \"fine.example\"\nnote = \"why\"",
+            ),
+            (
+                "regex",
+                r#"[{ pattern = "^ad", action = "allow" }]"#,
+                r#"[{ pattern = "^ad", action = "block", invert = false }]"#,
+                "pattern = \"^ad\"",
+                "pattern = \"^ad\"\naction = \"allow\"",
+            ),
+        ] {
+            assert_eq!(
+                blocking(text, setting, Some(changed)).unwrap(),
+                text.replace(from, to),
+                "{setting}"
+            );
+            assert_eq!(
+                blocking(text, setting, Some(same)).unwrap(),
+                text,
+                "{setting}"
+            );
+        }
+    }
+
+    /// A `Set` of `source` whose entry the check refuses is refused through the write path, and
+    /// the file and the running revision stay as they were.
+    #[test]
+    fn a_source_that_the_check_refuses_changes_nothing() {
+        use crate::command::tests::{command, manager};
+        let (_dir, manager) = manager();
+        let set = |value: &str| crate::Payload::Set {
+            path: std::path::PathBuf::from("blocking.toml"),
+            setting: "source".into(),
+            value: value.into(),
+        };
+        let good = r#"[{ id = "ads", url = "https://lists.example/ads.txt" }]"#;
+        let applied = manager.submit(command("good", set(good)), 100).unwrap();
+        let on_disk = manager.roots.config.path.join("blocking.toml");
+        let before = std::fs::read_to_string(&on_disk).unwrap();
+        assert!(before.contains("[[source]]\nid = \"ads\"\n"), "{before}");
+        let bad = r#"[{ id = "Bad Id", url = "https://lists.example/ads.txt" }]"#;
+        let answer = manager.submit(command("bad", set(bad)), 200);
+        let Err(CommandError::Invalid(error)) = answer else {
+            panic!("{answer:?}");
+        };
+        assert_eq!(error.setting.as_deref(), Some("id"), "{error}");
+        assert_eq!(
+            manager.generations.current().unwrap(),
+            Some(applied.revision)
+        );
+        assert_eq!(std::fs::read_to_string(&on_disk).unwrap(), before);
     }
 
     /// A `nan` in another setting is the same `nan` after the write, so the blocks are written
