@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use zone::ZoneId;
 use zone::journal::{
-    End, Header, HeaderError, JournalError, JournalId, Outline, Reading, Transaction,
+    Decoded, End, Extent, Header, HeaderError, JournalError, JournalId, Outline, Transaction,
 };
 
 pub mod chain;
@@ -893,8 +893,9 @@ impl Journal {
 
     /// Move `updates.jnl.new` of zone `zone` into place, sync the directory of the zone, and open
     /// the journal: step 4 of the order of ADR-079. A journal in place is an error, because only
-    /// step 3 moves it.
-    pub(crate) fn place(zones: &Path, zone: &ZoneId) -> Result<(Self, Reading), JournalFileError> {
+    /// step 3 moves it. It reads the extent of the journal, because no caller takes more of it
+    /// (plan pass AUP-004).
+    pub(crate) fn place(zones: &Path, zone: &ZoneId) -> Result<Self, JournalFileError> {
         let directory = zones.join(zone.as_str());
         let path = directory.join(FILE);
         if std::fs::symlink_metadata(&path).is_ok() {
@@ -908,7 +909,10 @@ impl Journal {
         std::fs::rename(&new, &path)
             .map_err(|source| io(&path, "move the new journal into place", source))?;
         sync_directory(&directory)?;
-        Self::open(zones, zone)
+        fn ends(extent: &Extent) -> (&Header, u64, &End) {
+            (&extent.header, extent.sequence, &extent.end)
+        }
+        Self::opened(zones, zone, zone::journal::extent, ends).map(|(journal, _)| journal)
     }
 
     /// `Journal::create`, with the file named `name` in the directory of the zone.
@@ -970,11 +974,53 @@ impl Journal {
         })
     }
 
-    /// Open the journal of `zone` in its directory under `zones`, and read it. The journal stands
-    /// after its last whole transaction, and says what follows it. The directory of the zone,
-    /// `zones` and the directory above it are synced first. A create that failed at one of those
-    /// syncs left a journal whose name is not yet on the disk, and this puts it there.
-    pub fn open(zones: &Path, zone: &ZoneId) -> Result<(Self, Reading), JournalFileError> {
+    /// Open the journal of `zone` in its directory under `zones`, and read its outline, which
+    /// keeps no record. The journal stands after its last whole transaction, and says what follows
+    /// it. The directory of the zone, `zones` and the directory above it are synced first. A
+    /// create that failed at one of those syncs left a journal whose name is not yet on the disk,
+    /// and this puts it there.
+    pub fn open(zones: &Path, zone: &ZoneId) -> Result<(Self, Outline), JournalFileError> {
+        fn ends(outline: &Outline) -> (&Header, u64, &End) {
+            (&outline.header, outline.sequence(), &outline.end)
+        }
+        Self::opened(zones, zone, zone::journal::outline, ends)
+    }
+
+    /// [`Journal::open`], with every record of the journal and the outline in one pass: the
+    /// replay of the start.
+    pub fn open_decoded(zones: &Path, zone: &ZoneId) -> Result<(Self, Decoded), JournalFileError> {
+        fn ends(decoded: &Decoded) -> (&Header, u64, &End) {
+            let outline = decoded.outline();
+            (&outline.header, outline.sequence(), &outline.end)
+        }
+        Self::opened(zones, zone, zone::journal::decode, ends)
+    }
+
+    /// [`Journal::open`], with the reading that keeps every record, for a test that takes records.
+    /// A test that takes the records of a journal reads them here, so a reader of `open` that takes
+    /// less does not change it.
+    #[cfg(test)]
+    pub(crate) fn open_reading(
+        zones: &Path,
+        zone: &ZoneId,
+    ) -> Result<(Self, zone::journal::Reading), JournalFileError> {
+        fn ends(reading: &zone::journal::Reading) -> (&Header, u64, &End) {
+            let last = reading.transactions.last();
+            let sequence =
+                last.map_or(reading.header.base, |(transaction, _)| transaction.sequence);
+            (&reading.header, sequence, &reading.end)
+        }
+        Self::opened(zones, zone, zone::journal::read, ends)
+    }
+
+    /// [`Journal::open`], where `read` reads the octets of the file, and `ends` gives the header,
+    /// the last sequence and the end of what it read.
+    fn opened<T>(
+        zones: &Path,
+        zone: &ZoneId,
+        read: impl FnOnce(&[u8]) -> Result<T, HeaderError>,
+        ends: impl Fn(&T) -> (&Header, u64, &End),
+    ) -> Result<(Self, T), JournalFileError> {
         let directory = zones.join(zone.as_str());
         let path = directory.join(FILE);
         let mut file = OpenOptions::new()
@@ -988,26 +1034,23 @@ impl Journal {
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)
             .map_err(|source| io(&path, "read the journal", source))?;
-        let reading = zone::journal::read(&bytes).map_err(|source| JournalFileError::Header {
+        let reading = read(&bytes).map_err(|source| JournalFileError::Header {
             path: path.clone(),
             source,
         })?;
-        if reading.header.zone != *zone {
+        let (header, sequence, end) = ends(&reading);
+        if header.zone != *zone {
             return Err(JournalFileError::OtherZone {
                 path,
                 expected: zone.clone(),
-                found: reading.header.zone,
+                found: header.zone.clone(),
             });
         }
-        let (end, tail) = match reading.end {
+        let (end, tail) = match *end {
             End::Whole => (bytes.len(), Tail::None),
             End::Short { offset } => (offset, Tail::Short),
             End::Damaged { offset, .. } => (offset, Tail::Damaged),
         };
-        let sequence = reading
-            .transactions
-            .last()
-            .map_or(reading.header.base, |(transaction, _)| transaction.sequence);
         let journal = Self {
             file,
             path,
@@ -1016,17 +1059,6 @@ impl Journal {
             tail,
         };
         Ok((journal, reading))
-    }
-
-    /// [`Journal::open`], with the reading that keeps every record, for a test that takes records.
-    /// A test that takes the records of a journal reads them here, so a reader of `open` that takes
-    /// less does not change it.
-    #[cfg(test)]
-    pub(crate) fn open_reading(
-        zones: &Path,
-        zone: &ZoneId,
-    ) -> Result<(Self, Reading), JournalFileError> {
-        Self::open(zones, zone)
     }
 
     /// The sequence number of the last whole transaction, or the base where there is none.
@@ -1429,7 +1461,8 @@ mod tests {
 
     /// A journal put in place with frames stands after its last frame, as `Journal::open` would
     /// stand it, and takes the next transaction in order. No caller of the place keeps such a
-    /// journal today: a cut copies its frames and drops the journal that the place gives.
+    /// journal today: a cut copies its frames and drops the journal that the place gives. The
+    /// place reads the extent of the new journal, which keeps none of its frames (AUP-004).
     #[test]
     fn a_journal_put_in_place_stands_after_its_last_frame() {
         let dir = tempfile::tempdir().unwrap();
@@ -1439,11 +1472,11 @@ mod tests {
             new.append(&transaction(sequence)).unwrap();
         }
         drop(new);
-        let (mut placed, _) = Journal::place(&zones, &zone()).unwrap();
+        let mut placed = Journal::place(&zones, &zone()).unwrap();
         assert_eq!((placed.sequence(), placed.tail()), (2, Tail::None));
         placed.append(&transaction(3)).unwrap();
         let (opened, reading) = Journal::open(&zones, &zone()).unwrap();
-        assert_eq!((opened.sequence(), reading.transactions.len()), (3, 3));
+        assert_eq!((opened.sequence(), reading.frames.len()), (3, 3));
     }
 
     /// A header that would not read back as it is, such as a cut of the journal itself, is refused
@@ -1483,7 +1516,7 @@ mod tests {
         let (journal, reading) = Journal::open(&zones, &zone()).unwrap();
         assert_eq!((reading.end, journal.tail()), (End::Whole, Tail::None));
         assert_eq!(journal.sequence(), 3);
-        let read: Vec<_> = reading.transactions.iter().map(|(_, sum)| *sum).collect();
+        let read: Vec<_> = reading.frames.iter().map(|frame| frame.checksum).collect();
         assert_eq!(read, sums);
         #[cfg(unix)]
         {
@@ -1551,7 +1584,7 @@ mod tests {
         journal.append(&transaction(1)).unwrap();
         assert!(Journal::create(&zones, &header()).is_err());
         let (_, reading) = Journal::open(&zones, &zone()).unwrap();
-        assert_eq!(reading.transactions.len(), 1);
+        assert_eq!(reading.frames.len(), 1);
     }
 
     /// A transaction that does not follow the last one is refused, and nothing is written.
@@ -1569,7 +1602,7 @@ mod tests {
             );
         }
         let (_, reading) = Journal::open(&zones, &zone()).unwrap();
-        assert_eq!((reading.transactions.len(), reading.end), (1, End::Whole));
+        assert_eq!((reading.frames.len(), reading.end), (1, End::Whole));
     }
 
     /// The journal file of `zones` with `extra` octets written after its one transaction.
@@ -1716,7 +1749,7 @@ mod tests {
         );
         assert_eq!(journal.tail(), Tail::None);
         let (_, reading) = Journal::open(&zones, &zone()).unwrap();
-        assert!(reading.transactions.is_empty());
+        assert!(reading.frames.is_empty());
     }
 
     /// The marks of a generation, each case held so that it fails without its own rule.

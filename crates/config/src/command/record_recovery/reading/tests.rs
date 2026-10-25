@@ -31,13 +31,13 @@ fn a_file_reads_into_its_frames_and_its_end() {
     for (sequence, digest) in [(1, [5; 16]), (2, command_digest(&command()))] {
         sums.push(transaction(sequence, digest).write(&mut bytes).unwrap());
     }
-    let whole = FileOf::of(&zone::journal::read(&bytes).unwrap());
+    let whole = FileOf::of(&zone::journal::outline(&bytes).unwrap());
     // The first half of a third frame, as a torn append leaves it.
     let mut third = Vec::new();
     transaction(3, [6; 16]).write(&mut third).unwrap();
     let mut short = bytes.clone();
     short.extend_from_slice(&third[..third.len() / 2]);
-    let short = FileOf::of(&zone::journal::read(&short).unwrap());
+    let short = FileOf::of(&zone::journal::outline(&short).unwrap());
     for (read, end) in [(whole, End::Whole), (short, End::Short)] {
         assert_eq!((read.journal(), read.base(), read.end), ([4; 16], 0, end));
         assert_eq!(read.frame(1).unwrap().checksum, sums[0]);

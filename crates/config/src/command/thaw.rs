@@ -564,8 +564,8 @@ impl ConfigManager {
         if let Some(problem) = self.waiting_command(zone, Some(id))? {
             return Err(refused(self, zone, &problem));
         }
-        let reading = self.journal_reading(zone)?;
-        let follows = reading.transactions.last().is_some_and(|(last, _)| {
+        let reading = self.journal_decoded(zone)?;
+        let follows = reading.outline().frames.last().is_some_and(|last| {
             last.kind == zone::journal::Kind::Freeze
                 && last.sequence.checked_add(1) == Some(thaw.sequence)
                 && last.serial_after == thaw.serial_before
@@ -857,7 +857,7 @@ impl ConfigManager {
             };
             let held = std::fs::read(self.journal_path(&zone))
                 .ok()
-                .and_then(|bytes| zone::journal::read(&bytes).ok())
+                .and_then(|bytes| zone::journal::outline(&bytes).ok())
                 .is_some_and(|reading| self.thaw_resolved(&zone, revision, marks, thaw, &reading));
             if !held {
                 return Ok(Some((
@@ -887,7 +887,7 @@ impl ConfigManager {
         revision: u64,
         marks: &crate::generation::ZoneMarks,
         thaw: &ThawRecord,
-        reading: &zone::journal::Reading,
+        reading: &zone::journal::Outline,
     ) -> bool {
         if holds_thaw(reading, marks, thaw) {
             return true;
@@ -974,7 +974,7 @@ enum Waits {
 /// journal that the marks name, and it holds the transaction of the mark, or a prune moved its
 /// base past it.
 fn holds_thaw(
-    reading: &zone::journal::Reading,
+    reading: &zone::journal::Outline,
     marks: &crate::generation::ZoneMarks,
     thaw: &ThawRecord,
 ) -> bool {
@@ -982,9 +982,10 @@ fn holds_thaw(
     id == marks.base.journal
         && thaw.mark(id).is_ok_and(|mark| {
             reading.header.base >= mark.sequence
-                || reading.transactions.iter().any(|(transaction, checksum)| {
-                    transaction.sequence == mark.sequence && *checksum == mark.checksum
-                })
+                || reading
+                    .frames
+                    .iter()
+                    .any(|frame| frame.sequence == mark.sequence && frame.checksum == mark.checksum)
         })
 }
 
@@ -1117,7 +1118,7 @@ mod tests {
                 freeze.write(&mut bytes).unwrap();
                 thawed.write(&mut bytes).unwrap();
             }
-            zone::journal::read(&bytes).unwrap()
+            zone::journal::outline(&bytes).unwrap()
         };
         let mark = thaw.mark(id.octets()).unwrap();
         let marks = crate::generation::ZoneMarks {
