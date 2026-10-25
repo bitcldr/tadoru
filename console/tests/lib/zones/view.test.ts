@@ -6,6 +6,7 @@ import { DAY_MS, HOUR_MS } from "../../../lib/hours.ts"
 import {
   canChangeRecords,
   canChangeZone,
+  draftWaits,
   recordMenu,
   turnOnToEdit,
   rowMenu,
@@ -396,10 +397,10 @@ test("turnOnToEdit holds for a writer on a primary zone that is off, and nowhere
   assert.equal(turnOnToEdit(zone({ enabled: false, kind: "stub", state: "static" }), "admin"), false)
 })
 
-test("recordMenu offers edit, a turn and remove, by the off mark of the record", () => {
+test("recordMenu offers edit, a turn and remove, and no edit for a record that is off", () => {
   const on = { record: "www.home.arpa. 300 IN A 192.168.1.10", off: false }
   assert.deepEqual(recordMenu(on, "home.arpa."), ["edit", "turnOff", "remove"])
-  assert.deepEqual(recordMenu({ ...on, off: true }, "home.arpa."), ["edit", "turnOn", "remove"])
+  assert.deepEqual(recordMenu({ ...on, off: true }, "home.arpa."), ["turnOn", "remove"])
 })
 
 test("recordMenu offers nothing for the SOA, an ANAME, the types of a signer and a line that does not read", () => {
@@ -414,4 +415,19 @@ test("recordMenu offers nothing for the SOA, an ANAME, the types of a signer and
     "broken",
   ]
   for (const record of lines) assert.deepEqual(recordMenu({ record, off: false }, "home.arpa."), [], record)
+})
+
+test("draftWaits gives the reason why changes wait: the role, a freeze, or a zone that is off", () => {
+  assert.equal(draftWaits(zone({ state: "frozen" }), "admin", 2), "frozen")
+  assert.equal(draftWaits(zone({ enabled: false }), "admin", 1), "off")
+  assert.equal(draftWaits(zone({ enabled: false, state: "frozen" }), "operator", 1), "frozen")
+  assert.equal(draftWaits(zone(), "viewer", 1), "role")
+  assert.equal(draftWaits(zone(), null, 1), "role")
+  assert.equal(draftWaits(zone(), "admin", 1), null)
+  assert.equal(draftWaits(zone({ state: "frozen" }), "admin", 0), null)
+})
+
+test("draftWaits gives its own reason for a zone that is not primary", () => {
+  assert.equal(draftWaits(zone({ kind: "secondary" } as unknown as Partial<ZoneRow>), "admin", 1), "kind")
+  assert.equal(draftWaits(zone({ kind: "stub", state: "static" }), "admin", 1), "kind")
 })

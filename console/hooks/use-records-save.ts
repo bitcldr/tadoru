@@ -1,16 +1,25 @@
 "use client"
 
 import { useRouter } from "next/navigation"
-import { useRef, useState } from "react"
+import { useCallback, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
-import type { Problem } from "@/lib/api/problem"
-import { changeRecords } from "@/lib/api/zones"
+import { changeRecords, type RecordLine } from "@/lib/api/zones"
 import { info, notify, saved } from "@/lib/feedback/toast"
 import { sendKeyed } from "@/lib/settings/save"
-import { emptyDraft, type RecordsDraft, recordsSave } from "@/lib/zones/records-draft"
-import { recordsPendingAfter, recordsStep } from "@/lib/zones/records-outcome"
+import { emptySets, type RecordsDraft, type RecordsRead, saveBlock } from "@/lib/zones/records-draft"
+import {
+  afterSave,
+  discard as discardState,
+  withRead,
+  withRowEdit,
+  initialRecords,
+  type RecordsEffect,
+  startSave,
+  unknownShown,
+  withReview,
+} from "@/lib/zones/records-save"
 
 type Options = {
   id: string
@@ -18,82 +27,78 @@ type Options = {
   name: string
   // The ETag of the first page of the records, for If-Match.
   etag: string | undefined
-  draft: RecordsDraft
-  setDraft: React.Dispatch<React.SetStateAction<RecordsDraft>>
   // Reads the zone and its records again.
   reload: () => void
 }
 
-// What the review shows after an answer: the words of the server and the
-// change that they name, or the line of no answer.
-export type ReviewShown = { problem: Problem | null; edit: string | null; unknown: boolean }
-
-const NOTHING: ReviewShown = { problem: null, edit: null, unknown: false }
-
-// The save of the records draft: one request with the key of the draft and
-// the version of the records in If-Match (ADR-038). The rules of each answer
-// are in lib/zones/records-outcome.ts, and this hook only wires them.
-export function useRecordsSave({ id, name, etag, draft, setDraft, reload }: Options) {
+// The records draft of the page of a zone and its save: one request with the
+// key of the draft and the version of the records in If-Match (ADR-038). The
+// rules are the pure functions of lib/zones/records-save.ts. This hook keeps
+// their state and runs their effects.
+export function useRecordsSave({ id, name, etag, reload }: Options) {
   const { t } = useTranslation()
   const router = useRouter()
   const alive = useUnmountSignal()
-  const [open, setOpenState] = useState(false)
+  const [state, setState] = useState(initialRecords)
   const [saving, setSaving] = useState(false)
   const inFlight = useRef(false)
-  const [shown, setShown] = useState<ReviewShown>(NOTHING)
-  // The records changed since their read, and the page read them again.
-  const [moved, setMoved] = useState(false)
-  // Null where the draft cannot save: no change, no tag, or past one request.
-  const request = recordsSave(draft, etag)
+  // Stable, because the table calls it from an effect after each read.
+  const readRecords = useCallback((read: RecordsRead) => setState((current) => withRead(current, read)), [])
 
-  function setOpen(next: boolean) {
-    if (saving) return
-    if (!next) setShown(NOTHING)
-    setOpenState(next)
+  function run(effect: RecordsEffect) {
+    const { toast, notice } = effect
+    if (toast?.kind === "info") info(t(toast.phrase.key, toast.phrase.values))
+    if (toast?.kind === "saved") {
+      const description = toast.description ? t(toast.description.key, toast.description.values) : undefined
+      saved(t(toast.phrase.key, toast.phrase.values), undefined, description)
+    }
+    if (notice) notify([notice], t)
+    if (effect.leave) router.push("/zones/")
+    else if (effect.reload) reload()
   }
 
   async function save() {
-    if (inFlight.current || request === null) return
+    const start = inFlight.current ? null : startSave(state, etag)
+    if (start === null) return
     inFlight.current = true
     setSaving(true)
-    setMoved(false)
-    setShown(NOTHING)
-    setDraft(request.draft)
-    const outcome = await sendKeyed((guard) => changeRecords(id, request.body, guard), request.etag, request.key, {
-      signal: alive(),
-    })
+    setState(start.state)
+    const outcome = await sendKeyed(
+      (guard) => changeRecords(id, start.save.body, guard),
+      start.save.etag,
+      start.save.key,
+      { signal: alive() },
+    )
     inFlight.current = false
     setSaving(false)
-    const pending = recordsPendingAfter(outcome, request.draft.pending)
-    const step = recordsStep(outcome, name, request.origins)
-    if (step.kind === "aborted") return
-    if (step.kind === "saved") {
-      const message = t(step.phrase.key, step.phrase.values)
-      if (step.tone === "info") info(message)
-      else saved(message, undefined, step.description ? t(step.description.key, step.description.values) : undefined)
-      setDraft(emptyDraft())
-      setOpenState(false)
-      reload()
-      return
-    }
-    setDraft((current) => ({ ...current, pending }))
-    if (step.kind === "review") return setShown({ problem: step.problem, edit: step.edit, unknown: step.unknown })
-    setOpenState(false)
-    switch (step.kind) {
-      case "moved":
-        setMoved(true)
-        reload()
-        break
-      case "gone":
-        notify([step.notice], t)
-        router.push("/zones/")
-        break
-      case "toast":
-        notify([step.notice], t)
-        if (step.reload !== null) reload()
-        break
-    }
+    const next = afterSave(start.state, start.save, outcome, name)
+    setState(next.state)
+    run(next.effect)
   }
 
-  return { open, setOpen, saving, shown, moved, canSave: request !== null, save }
+  return {
+    draft: state.draft,
+    setDraft: (change: (draft: RecordsDraft) => RecordsDraft) =>
+      setState((current) => ({ ...current, draft: change(current.draft) })),
+    open: state.open,
+    setOpen: (open: boolean) => (saving ? undefined : setState((current) => withReview(current, open))),
+    shown: state.shown,
+    moved: state.moved,
+    unknown: unknownShown(state),
+    dropped: state.dropped,
+    // A read of the records gives the lines that are off.
+    readRecords,
+    // The Edit dialog of a row, with the off state of the latest read.
+    rowEdit: (row: RecordLine, data: string, ttl: string) =>
+      setState((current) => withRowEdit(current, row, data, ttl)),
+    block: saveBlock(state.draft, etag, state.read),
+    emptySets: emptySets(state.draft, state.read),
+    saving,
+    save,
+    discard: () => {
+      const next = discardState(state)
+      setState(next.state)
+      if (next.reload) reload()
+    },
+  }
 }

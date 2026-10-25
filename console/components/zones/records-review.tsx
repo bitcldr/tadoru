@@ -13,10 +13,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import type { ReviewShown } from "@/hooks/use-records-save"
 import { problemMessage } from "@/lib/feedback/problem-message"
 import type { saveBlock } from "@/lib/zones/records-draft"
 import type { ReviewRow } from "@/lib/zones/records-review"
+import type { ReviewShown } from "@/lib/zones/records-save"
 
 const PROBLEM_ID = "records-review-problem"
 
@@ -29,6 +29,13 @@ type RecordsReviewProps = {
   block: ReturnType<typeof saveBlock>
   saving: boolean
   shown: ReviewShown
+  // The last save gave no answer, and the same save sends the same key.
+  unknown: boolean
+  // The records whose edits a read again dropped, because another change
+  // turned them off.
+  dropped: string[]
+  // A line for each new TTL whose set no record keeps, which blocks the save.
+  empty: string[]
   onSave: () => void
 }
 
@@ -36,9 +43,21 @@ type RecordsReviewProps = {
 // record in the mono face. "Save changes" sends them as one change of the
 // zone. A refusal that names a line shows the words of the server under that
 // change, and any other one shows them above the list. Either takes the focus.
-export function RecordsReview({ open, onOpenChange, name, rows, block, saving, shown, onSave }: RecordsReviewProps) {
+export function RecordsReview({
+  open,
+  onOpenChange,
+  name,
+  rows,
+  block,
+  saving,
+  shown,
+  unknown,
+  dropped,
+  empty,
+  onSave,
+}: RecordsReviewProps) {
   const { t } = useTranslation()
-  const { problem, edit, unknown } = shown
+  const { problem, edit } = shown
   useEffect(() => {
     if (problem !== null) document.getElementById(PROBLEM_ID)?.focus()
   }, [problem])
@@ -59,6 +78,16 @@ export function RecordsReview({ open, onOpenChange, name, rows, block, saving, s
               {t("zones.edit.unknown")}
             </p>
           ) : null}
+          {dropped.map((line) => (
+            <p key={line} className="text-ochre text-sm font-medium">
+              {line}
+            </p>
+          ))}
+          {empty.map((line) => (
+            <p key={line} className="text-crimson text-sm font-medium">
+              {line}
+            </p>
+          ))}
           {block === "noTag" || block === "tooMany" ? (
             <p className="text-ochre text-sm font-medium">
               {t(block === "noTag" ? "zones.edit.noTag" : "zones.edit.tooMany")}

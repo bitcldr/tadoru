@@ -9,7 +9,7 @@ import { useDomHeight } from "@/hooks/use-dom-height"
 import { useIsMobile } from "@/hooks/use-mobile"
 import type { RecordLine } from "@/lib/api/zones"
 import { spacerHeights } from "@/lib/virtual"
-import { editedParts, type RecordEdit } from "@/lib/zones/records-draft"
+import { editedData, type RecordEdit, setOfLine } from "@/lib/zones/records-draft"
 import { type RecordMenuItem, splitRecord } from "@/lib/zones/view"
 
 // The height of a row in pixels before the browser measures it. A record with
@@ -25,6 +25,9 @@ type Line = ReturnType<typeof splitRecord> & { off: boolean; source: RecordLine 
 export type RecordsEditing = {
   menu: (line: RecordLine) => RecordMenuItem[]
   edits: ReadonlyMap<string, RecordEdit>
+  // The new TTL of each set that the draft changes, by setKey, so each row of
+  // the set shows it.
+  setTtls: ReadonlyMap<string, number>
   onAction: (line: RecordLine, item: RecordMenuItem) => void
   onUndo: (line: RecordLine) => void
 }
@@ -130,7 +133,9 @@ function Rows({ lines, phone, editing }: { lines: Line[]; phone: boolean; editin
             const struck = removed ? "line-through" : ""
             // An edit shows the old value struck through, and the new one
             // under it.
-            const next = edit?.kind === "edit" ? editedParts(edit) : null
+            const set = editing ? setOfLine(line.source.record) : null
+            const setTtl = set === null ? undefined : editing?.setTtls.get(set)
+            const next = { data: edit?.kind === "edit" ? editedData(edit) : null, ttl: setTtl ?? null }
             const data = (
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className={`wrap-anywhere ${struck} ${next?.data ? "text-muted-foreground line-through" : ""}`}>

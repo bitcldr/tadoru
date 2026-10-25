@@ -11,7 +11,7 @@ import { Failure, Loading, StaleProblem } from "@/components/feedback/states"
 import { SaveBar } from "@/components/settings/save-bar"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { AnameTable } from "@/components/zones/aname-table"
-import { NewRecords } from "@/components/zones/new-records"
+import { NewRecords, NewTtls } from "@/components/zones/new-records"
 import { RecordDialog, type RecordDialogMode } from "@/components/zones/record-dialog"
 import { RecordsReview } from "@/components/zones/records-review"
 import { RecordsTable, type RecordsEditing } from "@/components/zones/records-table"
@@ -34,18 +34,23 @@ import { zoneFileName } from "@/lib/zones/download"
 import { zoneHeader } from "@/lib/zones/header"
 import { loadMoreCount } from "@/lib/zones/paging"
 import {
+  absoluteName,
+  changeCount,
+  editFields,
+  type RecordsRead,
+  setKey,
   editId,
-  emptyDraft,
-  type RecordsDraft,
   rowEdits,
-  saveBlock,
+  setOfLine,
+  setTtls,
   withEdit,
   withoutEdit,
 } from "@/lib/zones/records-draft"
-import { reviewRows } from "@/lib/zones/records-review"
+import { reviewRows, shownRecord, shownSet } from "@/lib/zones/records-review"
 import { anameLines, stubPanel } from "@/lib/zones/stub"
 import {
   canChangeRecords,
+  draftWaits,
   type RecordMenuItem,
   recordMenu,
   turnOnToEdit,
@@ -92,21 +97,15 @@ function ZoneBody({ id }: { id: string }) {
   })
   // The changes of the records that the review sends as one request
   // (ADR-038), and the dialog that adds or edits one record.
-  const [draft, setDraft] = useState<RecordsDraft>(emptyDraft)
   const [dialog, setDialog] = useState<RecordDialogMode | null>(null)
   // The version of the records that the table shows, for If-Match.
   const [recordsTag, setRecordsTag] = useState<string | undefined>(undefined)
-  const save = useRecordsSave({
-    id,
-    name: withoutFinalDot(zone?.data.name ?? id),
-    etag: recordsTag,
-    draft,
-    setDraft,
-    reload,
-  })
+  const save = useRecordsSave({ id, name: withoutFinalDot(zone?.data.name ?? id), etag: recordsTag, reload })
+  const { draft, setDraft } = save
   const editable = zone !== null && canChangeRecords(zone.data, role)
-  // The shell asks before it leaves a page with changes.
-  useUnsaved(editable ? draft.edits.length : 0)
+  // The shell asks before it leaves a page with changes, also while the zone
+  // cannot take them, so the draft is not lost.
+  useUnsaved(changeCount(draft))
   const header = useMemo(
     () => (zone ? zoneHeader(zone.data, zone.at, i18n.language, t) : null),
     [zone, i18n.language, t],
@@ -130,17 +129,28 @@ function ZoneBody({ id }: { id: string }) {
   const menu = zoneMenu(zone.data, role)
   const keys = questionKeys(change.asked ?? "turnOff")
   const { stub: stubRow, anames } = zone.data
+  const apex = zone.data.name
+  const edits = rowEdits(draft)
+  const ttls = setTtls(draft)
   const editing: RecordsEditing | undefined = editable
     ? {
-        menu: (line) => recordMenu(line, zone.data.name),
-        edits: rowEdits(draft),
+        menu: (line) => recordMenu(line, apex),
+        edits,
+        setTtls: ttls,
         onAction: (line: RecordLine, item: RecordMenuItem) => {
-          if (item === "edit") return setDialog({ kind: "edit", line })
-          setDraft(withEdit(draft, { kind: item, line: line.record }))
+          if (item !== "edit") return setDraft((current) => withEdit(current, { kind: item, line: line.record }))
+          const set = setOfLine(line.record)
+          const fields = editFields(line.record, apex, edits.get(line.record), set === null ? undefined : ttls.get(set))
+          setDialog({ kind: "edit", line, fields })
         },
-        onUndo: (line) => setDraft(withoutEdit(draft, editId({ kind: "remove", line: line.record }))),
+        onUndo: (line) => {
+          setDraft((current) => withoutEdit(current, editId({ kind: "remove", line: line.record })))
+          focusLater(`[data-record-menu="${CSS.escape(line.record)}"]`)
+        },
       }
     : undefined
+  const count = changeCount(draft)
+  const waits = draftWaits(zone.data, role, count)
   return (
     <Shell>
       <header className="flex flex-wrap items-start justify-between gap-3">
@@ -153,7 +163,7 @@ function ZoneBody({ id }: { id: string }) {
         </div>
         <div className="flex flex-wrap gap-2">
           {editable ? (
-            <Button size="sm" onClick={() => setDialog({ kind: "add" })}>
+            <Button id="add-record" size="sm" onClick={() => setDialog({ kind: "add" })}>
               <RiAddLine aria-hidden="true" data-icon="inline-start" />
               {t("zones.edit.add")}
             </Button>
@@ -186,19 +196,59 @@ function ZoneBody({ id }: { id: string }) {
           </Button>
         </div>
       ) : null}
-      {editable ? <NewRecords edits={draft.edits} onUndo={(undone) => setDraft(withoutEdit(draft, undone))} /> : null}
+      {editable ? (
+        <NewRecords
+          edits={draft.edits}
+          onUndo={(undone) => {
+            setDraft((current) => withoutEdit(current, undone))
+            // The heading goes with the last new record.
+            focusLater("#new-records", "#add-record")
+          }}
+        />
+      ) : null}
+      {editable ? (
+        <NewTtls
+          ttls={draft.ttls}
+          apex={apex}
+          empty={new Set(save.emptySets)}
+          onUndo={(undone) => {
+            setDraft((current) => withoutEdit(current, undone))
+            focusLater("#new-ttls", "#add-record")
+          }}
+        />
+      ) : null}
       {editable && save.moved ? (
         <p role="status" className="text-ochre text-sm font-medium">
           {t("zones.edit.moved")}
         </p>
       ) : null}
-      {stub ? null : <Records key={round} id={id} apex={zone.data.name} editing={editing} onTag={setRecordsTag} />}
-      {editable && draft.edits.length > 0 ? (
+      {stub ? null : (
+        <Records
+          key={round}
+          id={id}
+          apex={zone.data.name}
+          editing={editing}
+          onTag={setRecordsTag}
+          onRead={save.readRecords}
+        />
+      )}
+      {count > 0 ? (
         <SaveBar
-          count={draft.edits.length}
+          count={count}
           waiting={0}
-          onDiscard={() => setDraft(emptyDraft())}
-          review={<Button onClick={() => save.setOpen(true)}>{t("settings.review")}</Button>}
+          line={
+            waits !== null
+              ? { text: t(WAIT_KEYS[waits]), tone: "ochre" }
+              : save.unknown
+                ? { text: t("zones.edit.unknownShort"), tone: "crimson" }
+                : undefined
+          }
+          onDiscard={save.discard}
+          review={
+            <Button disabled={!editable} onClick={() => save.setOpen(true)}>
+              {t("settings.review")}
+            </Button>
+          }
         />
       ) : null}
       {editable ? (
@@ -206,19 +256,30 @@ function ZoneBody({ id }: { id: string }) {
           open={save.open}
           onOpenChange={save.setOpen}
           name={header.name}
-          rows={reviewRows(draft, zone.data.name)}
-          block={saveBlock(draft, recordsTag)}
+          rows={reviewRows(draft, apex)}
+          block={save.block}
           saving={save.saving}
           shown={save.shown}
+          unknown={save.unknown}
+          dropped={save.dropped.map((change) =>
+            change.kind === "edit"
+              ? t("zones.edit.droppedOff", { record: shownRecord(change.line, apex) })
+              : t("zones.edit.droppedTtl", { set: shownSet(change.set, apex) }),
+          )}
+          empty={draft.ttls
+            .filter((entry) => save.emptySets.includes(setKey(entry.owner, entry.type)))
+            .map((entry) => t("zones.edit.emptySet", { set: shownSet(entry, apex) }))}
           onSave={() => void save.save()}
         />
       ) : null}
       {editable ? (
         <RecordDialog
           mode={dialog}
-          apex={zone.data.name}
+          apex={apex}
           onClose={() => setDialog(null)}
-          onEdit={(edit) => setDraft(withEdit(draft, edit))}
+          onChange={setDraft}
+          onRowEdit={save.rowEdit}
+          ttlOf={(name, type) => ttls.get(setKey(absoluteName(name, apex), type))}
         />
       ) : null}
       {menu.length > 0 ? (
@@ -294,12 +355,17 @@ type RecordsProps = {
   editing?: RecordsEditing
   // Gets the version of the records that the table shows, for If-Match.
   onTag: (etag: string | undefined) => void
+  // Gets each read of the lines, and whether it holds every line of the zone,
+  // so a change that the read makes stale goes.
+  onRead: (read: RecordsRead) => void
 }
 
-function Records({ id, apex, editing, onTag }: RecordsProps) {
+function Records({ id, apex, editing, onTag, onRead }: RecordsProps) {
   const { t } = useTranslation()
   const { records, pageSize, next, etag, problem, notice, loading, loadNext, restart } = useZoneRecords(id)
   useEffect(() => onTag(etag), [etag, onTag])
+  const complete = next === null && !loading && problem === null
+  useEffect(() => onRead({ lines: records, complete }), [records, complete, onRead])
   if (records.length === 0 && loading) return <Loading rows={6} className="h-10" />
   if (records.length === 0 && problem) return <Failure problem={problem} onRetry={restart} busy={loading} />
   return (
@@ -342,4 +408,23 @@ function Download({ id, name, variant = "default" }: { id: string; name: string;
       {t("zones.download")}
     </Button>
   )
+}
+
+// The line of the bar for each reason why the draft waits.
+const WAIT_KEYS = {
+  kind: "zones.edit.waitsKind",
+  frozen: "zones.edit.waitsFrozen",
+  off: "zones.edit.waitsOff",
+  role: "zones.edit.waitsRole",
+} as const
+
+// Moves the focus after React draws the change: to the first element that
+// one of the selectors finds.
+function focusLater(...selectors: string[]) {
+  setTimeout(() => {
+    for (const selector of selectors) {
+      const element = document.querySelector<HTMLElement>(selector)
+      if (element) return element.focus()
+    }
+  }, 0)
 }

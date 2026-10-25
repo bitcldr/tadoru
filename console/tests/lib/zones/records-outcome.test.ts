@@ -180,3 +180,8 @@ test("recordsPendingAfter takes a new key after a landed change and after every 
     assert.equal(recordsPendingAfter(failed(problem(status, rule)), PENDING), null, `${status} ${rule}`)
   }
 })
+
+test("recordsPendingAfter takes a new key after a 503 recovery-owed", () => {
+  assert.equal(recordsPendingAfter(failed(problem(503, "recovery-owed")), PENDING), null)
+  assert.equal(recordsPendingAfter(failed(problem(503, "unsettled")), PENDING), PENDING)
+})

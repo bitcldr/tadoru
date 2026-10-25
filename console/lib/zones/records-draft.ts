@@ -4,24 +4,30 @@
 // the change that a refusal names, and the key. The design is in
 // docs/06-serve/01-zones.md, under "Change the records" (ADR-038).
 import type { Problem } from "../api/problem.ts"
-import type { RecordChange, SetTtl } from "../api/zones.ts"
+import type { RecordChange, RecordLine, SetTtl } from "../api/zones.ts"
 import type { Phrase } from "../phrase.ts"
 import type { Pending } from "../settings/draft.ts"
 import { keyFor, type Random } from "../settings/key.ts"
+import { sameValue } from "../settings/values.ts"
+import { relativeOwner } from "./view.ts"
 
-// One thing that the user did. `line` of a row is the record as the server
-// gave it, with every name absolute, so the server finds the record. An edit
-// keeps the old line, the new line where the data changed, and the TTL of
-// the whole set where it changed.
+// One thing that the user did to one record. `line` of a row is the record
+// as the server gave it, with every name absolute, so the server finds the
+// record. An edit keeps the old line and the line with the new data. The TTL
+// of a set is not a change of one record, so it is an entry of its own in
+// `ttls` (ADR-038).
 export type RecordEdit =
   | { kind: "add"; line: string }
   | { kind: "remove"; line: string }
   | { kind: "turnOff"; line: string }
   | { kind: "turnOn"; line: string }
-  | { kind: "edit"; old: string; line: string | null; ttl: SetTtl | null }
+  | { kind: "edit"; old: string; line: string }
 
 export type RecordsDraft = {
   edits: readonly RecordEdit[]
+  // The new TTL of each set, one entry for each set, by setKey. A removal or
+  // a turn off of a record of the set leaves the entry alone.
+  ttls: readonly SetTtl[]
   // The save whose outcome is not known yet. A save of the same body sends
   // the same key (ADR-023).
   pending: Pending<RecordChange> | null
@@ -105,11 +111,14 @@ export function holdsName(type: string): boolean {
 // owner, TTL, class, type and data, as the server writes a line.
 const LINE = /^(\S+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\S.*?)\s*$/s
 
+// The owner and the type of a new line, which can have no TTL.
+const ADD_LINE = /^(\S+)\s+(?:\d+\s+)?\S+\s+(\S+)\s/s
+
 // The data of the line of an edit, which has no TTL: owner, class, type, data.
 const NEW_LINE = /^\S+\s+\S+\s+\S+\s+(\S.*?)\s*$/s
 
 export function emptyDraft(): RecordsDraft {
-  return { edits: [], pending: null }
+  return { edits: [], ttls: [], pending: null }
 }
 
 // The record that an edit acts on, or null for a new record.
@@ -133,15 +142,147 @@ export function editId(edit: RecordEdit): string {
 
 // The draft with this edit. A second edit of a row takes the place of the
 // first, and the same new record comes once.
+// A second edit takes the place of the first in the list, so the order of the
+// body stays, and the same edit again gives the same draft.
 export function withEdit(draft: RecordsDraft, edit: RecordEdit): RecordsDraft {
   const id = editId(edit)
-  const kept = draft.edits.filter((other) => editId(other) !== id)
-  return { ...draft, edits: [...kept, edit] }
+  const at = draft.edits.findIndex((other) => editId(other) === id)
+  if (at === -1) return { ...draft, edits: [...draft.edits, edit] }
+  if (sameValue(draft.edits[at], edit)) return draft
+  return { ...draft, edits: draft.edits.map((other, index) => (index === at ? edit : other)) }
 }
 
-// The draft without the edit of this id: "Undo".
+// The id of the entry of the TTL of a set, for "Undo" and for a refusal.
+export function ttlId(set: string): string {
+  return `ttl ${set}`
+}
+
+// The draft with the TTL that the Edit dialog gives the set of `line`. An
+// empty TTL, or the TTL that the set has on the server, removes the entry.
+export function withSetTtl(draft: RecordsDraft, line: string, ttl: string): RecordsDraft {
+  const match = LINE.exec(line)
+  if (match === null) return draft
+  const [, owner = "", serverTtl = "", , type = ""] = match
+  const set = setKey(owner, type)
+  const at = draft.ttls.findIndex((entry) => setKey(entry.owner, entry.type) === set)
+  const seconds = ttl.trim() === "" ? Number(serverTtl) : Number(ttl.trim())
+  if (seconds === Number(serverTtl)) {
+    return at === -1 ? draft : { ...draft, ttls: draft.ttls.filter((_, index) => index !== at) }
+  }
+  // A new TTL of a set takes the place of its old one, so the order of the
+  // body stays, and the same TTL again gives the same draft.
+  if (at === -1) return { ...draft, ttls: [...draft.ttls, { owner, type, ttl: seconds }] }
+  if (draft.ttls[at]?.ttl === seconds) return draft
+  const entry = { ...draft.ttls[at], owner, type, ttl: seconds }
+  return { ...draft, ttls: draft.ttls.map((other, index) => (index === at ? entry : other)) }
+}
+
+// The draft after "Add to changes" in the Edit dialog of a row: the change
+// of its data, and the TTL of its set. Data that is the same as on the server
+// drops an edit of the data that the row had. A record that is off has no
+// edit, because a removal of its line and an add of a served line turn it on.
+export function withRowDialog(draft: RecordsDraft, row: RecordLine, data: string, ttl: string): RecordsDraft {
+  if (row.off) return draft
+  const edit = editOfRow(row.record, data)
+  const id = `row ${row.record}`
+  const had = draft.edits.find((other) => editId(other) === id)
+  const edited = edit !== null ? withEdit(draft, edit) : had?.kind === "edit" ? withoutEdit(draft, id) : draft
+  return withSetTtl(edited, row.record, ttl)
+}
+
+// A read of the records of a zone: its lines, and whether it holds every line
+// of the zone, so no set runs past the loaded pages.
+export type RecordsRead = { lines: readonly RecordLine[]; complete: boolean }
+
+// A change that a read dropped, for the line of the review: an edit of a
+// record that another change turned off, or the new TTL of a set that no
+// record serves now.
+export type Dropped = { kind: "edit"; line: string } | { kind: "ttl"; set: SetTtl }
+
+// The row as the latest read shows it. The Edit dialog opened on an older
+// read, and another change can have turned the record off since.
+export function currentRow(read: RecordsRead | null, row: RecordLine): RecordLine {
+  const now = read?.lines.find((line) => line.record === row.record)
+  return now === undefined || now.off === row.off ? row : now
+}
+
+// The draft after a read. An edit of a row that is now off goes: its removal
+// and add would turn the record on. After a read of every line, a new TTL of a
+// set that no record serves goes too, unless the draft adds a record to it.
+export function dropStale(draft: RecordsDraft, read: RecordsRead): { draft: RecordsDraft; dropped: Dropped[] } {
+  const off = new Set(read.lines.filter((line) => line.off).map((line) => line.record))
+  const served = new Set(read.lines.filter((line) => !line.off).flatMap((line) => setOfLine(line.record) ?? []))
+  for (const set of addedSets(draft)) served.add(set)
+  const staleEdit = (edit: RecordEdit) => edit.kind === "edit" && off.has(edit.old)
+  const staleTtl = (entry: SetTtl) => read.complete && !served.has(setKey(entry.owner, entry.type))
+  const dropped: Dropped[] = [
+    ...draft.edits.flatMap((edit): Dropped[] =>
+      edit.kind === "edit" && staleEdit(edit) ? [{ kind: "edit", line: edit.old }] : [],
+    ),
+    ...draft.ttls.filter(staleTtl).map((set): Dropped => ({ kind: "ttl", set })),
+  ]
+  if (dropped.length === 0) return { draft, dropped }
+  const edits = draft.edits.filter((edit) => !staleEdit(edit))
+  return { draft: { ...draft, edits, ttls: draft.ttls.filter((entry) => !staleTtl(entry)) }, dropped }
+}
+
+// The sets of the new TTLs that no record keeps: after a read of every line,
+// each record of the set is off or goes, and the draft adds none. The server
+// refuses such a set_ttl item as `absent`. A read that can miss rows gives
+// none, because the rest of the set can be on a page that is not loaded.
+export function emptySets(draft: RecordsDraft, read: RecordsRead | null): string[] {
+  if (read === null || !read.complete || draft.ttls.length === 0) return []
+  const rows = rowEdits(draft)
+  const live = addedSets(draft)
+  for (const line of read.lines) {
+    const set = setOfLine(line.record)
+    const edit = rows.get(line.record)?.kind
+    const served = line.off ? edit === "turnOn" : edit !== "remove" && edit !== "turnOff"
+    if (set !== null && served) live.add(set)
+  }
+  return draft.ttls.map((entry) => setKey(entry.owner, entry.type)).filter((set) => !live.has(set))
+}
+
+// The sets that the new records of the draft go into.
+function addedSets(draft: RecordsDraft): Set<string> {
+  const sets = new Set<string>()
+  for (const edit of draft.edits) {
+    const match = edit.kind === "add" ? ADD_LINE.exec(edit.line) : null
+    if (match !== null) sets.add(setKey(match[1] ?? "", match[2] ?? ""))
+  }
+  return sets
+}
+
+// The count of changes: each edit of a record and each new TTL of a set.
+export function changeCount(draft: RecordsDraft): number {
+  return draft.edits.length + draft.ttls.length
+}
+
+// The key of a set: the owner without regard to case, and the type.
+export function setKey(owner: string, type: string): string {
+  return `${owner.toLowerCase()} ${type.toUpperCase()}`
+}
+
+// The set of a line of the server, or null for a line that does not read.
+export function setOfLine(line: string): string | null {
+  const match = LINE.exec(line)
+  return match === null ? null : setKey(match[1] ?? "", match[4] ?? "")
+}
+
+// The new TTL of each set that the draft changes, by setKey, so each row of
+// the set shows it.
+export function setTtls(draft: RecordsDraft): ReadonlyMap<string, number> {
+  return new Map(draft.ttls.map((entry) => [setKey(entry.owner, entry.type), entry.ttl]))
+}
+
+// The draft without the change of this id: "Undo". The id of a row undoes
+// the change of that record alone, and the id of a set its TTL.
 export function withoutEdit(draft: RecordsDraft, id: string): RecordsDraft {
-  return { ...draft, edits: draft.edits.filter((edit) => editId(edit) !== id) }
+  return {
+    ...draft,
+    edits: draft.edits.filter((edit) => editId(edit) !== id),
+    ttls: draft.ttls.filter((entry) => ttlId(setKey(entry.owner, entry.type)) !== id),
+  }
 }
 
 // The edit of each row, by its line, so the table finds the mark of a row
@@ -165,6 +306,18 @@ export function absoluteName(name: string, apex: string): string {
   return `${bare}.${zone}`
 }
 
+// A name with no final dot that already ends with the apex, such as
+// www.home.arpa in home.arpa, goes under the apex once more. The hint names
+// the name that the server would get.
+export function nameHint(name: string, apex: string): Phrase | null {
+  const bare = name.trim()
+  const zone = (apex.endsWith(".") ? apex.slice(0, -1) : apex).toLowerCase()
+  const lower = bare.toLowerCase()
+  if (bare === "" || bare === "@" || bare.endsWith(".") || zone === "") return null
+  if (lower !== zone && !lower.endsWith(`.${zone}`)) return null
+  return { key: "zones.form.nameDoubled", values: { name: absoluteName(bare, apex) } }
+}
+
 // The line of a new record. An empty TTL is left out, so the record takes
 // the TTL of its set, or the default of the zone for a new set.
 export function newRecordLine(fields: RecordFields, apex: string): string {
@@ -176,13 +329,18 @@ export function newRecordLine(fields: RecordFields, apex: string): string {
 // The checks that the console can make. The server checks the rest, and its
 // 400 names the line. `name` is not checked in the Edit dialog, which fixes
 // the name.
-export function recordFieldErrors(fields: RecordFields, checkName = true): RecordFieldErrors {
+// `setTtl` is the new TTL that the draft gives the set of the name and the
+// type. An add at another TTL is refused as `lifetime-differs`.
+export function recordFieldErrors(fields: RecordFields, checkName = true, setTtl?: number): RecordFieldErrors {
   const errors: RecordFieldErrors = {}
   const name = fields.name.trim()
   if (checkName && name === "") errors.name = phrase("zones.form.nameEmpty")
   else if (checkName && /\s/.test(name)) errors.name = phrase("zones.form.nameSpace")
   const ttl = fields.ttl.trim()
   if (ttl !== "" && !validTtl(ttl)) errors.ttl = phrase("zones.form.ttlNumber")
+  else if (ttl !== "" && setTtl !== undefined && Number(ttl) !== setTtl) {
+    errors.ttl = { key: "zones.form.ttlSet", values: { ttl: setTtl } }
+  }
   const data = fields.data.trim()
   const place = NAME_FIELDS[fields.type]
   const target = place === undefined ? undefined : data.split(/\s+/)[place]
@@ -191,39 +349,81 @@ export function recordFieldErrors(fields: RecordFields, checkName = true): Recor
   return errors
 }
 
-// The edit of a row, from the line of the server and the Edit dialog. Name
-// and type stay. New data is a removal of the old line and an add of the new
-// one, with no TTL, so it keeps the TTL of its set. A new TTL sets the TTL of
-// the whole set. Null where nothing changed, or for a line that does not read.
-export function editOfRow(old: string, data: string, ttl: string): RecordEdit | null {
+// The edit of the data of a row, from the line of the server and the Edit
+// dialog. Name and type stay. New data is a removal of the old line and an
+// add of the new one, with no TTL, so it keeps the TTL of its set. Null where
+// the data is the same, or for a line that does not read.
+export function editOfRow(old: string, data: string): RecordEdit | null {
   const match = LINE.exec(old)
   if (match === null) return null
-  const [, owner = "", oldTtl = "", recordClass = "", type = "", oldData = ""] = match
+  const [, owner = "", , recordClass = "", type = "", oldData = ""] = match
   const newData = data.trim()
-  const line = newData === oldData ? null : `${owner} ${recordClass} ${type} ${newData}`
-  const seconds = ttl.trim() === "" ? Number(oldTtl) : Number(ttl.trim())
-  const setTtl = seconds === Number(oldTtl) ? null : { owner, type, ttl: seconds }
-  if (line === null && setTtl === null) return null
-  return { kind: "edit", old, line, ttl: setTtl }
+  if (sameData(type, newData, oldData)) return null
+  return { kind: "edit", old, line: `${owner} ${recordClass} ${type} ${newData}` }
 }
 
-// What an edit changes, for the row of the table: the new data, or null where
-// it stays, and the new TTL of the set, or null where it stays.
-export function editedParts(edit: Extract<RecordEdit, { kind: "edit" }>): { data: string | null; ttl: number | null } {
-  const data = edit.line === null ? null : (NEW_LINE.exec(edit.line)?.[1] ?? edit.line)
-  return { data, ttl: edit.ttl?.ttl ?? null }
+// True where two texts of the data of a type name one record: names without
+// regard to case, and an address in its canonical form. Other data must match
+// as it is written.
+export function sameData(type: string, a: string, b: string): boolean {
+  if (a === b) return true
+  const upper = type.toUpperCase()
+  if (upper === "A") return ipv4(a) !== null && ipv4(a) === ipv4(b)
+  if (upper === "AAAA") return ipv6(a) !== null && ipv6(a) === ipv6(b)
+  if (NAME_FIELDS[upper] === undefined) return false
+  const words = (text: string) => text.toLowerCase().split(/\s+/).join(" ")
+  return words(a) === words(b)
+}
+
+function ipv4(text: string): string | null {
+  const parts = text.split(".")
+  if (parts.length !== 4 || !parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255)) return null
+  return parts.map(Number).join(".")
+}
+
+// The canonical form of an IPv6 address, from the parser of URLs.
+function ipv6(text: string): string | null {
+  if (!/^[0-9a-f:.]+$/i.test(text)) return null
+  try {
+    return new URL(`http://[${text}]/`).hostname
+  } catch {
+    return null
+  }
+}
+
+// The fields of the Edit dialog for a row: the data of the change that the
+// draft holds for the row, else of the server, and the TTL of the entry of
+// its set, else of the server.
+export function editFields(
+  line: string,
+  apex: string,
+  edit: RecordEdit | undefined,
+  setTtl: number | undefined,
+): RecordFields {
+  const match = LINE.exec(line)
+  if (match === null) return { name: "", type: "", ttl: "", data: line }
+  const [, owner = "", oldTtl = "", , type = "", data = ""] = match
+  return {
+    name: relativeOwner(owner, apex),
+    type,
+    ttl: String(setTtl ?? oldTtl),
+    data: edit?.kind === "edit" ? editedData(edit) : data,
+  }
+}
+
+// The new data of an edit, for the row of the table and the review.
+export function editedData(edit: Extract<RecordEdit, { kind: "edit" }>): string {
+  return NEW_LINE.exec(edit.line)?.[1] ?? edit.line
 }
 
 // Where a line of the body came from: the list, its index, and the id of its
 // edit.
 export type Origin = { list: keyof RecordChange; index: number; id: string }
 
-// The body of the change, in the order of the edits. Empty lists are left
-// out. Two edits that set the TTL of one set send it once, with the TTL of the
-// later edit.
+// The body of the change, in the order of the edits, then one set_ttl item
+// for each entry of a set. Empty lists are left out.
 export function changeBody(draft: RecordsDraft): { body: RecordChange; origins: Origin[] } {
   const lists = { add: [] as string[], remove: [] as string[], turn_off: [] as string[], turn_on: [] as string[] }
-  const ttls = new Map<string, { item: SetTtl; id: string }>()
   const origins: Origin[] = []
   const push = (list: keyof typeof lists, line: string, id: string) => {
     origins.push({ list, index: lists[list].length, id })
@@ -245,11 +445,8 @@ export function changeBody(draft: RecordsDraft): { body: RecordChange; origins: 
         push("turn_on", edit.line, id)
         break
       case "edit":
-        if (edit.line !== null) {
-          push("remove", edit.old, id)
-          push("add", edit.line, id)
-        }
-        if (edit.ttl !== null) ttls.set(`${edit.ttl.owner.toLowerCase()} ${edit.ttl.type}`, { item: edit.ttl, id })
+        push("remove", edit.old, id)
+        push("add", edit.line, id)
         break
     }
   }
@@ -257,10 +454,11 @@ export function changeBody(draft: RecordsDraft): { body: RecordChange; origins: 
   for (const list of ["add", "remove", "turn_off", "turn_on"] as const) {
     if (lists[list].length > 0) body[list] = lists[list]
   }
-  const items = [...ttls.values()]
-  if (items.length > 0) {
-    body.set_ttl = items.map(({ item }) => item)
-    items.forEach(({ id }, index) => origins.push({ list: "set_ttl", index, id }))
+  if (draft.ttls.length > 0) {
+    body.set_ttl = [...draft.ttls]
+    draft.ttls.forEach((entry, index) =>
+      origins.push({ list: "set_ttl", index, id: ttlId(setKey(entry.owner, entry.type)) }),
+    )
   }
   return { body, origins }
 }
@@ -291,7 +489,7 @@ export type RecordsSave = {
 }
 
 export function recordsSave(draft: RecordsDraft, etag: string | undefined, random?: Random): RecordsSave | null {
-  if (etag === undefined || etag === "" || draft.edits.length === 0) return null
+  if (etag === undefined || etag === "" || changeCount(draft) === 0) return null
   const { body, origins } = changeBody(draft)
   if (lineCount(body) > MAX_RECORD_LINES) return null
   const key = keyFor(draft.pending, body, random)
@@ -300,10 +498,16 @@ export function recordsSave(draft: RecordsDraft, etag: string | undefined, rando
 
 // Why the draft cannot save now, or null where it can: no change, no tag of
 // the records yet, or more lines than one request takes.
-export function saveBlock(draft: RecordsDraft, etag: string | undefined): "empty" | "noTag" | "tooMany" | null {
-  if (draft.edits.length === 0) return "empty"
+// `read` is the latest read, for a new TTL of a set that no record keeps.
+export function saveBlock(
+  draft: RecordsDraft,
+  etag: string | undefined,
+  read: RecordsRead | null = null,
+): "empty" | "noTag" | "tooMany" | "emptySet" | null {
+  if (changeCount(draft) === 0) return "empty"
   if (etag === undefined || etag === "") return "noTag"
-  return lineCount(changeBody(draft).body) > MAX_RECORD_LINES ? "tooMany" : null
+  if (lineCount(changeBody(draft).body) > MAX_RECORD_LINES) return "tooMany"
+  return emptySets(draft, read).length > 0 ? "emptySet" : null
 }
 
 function validTtl(text: string): boolean {

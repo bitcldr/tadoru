@@ -280,7 +280,8 @@ To add a record:
 
 1. Click "Add record".
 2. In "Name", write `@` for the zone itself, a name in the zone such as `www`, or a whole name
-   with a final dot.
+   with a final dot. If you write `www.home.arpa` with no final dot, the dialog says that it
+   becomes `www.home.arpa.home.arpa.`.
 3. Pick the "Type", such as `A` or `MX`.
 4. Leave "TTL" empty to use the TTL of the other records of the same name and type. A new name
    and type gets the default TTL of the zone. A TTL is a whole number of seconds.
@@ -293,7 +294,9 @@ actions for www A". The menu has these items:
 
 - "Edit" opens the same dialog, with the name and the type fixed. Change the data, the TTL, or
   both, and click "Add to changes". A new TTL applies to every record of the same name and type.
-  To change a name or a type, remove the record and add a new one.
+  Each of their rows shows it, and it shows under "New TTLs" with its own "Undo". Type the old
+  TTL again to drop it. To change a name or a type, remove the record and add a new
+  one. A record that is off has no "Edit". Turn it on first.
 - "Turn off" keeps the record in the zone, and the server stops serving it. "Turn on" serves it
   again.
 - "Remove" deletes the record.
@@ -304,7 +307,12 @@ Click "Undo" to drop one change. The SOA record, an ANAME record and the records
 have no menu. Change them in the zone file on the server.
 
 The bar at the bottom of the page counts your changes, such as "3 changes". "Discard" drops them
-all, after a question. If you leave the page with changes, the console asks first.
+all, after a question. If you leave the page with changes, the console asks first. If the zone
+freezes or goes off, your changes stay, and the bar says that they wait. Thaw the zone or turn it
+on, then save them. If somebody else turns off a record that you edited, the page drops your edit of
+it, and the review says so. A new TTL needs one record of its name and type that stays. If you
+remove or turn off all of them, the page says so under "New TTLs" and waits: undo the TTL or a
+removal. One save sends at most 1000 lines, and an edit of a record takes two.
 
 Click "Review and save" to see the list of your changes. Click "Save changes" to send them. The
 toast says "Changes saved to home.arpa, serial 2026102104", and the page reads the zone again. If
@@ -319,8 +327,9 @@ When the server refuses the changes:
   the records again. It says: The records changed since you read them. They are read again. Check
   your changes, then save again. Your changes stay.
 - If the zone was frozen, the toast says "Thaw the zone first." and the page reads the zone again.
-- If the server does not answer, the review says so. Click "Save changes" to ask again. The same
-  request cannot apply twice.
+- If the server does not answer, the review and the bar say so. Click "Save changes" to ask
+  again. The same request cannot apply twice. If you click "Discard" instead, the page reads the
+  records again, because the changes can have landed.
 
 A zone that is off shows its records, and you cannot change them. The page says "Turn the zone on
 to change its records." Click "Turn on" beside it. A frozen zone and a stub zone have no controls
