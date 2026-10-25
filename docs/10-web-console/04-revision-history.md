@@ -281,7 +281,10 @@ JSON array. A row of the history has no number of its own today, and its order i
   API that a backup uses copies the pages as they are. So the `rowid` holds. `AuthStore` gets a
   doc comment that says so: a change that runs a full `VACUUM` on this store first gives
   `account_changes` an `INTEGER PRIMARY KEY` of its own.
-- No code deletes a row of the history, so a `rowid` is never handed out twice.
+- No code deletes a row of the history, so while the store runs a `seq` never moves and is never
+  handed out twice. A restore of an older backup puts `auth.sqlite` back whole: the history is the
+  archive's, later changes take the numbers after it, and a reader starts again at the first page.
+  A `seq` is a cursor of one server, as each node writes its own `auth.sqlite` (ADR-023).
 
 The OpenAPI entry of `GET /api/accounts/history` gains both query parameters, `seq` of
 `AccountChangeRow`, and the 400.
@@ -318,7 +321,7 @@ the build. It also updates the manual page that names the route.
       again.
 - [ ] `GET /api/revisions/{revision}/difference` with `Difference`, its pages, the reads by digest,
       `ApiState::comparing`, `PATHS`, and `manual/api.md` written again. (#335)
-- [ ] Paging of `GET /api/accounts/history`: `seq` from the `rowid`, the order of the `rowid`,
+- [x] Paging of `GET /api/accounts/history`: `seq` from the `rowid`, the order of the `rowid`,
       `before` and `limit`, and the doc comment of `AuthStore` on `VACUUM`. No migration.
       `manual/accounts.md` says how to read an older page. (#336)
 - [ ] The pinned console uses `running`, `restorable`, `changed`, the difference and the pages

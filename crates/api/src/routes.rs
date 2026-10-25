@@ -2279,8 +2279,10 @@ async fn forgetting(state: &ApiState, id: &str) -> Result<bool, state::StoreErro
     get,
     path = "/api/accounts/history",
     tag = "accounts",
+    params(AccountHistoryPage),
     responses(
-        (status = 200, body = Vec<AccountChangeRow>, description = "The newest changes first, and at most 200 of them", example = json!([{"at": 1789137416, "actor": "b470dfe3a6d01b92", "actor_name": "alice", "action": "password", "account": "7de6046c6554b95c", "name": "bob"}, {"at": 1789137404, "actor": "b470dfe3a6d01b92", "actor_name": "alice", "action": "create", "account": "7de6046c6554b95c", "name": "bob", "detail": "operator"}])),
+        (status = 200, body = Vec<AccountChangeRow>, description = "One page of the changes, newest first, in the order of the writes. An empty array is the end of the history", example = json!([{"seq": 42, "at": 1789137416, "actor": "b470dfe3a6d01b92", "actor_name": "alice", "action": "password", "account": "7de6046c6554b95c", "name": "bob"}, {"seq": 41, "at": 1789137404, "actor": "b470dfe3a6d01b92", "actor_name": "alice", "action": "create", "account": "7de6046c6554b95c", "name": "bob", "detail": "operator"}])),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "`before` is not a `seq`, or `limit` is not a number from 1 to 1000"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to read this"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed"),
@@ -2291,6 +2293,10 @@ async fn account_history(
     State(state): State<ApiState>,
     headers: HeaderMap,
     client: crate::guard::Client,
+    asked: Result<
+        axum::extract::Query<AccountHistoryPage>,
+        axum::extract::rejection::QueryRejection,
+    >,
 ) -> axum::response::Response {
     // An account is not configuration, so its history is not in the revisions
     // (ADR-021). It is here instead, beside the object it describes.
@@ -2302,11 +2308,24 @@ async fn account_history(
         return problem.into_response();
     }
 
-    match state.auth.account_changes(ACCOUNT_HISTORY) {
+    // A page that does not read is a problem document too, and it comes after the credentials,
+    // as it does for `GET /api/revisions`.
+    let Ok(axum::extract::Query(asked)) = asked else {
+        return Problem::bad_request(
+            "the page is asked with `before`, a seq, and `limit`, a number, each once",
+        )
+        .into_response();
+    };
+    let (before, limit) = match asked.read() {
+        Ok(page) => page,
+        Err(problem) => return problem.into_response(),
+    };
+
+    match state.auth.account_changes_page(before, limit) {
         Ok(changes) => Json(
             changes
                 .iter()
-                .map(AccountChangeRow::from)
+                .map(|(seq, change)| AccountChangeRow::new(*seq, change))
                 .collect::<Vec<_>>(),
         )
         .into_response(),
@@ -2316,8 +2335,45 @@ async fn account_history(
     }
 }
 
-/// How many account changes one read answers with.
-const ACCOUNT_HISTORY: usize = 200;
+/// What `GET /api/accounts/history` asks for: one page of the history.
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct AccountHistoryPage {
+    /// List the changes with a smaller `seq` than this one. The next page takes the smallest `seq`
+    /// of the page before. Absent, the page starts at the newest change.
+    #[param(value_type = Option<u64>, example = 38)]
+    pub before: Option<String>,
+    /// The most rows the page holds, from 1 to 1000, and 200 by default.
+    #[param(value_type = Option<u32>, example = 200)]
+    pub limit: Option<String>,
+}
+
+impl AccountHistoryPage {
+    /// The page as numbers, or the problem that a parameter which does not read answers. The
+    /// rules are those of [`RevisionPage`].
+    fn read(&self) -> Result<(Option<u64>, usize), Problem> {
+        let before = match self.before.as_deref() {
+            None => None,
+            Some(text) => Some(
+                text.parse::<u64>()
+                    .map_err(|_| Problem::bad_request(format!("before: {text:?} is not a seq")))?,
+            ),
+        };
+        let limit = match self.limit.as_deref() {
+            None => RevisionPage::DEFAULT,
+            Some(text) => text
+                .parse::<usize>()
+                .map_err(|_| Problem::bad_request(format!("limit: {text:?} is not a number")))?,
+        };
+        if !(1..=RevisionPage::MOST).contains(&limit) {
+            return Err(Problem::bad_request(format!(
+                "limit: {limit} is outside 1 to {}",
+                RevisionPage::MOST
+            )));
+        }
+        Ok((before, limit))
+    }
+}
 
 /// The account a request names, by identifier.
 ///
@@ -2430,6 +2486,10 @@ impl From<&state::Account> for AccountRow {
 /// One account change, as a read answers it.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct AccountChangeRow {
+    /// The place of the change in the order of the writes: it grows with each change and does
+    /// not move. The next page takes the smallest `seq` of a page as `before`.
+    #[schema(example = 42)]
+    pub seq: u64,
     /// When it happened, in seconds since the Unix epoch.
     pub at: i64,
     /// Who did it, by identifier, or `setup` or `cli` for the ones nobody was logged
@@ -2453,9 +2513,10 @@ pub struct AccountChangeRow {
     pub detail: Option<String>,
 }
 
-impl From<&state::AccountChange> for AccountChangeRow {
-    fn from(change: &state::AccountChange) -> Self {
+impl AccountChangeRow {
+    fn new(seq: u64, change: &state::AccountChange) -> Self {
         Self {
+            seq,
             at: change.at,
             actor: change.actor.clone(),
             actor_name: change.actor_name.clone(),
@@ -7800,6 +7861,128 @@ mod tests {
         ] {
             let (status, _) = revisions_of(&router, query).await;
             assert_eq!(status, StatusCode::OK, "{query}");
+        }
+    }
+
+    /// The `seq` of each row of one page of the account history, newest first, with the status.
+    async fn seqs_of(router: &Router, query: &str) -> (StatusCode, Vec<u64>) {
+        let (status, body) = call(router, get(&format!("/api/accounts/history{query}"))).await;
+        if status != StatusCode::OK {
+            return (status, Vec::new());
+        }
+        let rows: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+        (
+            status,
+            rows.iter()
+                .map(|row| row["seq"].as_u64().unwrap())
+                .collect(),
+        )
+    }
+
+    /// The pages of the account history cover each change once by `seq`, and a change written
+    /// between two reads moves no row of the next page (`04-revision-history.md`).
+    #[tokio::test]
+    async fn the_pages_cover_the_account_history_once() {
+        let (_dir, state, _, _) = crate::testing::served();
+        let auth = std::sync::Arc::clone(&state.auth);
+        let router = crate::testing::router(state, crate::Door::Socket);
+        let account = auth.accounts().unwrap().remove(0);
+        let actor = state::Actor::nobody("test");
+        let token = |id: String| state::Token {
+            id,
+            verifier: String::from("hashed"),
+            kind: state::TokenKind::Api,
+            label: None,
+            account: Some(account.id.clone()),
+            created_at: 100,
+            expires_at: None,
+            spent_at: None,
+        };
+        let (_, first) = seqs_of(&router, "?limit=1000").await;
+        for n in first.len()..250 {
+            auth.put_token(&token(format!("t{n}")), Some(&actor), 100)
+                .unwrap();
+        }
+
+        let (status, page) = seqs_of(&router, "").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(page.len(), 200, "the default is 200 rows");
+        let mut seen = Vec::new();
+        let mut before = None;
+        let mut lengths = Vec::new();
+        for _ in 0..10 {
+            let query = before.map_or("?limit=100".to_owned(), |before: u64| {
+                format!("?limit=100&before={before}")
+            });
+            let (status, page) = seqs_of(&router, &query).await;
+            assert_eq!(status, StatusCode::OK, "{query}");
+            if page.is_empty() {
+                break;
+            }
+            lengths.push(page.len());
+            before = page.last().copied();
+            seen.extend(page);
+        }
+        assert_eq!(lengths, [100, 100, 50]);
+        let newest = seen[0];
+        assert_eq!(seen, (1..=newest).rev().collect::<Vec<u64>>());
+
+        let (_, top) = seqs_of(&router, "?limit=100").await;
+        auth.put_token(&token("late".to_owned()), Some(&actor), 100)
+            .unwrap();
+        let next = format!("?limit=100&before={}", top.last().unwrap());
+        let (_, next) = seqs_of(&router, &next).await;
+        assert_eq!(
+            next,
+            (newest - 199..=newest - 100).rev().collect::<Vec<u64>>()
+        );
+        let (_, latest) = seqs_of(&router, "?limit=1").await;
+        assert_eq!(
+            latest,
+            [newest + 1],
+            "control: the new row is on the first page"
+        );
+    }
+
+    /// A page of the account history that does not read is a problem document. Control: the
+    /// bounds themselves read.
+    #[tokio::test]
+    async fn a_bad_page_of_the_account_history_is_a_problem() {
+        let (_dir, router, _) = served();
+        for query in [
+            "?limit=0",
+            "?limit=1001",
+            "?limit=x",
+            "?before=x",
+            "?before=-1",
+            "?limit=1&limit=2",
+        ] {
+            let response = router
+                .clone()
+                .oneshot(get(&format!("/api/accounts/history{query}")))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{query}");
+            let kind = response.headers()[header::CONTENT_TYPE].to_str().unwrap();
+            assert_eq!(kind, "application/problem+json", "{query}");
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            let problem: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(problem["type"], "/problems/bad-request", "{query}");
+        }
+        for query in ["?limit=1", "?limit=1000"] {
+            let (status, _) = seqs_of(&router, query).await;
+            assert_eq!(status, StatusCode::OK, "{query}");
+        }
+        let (status, none) = seqs_of(&router, "?before=0").await;
+        assert_eq!((status, none), (StatusCode::OK, Vec::new()));
+        let (_, all) = seqs_of(&router, "").await;
+        assert!(!all.is_empty());
+        let past = format!("?before={}", all[0] + 1);
+        for query in ["?before=18446744073709551615", past.as_str()] {
+            let (status, page) = seqs_of(&router, query).await;
+            assert_eq!((status, &page), (StatusCode::OK, &all), "{query}");
         }
     }
 

@@ -156,6 +156,15 @@ role, a display name or the name. `DELETE` removes the account with its tokens a
 sessions. `PUT /api/accounts/{account}/password` sets a password, and
 `GET /api/accounts/history` says what was done to the accounts and by whom.
 
+`GET /api/accounts/history` answers one page at a time, newest first, in the order of the
+writes. Each row has a `seq`, a number that grows with each change. While the server runs it never
+moves and is never used twice, and it belongs to this server alone: each node has its own. `limit` is
+how many rows a page holds, from 1 to 1000, and 200 by default. To read an older page, send the
+smallest `seq` of the page you hold as `before`: `?before=38&limit=200` lists the changes with a
+`seq` under 38. An empty array is the end of the history. A change made while you read has a
+larger `seq` and does not move an older page. A restore puts the history of the backup back, and
+later changes take the numbers after it, so start again at the first page after a restore.
+
 The routes take the account's identifier rather than its name, because a name moves and an
 identifier never does. `GET /api/accounts` answers with both, so a person works by name and
 a program works by identifier.
