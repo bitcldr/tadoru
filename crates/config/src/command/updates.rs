@@ -28979,17 +28979,16 @@ pub(super) mod tests {
 
     /// After the rename, the prune checks that the journal is the copy that it read again before
     /// the head moves (ADR-151 point 4 step 6). A journal that is another file with the same
-    /// octets, the same file cut to its header, or the same file with another header leaves the
-    /// head unsettled at its place and the cached bound where it was, and the zone takes no update,
-    /// though the prune is done and the ledger holds the new base (JFR-003).
+    /// octets, another file whose frame 6 is written again with a valid checksum, the same file cut
+    /// to its header, or the same file with another header stops the zone in this process, with
+    /// its head unsettled at its place and the cached bound where it was (ADR-172 point 1). The
+    /// prune is done, and the ledger holds the new base. The next generation keeps the zone
+    /// stopped, and serves none of the octets of that file. A head left unsettled alone let that
+    /// generation serve them (JFR-003, RJGA-001).
     #[test]
-    fn a_renamed_journal_that_is_not_the_copy_leaves_the_head_unsettled() {
-        let other_file = |path: &std::path::Path| {
-            let bytes = std::fs::read(path).unwrap();
-            let next = path.with_extension("other");
-            std::fs::write(&next, bytes).unwrap();
-            std::fs::rename(&next, path).unwrap();
-        };
+    fn a_renamed_journal_that_is_not_the_copy_stops_the_zone() {
+        let other_file = |path: &std::path::Path| swap_in(path, &std::fs::read(path).unwrap());
+        let rewritten = |path: &std::path::Path| swap_in(path, &rewritten_journal(path));
         let cut = |path: &std::path::Path| {
             let bytes = std::fs::read(path).unwrap();
             std::fs::write(path, &bytes[..zone::journal::Header::OCTETS]).unwrap();
@@ -28999,14 +28998,14 @@ pub(super) mod tests {
             bytes[20] ^= 1;
             std::fs::write(path, bytes).unwrap();
         };
-        for change in [other_file, cut, header] {
+        for change in [rewritten, other_file, cut, header] {
             renamed_and_changed(Box::new(change));
         }
     }
 
     /// A prune whose renamed journal `change` alters before the check of it.
     fn renamed_and_changed(change: Box<dyn FnOnce(&std::path::Path)>) {
-        let (dir, manager, _live, journal) = due_for_a_prune();
+        let (dir, manager, live, journal) = due_for_a_prune();
         let Some(Head::At { place, .. }) = manager.head(&example_test()) else {
             panic!("a head");
         };
@@ -29022,16 +29021,34 @@ pub(super) mod tests {
         );
         assert_eq!(manager.kept_history(&example_test()), kept);
         assert_eq!(manager.control.journal(journal).unwrap().unwrap().base, 5);
+        assert!(!copy_of(&dir).exists());
+        // A generation first: it serves none of the octets of that file.
+        generation(
+            &manager,
+            "after",
+            super::super::tests::replace("notes/a.md", "after\n"),
+            510,
+        );
+        assert!(!holds_seven(&live));
+        let Some(Some(reason)) = stop_of(&live) else {
+            panic!("a stop");
+        };
+        assert!(
+            reason.contains(
+                "the journal differs from what this process wrote: the pruned journal is not the \
+                 copy that the prune read again"
+            ),
+            "{reason}"
+        );
         let refused = manager
             .submit_update(command("u7", add("g", 7)), 500)
             .unwrap_err();
         assert!(
             refused
                 .to_string()
-                .contains("did not settle, and the zone takes no further update"),
+                .contains("is stopped, and takes no update in this process"),
             "{refused}"
         );
-        assert!(!copy_of(&dir).exists());
     }
 
     /// A generation takes the head of a zone only where the journal holds what this process wrote
