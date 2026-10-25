@@ -11,7 +11,8 @@
 //! one or more field lines, as bytes. The applier compares the tags strongly with the tag of the
 //! running revision under its lock ([`config::Against`]). A weak tag, a revision alone, a tag
 //! whose revision is not written as this server writes it, and a tag of another server never
-//! match.
+//! match. A list of no tag, such as an empty field line or `,`, matches no revision either. The
+//! route of the records of a zone reads it the same way.
 
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -84,7 +85,8 @@ enum Listed {
 enum IfMatch {
     /// No field, or `*`: whatever is current.
     Any,
-    /// A list of entity tags.
+    /// A list of entity tags. It is empty where the list holds empty elements alone, and then it
+    /// matches no revision.
     Tags(Vec<Listed>),
 }
 
@@ -98,7 +100,9 @@ fn skip_space(bytes: &[u8]) -> &[u8] {
 }
 
 /// Read every field line of `If-Match` as one list, or `None` where it does not parse. A bare `*`
-/// stands alone. `"*"` is an entity tag like any other, and it matches no tag of this server.
+/// stands alone, so a `*` beside an empty element does not parse. `"*"` is an entity tag like any
+/// other, and it matches no tag of this server. Empty elements alone, such as an empty field line,
+/// are a list of no tag (RFC 9110 section 5.6.1, and `#entity-tag` in section 13.1.1).
 fn read(lines: &[&[u8]]) -> Option<IfMatch> {
     if lines.is_empty() {
         return Some(IfMatch::Any);
@@ -149,9 +153,6 @@ fn read(lines: &[&[u8]]) -> Option<IfMatch> {
             None => return None,
         }
     }
-    if tags.is_empty() {
-        return None;
-    }
     Some(IfMatch::Tags(tags))
 }
 
@@ -181,7 +182,8 @@ fn said_of(listed: &Listed) -> String {
 /// name a revision and its record, with the words of what was sent. The bytes of every field line
 /// are read, so a tab and obs-text are read as RFC 9110 allows them (ETC2-003). A field that is
 /// not a list of entity tags is a 400. A weak tag and a tag that names no record stay in the
-/// words, and match nothing.
+/// words, and match nothing. A list of no tag matches nothing too. So every route answers it as a
+/// stale tag. The route of the records of a zone does the same.
 pub(crate) fn against(headers: &HeaderMap) -> Result<Option<Against>, Problem> {
     let lines: Vec<&[u8]> = headers
         .get_all(header::IF_MATCH)
@@ -209,11 +211,14 @@ pub(crate) fn against(headers: &HeaderMap) -> Result<Option<Against>, Problem> {
             Listed::Weak(_) => None,
         })
         .collect();
-    let said = listed.iter().map(said_of).collect::<Vec<_>>().join(", ");
-    Ok(Some(Against {
-        tags,
-        said: format!("If-Match {said}"),
-    }))
+    let said = match listed.is_empty() {
+        true => String::from("an If-Match that is an empty list, which matches no revision"),
+        false => format!(
+            "If-Match {}",
+            listed.iter().map(said_of).collect::<Vec<_>>().join(", ")
+        ),
+    };
+    Ok(Some(Against { tags, said }))
 }
 
 /// The revision whose record last did not read, so the log says it once for each revision.
@@ -395,13 +400,13 @@ mod tests {
         assert!(alone.tags.is_empty());
     }
 
-    /// What does not read as `*` or a list of entity tags is a 400.
+    /// What does not read as `*` or a list of entity tags is a 400. An empty field is a list, of
+    /// no tag (`an_empty_list_matches_no_revision`).
     #[test]
     fn what_is_no_list_of_tags_is_refused() {
         let record = "0123456789abcdef0123456789abcdef";
         for refused in [
             String::from("12"),
-            String::new(),
             String::from("\""),
             String::from("\"12"),
             String::from("12\""),
@@ -409,7 +414,6 @@ mod tests {
             format!("\"12.{record}\" \"13.{record}\""),
             String::from("\"a b\""),
             String::from("W/12"),
-            String::from(","),
         ] {
             assert!(of(&[&refused]).is_err(), "{refused:?}");
         }
@@ -429,6 +433,204 @@ mod tests {
         }
         let zero = of(&[&format!("\"0.{record}\"")]).unwrap().unwrap();
         assert_eq!(zero.tags.len(), 1, "revision 0 is written 0");
+    }
+
+    /// Empty elements alone are a list of no tag, on one field line or on several. That list
+    /// matches no revision, and its words say so. A tag beside empty elements still counts. A `*`
+    /// beside an empty element is a 400, as on the route of the records of a zone. A `*` alone is
+    /// whatever is current (RFC 9110 section 13.1.1).
+    #[test]
+    fn an_empty_list_matches_no_revision() {
+        for lines in [
+            vec![""],
+            vec!["", ""],
+            vec![","],
+            vec![", ,"],
+            vec![" \t, ", ","],
+        ] {
+            let read = of(&lines).expect("a list").expect("a precondition");
+            assert_eq!(
+                read,
+                Against {
+                    tags: Vec::new(),
+                    said: String::from(
+                        "an If-Match that is an empty list, which matches no revision"
+                    ),
+                },
+                "{lines:?}"
+            );
+        }
+        let tag = header(&RecordTag::of(12, &identity()));
+        for lines in [vec!["", tag.as_str()], vec![tag.as_str(), ", ,"]] {
+            let read = of(&lines).unwrap().unwrap();
+            assert_eq!(read.tags, vec![RecordTag::of(12, &identity())], "{lines:?}");
+        }
+        for refused in [
+            vec!["*", ""],
+            vec!["", "*"],
+            vec!["*,"],
+            vec![", *"],
+            vec!["*, ,"],
+        ] {
+            assert!(of(&refused).is_err(), "{refused:?}");
+        }
+        assert_eq!(of(&["*"]).unwrap(), None);
+    }
+
+    /// A field is a list of no tag exactly where it holds only commas, spaces and tabs. The test
+    /// reads every string of up to three bytes from a set of the bytes that the reader looks at.
+    /// It reads each string on one field line, and split over two.
+    #[test]
+    fn only_commas_and_blanks_are_a_list_of_no_tag() {
+        let alphabet: [u8; 10] = [b',', b' ', b'\t', b'*', b'"', b'W', b'/', b'a', b'.', 0xff];
+        let mut texts = vec![Vec::new()];
+        for _ in 0..3 {
+            let longer: Vec<Vec<u8>> = texts
+                .iter()
+                .filter(|text| text.len() == texts.last().map_or(0, Vec::len))
+                .flat_map(|text| {
+                    alphabet.iter().map(move |byte| {
+                        let mut longer = text.clone();
+                        longer.push(*byte);
+                        longer
+                    })
+                })
+                .collect();
+            texts.extend(longer);
+        }
+        assert_eq!(texts.len(), 1 + 10 + 100 + 1000);
+        let none = Some(IfMatch::Tags(Vec::new()));
+        for text in &texts {
+            let blank = text.iter().all(|byte| matches!(byte, b',' | b' ' | b'\t'));
+            assert_eq!(read(&[text]) == none, blank, "{text:?}");
+            let (first, second) = text.split_at(text.len() / 2);
+            assert_eq!(read(&[first, second]) == none, blank, "{text:?}");
+        }
+    }
+
+    /// The problem of `answer`, with `sent`, the words of what the request sent, taken out of its
+    /// detail, so that the answers of two requests that sent other things compare.
+    fn without_sent(answer: &str, sent: &str) -> serde_json::Value {
+        let mut problem: serde_json::Value = serde_json::from_str(answer).unwrap();
+        let Some(detail) = problem["detail"].as_str().map(str::to_owned) else {
+            panic!("{answer} is no problem document");
+        };
+        assert!(detail.contains(sent), "{sent} is not in {detail}");
+        problem["detail"] = serde_json::Value::from(detail.replacen(sent, "SENT", 1));
+        problem
+    }
+
+    /// Every route of the configuration that reads `If-Match` answers an empty list as it answers
+    /// a stale tag. The answer is a 409 with the same problem and the same current revision. Its
+    /// detail names the empty list where the other names the tag. A key keeps the refusal. So the
+    /// key sent again with the running tag gets the stored refusal, as for a stale tag. Without a
+    /// key, the ledger names a change by its body and its `If-Match`. So the same request again is
+    /// the repeat of a refused change, and it gets what a stale tag sent twice gets. Nothing
+    /// applies. A `*` beside an empty element is a 400 of the reader on each route.
+    #[tokio::test]
+    async fn every_route_answers_an_empty_list_as_a_stale_tag() {
+        use axum::http::StatusCode;
+
+        use crate::zones::tests::{call, four_zones_as};
+
+        let (_dir, router, manager) = four_zones_as(tadoru_core::Role::Admin);
+        let current = manager.generations().current().unwrap().unwrap();
+        let stale = tag_of_for_tests(&manager, current - 1);
+        let master = "$TTL 300\n@ IN SOA ns admin ( 8 3600 600 604800 300 )\n@ IN NS ns\n\
+                      ns IN A 192.0.2.1\n";
+        let json = "application/json";
+        let routes = [
+            ("PATCH", "/api/server", json, r#"{"max_retries":5}"#),
+            ("PATCH", "/api/node", json, r#"{"udp_workers":4}"#),
+            ("PUT", "/api/server", "text/plain", "max_retries = 5\n"),
+            ("PUT", "/api/node", "text/plain", "udp_workers = 4\n"),
+            ("POST", "/api/revisions/1/rollback", "", ""),
+            (
+                "POST",
+                "/api/zones",
+                json,
+                r#"{"id":"new-zone","name":"new.test"}"#,
+            ),
+            (
+                "PATCH",
+                "/api/zones/static-zone",
+                json,
+                r#"{"enabled":false}"#,
+            ),
+            ("DELETE", "/api/zones/static-zone", "", ""),
+            ("PUT", "/api/zones/static-zone/import", "", master),
+        ];
+        let send = |(method, path, kind, body): (&str, &str, &str, &str),
+                    lines: &[&str],
+                    key: Option<String>| {
+            let mut request = axum::http::Request::builder()
+                .method(method)
+                .uri(path)
+                .header("authorization", format!("Bearer {}", crate::testing::TOKEN));
+            if !kind.is_empty() {
+                request = request.header("content-type", kind);
+            }
+            if let Some(key) = key {
+                request = request.header("idempotency-key", key);
+            }
+            for line in lines {
+                request = request.header("if-match", *line);
+            }
+            request
+                .body(axum::body::Body::from(body.to_owned()))
+                .unwrap()
+        };
+        let running = tag_of_for_tests(&manager, current);
+        let words = "an If-Match that is an empty list, which matches no revision";
+        let stale_words = format!("If-Match {stale}");
+        let forms = [
+            vec![""],
+            vec!["", ""],
+            vec![","],
+            vec![", ,"],
+            vec![" , ", ","],
+        ];
+        for (index, route) in routes.into_iter().enumerate() {
+            let (method, path, _, _) = route;
+            let at = format!("{method} {path}");
+            let (status, _, answer) = call(&router, send(route, &[stale.as_str()], None)).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{at}: {answer}");
+            let expected = without_sent(&answer, &stale_words);
+            assert_eq!(expected["type"], "/problems/stale-revision", "{at}");
+            assert_eq!(expected["current_revision"], current, "{at}");
+            let (status, _, answer) = call(&router, send(route, &[""], None)).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{at}: {answer}");
+            assert_eq!(without_sent(&answer, words), expected, "{at}");
+            if index == 0 {
+                let (_, _, again) = call(&router, send(route, &[stale.as_str()], None)).await;
+                let twice = without_sent(&again, &stale_words);
+                assert_eq!(twice["type"], "/problems/already-refused", "{at}: {again}");
+                let (_, _, again) = call(&router, send(route, &[""], None)).await;
+                assert_eq!(without_sent(&again, words), twice, "{at}: {again}");
+            }
+            let key = Some(format!("stale-{index}"));
+            let (_, _, answer) = call(&router, send(route, &[stale.as_str()], key.clone())).await;
+            assert_eq!(without_sent(&answer, &stale_words), expected, "{at}");
+            let (_, _, again) = call(&router, send(route, &[running.as_str()], key)).await;
+            let stored = without_sent(&again, &stale_words);
+            assert_eq!(stored["type"], "/problems/already-refused", "{at}: {again}");
+            for (form, lines) in forms.iter().enumerate() {
+                let key = Some(format!("empty-{index}-{form}"));
+                let (status, _, answer) = call(&router, send(route, lines, key.clone())).await;
+                let said = format!("{at} {lines:?}");
+                assert_eq!(status, StatusCode::CONFLICT, "{said}: {answer}");
+                assert_eq!(without_sent(&answer, words), expected, "{said}");
+                let (_, _, again) = call(&router, send(route, &[running.as_str()], key)).await;
+                assert_eq!(without_sent(&again, words), stored, "{said}: {again}");
+            }
+            for lines in [vec!["*", ""], vec![", *"]] {
+                let (status, _, answer) = call(&router, send(route, &lines, None)).await;
+                let said = format!("{method} {path} {lines:?}");
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{said}: {answer}");
+                assert!(answer.contains("If-Match has to be"), "{said}: {answer}");
+            }
+        }
+        assert_eq!(manager.generations().current().unwrap(), Some(current));
     }
 
     /// No text makes the reader panic: every string of up to two bytes from a set that holds each

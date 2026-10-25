@@ -2331,11 +2331,23 @@ as for the other `zone` commands.
       past 1 MiB, declared or sent, is `413` before the handler and writes nothing, and the text of
       the key is in no answer, no header and no line of the log of a change that lands, repeats, is
       refused, is `key-reused`, does not read, or meets a row that does not read.
-- [ ] The configuration routes read an `If-Match` that is an empty list as the record route reads
-      it (RFC 9110 section 13.1.1, ADR-099 point 4), or a new ADR records why they differ. Today
-      they answer it `400`, and the record route stores `409` `version-moved`. Until then the doc
-      comment of the record route, and so `manual/api.md`, names the difference. Not part of task
-      10 (review of the plan of task 10, T10P-010).
+- [x] The configuration routes read an `If-Match` that is an empty list as the record route reads
+      it (RFC 9110 section 13.1.1, ADR-099 point 4). Not part of task 10 (review of the plan of
+      task 10, T10P-010). This needs no new ADR. Point 4 already reads `If-Match` as RFC 9110
+      writes it, so the `400` was a gap of the reader. As built, every route of the configuration
+      reads `If-Match` through `entity_tag::against`. It reads empty elements alone as a list of
+      no tag, which matches no revision. Examples are an empty field line, `,` and `, ,`. So each
+      route answers the list as a stale tag: `409` `stale-revision` with the current revision. The
+      applier decides it under its lock, and a key keeps it. Only the detail differs, because it
+      names what was sent. A `*` beside an empty element stays a `400`, as on the record route. The
+      import route answers a list of no tag before it reads the tag of its view, so it parses no
+      text for it. The record route keeps its own reader and its bound of 1,024 octets. Its doc
+      comment, and so `manual/api.md`, no longer names a difference. Tests: the reader on each
+      empty form, on a tag beside empty elements and on a `*` beside one. A property test reads
+      every field of up to three bytes. On each of the nine routes of the configuration, each empty
+      form gets the answer of a stale tag. A repeat gets the stored refusal, with a key and without
+      one, as for a stale tag, and nothing applies. On the import route, an empty list with a
+      broken text reads no text, also where the tag of the view does not read.
 - [ ] The reader of a zone file refuses a backslash at the very end of a file that has no line
       end, as it refuses one before a line end (`EscapedLineEnd`). Today `bare` in `master.rs` drops
       that backslash with no word. A file that loads today would be refused, so the change waits
