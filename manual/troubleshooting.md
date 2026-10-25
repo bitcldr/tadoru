@@ -1669,8 +1669,8 @@ does each change of the configuration, each checkpoint, freeze and thaw:
 - A change of the configuration, a checkpoint, a freeze or a thaw stops the zone with the reason
   `the journal differs from what this process wrote`. The zone answers SERVFAIL until the server
   stops, or until a change of the configuration deletes the zone.
-- A change of the configuration that changes that zone as it finds the change, and a checkpoint, a
-  freeze or a thaw of it, are refused with
+- A change of the configuration that changes that zone, and a checkpoint, a freeze or a thaw of it,
+  are refused with
   `this process stops it for its journal until a start of the server reads the journal again`.
 
 Find the program that wrote the journal, such as a tool that restores or syncs files, and stop it.

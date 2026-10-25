@@ -1396,12 +1396,16 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
     chain, because the finish of a replacement of ADR-079 changes the journal under it. Otherwise
     the reading answers `Stop::Differs` with "the journal differs from what this process wrote",
     and the first reading that finds it stops the zone in this process: a generation, one that is
-    refused because it changes the zone included, a checkpoint, a freeze and a thaw. Each refusal
-    says that this process stops the zone until a start of the server reads the journal again,
-    never what the next start does, because a start has no head. Each writer of this process moves
-    the head to what it appended, so only a change from outside the server meets it. Review found
-    a frame written again with a valid checksum after a prune, and a generation that served it
-    under a new head (JFG-002), then the false words of a refusal (RJG-002, RJGA-002).
+    refused because it changes the zone included, a checkpoint, a freeze and a thaw. The cause
+    stays beside the stop (`ConfigManager::differing`), so each later generation that changes and
+    marks the zone is refused with the reason of the stop. Each refusal says that this process
+    stops the zone until a start of the server reads the journal again, never what the next start
+    does, because a start has no head. A published deletion of the zone takes the stop, its cause
+    and its head with it. Each writer of this process moves the head to what it appended, so only
+    a change from outside the server meets it. Review found a frame written again with a valid
+    checksum after a prune, and a generation that served it under a new head (JFG-002), then the
+    false words of a refusal and a later generation that took the marks of the file (RJG-002,
+    RJGA-002, RJGA-003).
   - A restore submits `Payload::Adopt`, which puts back other files. Its generation lists each
     zone that the parent marked or listed, and each zone whose journal under the parent is lost.
     Such a zone serves its files, or is stopped where the start would stop it. For any other zone
