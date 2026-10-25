@@ -6039,3 +6039,118 @@ JFFP-009). When the maintainer is back, the maintainer reads it again, with ADR-
     own, because they do not come from the state root.
   - This replaces two parts of the consequences of ADR-168. One is the sentences on the peak of
     the reader of a frame. The other is the sentences on the task of a bound.
+
+## ADR-172: The check of a pruned journal reads no frame after the rename, and a journal that differs from what this process wrote stops its zone in this process (amends ADR-151 point 4 step 4.6)
+
+Decided 2026-10-25 by the main agent, while the maintainer is away. It takes the recommended
+option of the plan pass of the task of review JFG-002 in
+`09-authoritative-zones/10-dynamic-updates-later.md`: option B, no gate (JFGP-001, JFGP-006). Its
+review (RJG-001 to RJG-004, RJGA-001 to RJGA-005) is folded in. When the maintainer is back, the
+maintainer reads it again, with the other decisions of that time.
+
+- **Context:**
+  - ADR-151 point 4 step 4.6 says that the prune opens the journal again after the rename, and
+    moves the head only where the new file reads. The build reads the frames of the copy before the
+    rename: the copy whole outside the lock of the applier, and the frames of the last append under
+    it (`Copy::check`). After the rename, `check_renamed` compares the open file with that check by
+    its device, its inode and its length, and reads its header. It reads no frame, so a read of the
+    whole journal does not hold the lock (JFF-001).
+  - Review JFG-002 found two changes that pass that check: a write of the same length to the same
+    file after the check of the copy, and a rename of another file over the name after the open of
+    `check_renamed`. The head then moves to a history that the file does not hold.
+  - Each update, ACME record and change of records reads the whole journal through `bound` under
+    the lock, and refuses one whose history is not the history of the head. The check of a
+    generation did not: it compared the places that a head knows, and then took a new head from
+    what the file held. So a generation could serve octets that this process never wrote, and
+    nothing told them apart after it.
+  - Where `check_renamed` found a difference, the head went `Unsettled` alone. The next generation
+    then replayed the file and served it, because no reading compares a history with an unsettled
+    head (RJGA-001).
+- **Decision:**
+  1. **The check after the rename.** In place of "open the journal again" of ADR-151 point 4 step
+     4.6: after the rename and the record of the base, `check_renamed` reads no frame. The open file
+     must have the device, the inode and the length that the last check of the copy read. The file
+     must hold the header of the copy. The name, read with no link followed, must then give that
+     same file. That last check holds on Unix targets alone, where a file has a device and an
+     inode, and the docs name no other target. Only then does the head move. Otherwise the prune
+     stops the zone in this process under the same hold of the lock, with the reason of the check,
+     as point 3 says, and its head goes `Unsettled` at its place. A head `Unsettled` alone is not
+     enough: the next generation would replay the file and serve it (RJGA-001). The sentence "No
+     update sees the new header with the old head, because the one hold of the lock covers both"
+     holds for the writers of this process. Another process is outside it (point 4).
+  2. **What a read of the whole journal detects.** Each update, ACME record and change of records
+     reads the whole journal through `bound` under the lock, and compares its history with the head
+     of the zone. From this decision on, a reading of a generation, a checkpoint, a freeze and a
+     thaw does it too, before it takes a head (point 3). Each such read detects a difference that is
+     already in the file when it reads. It does not detect:
+     - a change after the read, such as a write of the same length to frames that the read passed
+     - a rename of another file over the name after a writer opened the journal. The append of that
+       writer then goes to a file that no name holds, and its update can be answered and then lost
+       (JFGP-001)
+     - a change after the last such read, which the next start reads as the disk holds it
+     - a journal whose head this process does not hold `At`: a stopped or unsettled head, or none
+     So no check here guarantees that a difference is found, and none authenticates the writer of
+     a file. A read of the whole journal is no lock, and it orders nothing (RJG-004).
+  3. **The stop for a journal that differs.** Where a reading of a writer under the lock replays at
+     least one transaction of a zone, it would take a new head for it. Where this process holds a
+     head `At` of the journal that the file holds, the file must then end at its place and hold its
+     history up to it (`ConfigManager::differs_from_head`). The history starts with the whole header
+     and steps over the checksum of each frame, so a frame written again with a valid checksum of
+     its own gives another history. Otherwise the reading answers `Stop::Differs`, with the reason
+     "the journal differs from what this process wrote".
+     - The first reading that finds it stops the zone in this process, and its head goes
+       `Unsettled`. That holds for a generation, also one that is refused because it changes and
+       marks the zone, and for a checkpoint, a freeze and a thaw, which are refused (RJGA-003).
+     - The cause stays beside the stop. Each later generation that changes and marks the zone is
+       refused with the reason of the stop, though its head no longer says what the file should
+       hold (RJGA-003).
+     - The words of each refusal are true for this cause: "this process stops it for its journal
+       until a start of the server reads the journal again". They never say what the next start
+       does. A start has no head, and reads the journal by its own rules (RJG-002, RJGA-002).
+     - The stop lasts until the process ends, or until a published generation deletes the zone. The
+       deletion takes the stop, its cause and the head with it. A zone made again under the id is
+       another zone (RJG-003).
+     A stop and not a head `Unsettled` alone: a generation replays a zone with an unsettled head
+     from its file, and would serve the changed octets. A head of another journal is left to the
+     chain and its lost reading. The finish of a replacement of ADR-079 puts in place the journal
+     that the ledger records as current, under a head of the journal that it replaces. A file of a
+     journal that the chain does not name already stops the zone.
+  4. **The guarantee.** The journals of the zones belong to the service account: `zones/` of the
+     state root, each `updates.jnl` and the files beside it (`05-storage-layout.md`). A change of
+     them by another process while the server runs is outside what the server guarantees. That
+     covers another process of that account, root, and a tool that restores or syncs files. The
+     checks are for faults of this build, and they report a difference that they happen to see.
+     Nothing orders a write of another process against a writer of the server. An attacker who can
+     write `zones/` can write a valid frame with a valid checksum, which a check finds only where a
+     whole read comes after it and a head `At` names the journal. A read just after a write comes
+     from the page cache, so no check reads the media. The checksum of each frame finds a fault of
+     the media at the next start. This decision says nothing of the other files of the state root:
+     `tadoru accounts` writes `auth.sqlite` beside a running server, as ADR-026 says (RJGA-004).
+- **Rejected:**
+  - A gate of the zone for a read of the whole renamed journal outside the lock, then a check of the
+    gate, the old head and the name under it again (option A of the plan pass). It takes about 1,500
+    lines in four commits. It refuses every writer of the zone at every prune, for one read of its
+    journal: SERVFAIL for an update, 503 for a change of records, 409 for a checkpoint, a freeze and
+    a thaw, and a failed order for ACME. It closes no window against a writer that takes no lock: a
+    change after its read, or after the head moves, passes as before. Its plan pass also found
+    four more rules that it needs: a head that a generation sets during the read, a generation that
+    stops the zone during it, a head set outside the lock, and the test of a refusal under a key
+    (JFGP-002 to JFGP-005).
+  - A read of the whole renamed journal under the last hold of the lock: every command and update
+    of every zone waits for it (JFF-001).
+  - A head `Unsettled` for a read outside the lock: each update of another zone then replays the
+    zone under the lock (`held_replays`), and an unsettled head has no way back to `At` in this
+    process.
+  - A check of the change time of the file: Linux 5.10 keeps coarse times, so a write in the same
+    tick passes, and a time says nothing of the content.
+  - A check of the name that fails closed on a target with no inode: with point 1 it would stop
+    every zone at every prune there (RJG-001).
+- **Consequences:**
+  - Nothing changes while no other process writes `zones/`.
+  - A zone whose journal another process changed, and that a reading under the lock finds, answers
+    SERVFAIL in this process until a start. The health report names it stopped, with the reason.
+    `manual/troubleshooting.md` says what to do.
+  - A checkpoint of such a zone is refused and stops it. The first build replayed the journal and
+    wrote those octets into `records.zone`.
+  - The task of the gate in `10-dynamic-updates-later.md` is replaced by the two tasks of this
+    decision.

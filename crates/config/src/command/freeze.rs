@@ -277,11 +277,8 @@ impl ConfigManager {
                 super::updates::ReadFor::Generation,
             )
             .map_err(|stop| {
-                refused(
-                    self,
-                    zone,
-                    &format!("the next start stops it for its journal: {stop}"),
-                )
+                self.stop_where_it_differs(zone, &stop);
+                refused(self, zone, &stop.refusal())
             })?;
         if let Some(reason) = reading.at_files {
             return Err(refused(

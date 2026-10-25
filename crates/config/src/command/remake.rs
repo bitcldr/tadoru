@@ -461,7 +461,9 @@ impl ConfigManager {
             );
             match reading {
                 Ok(one) => replays.extend(one.replayed_zone()),
-                Err(super::updates::Stop::Journal(reason)) => {
+                Err(
+                    super::updates::Stop::Journal(reason) | super::updates::Stop::Differs(reason),
+                ) => {
                     stops.push((other.id().clone(), std::sync::Arc::from(reason.as_str())));
                 }
                 Err(super::updates::Stop::Failed(reason)) => {
