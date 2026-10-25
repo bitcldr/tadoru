@@ -31,6 +31,21 @@ const SAMPLE: usize = 8;
 /// else goes.
 const LARGEST_SHARE: usize = 16;
 
+/// What one bucket of a shard's map holds, without its control byte. For the tests of the table
+/// count, which read the floor of the allocation as capacity times this.
+#[cfg(test)]
+pub(crate) const SLOT: usize = size_of::<(Arc<CacheKey>, Held)>();
+
+/// The control bytes std's table keeps past its last bucket: one group, which is sixteen bytes at
+/// most.
+const GROUP: usize = 16;
+
+/// The share of a map's slots a shard leaves free, as a divisor. A rebuild of the map gives back
+/// the slots its tombstones hold, and this slack is what stops the next rebuild from coming at the
+/// next insert. With an eighth free, a rebuild comes once in an eighth of the slots at most, so it
+/// costs at most eight moves per insert, spread over the inserts between.
+const SLACK: usize = 8;
+
 /// One shard's names.
 ///
 /// The entries' total is kept here rather than computed, because eviction reads
@@ -46,9 +61,15 @@ const LARGEST_SHARE: usize = 16;
 pub(crate) struct Shard {
     names: HashMap<Arc<CacheKey>, Held>,
     sample: Vec<Arc<CacheKey>>,
-    /// What the entries account for. The tables are measured on demand and
-    /// added in [`Shard::accounted_bytes`].
+    /// What the entries account for. The tables are added in [`Shard::accounted_bytes`]: the map
+    /// at the buckets `map_slots` gives, and the list and the counting table at their capacity.
     entry_bytes: usize,
+    /// How many names the map's allocation holds before it must resize: its capacity with no
+    /// tombstone. `HashMap::capacity` cannot say it, because a tombstone lowers that number while
+    /// the allocation stays. A resize or a rebuild leaves no tombstone, so the capacity read right
+    /// after one is this number, and at any other time the capacity is at or below it. So the
+    /// largest capacity read since the last rebuild is the number, and that is what is kept.
+    map_slots: usize,
     budget: usize,
     /// How often each name has been asked for. Read to decide whether a
     /// newcomer deserves the place of the entry it would displace.
@@ -149,6 +170,8 @@ pub(crate) struct Pricing {
     pub(crate) budget: usize,
     /// The largest one entry may be. Past it a newcomer is refused before admission.
     pub(crate) largest: usize,
+    /// The map has a slot for one more name without a resize the shard cannot pay for.
+    pub(crate) slot: bool,
 }
 
 #[cfg(test)]
@@ -156,7 +179,9 @@ impl Pricing {
     /// Whether the rule of admission decides this newcomer: it is new, small enough to keep,
     /// and there is no room for it without a victim.
     pub(crate) fn asks_the_rule(&self) -> bool {
-        !self.held && self.cost <= self.largest && self.accounted + self.cost > self.budget
+        !self.held
+            && self.cost <= self.largest
+            && (self.accounted + self.cost > self.budget || !self.slot)
     }
 }
 
@@ -166,6 +191,7 @@ impl Shard {
             names: HashMap::new(),
             sample: Vec::new(),
             entry_bytes: 0,
+            map_slots: 0,
             budget,
             asked: Sketch::for_budget(budget),
         }
@@ -301,6 +327,7 @@ impl Shard {
         }
 
         if fresh {
+            self.clear_tombstones();
             // Pushed before the entry exists, so the slot is known when the
             // entry is built. A refusal below takes it out again.
             self.sample.push(Arc::clone(&key));
@@ -335,6 +362,8 @@ impl Shard {
             held.entry.expire(now, Duration::ZERO);
             after = held.entry.heap_size();
         }
+        // Read after every write, so a resize the shard did not foresee is counted all the same.
+        self.map_slots = self.map_slots.max(self.names.capacity());
 
         // The **whole** name entry is measured, not what was just added. A name
         // already in the cache can grow past the limit one type at a time, and
@@ -531,6 +560,7 @@ impl Shard {
     /// everything, and a lookup of this shard does not wait for it.
     pub(crate) fn clear(&mut self) -> Cleared {
         self.entry_bytes = 0;
+        self.map_slots = 0;
         Cleared {
             names: std::mem::take(&mut self.names),
             _sample: std::mem::take(&mut self.sample),
@@ -593,11 +623,6 @@ impl Shard {
         self.names.len()
     }
 
-    /// What this shard holds, entries and tables together.
-    ///
-    /// The tables are measured rather than tracked, because a rehash changes
-    /// capacity without any entry changing size, and a `HashMap` does not
-    /// report that it happened.
     /// Whether the name holds anything under `rtype`, live or kept for the stale
     /// window. For the tests of the sweep, which have no reader of stale data yet.
     #[cfg(test)]
@@ -625,16 +650,109 @@ impl Shard {
         bytes == self.entry_bytes && self.sample.len() == self.names.len() && slots
     }
 
+    /// What the map reports as its capacity: the names it holds and the slots it can still fill
+    /// without a resize. For the tests of the table count, which read it as a floor under the
+    /// allocation.
+    #[cfg(test)]
+    pub(crate) fn map_capacity(&self) -> usize {
+        self.names.capacity()
+    }
+
+    /// What the map is counted at: every bucket it holds, with its control byte.
+    #[cfg(test)]
+    pub(crate) fn counted_map_bytes(&self) -> usize {
+        map_bytes::<Arc<CacheKey>, Held>(self.map_slots.max(self.names.capacity()))
+    }
+
+    /// What the entries account for, without the tables.
+    #[cfg(test)]
+    pub(crate) fn entry_bytes(&self) -> usize {
+        self.entry_bytes
+    }
+
+    /// What this shard holds, entries and tables together.
+    ///
+    /// The entries are a running total. The tables are worked out when the total is asked for:
+    /// the map from the slots it is known to hold, which each write and each rebuild keep up to
+    /// date, and the list and the counting table from their capacity.
     pub(crate) fn accounted_bytes(&self) -> usize {
         self.entry_bytes.saturating_add(self.table_bytes())
     }
 
     /// The allocations the shard owns aside from its entries: every bucket the
-    /// map has, filled or spare, and the list eviction samples from.
+    /// map has, filled, spare, held in reserve or left as a tombstone, and the
+    /// list eviction samples from.
     fn table_bytes(&self) -> usize {
-        self.names.capacity() * (size_of::<Arc<CacheKey>>() + size_of::<Held>())
-            + self.sample.capacity() * size_of::<Arc<CacheKey>>()
-            + self.asked.heap_size()
+        map_bytes::<Arc<CacheKey>, Held>(self.map_slots.max(self.names.capacity()))
+            + self.other_table_bytes()
+    }
+
+    /// The list eviction samples from and the counting table: what the shard holds beside its
+    /// map and its entries.
+    fn other_table_bytes(&self) -> usize {
+        self.sample.capacity() * size_of::<Arc<CacheKey>>() + self.asked.heap_size()
+    }
+
+    /// Whether a newcomer that occupies `cost` fits: its bytes in the budget, and a slot in a map
+    /// the shard can pay for.
+    ///
+    /// A map past its slack has a slot only when the shard can pay for the larger map that the
+    /// next resize builds. Without that check, the resize doubles the map, and eviction then takes
+    /// the names that the larger map has no room for. A shard at the floor fell from 43 names to
+    /// 14 that way, and it stayed there.
+    fn has_room(&self, cost: usize) -> bool {
+        self.accounted_bytes().saturating_add(cost) <= self.budget && self.has_slot(cost)
+    }
+
+    /// Whether the map takes one more name without a resize the shard cannot pay for.
+    fn has_slot(&self, cost: usize) -> bool {
+        if self.names.len() < usable(self.map_slots) {
+            return true;
+        }
+        // The list grows with the map, and it doubles when it is full.
+        let list = match self.sample.len() == self.sample.capacity() {
+            true => (self.sample.capacity() * 2).max(4),
+            false => self.sample.capacity(),
+        };
+        let grown = self
+            .entry_bytes
+            .saturating_add(cost)
+            .saturating_add(map_bytes::<Arc<CacheKey>, Held>(grown_slots(
+                self.map_slots,
+            )))
+            .saturating_add(list * size_of::<Arc<CacheKey>>())
+            .saturating_add(self.asked.heap_size());
+        grown <= self.budget
+    }
+
+    /// Give the map back the slots its tombstones hold, when the next insert would resize it and
+    /// the names alone do not need a larger one.
+    ///
+    /// std rehashes in place only while the map is at most half full. Past that, a map with no
+    /// slot left grows to twice its size, whether the slots went to names or to tombstones. A
+    /// shard that admits one name for each one it evicts leaves tombstones, so the map doubled
+    /// with no name more than before. Moving the names into a new map of the same size frees them.
+    ///
+    /// The shard rebuilds below half full too, where std would rehash in place. Then std makes no
+    /// choice between a rehash and a resize below `usable`, and the rule does not rest on where
+    /// std draws its line.
+    fn clear_tombstones(&mut self) {
+        let len = self.names.len();
+        let slots = self.map_slots;
+        if len != self.names.capacity() || len >= usable(slots) {
+            return;
+        }
+        self.rebuild(slots);
+    }
+
+    /// Move the names into a new map that holds `slots` of them before it resizes, or more
+    /// where std rounds up. The new map has no tombstone, so its capacity is its slots exactly.
+    fn rebuild(&mut self, slots: usize) {
+        let old = std::mem::take(&mut self.names);
+        let mut names = HashMap::with_capacity_and_hasher(slots, old.hasher().clone());
+        names.extend(old);
+        self.names = names;
+        self.map_slots = self.names.capacity();
     }
 
     /// What a name is about to occupy: its value, its key, and the slot each
@@ -643,16 +761,18 @@ impl Shard {
     /// This must never come out **under** the truth. It decides whether a
     /// newcomer is compared against a resident or waved through, and one that
     /// is waved through and then does not fit makes the shard evict somebody to
-    /// pay for it. So the type map is counted at a capacity of four, which is
-    /// more than one record set needs, and the outer tables are counted as
-    /// though they grow for every name.
+    /// pay for it. So the type map is counted at its first table, four buckets
+    /// with their control bytes, which is what one record set allocates. The
+    /// list of four failures a first failure allocates fits in the same bytes.
+    /// The outer tables are counted as though they grow for every name.
     fn cost_of(value_bytes: usize, key_bytes: usize) -> usize {
-        const TYPES: usize = 4;
+        // The capacity of the first table std allocates, which has four buckets.
+        const FIRST: usize = 3;
         key_bytes
             + value_bytes
             + size_of::<Held>()
             + size_of::<Arc<CacheKey>>() * 2
-            + TYPES * (size_of::<RecordType>() + size_of::<Cached>())
+            + map_bytes::<RecordType, Cached>(FIRST)
     }
 
     /// What admission would weigh for a newcomer of `set` under `key`, for a test that has to know
@@ -666,6 +786,7 @@ impl Shard {
             cost: Self::cost_of(set.heap_size(), key.heap_size()),
             budget: self.budget,
             largest: self.largest_entry(),
+            slot: self.has_slot(Self::cost_of(set.heap_size(), key.heap_size())),
         }
     }
 
@@ -711,7 +832,7 @@ impl Shard {
         // displaced by the same rule, so the second candidate is rarely warmer
         // than the first. The loop is here because the cost is nothing and the
         // alternative depends on that argument staying true.
-        while self.accounted_bytes().saturating_add(cost) > self.budget {
+        while !self.has_room(cost) {
             let Some(victim) = self.coldest(tick) else {
                 return true; // Nothing here to lose to.
             };
@@ -763,13 +884,22 @@ impl Shard {
         // victims with no evidence. Found by review.
         self.evict_to_budget(tick);
         self.asked = Sketch::for_budget(budget);
-        self.names.shrink_to_fit();
-        self.sample.shrink_to_fit();
+        self.shrink_to_fit();
         if self.accounted_bytes() > self.budget {
             self.evict_to_budget(tick);
-            self.names.shrink_to_fit();
-            self.sample.shrink_to_fit();
+            self.shrink_to_fit();
         }
+    }
+
+    /// Hand back the spare capacity of the tables.
+    ///
+    /// The map is rebuilt for the names it holds rather than shrunk in place. `shrink_to_fit`
+    /// keeps a map that is already the smallest for its names, tombstones and all, so its
+    /// capacity afterwards can be below its slots, and the count read from it fell short. Found
+    /// by the test of the count.
+    fn shrink_to_fit(&mut self) {
+        self.rebuild(self.names.len());
+        self.sample.shrink_to_fit();
     }
 
     /// Drop names until the shard fits, the least valuable of a sample first.
@@ -865,5 +995,42 @@ impl Shard {
         {
             moved.slot = held.slot;
         }
+    }
+}
+
+/// How many buckets a map has whose allocation holds `slots` names before it resizes.
+///
+/// std's table holds seven of each eight buckets, and one less than the count in a table under
+/// eight. The next power of two over `slots` is that count for any table that holds half its
+/// buckets or more, and not only for seven of eight. A table that held less would be counted low,
+/// and the test of std's table fails first.
+fn buckets(slots: usize) -> usize {
+    match slots {
+        0 => 0,
+        slots => (slots + 1).next_power_of_two(),
+    }
+}
+
+/// What a map of `K` to `V` occupies whose allocation holds `slots` entries before it resizes:
+/// every bucket, with its slot and its control byte, and the group of control bytes after them.
+/// The shard's map and the type map of each name are counted by it.
+pub(crate) fn map_bytes<K, V>(slots: usize) -> usize {
+    match buckets(slots) {
+        0 => 0,
+        buckets => buckets * (size_of::<(K, V)>() + 1) + GROUP,
+    }
+}
+
+/// How many slots of a map with `slots` the shard fills before it treats the map as full.
+fn usable(slots: usize) -> usize {
+    slots - slots / SLACK
+}
+
+/// How many names the map holds after the resize that the next insert past `slots` makes. The
+/// first allocation has four buckets, and each resize after it doubles the count.
+fn grown_slots(slots: usize) -> usize {
+    match buckets(slots) {
+        0 => 3,
+        buckets => buckets * 2 / 8 * 7,
     }
 }
