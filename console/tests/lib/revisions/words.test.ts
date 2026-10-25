@@ -6,8 +6,9 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
-import type { Revision } from "../../../lib/api/revisions.ts"
+import type { Changes, Revision } from "../../../lib/api/revisions.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
+import { type ChangeLines, whatOf } from "../../../lib/revisions/changes.ts"
 import {
   headerPhrase,
   notInListPhrase,
@@ -41,7 +42,7 @@ test("the empty page of the history is gone", () => {
 
 // The keys that the page and its table name in their source.
 test("the page and the table use the keys of the table", () => {
-  const source = ["components/revisions/page.tsx", "components/revisions/table.tsx"]
+  const source = ["components/revisions/page.tsx", "components/revisions/table.tsx", "components/revisions/what.tsx"]
     .map((path) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8"))
     .join("\n")
   const used = [
@@ -57,6 +58,8 @@ test("the page and the table use the keys of the table", () => {
     "revisions.rollBackTo",
     "revisions.older",
     "revisions.oldest",
+    "revisions.change.showAll",
+    "revisions.change.showFewer",
   ]
   for (const key of used) {
     assert.ok(source.includes(`"${key}"`), `the page does not use ${key}`)
@@ -114,6 +117,42 @@ test("each header line of a form has a text", () => {
   ]
   for (const number of [45, 44, 43, 42, 41]) {
     const phrase = headerPhrase(number, revisions)
+    assert.equal(typeof english(phrase.key), "string", phrase.key)
+  }
+})
+
+// Each change of a file, with and without settings, and each count.
+test("each key of the files that a revision changed has a text", () => {
+  const renamed = "renamed" as Changes["files"][number]["change"]
+  const many = Array.from({ length: 40 }, (_, index) => `s${index}`)
+  const what = whatOf({
+    files: [
+      { file: "a.toml", change: "added" },
+      { file: "b.toml", change: "replaced" },
+      { file: "c.toml", change: "removed" },
+      { file: "d.toml", change: renamed },
+      { file: "e.toml", change: "added", settings: ["x"] },
+      { file: "f.toml", change: "replaced", settings: many, more_settings: 1 },
+      { file: "g.toml", change: "removed", settings: ["x"] },
+      { file: "h.toml", change: renamed, settings: ["x"] },
+      { file: "i.toml", change: "replaced", settings: [] },
+      { file: "j.toml", change: "replaced", more_settings: 2 },
+    ],
+    more: 1,
+  })
+  assert.ok(what)
+  const alone = whatOf({ files: [], more: 2 })
+  assert.ok(alone)
+  const of = (lines: ChangeLines | null): Phrase[] =>
+    lines === null
+      ? []
+      : [
+          ...lines.lines.flatMap((line) => [line.text, ...(line.more ? [line.more] : [])]),
+          ...(lines.more ? [lines.more] : []),
+        ]
+  const phrases = [...of(what.short), ...of(what.all), ...of(alone.short)]
+  assert.equal(new Set(phrases.map((phrase) => phrase.key)).size, 13)
+  for (const phrase of phrases) {
     assert.equal(typeof english(phrase.key), "string", phrase.key)
   }
 })
