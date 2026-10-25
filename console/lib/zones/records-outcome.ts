@@ -30,6 +30,7 @@ export type RecordsStep =
 
 const VERSION_MOVED = "/problems/version-moved"
 const ZONE_FROZEN = "/problems/zone-frozen"
+const RECOVERY_OWED = "/problems/recovery-owed"
 
 // The 500s of a change that did not land, or whose outcome is not known. A
 // read again then shows what landed, and a save under a new key is safe,
@@ -130,6 +131,9 @@ export function recordsPendingAfter(
     case "aborted":
       return pending
     case "failed":
+      // A change under this key waits for its recovery, and the server says
+      // to send the change again under a new key.
+      if (outcome.problem.type === RECOVERY_OWED) return null
       return KEPT_NOWHERE.has(outcome.problem.status) ? pending : null
     default:
       return null

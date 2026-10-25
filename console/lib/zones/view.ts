@@ -240,6 +240,24 @@ export function turnOnToEdit(zone: Pick<ZoneRow, "kind" | "state" | "enabled">, 
   return role !== null && canChangeZone(zone, role) && !zone.enabled
 }
 
+// Why the page holds changes of records that it cannot save now, or null:
+// the zone is not a primary zone, the role lost the right, the zone froze, or
+// it went off. The draft and its
+// bar stay, so leaving the page still asks first.
+export type DraftWait = "kind" | "role" | "frozen" | "off"
+
+export function draftWaits(
+  zone: Pick<ZoneRow, "kind" | "state" | "enabled">,
+  role: Role | null,
+  count: number,
+): DraftWait | null {
+  if (count === 0 || canChangeRecords(zone, role)) return null
+  // A zone of another kind takes no change of records, whoever asks.
+  if (zone.kind !== "primary") return "kind"
+  if (role === null || !canWrite(role)) return "role"
+  return zone.state === "frozen" ? "frozen" : "off"
+}
+
 // One item of the menu of a record, in the order it shows.
 export type RecordMenuItem = "edit" | "turnOff" | "turnOn" | "remove"
 
@@ -253,7 +271,8 @@ const FIXED_TYPES = new Set(["SOA", "ANAME", "RRSIG", "NSEC", "DNSKEY", "NSEC3",
 export function recordMenu(line: RecordLine, apex: string): RecordMenuItem[] {
   const { type } = splitRecord(line.record, apex)
   if (type === "" || FIXED_TYPES.has(type.toUpperCase())) return []
-  return ["edit", line.off ? "turnOn" : "turnOff", "remove"]
+  // An edit of a record that is off would turn it on, so it has no "Edit".
+  return line.off ? ["turnOn", "remove"] : ["edit", "turnOff", "remove"]
 }
 
 // What the menu of a row offers: "Remove zone" where canChangeZone holds, the

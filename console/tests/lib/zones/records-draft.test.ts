@@ -8,9 +8,15 @@ import {
   editId,
   editOfProblem,
   editOfRow,
-  editedParts,
+  changeCount,
+  currentRow,
+  dropStale,
+  emptySets,
+  editedData,
+  editFields,
   emptyDraft,
   holdsName,
+  nameHint,
   lineCount,
   MAX_RECORD_LINES,
   newRecordLine,
@@ -19,9 +25,15 @@ import {
   type RecordsDraft,
   recordsSave,
   rowEdits,
+  sameData,
+  setOfLine,
+  setTtls,
   saveBlock,
   withEdit,
   withoutEdit,
+  withRowDialog,
+  withSetTtl,
+  ttlId,
 } from "../../../lib/zones/records-draft.ts"
 
 const APEX = "home.arpa."
@@ -93,27 +105,26 @@ test("recordFieldErrors does not check the name in the Edit dialog", () => {
 })
 
 test("editOfRow keeps the name, the class and the type, and leaves out the TTL of the new line", () => {
-  assert.deepEqual(editOfRow(WWW, " 192.168.1.11 ", "300"), {
+  assert.deepEqual(editOfRow(WWW, " 192.168.1.11 "), {
     kind: "edit",
     old: WWW,
     line: "www.home.arpa. IN A 192.168.1.11",
-    ttl: null,
   })
 })
 
-test("editOfRow sets the TTL of the set alone where only the TTL changed", () => {
-  assert.deepEqual(editOfRow(WWW, "192.168.1.10", "600"), {
-    kind: "edit",
-    old: WWW,
-    line: null,
-    ttl: { owner: "www.home.arpa.", type: "A", ttl: 600 },
-  })
+test("withSetTtl sets the TTL of the set of a row, and the TTL of the server or an empty one clears it", () => {
+  const set = withSetTtl(emptyDraft(), WWW, "600")
+  assert.deepEqual(set.ttls, [{ owner: "www.home.arpa.", type: "A", ttl: 600 }])
+  assert.deepEqual(withSetTtl(set, "WWW.home.arpa. 300 IN A 192.168.1.12", "900").ttls, [
+    { owner: "WWW.home.arpa.", type: "A", ttl: 900 },
+  ])
+  assert.deepEqual(withSetTtl(set, WWW, "300").ttls, [])
+  assert.deepEqual(withSetTtl(set, WWW, "").ttls, [])
 })
 
-test("editOfRow gives null where nothing changed, also for an empty TTL, and for a line that does not read", () => {
-  assert.equal(editOfRow(WWW, "192.168.1.10", "300"), null)
-  assert.equal(editOfRow(WWW, "192.168.1.10", ""), null)
-  assert.equal(editOfRow("broken", "192.168.1.10", "300"), null)
+test("editOfRow gives null where the data is the same, and for a line that does not read", () => {
+  assert.equal(editOfRow(WWW, "192.168.1.10"), null)
+  assert.equal(editOfRow("broken", "192.168.1.10"), null)
 })
 
 test("withEdit puts a second edit of a row in place of the first, and a new record comes once", () => {
@@ -123,7 +134,7 @@ test("withEdit puts a second edit of a row in place of the first, and a new reco
 })
 
 test("withoutEdit removes the edit of that id, and rowEdits finds each row by its line", () => {
-  const edit = editOfRow(WWW, "192.168.1.11", "300")
+  const edit = editOfRow(WWW, "192.168.1.11")
   assert.ok(edit)
   const result = draft(edit, { kind: "turnOn", line: NAS }, { kind: "add", line: "x.home.arpa. IN A 192.168.1.5" })
   const rows = rowEdits(result)
@@ -135,10 +146,11 @@ test("withoutEdit removes the edit of that id, and rowEdits finds each row by it
   ])
 })
 
-test("changeBody sends an edit as a removal and an add, and leaves out the empty lists", () => {
-  const edit = editOfRow(WWW, "192.168.1.11", "600")
+test("changeBody sends an edit as a removal and an add, then the TTL of each set, and leaves out the empty lists", () => {
+  const edit = editOfRow(WWW, "192.168.1.11")
   assert.ok(edit)
-  const { body, origins } = changeBody(draft({ kind: "remove", line: OLD }, edit, { kind: "turnOff", line: NAS }))
+  const changes = withSetTtl(draft({ kind: "remove", line: OLD }, edit, { kind: "turnOff", line: NAS }), WWW, "600")
+  const { body, origins } = changeBody(changes)
   assert.deepEqual(body, {
     add: ["www.home.arpa. IN A 192.168.1.11"],
     remove: [OLD, WWW],
@@ -150,17 +162,9 @@ test("changeBody sends an edit as a removal and an add, and leaves out the empty
     { list: "remove", index: 1, id: `row ${WWW}` },
     { list: "add", index: 0, id: `row ${WWW}` },
     { list: "turn_off", index: 0, id: `row ${NAS}` },
-    { list: "set_ttl", index: 0, id: `row ${WWW}` },
+    { list: "set_ttl", index: 0, id: "ttl www.home.arpa. A" },
   ])
-})
-
-test("changeBody sends the TTL of one set once, with the TTL of the later edit", () => {
-  const first = editOfRow(WWW, "192.168.1.10", "600")
-  const second = editOfRow("WWW.home.arpa. 300 IN A 192.168.1.12", "192.168.1.12", "900")
-  assert.ok(first && second)
-  const { body, origins } = changeBody(draft(first, second))
-  assert.deepEqual(body, { set_ttl: [{ owner: "WWW.home.arpa.", type: "A", ttl: 900 }] })
-  assert.deepEqual(origins, [{ list: "set_ttl", index: 0, id: "row WWW.home.arpa. 300 IN A 192.168.1.12" }])
+  assert.equal(changeCount(changes), 4)
 })
 
 test("lineCount counts every line and every set_ttl item", () => {
@@ -212,13 +216,10 @@ test("dataExample puts a name under the apex, and gives null for a type with no 
   assert.equal(holdsName("TXT"), false)
 })
 
-test("editedParts gives the new data with its spaces, and the new TTL of the set", () => {
-  const data = editOfRow('txt.home.arpa. 300 IN TXT "a"', '"hello  world"', "600")
-  assert.ok(data?.kind === "edit")
-  assert.deepEqual(editedParts(data), { data: '"hello  world"', ttl: 600 })
-  const ttl = editOfRow(WWW, "192.168.1.10", "900")
-  assert.ok(ttl?.kind === "edit")
-  assert.deepEqual(editedParts(ttl), { data: null, ttl: 900 })
+test("editedData gives the new data with its spaces", () => {
+  const edit = editOfRow('txt.home.arpa. 300 IN TXT "a"', '"hello  world"')
+  assert.ok(edit?.kind === "edit")
+  assert.equal(editedData(edit), '"hello  world"')
 })
 
 test("saveBlock says why a draft cannot save", () => {
@@ -232,4 +233,213 @@ test("saveBlock says why a draft cannot save", () => {
     line: `h${index}.home.arpa. IN A 192.0.2.1`,
   }))
   assert.equal(saveBlock(draft(...many), TAG), "tooMany")
+})
+
+test("the Edit dialog of a record that is off changes nothing", () => {
+  const off = { record: WWW, off: true }
+  assert.deepEqual(withRowDialog(emptyDraft(), off, "192.168.1.11", "600"), emptyDraft())
+})
+
+test("a second edit of a row starts from the first, and keeps both changes", () => {
+  const row = { record: WWW, off: false }
+  const one = withRowDialog(emptyDraft(), row, "192.168.1.11", "600")
+  const fields = editFields(WWW, APEX, rowEdits(one).get(WWW), setTtls(one).get("www.home.arpa. A"))
+  assert.deepEqual(fields, { name: "www", type: "A", ttl: "600", data: "192.168.1.11" })
+  const two = withRowDialog(one, row, "192.168.1.12", fields.ttl)
+  assert.deepEqual(two.edits, [{ kind: "edit", old: WWW, line: "www.home.arpa. IN A 192.168.1.12" }])
+  assert.deepEqual(two.ttls, [{ owner: "www.home.arpa.", type: "A", ttl: 600 }])
+  assert.deepEqual(withRowDialog(two, row, "192.168.1.10", "600").edits, [])
+})
+
+test("editFields shows the new TTL of the set, else the TTL of the server", () => {
+  assert.equal(editFields(WWW, APEX, undefined, 900).ttl, "900")
+  assert.equal(editFields(WWW, APEX, undefined, undefined).ttl, "300")
+})
+
+test("the TTL of a set stays its own change through the edits of the other rows of the set", () => {
+  const first = { record: WWW, off: false }
+  const second = { record: "www.home.arpa. 300 IN A 192.168.1.12", off: false }
+  // Row 1 sets the TTL of the set to 600.
+  const e1 = withRowDialog(emptyDraft(), first, "192.168.1.10", "600")
+  assert.deepEqual(e1.edits, [])
+  // Row 2 gets new data through a dialog that editFields fills.
+  const fields = editFields(second.record, APEX, undefined, setTtls(e1).get(setOfLine(second.record) ?? ""))
+  assert.equal(fields.ttl, "600")
+  const e2 = withRowDialog(e1, second, "192.168.1.13", fields.ttl)
+  assert.equal(changeCount(e2), 2)
+  assert.deepEqual(e2.ttls, [{ owner: "www.home.arpa.", type: "A", ttl: 600 }])
+  // Undo of row 2 keeps the TTL of the set.
+  assert.deepEqual(withoutEdit(e2, `row ${second.record}`).ttls, e2.ttls)
+  // A removal of row 1 keeps it too.
+  assert.deepEqual(withEdit(e2, { kind: "remove", line: WWW }).ttls, e2.ttls)
+  // The TTL of the server, typed on row 2, clears it.
+  assert.deepEqual(withRowDialog(e2, second, "192.168.1.13", "300").ttls, [])
+  // Undo of the set removes the TTL alone.
+  assert.deepEqual(withoutEdit(e2, ttlId("www.home.arpa. A")).edits, e2.edits)
+  assert.deepEqual(withoutEdit(e2, ttlId("www.home.arpa. A")).ttls, [])
+  // The body sends one set_ttl for the set.
+  assert.deepEqual(changeBody(e2).body.set_ttl, [{ owner: "www.home.arpa.", type: "A", ttl: 600 }])
+})
+
+test("nameHint names the doubled name of a name that ends with the apex and has no final dot", () => {
+  assert.deepEqual(nameHint("www.home.arpa", APEX), {
+    key: "zones.form.nameDoubled",
+    values: { name: "www.home.arpa.home.arpa." },
+  })
+  assert.equal(nameHint("Home.Arpa", APEX)?.values.name, "Home.Arpa.home.arpa.")
+  assert.equal(nameHint("www.home.arpa.", APEX), null)
+  assert.equal(nameHint("www", APEX), null)
+  assert.equal(nameHint("@", APEX), null)
+  assert.equal(nameHint("myhome.arpa", APEX), null)
+})
+
+test("sameData compares names without case and addresses in their canonical form", () => {
+  assert.equal(sameData("CNAME", "NAS.home.arpa.", "nas.home.arpa."), true)
+  assert.equal(sameData("MX", "10  MX.home.arpa.", "10 mx.home.arpa."), true)
+  assert.equal(sameData("A", "192.168.001.010", "192.168.1.10"), true)
+  assert.equal(sameData("AAAA", "2001:DB8:0:0::10", "2001:db8::10"), true)
+  assert.equal(sameData("AAAA", "2001:db8::11", "2001:db8::10"), false)
+  assert.equal(sameData("TXT", '"Hello"', '"hello"'), false)
+  assert.equal(editOfRow("files.home.arpa. 300 IN CNAME nas.home.arpa.", "NAS.home.arpa."), null)
+})
+
+const WWW2 = "www.home.arpa. 300 IN A 192.168.1.12"
+const SET = "www.home.arpa. A"
+function read(lines: [string, boolean][], complete = true) {
+  return { lines: lines.map(([record, off]) => ({ record, off })), complete }
+}
+
+test("saveBlock blocks a new TTL where no record of a fully read set stays served", () => {
+  const ttl = withSetTtl(emptyDraft(), WWW, "600")
+  const removed = withEdit(ttl, { kind: "remove", line: WWW })
+  assert.deepEqual(emptySets(removed, read([[WWW, false]])), [SET])
+  assert.equal(saveBlock(removed, TAG, read([[WWW, false]])), "emptySet")
+  const turnedOff = withEdit(ttl, { kind: "turnOff", line: WWW })
+  assert.equal(saveBlock(turnedOff, TAG, read([[WWW, false]])), "emptySet")
+  // A set with two rows where one stays can take the TTL.
+  assert.equal(
+    saveBlock(
+      removed,
+      TAG,
+      read([
+        [WWW, false],
+        [WWW2, false],
+      ]),
+    ),
+    null,
+  )
+  // A record of the set that the draft turns on, or adds, keeps the set.
+  const on = withEdit(removed, { kind: "turnOn", line: WWW2 })
+  assert.equal(
+    saveBlock(
+      on,
+      TAG,
+      read([
+        [WWW, false],
+        [WWW2, true],
+      ]),
+    ),
+    null,
+  )
+  const added = withEdit(removed, { kind: "add", line: "www.home.arpa. IN A 192.168.1.30" })
+  assert.equal(saveBlock(added, TAG, read([[WWW, false]])), null)
+  // A set that can run past the loaded page does not block.
+  assert.equal(saveBlock(removed, TAG, read([[WWW, false]], false)), null)
+  assert.equal(saveBlock(removed, TAG, null), null)
+})
+
+test("dropStale drops edits of rows now off, and, after a full read, a TTL whose set serves nothing", () => {
+  const edit = editOfRow(NAS, "192.168.1.21")
+  assert.ok(edit)
+  const changes = withSetTtl(withEdit(emptyDraft(), edit), WWW, "600")
+  const full = dropStale(
+    changes,
+    read([
+      [NAS, true],
+      [WWW, true],
+    ]),
+  )
+  assert.deepEqual(full.dropped, [
+    { kind: "edit", line: NAS },
+    { kind: "ttl", set: { owner: "www.home.arpa.", type: "A", ttl: 600 } },
+  ])
+  assert.deepEqual(full.draft.edits, [])
+  assert.deepEqual(full.draft.ttls, [])
+  // A read that can miss rows keeps the TTL.
+  assert.deepEqual(
+    dropStale(
+      changes,
+      read(
+        [
+          [NAS, true],
+          [WWW, true],
+        ],
+        false,
+      ),
+    ).draft.ttls,
+    changes.ttls,
+  )
+  // Nothing to drop gives the same draft.
+  assert.equal(
+    dropStale(
+      changes,
+      read([
+        [NAS, false],
+        [WWW, false],
+      ]),
+    ).draft,
+    changes,
+  )
+})
+
+test("recordFieldErrors names the new TTL of the set where an add types another one", () => {
+  const fields = { name: "www", type: "A", ttl: "300", data: "192.168.1.30" }
+  assert.deepEqual(recordFieldErrors(fields, true, 600).ttl, { key: "zones.form.ttlSet", values: { ttl: 600 } })
+  assert.deepEqual(recordFieldErrors({ ...fields, ttl: "600" }, true, 600), {})
+  assert.deepEqual(recordFieldErrors({ ...fields, ttl: "" }, true, 600), {})
+  assert.deepEqual(recordFieldErrors(fields, true, undefined), {})
+})
+
+test("an Edit that changes nothing gives the same draft, so the body and the key stay", () => {
+  const row = { record: WWW, off: false }
+  const changes = withRowDialog(
+    withSetTtl(draft({ kind: "remove", line: OLD }), NAS, "900"),
+    row,
+    "192.168.1.11",
+    "600",
+  )
+  const save = recordsSave(changes, TAG, fill(4))
+  assert.ok(save)
+  const again = withRowDialog(save.draft, row, "192.168.1.11", "600")
+  assert.equal(again, save.draft)
+  assert.deepEqual(changeBody(again).body, save.body)
+  assert.equal(recordsSave(again, TAG, fill(5))?.key, save.key)
+  // A new TTL of a set keeps its place among the entries.
+  const moved = withSetTtl(changes, NAS, "950")
+  assert.deepEqual(
+    moved.ttls.map((entry) => entry.ttl),
+    [950, 600],
+  )
+  // A second edit of a row keeps its place among the edits.
+  const second = withRowDialog(changes, row, "192.168.1.15", "600")
+  assert.deepEqual(second.edits.map(editId), changes.edits.map(editId))
+})
+
+test("currentRow takes the off state of the latest read, so the dialog of a row turned off since changes nothing", () => {
+  const row = { record: WWW, off: false }
+  const now = currentRow(read([[WWW, true]]), row)
+  assert.deepEqual(now, { record: WWW, off: true })
+  assert.deepEqual(withRowDialog(emptyDraft(), now, "192.168.1.11", "600"), emptyDraft())
+  assert.equal(currentRow(null, row), row)
+  assert.equal(currentRow(read([[NAS, true]]), row), row)
+})
+
+test("saveBlock counts lines: 501 edits of data are 1002 lines, past one request", () => {
+  const edits = Array.from({ length: 501 }, (_, index) => {
+    const edit = editOfRow(`h${index}.home.arpa. 300 IN A 192.0.2.1`, "192.0.2.2")
+    assert.ok(edit)
+    return edit
+  })
+  assert.equal(saveBlock(draft(...edits), TAG), "tooMany")
+  assert.equal(saveBlock(draft(...edits.slice(1)), TAG), null)
 })

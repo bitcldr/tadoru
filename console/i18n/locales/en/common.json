@@ -1458,8 +1458,19 @@
       "newTtl": "New TTL of every record of this name and type:",
       "unknown": "The server did not say whether it saved the changes. Click \"Save changes\" to ask again. The same request cannot apply twice.",
       "noTag": "The records are still loading. Save when they have loaded.",
-      "tooMany": "One save takes at most 1000 changes. Undo some of them, then save.",
-      "moved": "The records changed since you read them. They are read again. Check your changes, then save again."
+      "tooMany": "One save sends at most 1000 lines, and an edit of a record takes two. Undo some changes, then save.",
+      "moved": "The records changed since you read them. They are read again. Check your changes, then save again.",
+      "unknownShort": "The server did not say whether it saved these changes.",
+      "waitsFrozen": "These changes wait. Thaw the zone to save them.",
+      "waitsOff": "These changes wait. Turn the zone on to save them.",
+      "waitsRole": "Your role can no longer change records. Ask an operator.",
+      "droppedOff": "{{record}} was turned off by another change, so its edit is dropped.",
+      "newTtlsTitle": "New TTLs",
+      "undoTtlLabel": "Undo the TTL of {{set}}",
+      "reviewSetTtl": "Set the TTL of",
+      "droppedTtl": "No record of {{set}} is served now, so its new TTL is dropped.",
+      "emptySet": "No record of {{set}} stays, so its new TTL cannot apply. Undo the TTL or a removal.",
+      "waitsKind": "These changes wait. This kind of zone takes no change of records."
     },
     "form": {
       "addTitle": "Add a record",
@@ -1476,7 +1487,9 @@
       "nameSpace": "A name has no spaces.",
       "ttlNumber": "Enter a whole number of seconds, from 0 to 2147483647.",
       "dataEmpty": "Enter the data of the record.",
-      "dataName": "Write the name in the data with a final dot."
+      "dataName": "Write the name in the data with a final dot.",
+      "nameDoubled": "This name becomes {{name}}. End it with a dot to keep it as it is.",
+      "ttlSet": "Your changes give this name and type the TTL {{ttl}}. Leave TTL empty, or write {{ttl}}."
     }
   },
   "settingsTableMembers": {

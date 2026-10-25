@@ -13,6 +13,8 @@ type SaveBarProps = {
   // The settings in conflict that wait for a pick of the user.
   waiting: number
   onDiscard: () => void
+  // A line under the count, such as the line of a save with no answer.
+  line?: { text: string; tone: "ochre" | "crimson" }
   // "Review and save" with its dialog, from the form.
   review: React.ReactNode
 }
@@ -21,7 +23,7 @@ type SaveBarProps = {
 // "Discard" and "Review and save". "Discard" asks first, because it drops
 // the work of the user. While a conflict waits for a pick, the bar says
 // "Pick a value for 1 setting first", and "Review and save" waits.
-export function SaveBar({ count, waiting, onDiscard, review }: SaveBarProps) {
+export function SaveBar({ count, waiting, onDiscard, line, review }: SaveBarProps) {
   const { t } = useTranslation()
   const [asking, setAsking] = useState(false)
   const pickFirst = pickFirstPhrase(waiting)
@@ -30,6 +32,9 @@ export function SaveBar({ count, waiting, onDiscard, review }: SaveBarProps) {
       <div role="status" className="flex flex-col gap-0.5 text-sm tabular-nums">
         <p className="font-medium">{t("settings.changes", { count })}</p>
         {pickFirst ? <p className="text-ochre font-medium">{t(pickFirst.key, pickFirst.values)}</p> : null}
+        {line ? (
+          <p className={`font-medium ${line.tone === "ochre" ? "text-ochre" : "text-crimson"}`}>{line.text}</p>
+        ) : null}
       </div>
       <div className="flex flex-wrap gap-2">
         <Button variant="outline" onClick={() => setAsking(true)}>

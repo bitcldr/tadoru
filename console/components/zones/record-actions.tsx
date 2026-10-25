@@ -58,7 +58,14 @@ export function RecordActions({ line, owner, type, menu, edit, onAction, onUndo 
       ) : null}
       <DropdownMenu>
         <DropdownMenuTrigger
-          render={<Button variant="ghost" size="icon-sm" aria-label={t("zones.edit.actions", { record: what })} />}
+          render={
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              data-record-menu={line.record}
+              aria-label={t("zones.edit.actions", { record: what })}
+            />
+          }
         >
           <RiMoreLine aria-hidden />
         </DropdownMenuTrigger>

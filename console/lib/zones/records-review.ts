@@ -2,7 +2,7 @@
 // its verb, the record relative to the apex, and what an edit changes. The
 // design is in docs/06-serve/01-zones.md, under "Change the records". The
 // component calls `t` with the verb, so this file gives no English.
-import { editedParts, editId, type RecordsDraft } from "./records-draft.ts"
+import { editedData, editId, type RecordsDraft, setKey, ttlId } from "./records-draft.ts"
 import { relativeOwner } from "./view.ts"
 
 export type ReviewRow = {
@@ -28,19 +28,36 @@ const VERBS = {
 const LINE = /^(\S+)\s+(?:(\d+)\s+)?(\S+)\s+(\S+)\s+(\S.*?)\s*$/s
 
 // The record of a line in the words of the table: "www 300 A 192.168.1.10".
-// A line that does not read stays as it is.
-export function shownRecord(line: string, apex: string): string {
+// With `absolute`, the name stays whole, so a new record shows the name that
+// the server gets. A line that does not read stays as it is.
+export function shownRecord(line: string, apex: string, absolute = false): string {
   const match = LINE.exec(line)
   if (match === null) return line
   const [, owner = "", ttl, recordClass = "", type = "", data = ""] = match
   const shownType = recordClass.toUpperCase() === "IN" ? type : `${recordClass} ${type}`
-  return [relativeOwner(owner, apex), ...(ttl === undefined ? [] : [ttl]), shownType, data].join(" ")
+  return [absolute ? owner : relativeOwner(owner, apex), ...(ttl === undefined ? [] : [ttl]), shownType, data].join(" ")
 }
 
+// A set in the words of the table: "www A".
+export function shownSet(set: { owner: string; type: string }, apex: string): string {
+  return `${relativeOwner(set.owner, apex)} ${set.type}`
+}
+
+// One row for each change of a record, then one row for the new TTL of each
+// set, as the body sends them.
 export function reviewRows(draft: RecordsDraft, apex: string): ReviewRow[] {
-  return draft.edits.map((edit) => {
+  const records = draft.edits.map((edit) => {
     const base = { id: editId(edit), verb: VERBS[edit.kind], data: null, ttl: null }
+    if (edit.kind === "add") return { ...base, record: shownRecord(edit.line, apex, true) }
     if (edit.kind !== "edit") return { ...base, record: shownRecord(edit.line, apex) }
-    return { ...base, record: shownRecord(edit.old, apex), ...editedParts(edit) }
+    return { ...base, record: shownRecord(edit.old, apex), data: editedData(edit) }
   })
+  const sets = draft.ttls.map((entry) => ({
+    id: ttlId(setKey(entry.owner, entry.type)),
+    verb: "zones.edit.reviewSetTtl",
+    record: shownSet(entry, apex),
+    data: null,
+    ttl: entry.ttl,
+  }))
+  return [...records, ...sets]
 }

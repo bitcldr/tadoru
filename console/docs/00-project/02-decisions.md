@@ -861,10 +861,12 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   line states a record that the user wants. A line that is already true reads `in_effect`, so the
   same request again changes nothing. The change moves the serial once. The route needs an
   `Idempotency-Key`. `If-Match` is optional and takes the ETag of `GET /api/zones/{id}/records`,
-  the version of the records. Unlike the settings routes, the route keeps each refusal of the zone
-  and each answer of a landed change under the key for 24 hours. A 409, a 404, a 422 and a 500
-  sent again with the same key give the same answer, also with a new `If-Match`. A 429, a 503
-  and a request with no answer keep nothing. An add with a TTL must have the TTL of its set, or
+  the version of the records. Unlike the settings routes, the route keeps each refusal by the zone
+  and each answer of a landed change under the key for 24 hours. Such a 409, 404, 422 or 500 sent
+  again with the same key gives the same answer, also with a new `If-Match`. A refusal of the
+  request alone keeps nothing: a 400, a 413, a 415 and the 422 rules `named-twice`,
+  `two-lifetimes`, `soa`, `aname`, `signer-type` and `replaces-itself`. A 429, a 503 and a
+  request with no answer keep nothing too. An add with a TTL must have the TTL of its set, or
   the server refuses it as `lifetime-differs`. On 2026-10-25, the maintainer decided points 1, 3,
   4 and 5.
 - **Decision:**
@@ -878,15 +880,35 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
      records.
   3. The key follows `keyFor` of ADR-023: the key of the pending save while the body is the same.
      After an outcome, the key stays only where the server kept nothing under it: `unknown`,
-     `aborted`, and a failure with the status 0, 408, 429 or 503. Every other outcome takes a new
-     key next time. `recordsPendingAfter` in `lib/zones/records-outcome.ts` holds the rule.
-  4. "Edit" changes the data and the TTL of a record, and never its name or its type. New data is a
-     removal of the old record and an add of the new one with no TTL. So the record keeps the TTL of
-     its set. A new TTL is a `set_ttl` item, and the dialog says that every record of the name and
-     the type takes it. To change a name or a type, the user removes the record and adds a new one.
-  5. A zone that is off keeps its records readable and shows no edit control (ADR-007). A line
-     says "Turn the zone on to change its records.", with "Turn on" beside it. A frozen zone, a
-     stub and a viewer get no edit control and no line.
+     `aborted`, and a failure with the status 0, 408, 429 or 503. A 503 `recovery-owed` is the
+     exception: an earlier change under the key waits for its recovery, and the server says to
+     send the change under a new key. Every other outcome takes a new key next time.
+     `recordsPendingAfter` in `lib/zones/records-outcome.ts` holds the rule.
+  4. "Edit" changes the data and the TTL of a record that is served, and never its name or its type.
+     A record that is off has no "Edit", because a removal of its line and an add of a served line
+     turn it on. New data is a removal of the old record and an add of the new one with no TTL. So
+     the record keeps the TTL of its set. A set has one TTL, so a new TTL is an entry of the set in
+     the draft, apart from the changes of its rows. The body sends one `set_ttl` item for each
+     entry, and the dialog says that every record of the name and the type takes it. The TTL field
+     starts from the entry, else from the server, and the TTL of the server clears the entry. A
+     removal, a turn off and an "Undo" of a row leave the entry alone. The entry has its own "Undo",
+     in the list "New TTLs". A second edit of a row starts from the first. A read again that shows a
+     row turned off by another change drops the edit of that row, and the review names it. After a
+     read of every line, a new TTL of a set that no record serves goes the same way. The read can
+     hold a set whole, and each record of it can go or turn off. Then the server refuses its
+     `set_ttl` as `absent`, so the save waits, with a line under the entry. A read that can miss
+     rows of the set does not hold the save. An add at another TTL than the new TTL of its set gets
+     a field error, because the server refuses it as `lifetime-differs`. A change of an edit or a
+     TTL keeps its place. An Edit that changes nothing keeps the draft as it is, so the body and the
+     waiting key stay. To change a name or a type, the user removes the record and adds a new one.
+  5. A zone that is off keeps its records readable and shows no edit control (ADR-007). A line says
+     "Turn the zone on to change its records.", with "Turn on" beside it. A frozen zone, a stub and
+     a viewer get no edit control and no line. A draft that the zone cannot take now stays, with its
+     bar and a line that gives the reason: a zone of another kind, a freeze, a zone that is off, or
+     a role that lost the right. Leaving the page asks first.
+  6. The line of a save with no answer stays in the bar until the next save or a change of the
+     body. "Discard" while that key waits reads the records again, because the save can have
+     landed.
 - **Why not one request per action:** a removal and an add of an edit then go in two requests,
   with two serials, and the zone serves neither record between them. Each action also needs a
   question of its own.

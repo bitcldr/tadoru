@@ -19,37 +19,44 @@ import type { RecordLine } from "@/lib/api/zones"
 import { textOf } from "@/lib/phrase"
 import {
   dataExample,
-  editOfRow,
   holdsName,
+  nameHint,
   newRecordLine,
   RECORD_TYPES,
-  type RecordEdit,
+  type RecordsDraft,
   type RecordFieldErrors,
   type RecordFields,
   recordFieldErrors,
+  withEdit,
 } from "@/lib/zones/records-draft"
-import { splitRecord } from "@/lib/zones/view"
 
 // What the dialog does: add a new record, or edit the data and the TTL of a
 // record of the zone.
-export type RecordDialogMode = { kind: "add" } | { kind: "edit"; line: RecordLine }
+// An edit starts from `fields`: the change that the draft holds for the row,
+// or the line of the server (editFields).
+export type RecordDialogMode = { kind: "add" } | { kind: "edit"; line: RecordLine; fields: RecordFields }
 
 type RecordDialogProps = {
   mode: RecordDialogMode | null
   apex: string
   onClose: () => void
-  // The edit for the draft. Nothing is sent: the review sends the draft.
-  onEdit: (edit: RecordEdit) => void
+  // The draft after "Add to changes". Nothing is sent: the review sends the
+  // draft.
+  onChange: (change: (draft: RecordsDraft) => RecordsDraft) => void
+  // The Edit dialog of a row: its new data and the TTL of its set.
+  onRowEdit: (row: RecordLine, data: string, ttl: string) => void
+  // The new TTL that the draft gives the set of a name and a type, for an add.
+  ttlOf: (name: string, type: string) => number | undefined
 }
 
 // "Add record" and "Edit": one column of fields. "Add to changes" puts the
 // record in the draft of the page. Edit fixes the name and the type, because
 // a new name or type is a removal and an add. The form lives inside the
 // dialog, so closing it drops what the user typed.
-export function RecordDialog({ mode, apex, onClose, onEdit }: RecordDialogProps) {
+export function RecordDialog({ mode, ...rest }: RecordDialogProps) {
   const { t } = useTranslation()
   return (
-    <Dialog open={mode !== null} onOpenChange={(open) => (open ? undefined : onClose())}>
+    <Dialog open={mode !== null} onOpenChange={(open) => (open ? undefined : rest.onClose())}>
       <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
         {mode === null ? null : (
           <>
@@ -57,7 +64,7 @@ export function RecordDialog({ mode, apex, onClose, onEdit }: RecordDialogProps)
               <DialogTitle>{mode.kind === "add" ? t("zones.form.addTitle") : t("zones.form.editTitle")}</DialogTitle>
               {mode.kind === "edit" ? <DialogDescription>{t("zones.form.fixed")}</DialogDescription> : null}
             </DialogHeader>
-            <RecordForm mode={mode} apex={apex} onClose={onClose} onEdit={onEdit} />
+            <RecordForm mode={mode} {...rest} />
           </>
         )}
       </DialogContent>
@@ -65,12 +72,17 @@ export function RecordDialog({ mode, apex, onClose, onEdit }: RecordDialogProps)
   )
 }
 
-function RecordForm({ mode, apex, onClose, onEdit }: Omit<RecordDialogProps, "mode"> & { mode: RecordDialogMode }) {
+function RecordForm({
+  mode,
+  apex,
+  onClose,
+  onChange,
+  onRowEdit,
+  ttlOf,
+}: Omit<RecordDialogProps, "mode"> & { mode: RecordDialogMode }) {
   const { t } = useTranslation()
   const [fields, setFields] = useState<RecordFields>(() => {
-    if (mode.kind === "add") return { name: "", type: "A", ttl: "", data: "" }
-    const { owner, type, ttl, data } = splitRecord(mode.line.record, apex)
-    return { name: owner, type, ttl, data }
+    return mode.kind === "add" ? { name: "", type: "A", ttl: "", data: "" } : mode.fields
   })
   const [errors, setErrors] = useState<RecordFieldErrors>({})
   const editing = mode.kind === "edit"
@@ -81,7 +93,7 @@ function RecordForm({ mode, apex, onClose, onEdit }: Omit<RecordDialogProps, "mo
 
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const found = recordFieldErrors(fields, !editing)
+    const found = recordFieldErrors(fields, !editing, editing ? undefined : ttlOf(fields.name, fields.type))
     if (Object.values(found).some(Boolean)) {
       setErrors(found)
       // The first field with an error takes the focus.
@@ -89,15 +101,14 @@ function RecordForm({ mode, apex, onClose, onEdit }: Omit<RecordDialogProps, "mo
       document.querySelector<HTMLElement>(`[data-record-field="${first}"]`)?.focus()
       return
     }
-    if (mode.kind === "add") onEdit({ kind: "add", line: newRecordLine(fields, apex) })
-    else {
-      // An edit that changes nothing adds nothing to the draft.
-      const edit = editOfRow(mode.line.record, fields.data, fields.ttl)
-      if (edit !== null) onEdit(edit)
-    }
+    const line = mode.kind === "add" ? newRecordLine(fields, apex) : null
+    if (mode.kind === "add" && line !== null) onChange((draft) => withEdit(draft, { kind: "add", line }))
+    // The data is a change of the row, and the TTL an entry of its set.
+    if (mode.kind === "edit") onRowEdit(mode.line, fields.data, fields.ttl)
     onClose()
   }
 
+  const hint = editing ? null : nameHint(fields.name, apex)
   const example = dataExample(fields.type, apex)
   const dataHelp = (
     <>
@@ -126,6 +137,7 @@ function RecordForm({ mode, apex, onClose, onEdit }: Omit<RecordDialogProps, "mo
             field="name"
             label={t("zones.owner")}
             help={t("zones.form.nameHelp")}
+            hint={hint ? t(hint.key, hint.values) : null}
             value={fields.name}
             onChange={set("name")}
             error={errors.name ? textOf(errors.name, t) : null}
@@ -167,11 +179,13 @@ type TextInputProps = {
   value: string
   onChange: (value: string) => void
   error: string | null
+  // A note under the help, such as the name that the server would get.
+  hint?: string | null
   numeric?: boolean
 }
 
 // A field in the mono face, because names and record data use it.
-function TextInput({ field, label, help, value, onChange, error, numeric = false }: TextInputProps) {
+function TextInput({ field, label, help, value, onChange, error, hint = null, numeric = false }: TextInputProps) {
   const id = useId()
   return (
     <Field data-invalid={error ? true : undefined}>
@@ -189,6 +203,11 @@ function TextInput({ field, label, help, value, onChange, error, numeric = false
         aria-describedby={`${id}-help${error ? ` ${id}-error` : ""}`}
       />
       <FieldDescription id={`${id}-help`}>{help}</FieldDescription>
+      {hint ? (
+        <p role="status" className="text-ochre text-sm font-medium">
+          {hint}
+        </p>
+      ) : null}
       {error ? <FieldError id={`${id}-error`}>{error}</FieldError> : null}
     </Field>
   )

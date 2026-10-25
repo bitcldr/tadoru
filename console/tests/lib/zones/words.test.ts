@@ -9,7 +9,7 @@ import { test } from "node:test"
 import type { ZoneRow } from "../../../lib/api/zones.ts"
 import { DAY_MS } from "../../../lib/hours.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
-import { recordFieldErrors } from "../../../lib/zones/records-draft.ts"
+import { nameHint, recordFieldErrors } from "../../../lib/zones/records-draft.ts"
 import { recordsStep } from "../../../lib/zones/records-outcome.ts"
 import { zoneRows } from "../../../lib/zones/view.ts"
 import { english, wordsTable } from "../../helpers.ts"
@@ -196,6 +196,17 @@ test("the page and the table use the keys of the table", () => {
     "zones.form.ttlSetHelp",
     "zones.form.dataHelp",
     "zones.form.example",
+    "zones.edit.droppedTtl",
+    "zones.edit.emptySet",
+    "zones.edit.waitsKind",
+    "zones.edit.waitsFrozen",
+    "zones.edit.waitsOff",
+    "zones.edit.waitsRole",
+    "zones.edit.droppedOff",
+    "zones.edit.newTtlsTitle",
+    "zones.edit.undoTtlLabel",
+    "zones.edit.reviewSetTtl",
+    "zones.edit.unknownShort",
     "zones.edit.reviewTitle",
     "zones.edit.reviewHelp",
     "zones.edit.reviewAdd",
@@ -272,6 +283,8 @@ test("each key that the checks and the outcomes of a change of records give has 
     ...checks.flatMap((errors) => Object.values(errors).map((phrase) => phrase?.key ?? "")),
     ...steps.flatMap((step) => (step.kind === "saved" ? [step.phrase.key, step.description?.key ?? ""] : [])),
   ].filter(Boolean)
-  assert.equal(new Set(keys).size, 8)
+  keys.push(nameHint("www.home.arpa", "home.arpa.")?.key ?? "")
+  keys.push(recordFieldErrors({ name: "www", type: "A", ttl: "300", data: "192.0.2.1" }, true, 600).ttl?.key ?? "")
+  assert.equal(new Set(keys).size, 10)
   for (const key of keys) assert.equal(typeof english(key), "string", key)
 })

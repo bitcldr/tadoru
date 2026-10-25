@@ -374,32 +374,53 @@ draft as one request (ADR-038).
 +----------------------------------------------------------------------------+
 ```
 
-- The menu of a row has "Edit", "Turn off" or "Turn on", and "Remove" (`recordMenu`). The SOA,
-  an ANAME and the types that a signer makes (RRSIG, NSEC, DNSKEY, NSEC3 and NSEC3PARAM) have no
-  menu, because the route refuses them. "Turn off", "Turn on" and "Remove" go into the draft at
-  once. The review is their question.
-- A row with a change shows its word in gray at its end, and "Undo": "Removed", "Changed",
-  "Turning off" or "Turning on". A removed row is struck through. An edited row strikes the old
-  data or TTL through, and shows the new value under it. A new record is in the list "New
-  records" above the table, as the line that the review sends.
+- The menu of a row has "Edit", "Turn off" and "Remove", or "Turn on" and "Remove" for a record
+  that is off (`recordMenu`). An edit of a record that is off turns it on. The SOA, an ANAME
+  and the types that a signer makes (RRSIG, NSEC, DNSKEY, NSEC3 and NSEC3PARAM) have no menu,
+  because the route refuses them. "Turn off", "Turn on" and "Remove" go into the draft at once.
+  The review is their question.
+- A row with a change shows its word in gray at its end, and "Undo": "Removed", "Changed", "Turning
+  off" or "Turning on". A removed row is struck through. An edited row strikes the old data or TTL
+  through, and shows the new value under it. Each row of a set whose TTL changes shows the new TTL.
+  A new record is in the list "New records" above the table, as the line that the review sends. A
+  new TTL is in the list "New TTLs", with its own "Undo". After "Undo", the focus goes to the menu
+  of the row, or to the heading "New records", or to "Add record" when that list empties.
 - "Add record" opens a dialog with Name, Type, TTL and Data, in the mono face. Type is a select of
   the 21 types that the server writes, SOA left out. An empty TTL takes the TTL of the set, or the
   default of the zone for a new set. `recordFieldErrors` checks for an empty name, a space in the
   name, empty data, and a TTL from 0 to 2,147,483,647. It also checks the final dot of a name in the
-  data of NS, CNAME, DNAME, PTR, MX and SRV. The server checks the rest. "Add to changes" puts the
-  record in the draft.
-- "Edit" opens the same dialog with Name and Type fixed. New data is a removal and an add with no
-  TTL. A new TTL is a `set_ttl` item for the whole set. The help text of TTL says so.
-- The save bar of the forms shows the count, "Discard" and "Review and save". `useUnsaved` gets
-  the count, so the shell asks before it leaves the page.
-- The review lists each change with its verb and its record, the name relative to the zone. An
-  edit adds "New data:" and "New TTL of every record of this name and type:". "Save changes"
-  sends `changeRecords`. The review cannot save while the records load, or past 1000 lines.
+  data of NS, CNAME, DNAME, PTR, MX and SRV. The server checks the rest. A name can end with the
+  name of the zone and have no final dot. Then a note gives the whole name that the server gets
+  (`nameHint`). "Add to changes" puts the record in the draft.
+- "Edit" opens the same dialog with Name and Type fixed, filled from the change that the draft holds
+  for the row, else from the record (`editFields`). New data is a removal and an add with no TTL.
+  Data that differs only in the case of a name, or in the form of an address, is no change
+  (`sameData`). The TTL is an entry of the set in the draft, apart from the changes of its rows
+  (`withRowDialog`, `withSetTtl`). The field starts from the entry, else from the server, and the
+  TTL of the server clears it. The body sends one `set_ttl` item for each entry, and the review
+  shows it once. A read again that shows a row turned off drops the edit of that row, and the review
+  names it with `zones.edit.droppedOff`. After a read of every line, a new TTL of a set that no
+  record serves goes too (`zones.edit.droppedTtl`, `dropStale`). The read can hold every line, with
+  no record of a set with a new TTL that stays served. Then the save waits (`emptySets`,
+  `saveBlock`), with `zones.edit.emptySet` under the entry and in the review. An add at another TTL
+  than the new TTL of its set gets the field error `zones.form.ttlSet`.
+- The save bar of the forms shows the count, "Discard" and "Review and save". `useUnsaved` gets the
+  count, so the shell asks before it leaves the page. A zone that froze or went off cannot take the
+  draft now. The draft keeps its bar with a line by the reason (`draftWaits`):
+  `zones.edit.waitsKind`, `zones.edit.waitsFrozen`, `zones.edit.waitsOff` or `zones.edit.waitsRole`.
+  "Review and save" waits. After a save with no answer, the bar keeps the line
+  `zones.edit.unknownShort` until the next save or a change of the body. "Discard" then reads the
+  records again, because the save can have landed.
+- The review lists each change with its verb and its record, the name relative to the zone. A
+  new record shows its whole name. An edit adds "New data:" and "New TTL of every record of this
+  name and type:". "Save changes" sends `changeRecords`. The review cannot save while the records
+  load, or past 1000 lines. An edit of data takes two lines, a removal and an add.
 - A zone that is off shows its records with no edit control. A line says "Turn the zone on to
   change its records.", with "Turn on" beside it.
-- The code is in `lib/zones/records-draft.ts`, `records-outcome.ts` and `records-review.ts`,
-  `hooks/use-records-save.ts`, and `components/zones/record-actions.tsx`, `record-dialog.tsx`,
-  `new-records.tsx` and `records-review.tsx`.
+- The code is in `lib/zones/records-draft.ts`, `records-outcome.ts`, `records-review.ts` and
+  `records-save.ts`, `hooks/use-records-save.ts`, and `components/zones/record-actions.tsx`,
+  `record-dialog.tsx`, `new-records.tsx` and `records-review.tsx`. `records-save.ts` holds the
+  state around a save as pure functions, and the hook runs their effects.
 
 `recordsStep(outcome, name, origins)` gives what the page does with each answer. The key rule
 is `recordsPendingAfter` (ADR-038).
@@ -583,8 +604,19 @@ the zone.
 | `zones.edit.newTtl`            | New TTL of every record of this name and type:                                                                                                        |
 | `zones.edit.unknown`           | The server did not say whether it saved the changes. Click "Save changes" to ask again. The same request cannot apply twice.                          |
 | `zones.edit.noTag`             | The records are still loading. Save when they have loaded.                                                                                            |
-| `zones.edit.tooMany`           | One save takes at most 1000 changes. Undo some of them, then save.                                                                                    |
+| `zones.edit.tooMany`           | One save sends at most 1000 lines, and an edit of a record takes two. Undo some changes, then save.                                                   |
 | `zones.edit.moved`             | The records changed since you read them. They are read again. Check your changes, then save again.                                                    |
+| `zones.edit.unknownShort`      | The server did not say whether it saved these changes.                                                                                                |
+| `zones.edit.waitsFrozen`       | These changes wait. Thaw the zone to save them.                                                                                                       |
+| `zones.edit.waitsOff`          | These changes wait. Turn the zone on to save them.                                                                                                    |
+| `zones.edit.waitsRole`         | Your role can no longer change records. Ask an operator.                                                                                              |
+| `zones.edit.droppedOff`        | {{record}} was turned off by another change, so its edit is dropped.                                                                                  |
+| `zones.edit.newTtlsTitle`      | New TTLs                                                                                                                                              |
+| `zones.edit.undoTtlLabel`      | Undo the TTL of {{set}}                                                                                                                               |
+| `zones.edit.reviewSetTtl`      | Set the TTL of                                                                                                                                        |
+| `zones.edit.droppedTtl`        | No record of {{set}} is served now, so its new TTL is dropped.                                                                                        |
+| `zones.edit.emptySet`          | No record of {{set}} stays, so its new TTL cannot apply. Undo the TTL or a removal.                                                                   |
+| `zones.edit.waitsKind`         | These changes wait. This kind of zone takes no change of records.                                                                                     |
 | `zones.form.addTitle`          | Add a record                                                                                                                                          |
 | `zones.form.editTitle`         | Edit a record                                                                                                                                         |
 | `zones.form.fixed`             | To change the name or the type, remove the record and add a new one.                                                                                  |
@@ -600,6 +632,8 @@ the zone.
 | `zones.form.ttlNumber`         | Enter a whole number of seconds, from 0 to 2147483647.                                                                                                |
 | `zones.form.dataEmpty`         | Enter the data of the record.                                                                                                                         |
 | `zones.form.dataName`          | Write the name in the data with a final dot.                                                                                                          |
+| `zones.form.nameDoubled`       | This name becomes {{name}}. End it with a dot to keep it as it is.                                                                                    |
+| `zones.form.ttlSet`            | Your changes give this name and type the TTL {{ttl}}. Leave TTL empty, or write {{ttl}}.                                                              |
 
 ## Tasks
 
