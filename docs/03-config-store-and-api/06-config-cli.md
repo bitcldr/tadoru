@@ -143,7 +143,9 @@ work with one running: they send the change over the socket, and the kernel's pe
 credential is what proves them (ADR-025). The paragraph below is what the first version
 did, before that path existed. A change while the server ran was
 refused with a message saying to stop it or to edit the file and let the watcher
-pick the edit up. `show` and `validate` work either way, because neither writes.
+pick the edit up. `show` and `validate` work either way, because neither writes. With a server
+running, `validate` sends `server.toml` and `node.toml` to its dry run, and reads a file alone
+where no server answers (`10-web-console/03-settings-forms.md`, "A dry run").
 
 The lock is not the config manager's mutex, which lives inside one process and
 cannot be held across a socket. It is a lock on the state root: a SQLite write
@@ -172,9 +174,10 @@ permissions on the state root are what keep it out of reach.
 
 Three things, found by review and written down rather than papered over.
 
-`validate` checks one file. The write path checks the **set**: the total size, the
-number of files, how deep the tree is. So a file can pass here and be refused
-there, and the message then names the set rather than the file.
+`validate` of a file read alone checks one file. The write path checks the **set**: the total
+size, the number of files, how deep the tree is. So a file can pass here and be refused
+there, and the message then names the set rather than the file. The dry run of a running server
+checks the set for `server.toml` and `node.toml`, except the bind of a listener.
 
 `show` takes no lock and writes nothing: it reads the pointer and the generation
 directory. It prints what the running generation says. Two settings need a restart to

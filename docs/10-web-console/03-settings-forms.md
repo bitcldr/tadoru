@@ -29,8 +29,9 @@ also refuses `null`.
 No route puts a setting back to its default (gap C6). Only a `PUT` of the whole file without the key
 does it, and the console edits in forms (console ADR-008).
 
-The command line checks a file before it sends it, and the API does not (gap C5). So a form shows a
-refused value only after "Save changes", and the refusal spends a revision number.
+The command line checks a file before it sends it, and the API did not (gap C5). So a form showed a
+refused value only after "Save changes", and the refusal spent a revision number. The dry run below
+closes that gap.
 
 Four changes of `node.toml` wait for a restart. `GET /api/node` then gives the new value while the
 process serves the old one, and nothing says so (gap C7). For `udp_workers` and
@@ -660,7 +661,7 @@ nothing. The answer and the manual say so.
 - **Role:** `operator` or `admin`, through `auth::writer_or_socket`. These are configuration
   routes, and ADR-025 point 1 admits the kernel's word on the configuration routes as a group, so
   the socket counts here with no new decision. That serves `tadoru config validate` against a
-  running server, which today checks one file alone (gap C5). A session must echo its forgery
+  running server, which checked one file alone before (gap C5). A session must echo its forgery
   token. A dry run takes the lock of the write path, and another site must not make the server
   spend it.
 - **Body:** a JSON object, which is checked as the `PATCH` of the same file builds it. Or the whole
@@ -827,7 +828,7 @@ the build. It also updates the manual page that names the route or the setting.
       result of a change of records (`owed_zones()` is not empty), so the console can call it
       provisional. Tests: the route pairs of the Testing table: the 403s, the socket 200, the text
       body, and no new row in `/api/revisions`. (#332)
-- [ ] `tadoru config validate` asks a running server through the dry run, and reads the file alone
+- [x] `tadoru config validate` asks a running server through the dry run, and reads the file alone
       when no server answers. `manual/cli.md` says so. (#332)
 - [ ] The pinned console uses the schema, `null`, the arrays of tables and the dry run (needs a
       console release that does). The browser check of `01-console-listener.md` covers it.

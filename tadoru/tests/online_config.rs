@@ -361,6 +361,120 @@ fn edit_lands_while_the_server_runs() {
     assert_eq!(shown.trim(), "7", "show said: {shown}");
 }
 
+/// `validate` asks the running server, which checks the file against the configuration that runs,
+/// and the answer says so. A file that the server refuses fails, and with the server stopped the
+/// same command reads the file alone and says that too.
+#[test]
+fn validate_asks_the_running_server() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let (config, runtime) = roots(dir.path());
+    let server = start(dir.path(), &runtime);
+
+    // The file that runs is a change that makes no revision.
+    let running = config.join("server.toml");
+    let (ok, said) = run(
+        dir.path(),
+        &runtime,
+        &["config", "validate", running.to_str().expect("a path")],
+    );
+    assert!(ok, "{said}");
+    assert!(
+        said.contains("valid. The running server checked it against revision"),
+        "{said}"
+    );
+    assert!(
+        said.contains("runs this already, so applying it makes no revision"),
+        "{said}"
+    );
+    assert!(said.contains("The check binds no listener"), "{said}");
+
+    // Another count of workers waits for a restart, and the answer names it.
+    let elsewhere = dir.path().join("new");
+    std::fs::create_dir_all(&elsewhere).expect("the directory can be made");
+    let node = std::fs::read_to_string(config.join("node.toml")).expect("node.toml");
+    let changed = elsewhere.join("node.toml");
+    std::fs::write(&changed, format!("{node}udp_workers = 3\n")).expect("node.toml can be written");
+    let (ok, said) = run(
+        dir.path(),
+        &runtime,
+        &[
+            "config",
+            "validate",
+            changed.to_str().expect("a path"),
+            "--json",
+        ],
+    );
+    assert!(ok, "{said}");
+    let answer: serde_json::Value = serde_json::from_str(said.trim()).expect("one JSON document");
+    assert_eq!(answer["checked_by"], "server", "{answer}");
+    assert_eq!(answer["valid"], true, "{answer}");
+    assert_eq!(answer["unchanged"], false, "{answer}");
+    assert_eq!(answer["listeners_bound"], false, "{answer}");
+    assert_eq!(
+        answer["waits_for_restart"],
+        serde_json::json!(["udp_workers"]),
+        "{answer}"
+    );
+
+    // A refusal fails, and names the file that was sent.
+    let refused = elsewhere.join("server.toml");
+    std::fs::write(&refused, "max_retries = 900\n").expect("server.toml can be written");
+    let (ok, said) = run(
+        dir.path(),
+        &runtime,
+        &["config", "validate", refused.to_str().expect("a path")],
+    );
+    assert!(!ok, "{said}");
+    assert!(said.contains(&refused.display().to_string()), "{said}");
+    assert!(said.contains("max_retries"), "{said}");
+    assert!(said.contains("The running server refused"), "{said}");
+
+    // A forward to this node's own listener: the running server refuses it, and `--alone` reads
+    // the file alone, where nothing says which node it is for.
+    let listen = node
+        .lines()
+        .find_map(|line| line.strip_prefix("listen = [\""))
+        .and_then(|rest| rest.split('"').next())
+        .expect("the listener of the test")
+        .to_string();
+    let forward = elsewhere.join("forward").join("server.toml");
+    std::fs::create_dir_all(forward.parent().expect("a directory")).expect("the directory");
+    std::fs::write(
+        &forward,
+        format!("[[forward]]\nsuffix = \"home.lan\"\nto = [\"{listen}\"]\n"),
+    )
+    .expect("server.toml can be written");
+    let path = forward.to_str().expect("a path");
+    let (ok, said) = run(dir.path(), &runtime, &["config", "validate", path]);
+    assert!(!ok, "{said}");
+    assert!(said.contains("The running server refused"), "{said}");
+    let (ok, said) = run(
+        dir.path(),
+        &runtime,
+        &["config", "validate", "--alone", path],
+    );
+    assert!(ok, "{said}");
+    assert!(
+        said.contains("valid. Read alone, because --alone asks for that"),
+        "{said}"
+    );
+
+    // With the server stopped, the same file is read alone.
+    drop(server);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let _ = std::fs::remove_file(runtime.join("api.sock"));
+    let (ok, said) = run(
+        dir.path(),
+        &runtime,
+        &["config", "validate", changed.to_str().expect("a path")],
+    );
+    assert!(ok, "{said}");
+    assert!(
+        said.contains("valid. Read alone, because no server answers on"),
+        "{said}"
+    );
+}
+
 /// With no server, the same commands do the work themselves.
 ///
 /// The fallback is the older path, and this is what keeps it working: a change here has
