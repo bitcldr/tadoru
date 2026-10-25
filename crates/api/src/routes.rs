@@ -4883,6 +4883,13 @@ pub struct Revision {
     /// and the row does not say `failed`. A fact of the moment of the read, not a promise: a prune
     /// can delete the directory before the rollback, which then answers 422.
     pub restorable: bool,
+    /// The files that the revision changed, and the settings of each, by name and with no value.
+    /// A refused change has it too: what it tried to change. Absent for a row recorded by a
+    /// version before 10.04, for a change refused before it built a set of files (such as a stale
+    /// `If-Match`), and where the server could not record it, which it logs as a warning.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub changed: Option<config::changes::Changes>,
 }
 
 /// What `GET /api/revisions` asks for: one page of the history.
@@ -4939,7 +4946,7 @@ impl RevisionPage {
     tag = "revisions",
     params(RevisionPage),
     responses(
-        (status = 200, body = Vec<Revision>, description = "One page of the history, newest first. A refused change is here too, with the reason. An empty array is the end of the history", example = json!([{"revision": 2, "command": "api:2644e6b680cedf4d73fba923", "summary": "set max_retries to 4 in server.toml", "origin": "api", "actor": "alice", "state": "activated", "at": 1789137416, "tag": "\"2.4f1c09a2be57d3e8106fa9c4d2b0e771\"", "running": true, "restorable": false}])),
+        (status = 200, body = Vec<Revision>, description = "One page of the history, newest first. A refused change is here too, with the reason. An empty array is the end of the history", example = json!([{"revision": 2, "command": "api:2644e6b680cedf4d73fba923", "summary": "set max_retries to 4 in server.toml", "origin": "api", "actor": "alice", "state": "activated", "at": 1789137416, "tag": "\"2.4f1c09a2be57d3e8106fa9c4d2b0e771\"", "running": true, "restorable": false, "changed": {"files": [{"file": "server.toml", "change": "replaced", "settings": ["max_retries"]}]}}])),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "`before` is not a revision, or `limit` is not a number from 1 to 1000"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the history failed, or the listing of the kept configurations did not read (`storage`). A listing that fails is never a page where every row reads `restorable` false"),
@@ -5005,6 +5012,7 @@ async fn revisions(
                         && kept.binary_search(&revision).is_ok()
                         && revision != running
                         && row.state != tadoru_core::CommandState::Failed;
+                    let changed = changed_of(&row);
                     Some(Revision {
                         tag: tag.as_ref().map(crate::entity_tag::header),
                         revision,
@@ -5017,6 +5025,7 @@ async fn revisions(
                         at: row.received_at,
                         running: revision == running,
                         restorable,
+                        changed,
                     })
                 })
                 .collect();
@@ -5036,6 +5045,23 @@ async fn revisions(
             error.to_string(),
         )
         .into_response(),
+    }
+}
+
+/// What the row of a command says that it changed. A text that does not read gives none, with a
+/// warning, so one row does not fail the page.
+fn changed_of(row: &state::Recorded) -> Option<config::changes::Changes> {
+    let text = row.changes.as_deref()?;
+    match config::changes::Changes::from_text(text) {
+        Ok(changes) => Some(changes),
+        Err(error) => {
+            tracing::warn!(
+                command = %row.id,
+                %error,
+                "what a revision changed does not read, so its row says nothing"
+            );
+            None
+        }
     }
 }
 
@@ -8156,6 +8182,32 @@ mod tests {
         );
         let (status, body) = call(&router, get("/api/revisions")).await;
         assert_eq!(status, StatusCode::OK, "control: {body}");
+    }
+
+    /// Each row names what it changed, a refused one too, by file and setting. A row whose ledger
+    /// holds nothing for it, as a row from before migration 16, has no `changed` key, not `null`.
+    #[tokio::test]
+    async fn each_row_names_what_it_changed() {
+        let (dir, router, _) = served();
+        call(&router, patch(r#"{"max_retries":3}"#)).await;
+        call(&router, patch(r#"{"max_retries":900}"#)).await;
+        let rows = history_by_revision(&router).await;
+        let named = serde_json::json!({"files": [
+            {"file": "server.toml", "change": "replaced", "settings": ["max_retries"]}
+        ]});
+        let refused = rows.values().find(|row| row["state"] == "failed").unwrap();
+        assert_eq!(refused["changed"], named, "{refused:?}");
+        let running = rows.values().find(|row| row["running"] == true).unwrap();
+        assert_eq!(running["changed"], named, "{running:?}");
+
+        let ledger = state::ControlStore::open(&dir.path().join("state")).unwrap();
+        ledger
+            .lock_for_tests()
+            .execute("UPDATE commands SET changes = NULL", [])
+            .unwrap();
+        let (status, body) = call(&router, get("/api/revisions")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(!body.contains("changed"), "{body}");
     }
 
     /// The state and the record of a row decide too: a kept row that says `failed` reads false,
