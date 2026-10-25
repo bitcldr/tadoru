@@ -483,6 +483,37 @@ the zone.
 | `zones.aname.stateOf.missing`  | Missing                                                                                                                                               |
 | `zones.aname.stateOf.pending`  | Pending                                                                                                                                               |
 | `zones.aname.stateOf.other`    | {{state}}                                                                                                                                             |
+| `zones.edit.add`               | Add record                                                                                                                                            |
+| `zones.edit.actions`           | More actions for {{record}}                                                                                                                           |
+| `zones.edit.edit`              | Edit                                                                                                                                                  |
+| `zones.edit.remove`            | Remove                                                                                                                                                |
+| `zones.edit.removed`           | Removed                                                                                                                                               |
+| `zones.edit.changed`           | Changed                                                                                                                                               |
+| `zones.edit.turningOff`        | Turning off                                                                                                                                           |
+| `zones.edit.turningOn`         | Turning on                                                                                                                                            |
+| `zones.edit.undo`              | Undo                                                                                                                                                  |
+| `zones.edit.undoLabel`         | Undo the change of {{record}}                                                                                                                         |
+| `zones.edit.newTitle`          | New records                                                                                                                                           |
+| `zones.edit.turnOnFirst`       | Turn the zone on to change its records.                                                                                                               |
+| `zones.edit.saved`             | Changes saved to {{name}}, serial {{serial}}                                                                                                          |
+| `zones.edit.inEffect_one`      | {{count}} change was in effect already.                                                                                                               |
+| `zones.edit.inEffect`          | {{count}} changes were in effect already.                                                                                                             |
+| `zones.edit.unchanged`         | {{name}} already had these records. Nothing changed.                                                                                                  |
+| `zones.form.addTitle`          | Add a record                                                                                                                                          |
+| `zones.form.editTitle`         | Edit a record                                                                                                                                         |
+| `zones.form.fixed`             | To change the name or the type, remove the record and add a new one.                                                                                  |
+| `zones.form.nameHelp`          | Write @ for the zone itself, a name in the zone such as www, or a whole name with a final dot.                                                        |
+| `zones.form.ttlHelp`           | In seconds. Leave it empty to use the TTL of the other records of this name and type. A new name and type gets the default of the zone.               |
+| `zones.form.ttlSetHelp`        | In seconds. Every record of this name and type takes this TTL.                                                                                        |
+| `zones.form.dataHelp`          | Write the data as in a zone file.                                                                                                                     |
+| `zones.form.example`           | For example:                                                                                                                                          |
+| `zones.form.dataNameHelp`      | Write each name with a final dot.                                                                                                                     |
+| `zones.form.addToChanges`      | Add to changes                                                                                                                                        |
+| `zones.form.nameEmpty`         | Enter a name.                                                                                                                                         |
+| `zones.form.nameSpace`         | A name has no spaces.                                                                                                                                 |
+| `zones.form.ttlNumber`         | Enter a whole number of seconds, from 0 to 2147483647.                                                                                                |
+| `zones.form.dataEmpty`         | Enter the data of the record.                                                                                                                         |
+| `zones.form.dataName`          | Write the name in the data with a final dot.                                                                                                          |
 
 ## Tasks
 

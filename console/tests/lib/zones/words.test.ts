@@ -9,6 +9,8 @@ import { test } from "node:test"
 import type { ZoneRow } from "../../../lib/api/zones.ts"
 import { DAY_MS } from "../../../lib/hours.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
+import { recordFieldErrors } from "../../../lib/zones/records-draft.ts"
+import { recordsStep } from "../../../lib/zones/records-outcome.ts"
 import { zoneRows } from "../../../lib/zones/view.ts"
 import { english, wordsTable } from "../../helpers.ts"
 
@@ -66,6 +68,9 @@ test("the page and the table use the keys of the table", () => {
     "components/zones/zone-menu.tsx",
     "components/zones/thaw-dialog.tsx",
     "components/zones/replace-dialog.tsx",
+    "components/zones/record-actions.tsx",
+    "components/zones/record-dialog.tsx",
+    "components/zones/new-records.tsx",
     "hooks/use-remove-zone.ts",
     "hooks/use-zone-change.ts",
     "lib/zones/change.ts",
@@ -168,6 +173,28 @@ test("the page and the table use the keys of the table", () => {
     "zones.replaced",
     "zones.replaceStale",
     "zones.replaceUnknown",
+    "zones.edit.add",
+    "zones.edit.actions",
+    "zones.edit.edit",
+    "zones.edit.remove",
+    "zones.edit.removed",
+    "zones.edit.changed",
+    "zones.edit.turningOff",
+    "zones.edit.turningOn",
+    "zones.edit.undo",
+    "zones.edit.undoLabel",
+    "zones.edit.newTitle",
+    "zones.edit.turnOnFirst",
+    "zones.form.addTitle",
+    "zones.form.editTitle",
+    "zones.form.fixed",
+    "zones.form.nameHelp",
+    "zones.form.ttlHelp",
+    "zones.form.ttlSetHelp",
+    "zones.form.dataHelp",
+    "zones.form.example",
+    "zones.form.dataNameHelp",
+    "zones.form.addToChanges",
   ]
   for (const key of used) {
     assert.ok(source.includes(`"${key}"`), `the page does not use ${key}`)
@@ -212,4 +239,23 @@ test("each key that the rows of the list give has a text", () => {
   for (const phrase of phrases) {
     assert.equal(typeof english(phrase.key), "string", phrase.key)
   }
+})
+
+test("each key that the checks and the outcomes of a change of records give has a text", () => {
+  const checks = [
+    recordFieldErrors({ name: "", type: "A", ttl: "x", data: "" }),
+    recordFieldErrors({ name: "a b", type: "CNAME", ttl: "", data: "nas" }),
+  ]
+  const lines = { add: ["applied" as const, "in_effect" as const], remove: [], turn_off: [], turn_on: [], set_ttl: [] }
+  const answer = { command: "records:a:b", serial: 2, outcomes: lines }
+  const steps = [
+    recordsStep({ kind: "saved", answer: { ...answer, result: "applied" } }, "home.arpa", []),
+    recordsStep({ kind: "saved", answer: { ...answer, result: "unchanged" } }, "home.arpa", []),
+  ]
+  const keys = [
+    ...checks.flatMap((errors) => Object.values(errors).map((phrase) => phrase?.key ?? "")),
+    ...steps.flatMap((step) => (step.kind === "saved" ? [step.phrase.key, step.description?.key ?? ""] : [])),
+  ].filter(Boolean)
+  assert.equal(new Set(keys).size, 8)
+  for (const key of keys) assert.equal(typeof english(key), "string", key)
 })
