@@ -150,7 +150,7 @@ the design of each stays in `05-dynamic-updates.md`.
       holds every type of record that `dns-proto` reads, flipped and sealed again. Each runs after
       the right sequence and after a wrong one. A test of the names in the data of each type, compressed.
       Seeds of a change of a thousand short records.
-- [ ] The decoded size, 3 of 5: `Frames` keeps no record. A frame gives its sequence, its checksum,
+- [x] The decoded size, 3 of 5: `Frames` keeps no record. A frame gives its sequence, its checksum,
       its offset and its octets, so the reader of frames holds one frame and one record. The lists
       of `journal::read` grow as records decode, and take no size from a count of the frame. Tests
       of the memory of both readers, each with its control, on records of the worst shape too. The

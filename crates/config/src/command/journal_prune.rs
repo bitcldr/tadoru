@@ -388,10 +388,10 @@ impl ConfigManager {
         let mut frames = zone::journal::Frames::new(source, start, header.base);
         let mut octets = 0;
         while let Ok(Some(frame)) = frames.next_frame() {
-            if frame.transaction.sequence > base {
+            if frame.sequence > base {
                 break;
             }
-            if frame.transaction.sequence > file_base {
+            if frame.sequence > file_base {
                 octets += u64::try_from(frame.octets.len()).unwrap_or(u64::MAX);
             }
         }

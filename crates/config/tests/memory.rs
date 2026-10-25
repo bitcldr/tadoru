@@ -6,7 +6,8 @@
 //! of an unchanged command copied the running set to compare it, and a read of one running file
 //! read the whole generation for it.
 //!
-//! How each case is measured, with its control, is in `src/peak.rs`, which this file includes.
+//! How each case is measured, with its control, is in `crates/zone/tests/support/peak.rs`, which
+//! this file includes.
 //! Linux only, because `/proc` is. The case of the update of a zone is in the tests of
 //! `command::updates`, which can make a zone that the update path holds.
 #![cfg(target_os = "linux")]
@@ -14,7 +15,7 @@
 
 use std::path::{Path, PathBuf};
 
-#[path = "../src/peak.rs"]
+#[path = "../../zone/tests/support/peak.rs"]
 mod peak;
 use peak::{MISSED, can_measure, child_step, in_a_child, peak_of, report};
 
