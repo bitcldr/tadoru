@@ -546,13 +546,17 @@ pub fn zone(
             what: ZoneJournalCommand::Remake { zone },
         } => (
             "journal remake",
-            roots().and_then(|roots| remake_journal(&roots, &zone)),
+            roots()
+                .and_then(|roots| remake_journal(&roots, &zone))
+                .map(|said| print!("{said}")),
         ),
         ZoneCommand::Journal {
             what: ZoneJournalCommand::Cut { zone, at },
         } => (
             "journal cut",
-            roots().and_then(|roots| cut_journal(&roots, &zone, at)),
+            roots()
+                .and_then(|roots| cut_journal(&roots, &zone, at))
+                .map(|said| print!("{said}")),
         ),
     };
     match outcome {
@@ -1883,21 +1887,49 @@ fn turned(
     ))
 }
 
-/// What a journal command that failed in its steps says. A step that failed leaves what the steps
-/// before it made, and the next run finishes it. A refusal or an unreadable ledger made nothing.
-fn made_error(error: config::JournalCommandError) -> String {
-    match error {
-        config::JournalCommandError::Unfinished(_) | config::JournalCommandError::Failed(_) => {
-            format!("{error}. Run this again, which finishes what this run made")
+/// What a journal command that failed in its steps says, with `said`, the lines that it gives
+/// once it is made: what it drops and the commands that wait.
+///
+/// - A write of the new journal that failed recorded nothing, so the next run decides afresh, and
+///   nothing is dropped yet (plan pass CBP-003).
+/// - A record of the ledger that failed may hold the work or not, so the next run finishes it or
+///   decides afresh (review RCB-001).
+/// - A move of a journal after the record leaves what the steps before it made, and the next run
+///   finishes it.
+/// - A record in place that failed leaves the new journal in place, and the ledger may hold the
+///   record or not, so a run again or a start records it where the ledger did not (review
+///   RCBC-001).
+///
+/// The last three give the lines, because the run that finishes recorded work names only the new
+/// journal and the point (review RCB-002). A refusal or an unreadable ledger made nothing.
+fn made_error(error: config::JournalCommandError, said: &[String]) -> String {
+    let then = |words: &str| format!("{error}. {words}:\n{}", said.join("\n"));
+    match &error {
+        config::JournalCommandError::Unmade(_) => {
+            format!("{error}. Nothing was recorded, so a run again decides it afresh")
         }
-        other => other.to_string(),
+        config::JournalCommandError::Uncertain(_) => then(
+            "The ledger may not have recorded it, so a run again finishes it or decides it \
+             afresh. Where a run again finishes it",
+        ),
+        config::JournalCommandError::Unfinished(_) | config::JournalCommandError::Failed(_) => {
+            then("Run this again, which finishes what this run made, and then")
+        }
+        config::JournalCommandError::Placed(_) => then(
+            "The new journal is in place. Run this again or start the server, which records it \
+             in place where the ledger did not. Now that it is in place",
+        ),
+        config::JournalCommandError::Refused(_) | config::JournalCommandError::Unreadable(_) => {
+            error.to_string()
+        }
     }
 }
 
-/// `zone journal remake`: decide the remake of the journal of a zone, make it, and say what it
-/// dropped, with the server stopped. A run that finds a remake that an earlier writer left
-/// unfinished finishes it and makes no other.
-fn remake_journal(roots: &Roots, zone: &str) -> Result<(), String> {
+/// `zone journal remake`: decide the remake of the journal of a zone, make it, and give what it
+/// says, with the server stopped. What it dropped comes only once the journal is made (plan pass
+/// CBP-003). A run that finds a remake that an earlier writer left unfinished finishes it and
+/// makes no other.
+fn remake_journal(roots: &Roots, zone: &str) -> Result<String, String> {
     let id = zone_id(zone)?;
     let _claim = claim(roots, ZONE_JOURNAL_WAY_OUT)?;
     let manager = open(roots)?;
@@ -1909,12 +1941,11 @@ fn remake_journal(roots: &Roots, zone: &str) -> Result<(), String> {
         .map_err(|error| error.to_string())?
     {
         config::RemakeDecision::Finished { journal } => {
-            println!(
+            return Ok(format!(
                 "an earlier writer made the journal of zone {id} again as journal {}, and this \
-                 run finished it. Start the server",
+                 run finished it. Start the server\n",
                 hex(&journal)
-            );
-            return Ok(());
+            ));
         }
         config::RemakeDecision::Remake(remake) => remake,
     };
@@ -1935,44 +1966,47 @@ fn remake_journal(roots: &Roots, zone: &str) -> Result<(), String> {
         summary: &summary,
         now,
     };
-    match gone {
+    let mut said = vec![match gone {
         config::Gone::PastTheFloor { count } => {
-            println!("{count} updates of zone {id} that the server knew past its files are gone")
+            format!("{count} updates of zone {id} that the server knew past its files are gone")
         }
         config::Gone::Replaced {
             journal,
             highest: Some(highest),
-        } => println!(
+        } => format!(
             "journal {} of zone {id} is replaced, which the server knew up to update {highest}",
             hex(&journal)
         ),
         config::Gone::Replaced {
             journal,
             highest: None,
-        } => println!(
+        } => format!(
             "journal {} of zone {id} is replaced, of which the server knew no update",
             hex(&journal)
         ),
-        config::Gone::Nothing => println!("zone {id} had no journal, so none is replaced"),
-    }
-    for command in &waiting {
-        println!(
+        config::Gone::Nothing => format!("zone {id} had no journal, so none is replaced"),
+    }];
+    said.extend(waiting.iter().map(|command| {
+        format!(
             "command {command} waits for zone {id}. The remake leaves it to the next start, \
              which reads it against the new journal"
-        );
-    }
-    let journal = manager.make_remake(remake, &command).map_err(made_error)?;
-    println!(
+        )
+    }));
+    let journal = manager
+        .make_remake(remake, &command)
+        .map_err(|error| made_error(error, &said))?;
+    said.push(format!(
         "made the journal of zone {id} again as journal {}. Start the server",
         hex(&journal)
-    );
-    Ok(())
+    ));
+    Ok(said.join("\n") + "\n")
 }
 
-/// `zone journal cut`: decide the cut of the journal of a zone, make it, and say what it
-/// dropped, with the server stopped. A run that finds a cut that an earlier writer left unfinished
-/// finishes it and makes no other.
-fn cut_journal(roots: &Roots, zone: &str, at: Option<u64>) -> Result<(), String> {
+/// `zone journal cut`: decide the cut of the journal of a zone, make it, and give what it says,
+/// with the server stopped. What it dropped comes only once the journal is made (plan pass
+/// CBP-003). A run that finds a cut that an earlier writer left unfinished finishes it and makes no
+/// other.
+fn cut_journal(roots: &Roots, zone: &str, at: Option<u64>) -> Result<String, String> {
     let id = zone_id(zone)?;
     let _claim = claim(roots, ZONE_JOURNAL_WAY_OUT)?;
     let manager = open(roots)?;
@@ -1984,12 +2018,11 @@ fn cut_journal(roots: &Roots, zone: &str, at: Option<u64>) -> Result<(), String>
         .map_err(|error| error.to_string())?
     {
         config::CutDecision::Finished { journal, at } => {
-            println!(
+            return Ok(format!(
                 "an earlier writer cut the journal of zone {id}, and this run finished it. \
-                 Journal {} is in place, cut at update {at}. Start the server",
+                 Journal {} is in place, cut at update {at}. Start the server\n",
                 hex(&journal)
-            );
-            return Ok(());
+            ));
         }
         config::CutDecision::Cut(cut) => cut,
     };
@@ -2009,19 +2042,23 @@ fn cut_journal(roots: &Roots, zone: &str, at: Option<u64>) -> Result<(), String>
         summary: &summary,
         now,
     };
-    println!("{gone} updates of zone {id} past update {point} are gone");
-    for command in &waiting {
-        println!(
+    let mut said = vec![format!(
+        "{gone} updates of zone {id} past update {point} are gone"
+    )];
+    said.extend(waiting.iter().map(|command| {
+        format!(
             "command {command} waits for zone {id}. The cut leaves it to the next start, \
              which reads it against the new journal"
-        );
-    }
-    let journal = manager.make_cut(cut, &command).map_err(made_error)?;
-    println!(
+        )
+    }));
+    let journal = manager
+        .make_cut(cut, &command)
+        .map_err(|error| made_error(error, &said))?;
+    said.push(format!(
         "cut the journal of zone {id} at update {point} as journal {}. Start the server",
         hex(&journal)
-    );
-    Ok(())
+    ));
+    Ok(said.join("\n") + "\n")
 }
 
 /// A zone id, or a sentence about why the text is not one.
@@ -12001,6 +12038,237 @@ mod tests {
         assert_ne!(rows[0].id, rows[1].id);
         for row in rows {
             assert_eq!(row.origin, config::ChangeOrigin::Api { user: whoami() });
+        }
+    }
+
+    /// A root whose zone `home-arpa` takes the journal command `case`: a cut of a damaged
+    /// journal, or a remake of a zone with no journal.
+    fn journal_command_root(case: &str) -> (tempfile::TempDir, Roots) {
+        let (dir, roots) = adopted();
+        match case {
+            "cut" => damaged_journal(&roots, "home-arpa", "home.arpa"),
+            _ => {
+                let file = zone_file(&dir, "home.zone", ZONE);
+                import_zone(&roots, "home-arpa", Some("home.arpa"), &file).unwrap();
+            }
+        }
+        (dir, roots)
+    }
+
+    /// The journal command `case` on zone `home-arpa`, as the command line runs it.
+    fn run_journal_command(roots: &Roots, case: &str) -> Result<String, String> {
+        match case {
+            "cut" => cut_journal(roots, "home-arpa", None),
+            _ => remake_journal(roots, "home-arpa"),
+        }
+    }
+
+    /// The audit rows of the journal command `case`.
+    fn journal_command_rows(roots: &Roots, case: &str) -> usize {
+        let control = state::ControlStore::open(&roots.state.path).unwrap();
+        let audit = control.audit(0, 10).unwrap();
+        audit
+            .iter()
+            .filter(|row| row.summary.starts_with(&format!("zone journal {case}")))
+            .count()
+    }
+
+    /// The first line that the journal command `case` of [`journal_command_root`] says once it is
+    /// made, what it drops, and the start of its last line.
+    fn journal_command_lines(case: &str) -> (&'static str, &'static str) {
+        match case {
+            "cut" => (
+                "1 updates of zone home-arpa past update 2 are gone",
+                "cut the journal of zone home-arpa at update 2 as journal ",
+            ),
+            _ => (
+                "zone home-arpa had no journal, so none is replaced",
+                "made the journal of zone home-arpa again as journal ",
+            ),
+        }
+    }
+
+    /// The id of the journal that the file `name` of zone `home-arpa` holds, in hexadecimal.
+    fn journal_id_of(roots: &Roots, name: &str) -> String {
+        let bytes = std::fs::read(roots.state.path.join("zones/home-arpa").join(name)).unwrap();
+        let (header, _) = zone::journal::Header::read(&bytes).unwrap();
+        header
+            .id
+            .octets()
+            .iter()
+            .map(|octet| format!("{octet:02x}"))
+            .collect()
+    }
+
+    /// A cut or a remake whose new journal fails at its write records nothing, and says that a run
+    /// again decides afresh. It says nothing of what is gone, because nothing is. The run again
+    /// works, and says what it dropped before its last line (plan pass CBP-003).
+    #[test]
+    fn a_journal_command_whose_new_journal_fails_records_nothing() {
+        for case in ["cut", "remake"] {
+            let (_dir, roots) = journal_command_root(case);
+            config::fail_next_new_journal_for_tests();
+            let error = run_journal_command(&roots, case).expect_err("the new journal fails");
+            let words = format!("the {case} of zone home-arpa could not write its new journal: ");
+            assert!(error.starts_with(&words), "{case}: {error}");
+            assert!(
+                error.ends_with("Nothing was recorded, so a run again decides it afresh"),
+                "{case}: {error}"
+            );
+            let new = roots.state.path.join("zones/home-arpa/updates.jnl.new");
+            assert!(!new.exists(), "{case}");
+            assert_eq!(journal_command_rows(&roots, case), 0, "{case}");
+            let said = run_journal_command(&roots, case).unwrap();
+            let lines: Vec<&str> = said.lines().collect();
+            let (first, last) = journal_command_lines(case);
+            assert_eq!(lines.first(), Some(&first), "{case}: {said}");
+            assert!(
+                lines.last().is_some_and(|line| line.starts_with(last)),
+                "{case}: {said}"
+            );
+            assert_eq!(journal_command_rows(&roots, case), 1, "{case}");
+        }
+    }
+
+    /// A cut or a remake whose record in the ledger fails, inside its transaction and before its
+    /// commit, says that the ledger may not hold it, so a run again finishes it or decides
+    /// afresh, and what it drops where a run again finishes it. No row holds it, and the new
+    /// journal stays in `updates.jnl.new`. The run again moves that file to
+    /// `updates.jnl.replaced`, decides afresh, says what it drops, and records one row (review
+    /// RCB-001).
+    #[test]
+    fn a_journal_command_whose_record_fails_is_decided_afresh() {
+        for case in ["cut", "remake"] {
+            let (_dir, roots) = journal_command_root(case);
+            config::fail_journal_step_for_tests(2);
+            let error = run_journal_command(&roots, case).expect_err("the record fails");
+            let words = format!(
+                "the {case} of zone home-arpa could not record its new journal in the ledger: "
+            );
+            assert!(error.starts_with(&words), "{case}: {error}");
+            let (first, last) = journal_command_lines(case);
+            let then = format!(
+                "The ledger may not have recorded it, so a run again finishes it or decides it \
+                 afresh. Where a run again finishes it:\n{first}"
+            );
+            assert!(error.ends_with(&then), "{case}: {error}");
+            assert_eq!(journal_command_rows(&roots, case), 0, "{case}");
+            let left = journal_id_of(&roots, "updates.jnl.new");
+            let said = run_journal_command(&roots, case).unwrap();
+            let lines: Vec<&str> = said.lines().collect();
+            assert_eq!(lines.first(), Some(&first), "{case}: {said}");
+            assert!(
+                lines.last().is_some_and(|line| line.starts_with(last)),
+                "{case}: {said}"
+            );
+            assert_eq!(journal_command_rows(&roots, case), 1, "{case}");
+            assert_eq!(
+                journal_id_of(&roots, "updates.jnl.replaced"),
+                left,
+                "{case}"
+            );
+            assert_ne!(journal_id_of(&roots, "updates.jnl"), left, "{case}");
+        }
+    }
+
+    /// A cut or a remake that fails after its record, at the move of the old journal aside, says
+    /// that the next run finishes it, and what it drops then, with each command that waits: the cut
+    /// has one. The run again finishes it and names the new journal and the point alone, with the
+    /// one row of the first run (review RCB-002, RCBC-003).
+    #[test]
+    fn a_journal_command_that_fails_after_its_record_says_what_it_drops() {
+        for case in ["cut", "remake"] {
+            let (_dir, roots) = journal_command_root(case);
+            let (first, _) = journal_command_lines(case);
+            let mut lines = vec![first.to_string()];
+            if case == "cut" {
+                let control = state::ControlStore::open(&roots.state.path).unwrap();
+                let origin = config::ChangeOrigin::DynamicUpdate {
+                    zone: "home-arpa".into(),
+                };
+                let waiting = config::CommandId::new("u0").unwrap();
+                control
+                    .record_without_revision(&waiting, &origin, "update", &["home-arpa"], 260)
+                    .unwrap();
+                lines.push(
+                    "command u0 waits for zone home-arpa. The cut leaves it to the next start, \
+                     which reads it against the new journal"
+                        .to_string(),
+                );
+            }
+            config::fail_journal_step_for_tests(3);
+            let error = run_journal_command(&roots, case).expect_err("a step fails");
+            let start =
+                format!("the {case} of zone home-arpa could not move its old journal aside: ");
+            assert!(error.starts_with(&start), "{case}: {error}");
+            let then = format!(
+                "Run this again, which finishes what this run made, and then:\n{}",
+                lines.join("\n")
+            );
+            assert!(error.ends_with(&then), "{case}: {error}");
+            assert_eq!(journal_command_rows(&roots, case), 1, "{case}");
+            let said = run_journal_command(&roots, case).unwrap();
+            let journal = journal_id_of(&roots, "updates.jnl");
+            let finished = match case {
+                "cut" => format!(
+                    "an earlier writer cut the journal of zone home-arpa, and this run finished \
+                     it. Journal {journal} is in place, cut at update 2. Start the server\n"
+                ),
+                _ => format!(
+                    "an earlier writer made the journal of zone home-arpa again as journal \
+                     {journal}, and this run finished it. Start the server\n"
+                ),
+            };
+            assert_eq!(said, finished, "{case}");
+            assert_eq!(journal_command_rows(&roots, case), 1, "{case}");
+        }
+    }
+
+    /// A cut or a remake whose record in place fails after the update of the ledger landed says
+    /// that its new journal is in place, that a run again or a start records it where the ledger
+    /// did not, and what it drops. The ledger holds it in place, so the run again finds a zone
+    /// that replays, is refused, and changes no file and no row (review RCBC-001).
+    #[test]
+    fn a_journal_command_whose_record_in_place_fails_says_its_journal_is_in_place() {
+        for case in ["cut", "remake"] {
+            let (_dir, roots) = journal_command_root(case);
+            config::fail_journal_step_for_tests(5);
+            let error = run_journal_command(&roots, case).expect_err("the record in place fails");
+            let start = format!(
+                "the {case} of zone home-arpa could not record its new journal in place: a \
+                 failure after the record, for a test. "
+            );
+            assert!(error.starts_with(&start), "{case}: {error}");
+            let (first, _) = journal_command_lines(case);
+            let then = format!(
+                "The new journal is in place. Run this again or start the server, which records \
+                 it in place where the ledger did not. Now that it is in place:\n{first}"
+            );
+            assert!(error.ends_with(&then), "{case}: {error}");
+            let directory = roots.state.path.join("zones/home-arpa");
+            let files = || {
+                let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(&directory)
+                    .unwrap()
+                    .map(|entry| {
+                        let entry = entry.unwrap();
+                        let name = entry.file_name().to_string_lossy().into_owned();
+                        (name, std::fs::read(entry.path()).unwrap_or_default())
+                    })
+                    .collect();
+                files.sort();
+                files
+            };
+            let before = files();
+            let control = state::ControlStore::open(&roots.state.path).unwrap();
+            let bytes = std::fs::read(directory.join("updates.jnl")).unwrap();
+            let (header, _) = zone::journal::Header::read(&bytes).unwrap();
+            let row = control.journal(header.id.octets()).unwrap().unwrap();
+            assert!(row.in_place, "{case}");
+            drop(control);
+            let again = run_journal_command(&roots, case).expect_err("the zone replays");
+            assert!(again.contains("does not stop it"), "{case}: {again}");
+            assert_eq!(files(), before, "{case}");
+            assert_eq!(journal_command_rows(&roots, case), 1, "{case}");
         }
     }
 
