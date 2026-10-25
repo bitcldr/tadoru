@@ -718,6 +718,13 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   when the reader wrote the whole frame again. The kinds come in their old order: a field that
   does not read, then the sequence, then the form. A test holds the two checks to each other.
   Whether a short frame is a torn append is the command applier's to decide, from the ledger.
+- `journal::outline` reads a journal as `journal::read` does, and keeps no record. It decodes and
+  checks each record, and drops it before the next one. It gives the header and the end. For each
+  whole frame it gives a summary: the kind, the sequence, the two serials, the time, the command
+  and the checksum. The summary also gives the length of the frame and how many records carry
+  each flag. Both readers run one loop and one check of a frame. So they refuse the same journals,
+  with the same kind of damage at the same offset. No caller reads the outline yet: the tasks of
+  `10-dynamic-updates-later.md` move them to it (review JFFP-007 of the decoded size).
 - The random journal id is the caller's to make, because `zone` takes no randomness.
 - Each generation records `ZoneMarks` per zone whose journal it can mark: the zone id, the base and
   the head, each a `JournalMark` of the journal id, the sequence and the checksum. It also lists in
