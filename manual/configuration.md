@@ -1515,7 +1515,7 @@ groups = ["work"]
 | `regex`    |           | Up to 200 rules                         | One `[[regex]]` per pattern rule                                       |
 | `pattern`  |           | An expression, 1024 bytes at most       | What to match the name against. It is required                         |
 | `action`   | `"block"` | `block` or `allow`                      | What a match does                                                      |
-| `qtype`    |           | Up to 16 query types                    | The types this rule is about, and every type where the key is absent   |
+| `qtype`    |           | Up to 16 distinct query types           | The types this rule is about, and every type where the key is absent   |
 | `invert`   | `false`   | On or off                               | Whether the rule fires for the names the pattern does not match        |
 | `mode`     |           | `zero`, `nodata`, `nxdomain`, `address` | What to answer for this one rule, instead of the group's answer        |
 | `block_v4` |           | An IPv4 address                         | The address this rule answers for A, where its `mode` is `address`     |

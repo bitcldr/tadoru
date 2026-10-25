@@ -301,6 +301,25 @@ const MAX_REFRESH_HOURS: u32 = 365 * 24;
 /// What a percentage of a gate can be.
 const PERCENT: (u32, u32) = (0, 100);
 
+/// The words of `mode`, of the file, of a `[[regex]]` and of a `[[group]]`.
+const MODES: &[&str] = &["zero", "nodata", "nxdomain", "address"];
+
+/// The words of `private_relay`, of the file and of a `[[group]]`.
+const RELAY: &[&str] = &["allow", "block"];
+
+/// The words of `exceptions` of a `[[source]]`. The first is the default.
+const EXCEPTIONS: &[&str] = &["source", "global"];
+
+/// The words of `format` of a `[[source]]`. The first is the default.
+const FORMATS: &[&str] = &["auto", "abp"];
+
+/// The words of `action` of a `[[regex]]`. The first is the default.
+const ACTIONS: &[&str] = &["block", "allow"];
+
+/// The alphabet of a source id, as a pattern of JSON Schema. `SourceId::new` reads the same
+/// bytes, and the test of the rules holds the check to strings written by hand for it.
+pub const ID_PATTERN: &str = "^[a-z0-9-]+$";
+
 /// The numbers a body is held to, as far as one file or one source names them.
 ///
 /// Every field is optional because there are three answers to "what is the floor for this source":
@@ -508,14 +527,22 @@ impl Blocking {
         Self::from_text(&text, path)
     }
 
-    /// The rule of each setting of this file that has a range, and only those for now: the schema
-    /// of this file is the work of `10-web-console/05-blocking-and-clients.md`.
+    /// The rule of each setting of this file. The four arrays of tables have the rules of one
+    /// entry in `raw::Source::RULES`, `raw::Entry::RULES` and `raw::Regex::RULES`.
     ///
     /// The ceiling of `min_refresh_minutes` is whatever `refresh_hours` says, so its limit is the
     /// fixed floor alone, and its description says the rest.
     pub const RULES: &'static [Rule] = &[
         Rule::of("refresh_hours", &[between((1, MAX_REFRESH_HOURS))]),
         Rule::of("min_refresh_minutes", &[Limit::AtLeast(1)]),
+        Rule::of("mode", &[Limit::Choices(MODES)]),
+        Rule::of("block_v4", &[]),
+        Rule::of("block_v6", &[]),
+        Rule::of("block_report", &[]),
+        Rule::of("cname_blocking", &[]),
+        Rule::of("canary", &[]),
+        Rule::of("private_relay", &[Limit::Choices(RELAY)]),
+        Rule::of("bypass", &[Limit::MostItems(MAX_BYPASS)]),
         Rule::of(
             "max_source_bytes",
             &[between_u64((
@@ -541,6 +568,10 @@ impl Blocking {
             "answer_ttl_seconds",
             &[between((0, MAX_ANSWER_TTL_SECONDS))],
         ),
+        Rule::of("source", &[Limit::Tables(MAX_SOURCES)]),
+        Rule::of("block", &[Limit::Tables(MAX_ENTRIES)]),
+        Rule::of("allow", &[Limit::Tables(MAX_ENTRIES)]),
+        Rule::of("regex", &[Limit::Tables(blocklist::pattern::MAX_PATTERNS)]),
     ];
 
     /// Parse and validate text that is this file, without reading a file.
@@ -785,15 +816,15 @@ pub(crate) fn private_relay_of(
     word: Option<&str>,
     file: &Path,
 ) -> Result<Option<bool>, ConfigError> {
+    // Each word of `RELAY` has its arm here, so a word added there needs one.
     match word {
         None => Ok(None),
-        Some("allow") => Ok(Some(false)),
-        Some("block") => Ok(Some(true)),
-        Some(other) => Err(ConfigError::invalid(
+        Some(other) if !RELAY.contains(&other) => Err(ConfigError::invalid(
             file,
             "private_relay",
             format!("is {other}, and the two answers are `allow` and `block`"),
         )),
+        Some(word) => Ok(Some(word == "block")),
     }
 }
 
@@ -816,7 +847,7 @@ pub(crate) fn blocked_of(
     // behind an address error: one typo does not cost a second round trip to find the other.
     let mode = match mode {
         None => "zero",
-        Some(word @ ("zero" | "nodata" | "nxdomain" | "address")) => word,
+        Some(word) if MODES.contains(&word) => word,
         Some(other) => {
             return Err(ConfigError::invalid(
                 file,
@@ -910,15 +941,16 @@ fn regex_of(raw: raw::Regex, at: usize, file: &Path) -> Result<RegexRule, Config
     }
     // `block` by default, because every published regex list is a list of things to block. An
     // allow rule is the exception somebody writes on purpose.
+    // Each word of `ACTIONS` has its arm here, so a word added there needs one.
     let action = match raw.action.as_deref() {
-        None | Some("block") => Action::Block,
-        Some("allow") => Action::Allow,
-        Some(other) => {
+        Some(other) if !ACTIONS.contains(&other) => {
             return Err(refuse(
                 "action",
                 format!("is {other}, and a rule is `block` or `allow`"),
             ));
         }
+        Some("allow") => Action::Allow,
+        None | Some(_) => Action::Block,
     };
     let qtype = raw
         .qtype
@@ -1053,28 +1085,29 @@ fn source_of(raw: raw::Source, file: &Path, root: &Path) -> Result<Source, Confi
         (None, Some(path)) => Origin::Path(path_of(&path, file, &id, root)?),
     };
 
+    // Each word of `FORMATS` and `EXCEPTIONS` has its arm here, so a word added there needs one.
     let format = match raw.format.as_deref() {
-        None | Some("auto") => blocklist::Format::Auto,
-        Some("abp") => blocklist::Format::Abp,
-        Some(other) => {
+        Some(other) if !FORMATS.contains(&other) => {
             return Err(ConfigError::invalid(
                 file,
                 "format",
                 format!("{id}: {other} is not `auto` or `abp`"),
             ));
         }
+        Some("abp") => blocklist::Format::Abp,
+        None | Some(_) => blocklist::Format::Auto,
     };
 
     let exceptions = match raw.exceptions.as_deref() {
-        None | Some("source") => Exceptions::Source,
-        Some("global") => Exceptions::Global,
-        Some(other) => {
+        Some(other) if !EXCEPTIONS.contains(&other) => {
             return Err(ConfigError::invalid(
                 file,
                 "exceptions",
                 format!("{other} is not `source` or `global`"),
             ));
         }
+        Some("global") => Exceptions::Global,
+        None | Some(_) => Exceptions::Source,
     };
 
     let refresh = raw
@@ -1484,6 +1517,111 @@ fn path_of(path: &str, file: &Path, id: &SourceId, root: &Path) -> Result<PathBu
     Ok(named)
 }
 
+impl raw::Source {
+    /// The rule of each key of one `[[source]]`, in the order that a `PATCH` writes them, with the
+    /// default that the check gives a key the entry leaves out. `id` is required, and `url` or
+    /// `path` is too. A number left out takes the number of the file, so it has no default here.
+    pub const RULES: &'static [Rule] = &[
+        Rule::of(
+            "id",
+            &[
+                Limit::Length {
+                    least: 1,
+                    most: SourceId::MAX,
+                },
+                Limit::Pattern(ID_PATTERN),
+            ],
+        ),
+        Rule::of(
+            "url",
+            &[
+                Limit::Length {
+                    least: 1,
+                    most: MAX_URL,
+                },
+                Limit::Bytes(MAX_URL),
+            ],
+        ),
+        Rule::of(
+            "path",
+            &[
+                Limit::Length {
+                    least: 1,
+                    most: MAX_PATH_BYTES,
+                },
+                Limit::Bytes(MAX_PATH_BYTES),
+            ],
+        ),
+        Rule::of("subtree", &[]).with_default("true"),
+        Rule::of("exceptions", &[Limit::Choices(EXCEPTIONS)]).with_default("\"source\""),
+        Rule::of("format", &[Limit::Choices(FORMATS)]).with_default("\"auto\""),
+        Rule::of("refresh_hours", &[between((1, MAX_REFRESH_HOURS))]),
+        Rule::of(
+            "max_source_bytes",
+            &[between_u64((
+                blocklist::gate::Limits::BYTES_FLOOR,
+                blocklist::gate::Limits::BYTES_CEILING,
+            ))],
+        ),
+        Rule::of("max_invalid_percent", &[between(PERCENT)]),
+        Rule::of(
+            "min_rules",
+            &[between((1, blocklist::gate::Limits::RULES_CEILING))],
+        ),
+        Rule::of("min_share_percent", &[between(PERCENT)]),
+        Rule::of(
+            "max_compiled_bytes",
+            &[between_u64((
+                blocklist::gate::Limits::BYTES_FLOOR,
+                COMPILED_CEILING,
+            ))],
+        ),
+        Rule::of("max_count_drift_percent", &[between(PERCENT)]),
+    ];
+}
+
+impl raw::Entry {
+    /// The rule of each key of one `[[block]]` or `[[allow]]`. `name` is required, and a name is
+    /// checked as a name, not by a pattern.
+    pub const RULES: &'static [Rule] = &[
+        Rule::of(
+            "name",
+            &[Limit::Length {
+                least: 1,
+                most: blocklist::Name::MAX_TEXT,
+            }],
+        ),
+        Rule::of("note", &[]),
+    ];
+}
+
+impl raw::Regex {
+    /// The rule of each key of one `[[regex]]`, with the default that the check gives a key the
+    /// entry leaves out. `pattern` is required. `mode` left out takes the answer of the group.
+    pub const RULES: &'static [Rule] = &[
+        Rule::of(
+            "pattern",
+            &[
+                Limit::Length {
+                    least: 1,
+                    most: blocklist::pattern::MAX_PATTERN_BYTES,
+                },
+                Limit::Bytes(blocklist::pattern::MAX_PATTERN_BYTES),
+            ],
+        ),
+        Rule::of("action", &[Limit::Choices(ACTIONS)]).with_default("\"block\""),
+        // The check counts distinct types, so a list longer than `MAX_TYPES` with a type twice
+        // passes. A count of entries would refuse it, so the description says the bound.
+        Rule::of("qtype", &[Limit::LeastItems(1)]),
+        Rule::of("invert", &[]).with_default("false"),
+        Rule::of("mode", &[Limit::Choices(MODES)]),
+        Rule::of("block_v4", &[]),
+        Rule::of("block_v6", &[]),
+        Rule::of("groups", &[Limit::LeastItems(1)]),
+        Rule::of("note", &[]),
+    ];
+}
+
 impl From<&Blocking> for raw::Blocking {
     /// The shape of the file, for the test that holds the manual to this type and for the
     /// write path.
@@ -1617,6 +1755,21 @@ mod tests {
 
     fn key(text: &str) -> Key {
         Key::from(&Name::new(text.as_bytes()).expect("a name"))
+    }
+
+    /// The bound of a url counts its bytes after the blanks at its ends are trimmed, so a file
+    /// that loads keeps loading. A url of `MAX_URL` bytes passes with a blank after it, and one
+    /// byte more is refused.
+    #[test]
+    fn the_bound_of_a_url_counts_the_bytes_after_the_trim() {
+        let start = "https://lists.example/";
+        let url = format!("{start}{}", "a".repeat(MAX_URL - start.len()));
+        let source = |url: &str| format!("[[source]]\nid = \"a\"\nurl = \"{url}\"\n");
+        checked(&source(&url)).expect("a url of MAX_URL bytes");
+        checked(&source(&format!("{url} "))).expect("the same url with a blank after it");
+        let error = checked(&source(&format!("{url}a "))).unwrap_err();
+        assert_eq!(error.setting.as_deref(), Some("url"), "{error}");
+        assert!(error.to_string().contains(&MAX_URL.to_string()), "{error}");
     }
 
     /// The numbers a body is held to: the source's, then the file's, then the kind's default.

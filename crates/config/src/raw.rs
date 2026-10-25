@@ -638,16 +638,18 @@ pub struct Blocking {
     /// A day by default, which is what both publishers' lists change in.
     pub refresh_hours: Option<u32>,
     /// The shortest interval this server will use, in minutes, whatever a publisher declares.
-    /// An hour by default. The publisher decides their cadence and this machine decides what it
-    /// can afford.
+    /// An hour by default, at least 1, and at most the hours of `refresh_hours`. The publisher
+    /// decides their cadence and this machine decides what it can afford.
     pub min_refresh_minutes: Option<u32>,
     /// What to answer for a name a rule blocks: `zero` for the null address, `nodata` for an
     /// empty answer, `nxdomain`, or `address` for one of your own. `zero` by default, which is
-    /// what keeps a client talking to this server.
+    /// what keeps a client talking to this server. `address` needs `block_v4` or `block_v6`.
     pub mode: Option<String>,
-    /// The IPv4 address to answer with, where the mode is `address`.
+    /// The IPv4 address to answer with. Only where the mode is `address`: any other mode refuses
+    /// an address.
     pub block_v4: Option<String>,
-    /// The IPv6 address to answer with, where the mode is `address`.
+    /// The IPv6 address to answer with. Only where the mode is `address`: any other mode refuses
+    /// an address.
     pub block_v6: Option<String>,
     /// How long a blocked answer lives, in seconds. Two by default: an operator who allows a
     /// name waits that long rather than five minutes.
@@ -705,10 +707,11 @@ pub struct Source {
     /// `block_list` column of a blocked query's row, so it is checked like a name.
     pub id: Option<String>,
     /// Where to fetch it. `https` only: a blocklist over plain HTTP is a list anybody on
-    /// the path can edit. One of `url` or `path`, never both.
+    /// the path can edit. One of `url` or `path`, never both. 2048 bytes at most, counted after
+    /// the spaces at its ends are trimmed.
     pub url: Option<String>,
     /// A file to read instead, relative to the config root. No leading `/`, no `..`, and no
-    /// symbolic link anywhere along it.
+    /// symbolic link anywhere along it. 512 bytes and 8 parts at most.
     pub path: Option<String>,
     /// Whether a plain name in this list covers the names under it. On by default, which is
     /// what both publishers mean by their plain-domain files.
@@ -750,20 +753,25 @@ pub struct Regex {
     /// required, and it is matched unanchored, so `ads\.` matches `img.ads.example.com`.
     pub pattern: Option<String>,
     /// What a match does: `block`, which is the default, or `allow`. An allow rule wins over
-    /// every block, the same as an `[[allow]]` entry.
+    /// every block, the same as an `[[allow]]` entry. An allow rule answers nothing, so it takes
+    /// no `mode`, `block_v4` or `block_v6`.
     pub action: Option<String>,
     /// The query types this rule applies to, such as `["A", "AAAA"]`. Every type where the key
-    /// is absent, and 16 types at most. An empty list is refused.
+    /// is absent, and 16 distinct types at most: a type named twice counts once. An empty list
+    /// is refused.
     pub qtype: Option<Vec<String>>,
     /// Whether the rule fires for the names the pattern does **not** match. Off by default. An
     /// inverted block rule blocks everything apart from what the pattern matches.
     pub invert: Option<bool>,
     /// What a blocked answer is for this rule: `zero`, `nodata`, `nxdomain` or `address`. The
-    /// group's answer where this rule names none.
+    /// group's answer where this rule names none. `address` needs `block_v4` or `block_v6`, and
+    /// an allow rule takes no mode.
     pub mode: Option<String>,
-    /// The IPv4 address to answer with, where this rule's mode is `address`.
+    /// The IPv4 address to answer with. Only where this rule's mode is `address`, which an
+    /// address needs written.
     pub block_v4: Option<String>,
-    /// The IPv6 address to answer with, where this rule's mode is `address`.
+    /// The IPv6 address to answer with. Only where this rule's mode is `address`, which an
+    /// address needs written.
     pub block_v6: Option<String>,
     /// The groups this rule applies to, by name. Every group where the key is absent, and an
     /// empty list is refused: a rule for nobody is a rule nothing reads.
