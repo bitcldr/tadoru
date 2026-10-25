@@ -21,7 +21,7 @@ When a phase changes state, update this table. "Docs written" means that the fea
 | 03 filter     | done        | Exit criteria met. The blocklists and devices designs wait for the maintainer |
 | 04 server     | done        | Exit criteria met. The history and accounts designs wait for the maintainer   |
 | 05 cluster    | not started | Waits for clustering in the server (its phase 14)                             |
-| 06 serve      | in progress | The zones pages are done. Record edits, DHCP and the rest wait for the server |
+| 06 serve      | in progress | The zones pages and their record edits are done. DHCP and the rest wait       |
 | 07 parity     | not started | Functions of the reference server. Waits for phase 11 of the server           |
 
 ## Map

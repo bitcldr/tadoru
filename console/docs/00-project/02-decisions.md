@@ -853,3 +853,50 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - The rules of the account history are in `lib/accounts/paging.ts`.
   - The server added `seq` without a new contract number, so the fallback keeps an older server
     working.
+
+## ADR-038: The records of a zone change through a draft and one review, and the key stays only where the server kept nothing (extends ADR-016 and ADR-023)
+
+- **Context:** `POST /api/zones/{id}/records` of the server changes the records of one zone in
+  one request: adds, removals, turns off, turns on, and `set_ttl`, the TTL of a whole set. Each
+  line states a record that the user wants. A line that is already true reads `in_effect`, so the
+  same request again changes nothing. The change moves the serial once. The route needs an
+  `Idempotency-Key`. `If-Match` is optional and takes the ETag of `GET /api/zones/{id}/records`,
+  the version of the records. Unlike the settings routes, the route keeps each refusal of the zone
+  and each answer of a landed change under the key for 24 hours. A 409, a 404, a 422 and a 500
+  sent again with the same key give the same answer, also with a new `If-Match`. A 429, a 503
+  and a request with no answer keep nothing. An add with a TTL must have the TTL of its set, or
+  the server refuses it as `lifetime-differs`. On 2026-10-25, the maintainer decided points 1, 3,
+  4 and 5.
+- **Decision:**
+  1. The page of a zone keeps a draft of the changes of its records: what the user adds, edits,
+     removes, turns off and turns on. A row has one change at most, and "Undo" removes it. "Review
+     and save" lists each change. "Save changes" sends the whole draft as one request. A settings
+     form saves the same way (ADR-016).
+  2. Each save sends the ETag of the first page of the records in `If-Match`, as it came
+     (ADR-029). A draft with no tag cannot save. A 409 `version-moved` reads the records again and
+     keeps the draft. Each line states a wanted record, so it still means the same on the new
+     records.
+  3. The key follows `keyFor` of ADR-023: the key of the pending save while the body is the same.
+     After an outcome, the key stays only where the server kept nothing under it: `unknown`,
+     `aborted`, and a failure with the status 0, 408, 429 or 503. Every other outcome takes a new
+     key next time. `recordsPendingAfter` in `lib/zones/records-outcome.ts` holds the rule.
+  4. "Edit" changes the data and the TTL of a record, and never its name or its type. New data is a
+     removal of the old record and an add of the new one with no TTL. So the record keeps the TTL of
+     its set. A new TTL is a `set_ttl` item, and the dialog says that every record of the name and
+     the type takes it. To change a name or a type, the user removes the record and adds a new one.
+  5. A zone that is off keeps its records readable and shows no edit control (ADR-007). A line
+     says "Turn the zone on to change its records.", with "Turn on" beside it. A frozen zone, a
+     stub and a viewer get no edit control and no line.
+- **Why not one request per action:** a removal and an add of an edit then go in two requests,
+  with two serials, and the zone serves neither record between them. Each action also needs a
+  question of its own.
+- **Why not keep the key after every failure, as ADR-023 does:** a save after a stored 409 or 500
+  sends the same key, and the server gives the same refusal again, whatever the new tag.
+- **Consequences:**
+  - The SOA, an ANAME and the types that a signer makes have no menu, because the route refuses
+    them.
+  - A save after a 500 `not-in-journal`, `unknown`, `append-refused` or `unreplayable` reads the
+    records again and sends under a new key. A line that landed reads `in_effect`, so nothing
+    applies twice.
+  - The route has no dry run, so the review cannot say before the save that a line is refused.
+  - `docs/06-serve/01-zones.md` designs the screens, under "Change the records".

@@ -20,21 +20,27 @@ server, and cannot see which records the server serves.
 
 Each route is on `main` of the server, from `09-authoritative-zones/07-zone-types.md`.
 
-| Route                         | Role                  | What the page does with the answer        |
-| ----------------------------- | --------------------- | ----------------------------------------- |
-| `GET /api/zones`              | Any role              | Shows the rows. The list has no `ETag`    |
-| `POST /api/zones`             | `operator` or `admin` | Adds a primary zone, then reads the list  |
-| `DELETE /api/zones/{id}`      | `operator` or `admin` | Removes the zone, then reads the list     |
-| `GET /api/zones/{id}`         | Any role              | Shows the zone, and keeps the `ETag`      |
-| `PATCH /api/zones/{id}`       | `operator` or `admin` | Turns the zone off or on with `enabled`   |
-| `GET /api/zones/{id}/records` | Any role              | Shows the records, one page after another |
-| `GET /api/zones/{id}/export`  | Any role              | Saves the zone file to the computer       |
-| `POST /api/zones/{id}/freeze` | `operator` or `admin` | Freezes the zone, then reads it again     |
-| `POST /api/zones/{id}/thaw`   | `operator` or `admin` | Thaws the zone, then reads it again       |
+| Route                          | Role                  | What the page does with the answer           |
+| ------------------------------ | --------------------- | -------------------------------------------- |
+| `GET /api/zones`               | Any role              | Shows the rows. The list has no `ETag`       |
+| `POST /api/zones`              | `operator` or `admin` | Adds a primary zone, then reads the list     |
+| `DELETE /api/zones/{id}`       | `operator` or `admin` | Removes the zone, then reads the list        |
+| `GET /api/zones/{id}`          | Any role              | Shows the zone, and keeps the `ETag`         |
+| `PATCH /api/zones/{id}`        | `operator` or `admin` | Turns the zone off or on with `enabled`      |
+| `GET /api/zones/{id}/records`  | Any role              | Shows the records, one page after another    |
+| `POST /api/zones/{id}/records` | `operator` or `admin` | Saves the draft of records, then reads again |
+| `GET /api/zones/{id}/export`   | Any role              | Saves the zone file to the computer          |
+| `POST /api/zones/{id}/freeze`  | `operator` or `admin` | Freezes the zone, then reads it again        |
+| `POST /api/zones/{id}/thaw`    | `operator` or `admin` | Thaws the zone, then reads it again          |
 
 - `lib/api/zones.ts` holds `readZones`, `readZone`, `addZone`, `removeZone`, `changeZone`,
-  `readRecords`, `exportZone`, `freezeZone` and `thawZone`. The id goes in the path with
-  `encodeURIComponent`.
+  `readRecords`, `changeRecords`, `exportZone`, `freezeZone` and `thawZone`. The id goes in the
+  path with `encodeURIComponent`.
+- `changeRecords` sends a `RecordChange`: the lists `add`, `remove`, `turn_off`, `turn_on` and
+  `set_ttl`. It sends the key and the ETag of the first page of the records in `If-Match`, the
+  version of the records. The answer is `RecordsChanged`: `result` is `applied` or `unchanged`,
+  with the new `serial` and one outcome for each line. A refusal names its `rule`, and the `list`,
+  `index` and `excerpt` of the line that caused it. `Problem` keeps those fields.
 - The list carries no `ETag`, because the states of its rows move with no new revision. The read
   of one zone carries the tag of its revision, as `"<revision>.<record>"`. A change sends that tag
   back in `If-Match` as it came (ADR-029).
@@ -64,9 +70,8 @@ Each route is on `main` of the server, from `09-authoritative-zones/07-zone-type
 These functions have no route yet. Each stays out of the pages until its route lands (ADR-007).
 `docs/99-reference/server-requests.md` names each one:
 
-- A change of the records of a zone: `POST /api/zones/{id}/records` of `09.07`. The comment, the
-  expiry time and the flag that replaces the records of the same name and type come with server
-  feature `11.01`.
+- The comment, the expiry time and the flag that replaces the records of the same name and type
+  of a record. They come with server feature `11.01`.
 - A read of the settings of `zone.toml`: `default_ttl`, `serial`, `query_from` and the rules of
   `[[update.allow]]`. `PATCH` writes them, but no route reads them. A form with values that it
   cannot read shows the user wrong values. So the page offers `enabled` alone, which `ZoneRow`
@@ -345,6 +350,74 @@ name and the state, then the two times with small labels. The state is a word an
 color: pine for `fresh`, ochre for `stale` and `pending`, and crimson for `missing`. A value that
 the console does not know shows as the server gave it, in ochre.
 
+### Change the records
+
+An `operator` or an `admin` changes the records of a primary zone that is on and not frozen
+(`canChangeRecords`). The changes go into a draft on the page. "Review and save" sends the whole
+draft as one request (ADR-038).
+
+```
++----------------------------------------------------------------------------+
+| lab.test               [Add record] [Download zone file] [Read again] [...] |
+| Primary. Serves its files. Serial 3. 6 records.                            |
++----------------------------------------------------------------------------+
+| New records                                                                |
+| printer.lab.test. IN A 192.0.2.40                                   Undo   |
++----------------------------------------------------------------------------+
+| Name   Type  TTL   Data                                                    |
+| ns     A     3600  192.0.2.53                      Turning off  Undo  ...  |
+| txt    TXT   3600  "hello world" (struck through)  Changed      Undo  ...  |
+|                    "hello again"                                           |
+| www    A     300   192.0.2.10 (struck through)     Removed      Undo  ...  |
++----------------------------------------------------------------------------+
+| 3 changes                                       [Discard] [Review and save] |
++----------------------------------------------------------------------------+
+```
+
+- The menu of a row has "Edit", "Turn off" or "Turn on", and "Remove" (`recordMenu`). The SOA,
+  an ANAME and the types that a signer makes (RRSIG, NSEC, DNSKEY, NSEC3 and NSEC3PARAM) have no
+  menu, because the route refuses them. "Turn off", "Turn on" and "Remove" go into the draft at
+  once. The review is their question.
+- A row with a change shows its word in gray at its end, and "Undo": "Removed", "Changed",
+  "Turning off" or "Turning on". A removed row is struck through. An edited row strikes the old
+  data or TTL through, and shows the new value under it. A new record is in the list "New
+  records" above the table, as the line that the review sends.
+- "Add record" opens a dialog with Name, Type, TTL and Data, in the mono face. Type is a select of
+  the 21 types that the server writes, SOA left out. An empty TTL takes the TTL of the set, or the
+  default of the zone for a new set. `recordFieldErrors` checks for an empty name, a space in the
+  name, empty data, and a TTL from 0 to 2,147,483,647. It also checks the final dot of a name in the
+  data of NS, CNAME, DNAME, PTR, MX and SRV. The server checks the rest. "Add to changes" puts the
+  record in the draft.
+- "Edit" opens the same dialog with Name and Type fixed. New data is a removal and an add with no
+  TTL. A new TTL is a `set_ttl` item for the whole set. The help text of TTL says so.
+- The save bar of the forms shows the count, "Discard" and "Review and save". `useUnsaved` gets
+  the count, so the shell asks before it leaves the page.
+- The review lists each change with its verb and its record, the name relative to the zone. An
+  edit adds "New data:" and "New TTL of every record of this name and type:". "Save changes"
+  sends `changeRecords`. The review cannot save while the records load, or past 1000 lines.
+- A zone that is off shows its records with no edit control. A line says "Turn the zone on to
+  change its records.", with "Turn on" beside it.
+- The code is in `lib/zones/records-draft.ts`, `records-outcome.ts` and `records-review.ts`,
+  `hooks/use-records-save.ts`, and `components/zones/record-actions.tsx`, `record-dialog.tsx`,
+  `new-records.tsx` and `records-review.tsx`.
+
+`recordsStep(outcome, name, origins)` gives what the page does with each answer. The key rule
+is `recordsPendingAfter` (ADR-038).
+
+| Answer                                                            | What the page does                                                                               |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| 200 `applied`                                                     | The toast "Changes saved to lab.test, serial 4". The draft empties, and the page reads again     |
+| 200 with lines `in_effect`                                        | The same toast, with "1 change was in effect already."                                           |
+| 200 `unchanged`                                                   | The info toast "lab.test already had these records. Nothing changed."                            |
+| 422, and 400, 413 or 415                                          | The review stays open. The words of the server go under the change of their line                 |
+| 409 `version-moved`                                               | The review closes, and the records read again. The draft stays, with the line `zones.edit.moved` |
+| 409 `zone-frozen`                                                 | The toast "Thaw the zone first.", and the zone reads again                                       |
+| 409 `zone-off`, `zone-listed`, `journal-lost`                     | The `failed` toast with the words of the server, and the zone reads again                        |
+| 404                                                               | The toast "lab.test is gone. Another change removed it.", and the page goes to the list          |
+| 500 `not-in-journal`, `unknown`, `append-refused`, `unreplayable` | The `failed` toast, and the records read again                                                   |
+| Every other failure, such as 429 or 503                           | The `failed` toast with the words of the server                                                  |
+| No answer after the resends of `sendKeyed`                        | The review stays open with the line `zones.edit.unknown`. The same save sends the same key       |
+
 ### The states of the pages
 
 - Both pages read on open, on "Read again", and after a change. They do not poll (ADR-009). A
@@ -549,6 +622,16 @@ the zone.
       `manual/zones.md`.
 - [x] Check both pages in Chrome against a scratch Tadoru, and write what the check found under
       Testing.
+- [x] Write the API types of the record change, `changeRecords`, and the fields of a refusal in
+      `Problem`, with their tests.
+- [x] Write the draft, the outcome and the key rule of a change of records in
+      `lib/zones/records-draft.ts` and `records-outcome.ts`, and `canChangeRecords`,
+      `turnOnToEdit` and `recordMenu` in `lib/zones/view.ts`, with their tests.
+- [x] Add the menu of a record, the marks of a change, "New records" and the dialog of "Add
+      record" and "Edit" to the page of one zone, with the words test.
+- [x] Add the save bar, the leave guard and the review, and show each answer of the route.
+- [x] Write ADR-038 and `manual/zones.md`, remove the request of the route from
+      `server-requests.md`, and check the flow in Chrome against a scratch Tadoru.
 
 ## Testing
 
@@ -618,3 +701,15 @@ the zone.
     file" saved `home.arpa.zone`.
   - An import of a changed zone file between two pages made the next page restart, with "The
     records changed while they loaded. They are read again from the start."
+- The tasks of the change of records checked the page in headless Chrome against a scratch Tadoru
+  of server main, on the zone `lab-test`, with the content security policy of the build:
+  - One save of an edit of data and TTL, a turn off, a removal and a new record landed as one
+    change, at one new serial, with the toast "Changes saved to lab.test, serial 25".
+  - An add at a TTL that its set does not have kept the review open, with the words of the
+    server under that change (`lifetime-differs`).
+  - A change from another session between the read and the save gave `version-moved`. The page
+    read the records again and kept the draft, and the next save landed under a new key.
+  - A freeze between the read and the save gave "Thaw the zone first." The page read the zone
+    again, and the edit controls went.
+  - A zone that is off showed its records, no control, and "Turn on" beside the line.
+  - Each state showed no sideways scroll at 1280 px and 360 px, in both themes.

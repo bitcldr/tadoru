@@ -24,7 +24,6 @@ maintainer decides where each request goes there. This file only tracks what the
 | Queries per hour by record type                                            | D9      | The overview                          |
 | Queries per hour by transport: UDP, TCP, DoT, DoH, DoQ                     | none    | The overview                          |
 | Queries per hour by source: authoritative, resolved, forwarded             | none    | The overview                          |
-| A change of the records of a zone, `POST /api/zones/{id}/records` (09.07)  | C2      | The page of one zone                  |
 | The settings of `zone.toml` in `GET /api/zones/{id}`                       | none    | The page of one zone                  |
 | A filter of the records of a zone by name and by type                      | none    | The page of one zone                  |
 | The entity tag of the new revision in `Applied`                            | none    | A form after a save                   |

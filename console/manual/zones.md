@@ -197,7 +197,8 @@ The header has these buttons:
   again by itself.
 - "Download zone file" saves the zone as a text file named after the zone, such as `home.arpa.zone`.
   If the server refuses, a toast shows its words.
-- An operator and an admin also see a menu button there. "Change a zone" below describes it.
+- An operator and an admin also see "Add record" and a menu button there. "Change the records" and
+  "Change a zone" below describe them.
 
 A stub zone has the header, such as "Stub, learned from its primaries.", and the panel below. It
 has no records and no download.
@@ -268,6 +269,62 @@ The server sends at most 1000 records at a time. If the zone has more, the butto
 they load, the page says "The records changed while they loaded. They are read again from the
 start." and starts again at the first record. If one page fails, the page keeps the records it has
 and shows the words of the server above the button. Click the button again to ask for the same page.
+
+## Change the records
+
+An operator and an admin can change the records of a primary zone. Your changes stay on the page
+until you save them, and the server saves them all as one change. The serial of the zone moves
+forward once.
+
+To add a record:
+
+1. Click "Add record".
+2. In "Name", write `@` for the zone itself, a name in the zone such as `www`, or a whole name
+   with a final dot.
+3. Pick the "Type", such as `A` or `MX`.
+4. Leave "TTL" empty to use the TTL of the other records of the same name and type. A new name
+   and type gets the default TTL of the zone. A TTL is a whole number of seconds.
+5. Write the "Data" as in a zone file. Write each name in the data with a final dot, such as
+   `nas.home.arpa.`.
+6. Click "Add to changes". The record shows under "New records", above the table.
+
+Each record has a menu button at the end of its row. Its name for a screen reader is "More
+actions for www A". The menu has these items:
+
+- "Edit" opens the same dialog, with the name and the type fixed. Change the data, the TTL, or
+  both, and click "Add to changes". A new TTL applies to every record of the same name and type.
+  To change a name or a type, remove the record and add a new one.
+- "Turn off" keeps the record in the zone, and the server stops serving it. "Turn on" serves it
+  again.
+- "Remove" deletes the record.
+
+A record that you changed shows a word at the end of its row: "Removed", "Changed", "Turning off"
+or "Turning on". An edited record shows its old value struck through, with the new value under it.
+Click "Undo" to drop one change. The SOA record, an ANAME record and the records that signing makes
+have no menu. Change them in the zone file on the server.
+
+The bar at the bottom of the page counts your changes, such as "3 changes". "Discard" drops them
+all, after a question. If you leave the page with changes, the console asks first.
+
+Click "Review and save" to see the list of your changes. Click "Save changes" to send them. The
+toast says "Changes saved to home.arpa, serial 2026102104", and the page reads the zone again. If
+the zone already had every change, the toast says "home.arpa already had these records. Nothing
+changed."
+
+When the server refuses the changes:
+
+- If it refuses one record, the review stays open, and the words of the server show under that
+  change. Undo or fix the change, then save again.
+- If somebody changed the records after the page read them, the review closes and the page reads
+  the records again. It says: The records changed since you read them. They are read again. Check
+  your changes, then save again. Your changes stay.
+- If the zone was frozen, the toast says "Thaw the zone first." and the page reads the zone again.
+- If the server does not answer, the review says so. Click "Save changes" to ask again. The same
+  request cannot apply twice.
+
+A zone that is off shows its records, and you cannot change them. The page says "Turn the zone on
+to change its records." Click "Turn on" beside it. A frozen zone and a stub zone have no controls
+for their records, and a viewer cannot change records.
 
 ## When the zone does not load
 
