@@ -2372,7 +2372,7 @@ as for the other `zone` commands.
       against a fake server: the body of the options, one key and one `If-Match` for the tries of a
       run, a new key for each run, which answers go again, the wait of `Retry-After`, and the words
       after a 500 or a lost try.
-- [ ] The record change of ADR-095, task 11c (needs 11a): `tadoru`: the test of `tadoru zone change`
+- [x] The record change of ADR-095, task 11c (needs 11a): `tadoru`: the test of `tadoru zone change`
       against a running server: a change lands, a stale version gets a 409, and a second run makes
       a key of its own.
 - [x] `docs/00-project/05-storage-layout.md`: the row of `stub.zone`.
