@@ -72,3 +72,149 @@ fn a_cut_past_the_highest_sequence_of_the_ledger_is_refused() {
     assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
     assert_eq!(replayed.replayed, [(example_test(), 1)]);
 }
+
+/// The update that adds a TXT record of three strings of 200 octets at `<label>.example.test`, so
+/// its frame is about five times as long as the frame of [`add`].
+fn add_text(label: &str) -> Update<'static> {
+    let mut owner = vec![u8::try_from(label.len()).unwrap()];
+    owner.extend_from_slice(label.as_bytes());
+    let mut text = Vec::new();
+    for _ in 0..3 {
+        text.push(200);
+        text.extend_from_slice(&[b't'; 200]);
+    }
+    let mut rest = vec![0, 16, 0, 1, 0, 0, 1, 0x2c];
+    rest.extend_from_slice(&u16::try_from(text.len()).unwrap().to_be_bytes());
+    rest.extend_from_slice(&text);
+    update(&rest, &owner)
+}
+
+/// A cut keeps a frame past the bound of the writer as the file holds it, wherever the frame
+/// sits against the floor of the running revision: below it, at it, or past it (review JFFP-008).
+/// Three updates make frames 1 to 3, one of them large, and frame 3 is damaged, so the cut is at 2.
+/// The files hold the updates up to the floor, and the running record marks the zone at the floor
+/// and at 3. The writer is held to one octet less than the large frame. The control: the writer
+/// refuses that frame, and takes the small one. The cut is then made, and its file holds the
+/// header of the cut and the octets of frames 1 and 2 as the old file holds them. A start serves
+/// the zone, replays the kept frames past the floor, and an update lands at 3.
+#[test]
+fn a_cut_keeps_a_frame_past_the_bound_of_the_writer() {
+    for (case, large, floor) in [
+        ("below the floor", 1, 2),
+        ("at the floor", 1, 1),
+        ("past the floor", 2, 0),
+    ] {
+        crate::command::hand_edit::uncheck_hand_edits();
+        let (dir, manager, live) = serving();
+        let mut exports = Vec::new();
+        for (step, (name, label)) in (1..).zip([("u1", "a"), ("u2", "b"), ("u3", "c")]) {
+            let update = match step == large {
+                true => add_text(label),
+                false => add(label, step),
+            };
+            manager.submit_update(command(name, update), 200).unwrap();
+            let served = live.load();
+            let zone = served
+                .zones
+                .iter()
+                .find(|zone| zone.id() == &example_test());
+            exports.push(zone.unwrap().export());
+        }
+        match floor {
+            0 => generation(&manager, "note", note(), 250),
+            _ => {
+                let records = crate::command::tests::replace(
+                    "zones/example-test/records.zone",
+                    &exports[floor - 1],
+                );
+                generation(&manager, "records", records, 250);
+            }
+        }
+        let first = manager.control.places_of(&id("u1")).unwrap()[0].journal;
+        drop(manager);
+        let old = std::fs::read(journal(&dir)).unwrap();
+        let reading = zone::journal::read(&old).unwrap();
+        let checksum = |sequence: usize| reading.transactions[sequence - 1].1;
+        let length = |sequence: usize| {
+            let mut out = Vec::new();
+            reading.transactions[sequence - 1]
+                .0
+                .write(&mut out)
+                .unwrap();
+            out.len()
+        };
+        let mut damaged = old.clone();
+        *damaged.last_mut().unwrap() ^= 1;
+        std::fs::write(journal(&dir), &damaged).unwrap();
+        if floor > 0 {
+            let at = u64::try_from(floor).unwrap();
+            set_marks(
+                &stopped(&dir),
+                first,
+                (at, checksum(floor)),
+                (3, checksum(3)),
+            );
+        }
+        let large = usize::from(large);
+        let small = 3 - large;
+        let bound = length(large) - 1;
+        assert!(length(small) <= bound, "{case}");
+        let (refused, taken, decided) = zone::journal::with_writer_bound(bound, || {
+            let write = |sequence: usize| {
+                reading.transactions[sequence - 1]
+                    .0
+                    .write(&mut Vec::new())
+                    .map(|_| ())
+            };
+            (write(large), write(small), cut_at(&dir, None, "cut-1", 5))
+        });
+        assert!(
+            matches!(refused, Err(zone::journal::JournalError::TooLong { .. })),
+            "{case}: {refused:?}"
+        );
+        assert_eq!(taken, Ok(()), "{case}");
+        let CutDecision::Cut(cut) = decided else {
+            panic!("{case}: a cut is decided");
+        };
+        assert_eq!((cut.at(), cut.base(), cut.from()), (2, 0, first), "{case}");
+        let new = std::fs::read(journal(&dir)).unwrap();
+        let (header, start) = Header::read(&new).unwrap();
+        let replacement = zone::journal::Replacement::Cut {
+            at: 2,
+            from: zone::journal::JournalId::new(first),
+        };
+        assert_eq!(
+            (header.base, header.replacement),
+            (0, Some(replacement)),
+            "{case}"
+        );
+        let end = start + length(1) + length(2);
+        assert_eq!(&new[start..], &old[start..end], "{case}");
+        assert!(
+            !journal(&dir).with_file_name(format!("{FILE}.new")).exists(),
+            "{case}"
+        );
+        assert_eq!(cut_rows(&dir), 1, "{case}");
+        let (manager, _live, replayed) = restarted(&dir);
+        assert!(
+            replayed.stopped.is_empty(),
+            "{case}: {:?}",
+            replayed.stopped
+        );
+        let past = 2 - floor;
+        let expected: Vec<(zone::ZoneId, usize)> = match past {
+            0 => Vec::new(),
+            _ => vec![(example_test(), past)],
+        };
+        assert_eq!(replayed.replayed, expected, "{case}");
+        manager
+            .submit_update(command("u4", add("d", 4)), 600)
+            .unwrap();
+        let place = manager.control.places_of(&id("u4")).unwrap()[0];
+        assert_eq!(
+            (place.journal, place.sequence),
+            (header.id.octets(), 3),
+            "{case}"
+        );
+    }
+}

@@ -15,6 +15,7 @@ use zone::ZoneId;
 use zone::journal::{End, Header, HeaderError, JournalError, JournalId, Reading, Transaction};
 
 pub mod chain;
+mod copy;
 pub mod lost;
 pub mod prune;
 pub mod rewrite;
@@ -798,6 +799,15 @@ pub enum JournalFileError {
         offset: u64,
         why: Lasting,
     },
+    /// The header of a cut does not keep the journal that the cut copies: another base or base
+    /// checksum, another journal, no cut, or a point below the base (`Journal::copy_new`). Nothing
+    /// is made.
+    #[error("{path}: the header of the cut does not keep the journal it copies: {what}")]
+    CutHeader { path: PathBuf, what: &'static str },
+    /// The journal that a cut copies holds no whole frame up to the point of the cut: at `offset` a
+    /// damaged or short frame, or the end, comes first (`Journal::copy_new`). Nothing is made.
+    #[error("{path}: at octet {offset} the journal holds no whole frame up to transaction {at}")]
+    CutShort { path: PathBuf, at: u64, offset: u64 },
 }
 
 /// What lasts in a journal and stops the copy of a prune, as [`JournalFileError::Damaged`] says.
@@ -879,8 +889,10 @@ impl Journal {
 
     /// Write the new journal that `header` names to `updates.jnl.new` in the directory of its
     /// zone, as `Journal::create` writes a journal, synced with both directories: step 1 of the
-    /// order of ADR-079. The `frames` follow the header, each synced. A cut copies them from the
-    /// journal it cuts, and a remake gives none. An existing `updates.jnl.new` is an error.
+    /// order of ADR-079. The `frames` follow the header, each written again by the writer and
+    /// synced, so each is held to the bound of the writer. A remake gives none. A cut copies its
+    /// frames as the file holds them with `Journal::copy_new` instead. An existing
+    /// `updates.jnl.new` is an error.
     ///
     /// Each frame must write the checksum that it comes with, or the new journal would not hold
     /// the transactions it copies. On an error the new file is taken away again where it can be,
