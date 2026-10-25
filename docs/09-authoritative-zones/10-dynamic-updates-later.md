@@ -259,7 +259,7 @@ the design of each stays in `05-dynamic-updates.md`.
       checkpoint and its check of a freeze, with the same refusals (review RAVA-005). The build of
       the files of a checkpoint keeps the full reading. The free `journal::state` goes, and its
       tests move to `Outline::state`.
-- [ ] The outline, 7 of 7: a memory test of an update over a journal with a frame of many short
+- [x] The outline, 7 of 7: a memory test of an update over a journal with a frame of many short
       records, with its control. The peak and the time of a start, and the time of an update
       over a long journal, before and after, in `docs/99-reference/benchmarks.md`.
 - [ ] The trigger of a checkpoint counts the octets of a frame past `MAX_FRAME` as the file holds
@@ -269,6 +269,16 @@ the design of each stays in `05-dynamic-updates.md`.
       ("more than 4 MiB of them"). An operator sees that change, so it waits for the maintainer.
       The task counts `Summary::length` there, and turns the test
       `a_frame_past_the_largest_counts_no_octet_in_the_triggers` around (plan pass AUP-003 of the
+      outline). Not part of the outline.
+- [ ] The outline read from the open file, and not from a copy of its octets in memory. Each
+      reader of a journal holds the file once while it reads it: an update over a journal of
+      9.0 MB held 9.0 MB (`benchmarks.md`). A read error can then come in the middle of a
+      reading, and a reader outside the lock reads over a longer time (plan Q2 B of the outline).
+      Not part of the outline.
+- [ ] The replay decodes only the frames past the point that it replays from. Today it decodes
+      every record, those below its floor too, which a journal keeps until a prune. That is one
+      decoded reading at a start: 9.5 MB for 50,000 short records (`benchmarks.md`). The replay
+      chooses which frames it replays, so this needs a plan of its own (plan Q3 B of the
       outline). Not part of the outline.
 - [x] The check of a pruned journal, 1 of 4: a reading under the lock takes a new head of a zone
       only where the journal holds what this process wrote: where this process holds a head `At` of
