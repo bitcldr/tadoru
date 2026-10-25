@@ -5149,6 +5149,8 @@ pub(super) mod tests {
     mod aging;
     mod aging_chains;
     mod cut_frames;
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    mod outline;
 
     use super::super::checkpoint::{
         CHECKPOINT_RETRY_SECONDS, CHECKPOINT_RETRY_TRANSACTIONS, CHECKPOINT_WAIT_SECONDS,
