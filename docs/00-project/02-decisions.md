@@ -5978,3 +5978,64 @@ and the maintainer kept them on 2026-10-24 (decisions D1 and D2). The tasks are 
   - The stop of every zone of point 6 answers SERVFAIL for every zone until the ledger reads.
   - The sentence of ADR-095 Decision 10 that the start reads a zone that a restore lists as
     `unknown` no longer holds: it stays pending.
+
+## ADR-171: The reader of a journal checks a frame record by record, and the reader of frames keeps no record (amends ADR-168)
+
+Decided 2026-10-25 by the main agent, while the maintainer is away. It takes the recommended options
+of the plan of "The decoded size" in `09-authoritative-zones/10-dynamic-updates-later.md`. That task
+answers review JFF-002 of the frames, and its plan pass confirmed the options (JFFP-001 to
+JFFP-009). When the maintainer is back, the maintainer reads it again, with ADR-168.
+
+- **Context:**
+  - ADR-168 says what the reader of a frame holds at its peak. It holds the octets of the frame and
+    the records that it decodes from them. It also holds the frame written again, for the check of
+    its form.
+  - A short record takes a few dozen octets of a frame. Decoded, it takes about a hundred and fifty
+    octets, and a block of the heap for its owner. So a frame of many short records takes several
+    times its size. A frame of large records takes three times its size.
+  - Each caller of `Frames` takes four things of a frame: its sequence, its checksum, its offset
+    and its octets. Those callers are the copy of a prune, its rounds, its checks, and the count of
+    a plan. None takes a record.
+  - `journal::read` gives every transaction of a journal at once, with its records. A bound on the
+    records of one frame does not bound it, because a file of many frames under the bound decodes
+    to the same.
+  - A bound in octets of decoded memory differs from one target and allocator to another. So a
+    journal can read on one machine and not on another.
+- **Decision:**
+  1. The reader checks the form of a frame record by record. It reads each record from a slice that
+     starts at it, so a name can point at nothing before it. It writes the record again into a
+     buffer of its own, with no compression. Then it holds it to the octets it was read from. It
+     writes no whole frame again.
+  2. This rests on an invariant of the format. No record's octets depend on another record or on
+     where the record sits. Every field around the records writes again to itself. So the frame
+     writes again to its octets where each record does, a mark holds no record, and a freeze
+     records one serial. A change of the format or of `dns-proto` keeps this invariant.
+  3. A frame reads, or is damage of the same kind, as when the reader wrote the whole frame again.
+     The kinds come in their old order: a field that does not read, then the sequence, then the
+     form. A record that writes again to other octets does not stop the reading of the fields
+     after it.
+  4. `Frames` gives the sequence, the checksum, the offset and the octets of each frame. It keeps no
+     record: it reads each record, checks it and drops it. It holds the largest frame read so far,
+     one decoded record and that record written again.
+  5. `journal::read` keeps each record once. Its lists grow as records decode, and take no size
+     from a count that the frame says.
+  6. Neither reader bounds the records or the decoded size of a frame. Every journal that read
+     before reads after, and the format does not change.
+- **Why not a bound:**
+  - A bound on the records of a frame protects one frame, and `journal::read` holds them all.
+  - An ordinary change holds at most the records of the zone before and of the zone after. So a
+    bound would refuse only frames that came from outside, and a cut can keep such a frame.
+  - A refusal would stop a zone whose journal reads today.
+  - A bound in octets depends on the target.
+- **Consequences:**
+  - The copy of a prune, its rounds, its checks and the count of a plan hold one frame and one
+    decoded record. One record decodes to about a megabyte at the most. An SVCB record of 32,764
+    protocol names of one octet is such a record.
+  - `journal::read` still holds every record of a journal at once, which the start needs for its
+    replay. Most of its callers take less. A task of `10-dynamic-updates-later.md` audits them.
+  - A frame whose length is damaged costs what ADR-168 says: up to 4 GiB, as the file holds them.
+    A process that the system cannot give that memory stops, as before.
+  - A later phase can bring frames from another node. A reader of those frames needs a bound of its
+    own, because they do not come from the state root.
+  - This replaces two parts of the consequences of ADR-168. One is the sentences on the peak of
+    the reader of a frame. The other is the sentences on the task of a bound.

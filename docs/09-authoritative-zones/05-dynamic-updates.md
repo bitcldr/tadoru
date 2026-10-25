@@ -710,8 +710,13 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   build did, so the frame of an older build reads as it did. No sequence follows `u64::MAX`, so
   behind a header base of `u64::MAX` every frame is damage of its sequence. A transaction reads
   only where writing it again gives the same octets, so a name compressed into a record reads as
-  damage. Whether a short frame is a torn append is the command applier's to decide, from the
-  ledger.
+  damage. The reader checks this record by record (ADR-171). It reads each record from a slice
+  that starts at it, so a name can point at nothing before it. It writes the record again with no
+  compression into a buffer of its own, and holds it to its octets. So it holds one record written
+  again, and never a second copy of the frame. A frame reads, or is damage of the same kind, as
+  when the reader wrote the whole frame again. The kinds come in their old order: a field that
+  does not read, then the sequence, then the form. A test holds the two checks to each other.
+  Whether a short frame is a torn append is the command applier's to decide, from the ledger.
 - The random journal id is the caller's to make, because `zone` takes no randomness.
 - Each generation records `ZoneMarks` per zone whose journal it can mark: the zone id, the base and
   the head, each a `JournalMark` of the journal id, the sequence and the checksum. It also lists in

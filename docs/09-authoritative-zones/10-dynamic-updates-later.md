@@ -138,11 +138,39 @@ the design of each stays in `05-dynamic-updates.md`.
       lock, and the frames of the last append under it. After the rename it checks that
       `updates.jnl` is that file, with its length and its header, and only then moves the head
       (ADR-151 point 4 step 6).
-- [ ] A bound on the decoded size of one frame, or a check of its form that streams. The reader of
-      a frame holds the frame, the records that it decodes and the frame written again, and many
-      short records decode to several times their octets. So one frame can take far more memory
-      than its size (review JFF-002 of the frames). The reader before `Frames` decoded the whole
-      journal, so the cost is older than it.
+- [ ] The decoded size, 1 of 5: the reader checks the form of a frame record by record (ADR-171).
+      It reads each record from its own octets and writes it again into a small buffer of its own.
+      Then it compares the two, so no reader writes a whole frame again. Every frame reads, or is
+      damage of the same kind, as before. Tests of each kind of damage behind two faults, and of a
+      name that points into the record before it. A test of a buffer that holds one record of a
+      frame of about 215 KB. The reader of a frame held the frame, its records and the frame
+      written again (review JFF-002 of the frames).
+- [ ] The decoded size, 2 of 5: the check held to the check that wrote the whole frame again. The
+      tests run over every seed of `journal_read`. They also run over each octet of a frame that
+      holds every type of record that `dns-proto` reads, flipped and sealed again. Each runs after
+      the right sequence and after a wrong one. A test of the names in the data of each type, compressed.
+      Seeds of a change of a thousand short records.
+- [ ] The decoded size, 3 of 5: `Frames` keeps no record. A frame gives its sequence, its checksum,
+      its offset and its octets, so the reader of frames holds one frame and one record. The lists
+      of `journal::read` grow as records decode, and take no size from a count of the frame. Tests
+      of the memory of both readers, each with its control, on records of the worst shape too. The
+      harness of those tests lives in `zone`, and a test holds every source of `zone` inside it.
+- [ ] The decoded size, 4 of 5: the fuzz target `journal_read` reads the form of each frame a second
+      time. The kind of damage of each frame must be the one that reading gives. Mode 2 builds
+      records of every type that `dns-proto` reads.
+- [ ] The decoded size, 5 of 5: the benchmark of the readers of a journal, before and after, with
+      their peaks of memory, in `docs/99-reference/benchmarks.md`.
+- [ ] An audit of every caller of `journal::read` outside the tests. Each gets a reading that gives
+      what it takes, without the records. That can be the header, the end, the sequences, the kinds,
+      the serials, the commands or the digests. The replay and the checkpoint keep the full reading. Today each
+      caller holds every record of the journal at once, and most take none (review JFFP-007 of the
+      decoded size). Not part of the decoded size.
+- [ ] A cut whose point keeps a frame past `MAX_FRAME` fails. `Journal::write_new` writes each kept
+      frame again with the writer, whose bound refuses it, so the cut stays unfinished. This matters
+      where the frame is at or below the floor of the running revision, which a cut must keep. Then
+      only a remake is left. A frame above the floor can be cut before it, as now. Look at a copy of
+      the kept frames as the file holds them, once read and checked. The prune copies them so
+      (review JFFP-008 of the decoded size). Not part of the decoded size.
 - [ ] A gate of its own for the check of a pruned journal, apart from `Head::Unsettled`, so that
       `held_replays` does not replay the zone: it refuses the updates of the zone while the whole
       check of the renamed journal runs outside the lock, then checks the gate, the old head and
