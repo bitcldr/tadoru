@@ -91,6 +91,10 @@ search say why their names were chosen.
 
 ### The answers that every change of the two files shares
 
+The shared functions `patch_file`, `replace_file`, `dry_run::check_file` and `file_text` take the
+file as `SettingsFile`, an enum of the four files that a route reads and writes whole. So the path
+of a payload comes from the route, and never from the body.
+
 Each change route answers as `PATCH /api/server` does today, and each answer is a declared response
 of its `#[utoipa::path]`. A 200 is `application/json`, and every other answer is a `Problem` as
 `application/problem+json`:
@@ -151,9 +155,11 @@ a restart, so it is false here.
 The dry run of `03-settings-forms.md`, which says that the routes of the two files take it.
 
 - **Request:** a JSON object as `PATCH` takes it, or the whole file as `text/plain` as `PUT` takes
-  it. `If-Match` is read as a save reads it. `Idempotency-Key` is not read.
+  it. `If-Match` and `Idempotency-Key` are read as a save reads them (DRY-001 in
+  `03-settings-forms.md`). So a key that names a change answers with its outcome, and the repeat of
+  a refused change gets the 409 `already-refused` of the save.
 - **Work:** `ConfigManager::check`, which records no row and takes no revision.
-- **Answers:** 200 with `Checked` as `application/json`, and the 400, 401, 403, 409, 415, 422, 429,
+- **Answers:** 200 with `CheckedChange` as `application/json`, and the 400, 401, 403, 409, 415, 422, 429,
   500 and 503 of the shared table, with `still-checking` for the 503.
 
 ### The rules of the two files in the schema
@@ -422,7 +428,7 @@ the route too. Each task compiles and passes the full checks on its own.
 - [x] The rules of `clients.toml`, of one client and of one group, `Same::Clients`, and the arrays
       of tables of the file in the write path, with the same test. `check_known` and
       `names_a_table` take the file, so an unknown key of `clients.toml` is refused.
-- [ ] The shared part, with no route: `patch_file`, `replace_file` and the dry run take the file
+- [x] The shared part, with no route: `patch_file`, `replace_file` and the dry run take the file
       that they serve, and read a body as `raw::Blocking` or `raw::Clients` for those two files. The
       text read of an absent file of the two answers empty text. Unit tests of each body.
 - [ ] `GET /api/blocking`, with the socket of ADR-093.
