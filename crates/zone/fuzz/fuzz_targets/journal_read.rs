@@ -8,11 +8,13 @@
 //! The first octet chooses how the rest is read, by its remainder of four. Zero, the rest is the
 //! journal as it is. One, the target writes a valid header and seals the rest as the fields of one
 //! frame, with its length, the check of the length and the checksum, and a base one below the
-//! sequence the fields hold. Two, the target builds up to four valid transactions from the rest
-//! and writes them, and the reading must give them back whole. Three, the first 122 octets of the
-//! rest, padded with zeros, go behind the magic and get a checksum, so the fields of a header are read
-//! behind a checksum that holds. Random octets almost never pass a `blake3` checksum, so without
-//! the last three the readers of the fields would see the seeds alone.
+//! sequence the fields hold. Two, the target builds up to four valid transactions from the rest and
+//! writes them, and the reading must give them back whole. Each record of them comes from a
+//! template of one variant of `RData`, picked by the input, with octets of the input in it. It must
+//! read as that variant and write back to its octets, or the target fails. Three, the first 122
+//! octets of the rest, padded with zeros, go behind the magic and get a checksum, so the fields of
+//! a header are read behind a checksum that holds. Random octets almost never pass a `blake3`
+//! checksum, so without the last three the readers of the fields would see the seeds alone.
 //!
 //! What this target holds the reader to:
 //!
@@ -33,8 +35,13 @@
 //!   passes its check, says a size a transaction has, and asks for more octets than the file
 //!   holds, is `Short`. A length that fails its check, a size no transaction has, and a checksum
 //!   that fails are damage of those kinds, and the rest of the damage is in the fields or the
-//!   sequence. A sealed frame follows its base, so its damage is in the fields. A length past the
-//!   largest frame of the writer (ADR-168) is no damage: the reader takes any length.
+//!   sequence. A length past the largest frame of the writer (ADR-168) is no damage: the reader
+//!   takes any length.
+//! - Where the fields or the sequence decide, the kind of damage is the one that a second reading
+//!   of the form gives (`form`), and each frame that read reads there too: a field that does not
+//!   read, then a sequence that does not follow, then a record that does not write again to the
+//!   octets it was read from, a mark with a record, or a freeze that moves its serial. Each record
+//!   is read from a slice that starts at it (ADR-171).
 //! - `Frames`, the reader of one frame at a time, reads what the reading read, over a source of
 //!   reads of any size, with interrupted reads, from any whole frame, with a ceiling or a failure
 //!   of its source at any offset (`check_frames`). The other bits of the first octet and the last
@@ -52,7 +59,7 @@ use std::io::{self, Read};
 use std::num::NonZeroU64;
 use zone::ZoneId;
 
-use dns_proto::{Class, Name, RData, Record, Ttl};
+use dns_proto::{Name, RData, Record};
 use zone::journal::{
     Added, Addition, Damage, End, Frames, Header, HeaderError, JournalId, Kind, OrderError,
     Reading, Removal, Removed, Stop, Transaction, read, state,
@@ -127,6 +134,123 @@ fn valid_header(header: &[u8]) -> bool {
         && replacement
 }
 
+/// The variant of `rdata`, by a match that names every variant, so a variant that `dns-proto` adds
+/// fails to build this target until a template of it joins [`templates`].
+fn variant(rdata: &RData<'_>) -> &'static str {
+    match rdata {
+        RData::A(_) => "A",
+        RData::Aaaa(_) => "AAAA",
+        RData::Ns(_) => "NS",
+        RData::Cname(_) => "CNAME",
+        RData::Ptr(_) => "PTR",
+        RData::Soa(_) => "SOA",
+        RData::Mx { .. } => "MX",
+        RData::Txt(_) => "TXT",
+        RData::MailName(_) => "a mail name",
+        RData::Minfo { .. } => "MINFO",
+        RData::Srv { .. } => "SRV",
+        RData::Dnskey(_) => "DNSKEY",
+        RData::Rrsig(_) => "RRSIG",
+        RData::Ds(_) => "DS",
+        RData::Nsec(_) => "NSEC",
+        RData::Nsec3(_) => "NSEC3",
+        RData::Nsec3Param(_) => "NSEC3PARAM",
+        RData::Dname(_) => "DNAME",
+        RData::Dhcid(_) => "DHCID",
+        RData::Hinfo(_) => "HINFO",
+        RData::Rp(_) => "RP",
+        RData::Naptr(_) => "NAPTR",
+        RData::Apl(_) => "APL",
+        RData::Caa(_) => "CAA",
+        RData::Tlsa(_) => "TLSA",
+        RData::Sshfp(_) => "SSHFP",
+        RData::Svcb(_) => "SVCB",
+        RData::Https(_) => "HTTPS",
+        RData::Uri(_) => "URI",
+        RData::Unknown(_) => "an unknown type",
+    }
+}
+
+/// `text` as a name in wire form.
+fn wire_name(text: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    Name::from_text(text).expect("a name").write(&mut out);
+    out
+}
+
+/// The templates of the records of mode 2: one of each variant of `RData`, and one of each of the
+/// five types of a mail name. Each is its type, the variant it reads as, its data in wire form, and
+/// where it has one, an octet of the data that any value keeps valid.
+fn templates() -> Vec<(u16, &'static str, Vec<u8>, Option<usize>)> {
+    let name = wire_name;
+    let mail = name("Mail.home.arpa");
+    let soa = [&name("Ns.home.arpa")[..], &mail, &[0; 20]].concat();
+    let rrsig = [&[0, 1, 13, 2, 0, 0, 1, 44][..], &[0; 8], &[0, 1], &name("home.arpa"), &[9; 64]];
+    let naptr = [&[0, 10, 0, 100][..], b"\x01S\x07SIP+D2U\x00", &name("_sip._udp.home.arpa")];
+    let svcb = [&[0, 1][..], &name("Svc.home.arpa"), &[0, 1, 0, 3, 2, b'h', b'2', 0, 3, 0, 2, 1, 187]];
+    vec![
+        (1, "A", vec![192, 0, 2, 1], Some(3)),
+        (28, "AAAA", [&[0x20, 1, 0x0d, 0xb8][..], &[0; 12]].concat(), Some(15)),
+        (2, "NS", name("Ns.home.arpa"), None),
+        (5, "CNAME", name("Alias.home.arpa"), None),
+        (12, "PTR", name("Host.home.arpa"), None),
+        (6, "SOA", soa, Some(31)),
+        (15, "MX", [&[0, 10][..], &mail].concat(), Some(1)),
+        (16, "TXT", b"\x05hello".to_vec(), Some(1)),
+        (3, "a mail name", mail.clone(), None),
+        (4, "a mail name", mail.clone(), None),
+        (7, "a mail name", mail.clone(), None),
+        (8, "a mail name", mail.clone(), None),
+        (9, "a mail name", mail.clone(), None),
+        (14, "MINFO", [&mail[..], &name("Errors.home.arpa")].concat(), None),
+        (33, "SRV", [&[0, 0, 0, 5, 0x13, 0xc4][..], &name("Sip.home.arpa")].concat(), Some(5)),
+        (48, "DNSKEY", [&[1, 0, 3, 13][..], &[7; 64]].concat(), Some(10)),
+        (46, "RRSIG", rrsig.concat(), Some(40)),
+        (43, "DS", [&[0x30, 0x39, 13, 2][..], &[3; 32]].concat(), Some(10)),
+        (47, "NSEC", [&name("Next.home.arpa")[..], &[0, 1, 0x40]].concat(), None),
+        (50, "NSEC3", [&[1, 0, 0, 0, 0, 20][..], &[4; 20], &[0, 1, 0x40]].concat(), Some(10)),
+        (51, "NSEC3PARAM", vec![1, 0, 0, 0, 2, 0xab, 0xcd], Some(5)),
+        (39, "DNAME", name("Other.arpa"), None),
+        (49, "DHCID", [&[0, 2, 1][..], &[5; 32]].concat(), Some(10)),
+        (13, "HINFO", b"\x03x86\x05linux".to_vec(), Some(1)),
+        (17, "RP", [&mail[..], &name("Info.home.arpa")].concat(), None),
+        (35, "NAPTR", naptr.concat(), Some(1)),
+        (42, "APL", vec![0, 1, 24, 3, 192, 0, 2], None),
+        (257, "CAA", [&[0, 5][..], b"issue", b"ca.example"].concat(), Some(8)),
+        (52, "TLSA", [&[3, 1, 1][..], &[6; 32]].concat(), Some(10)),
+        (44, "SSHFP", [&[4, 2][..], &[8; 32]].concat(), Some(10)),
+        (64, "SVCB", svcb.concat(), Some(svcb.concat().len() - 1)),
+        (65, "HTTPS", vec![0, 1, 0, 0, 1, 0, 3, 2, b'h', b'3'], Some(9)),
+        (256, "URI", [&[0, 10, 0, 1][..], b"https://home.arpa/"].concat(), None),
+        (65_280, "an unknown type", vec![1, 2, 3], Some(1)),
+    ]
+}
+
+/// A record built from the octets that `next` gives: the template of [`templates`] that the first
+/// picks, its free octet set where it has one, and an owner and a lifetime from the input. It must
+/// read whole as the variant of its template and write back to its octets, or the target fails:
+/// no template gives way to another.
+fn record(next: &mut impl FnMut() -> u8) -> Record<'static> {
+    let templates = templates();
+    let (rtype, expected, mut data, free) = templates[usize::from(next()) % templates.len()].clone();
+    if let Some(at) = free {
+        data[at] = next();
+    }
+    let mut wire = wire_name(&format!("r{}.Home.arpa", next()));
+    wire.extend_from_slice(&rtype.to_be_bytes());
+    wire.extend_from_slice(&[0, 1]);
+    wire.extend_from_slice(&(u32::from(next()) << 8).to_be_bytes());
+    wire.extend_from_slice(&u16::try_from(data.len()).expect("a length").to_be_bytes());
+    wire.extend_from_slice(&data);
+    let (parsed, length) = Record::parse(&wire, 0).expect("a record of each template reads");
+    assert_eq!(length, wire.len(), "the record of type {rtype} reads whole");
+    assert_eq!(variant(&parsed.rdata), expected, "the variant of type {rtype}");
+    let mut written = Vec::new();
+    parsed.write(&mut written).expect("a record that read writes");
+    assert_eq!(written, wire, "the record of type {rtype} writes back to its octets");
+    parsed.into_owned()
+}
+
 /// Up to four valid transactions built from `rest`, after a base the first octets choose.
 fn built(rest: &[u8]) -> (Header, Vec<Transaction>) {
     let mut octets = rest.iter().copied().chain(core::iter::repeat(0));
@@ -140,21 +264,12 @@ fn built(rest: &[u8]) -> (Header, Vec<Transaction>) {
         base_checksum: [next(); 32],
         replacement: None,
     };
-    let record = |owner: u8, last: u8| {
-        let name = Name::from_text(&format!("r{owner}.Home.arpa")).expect("a name");
-        Record::new(
-            name,
-            Class::IN,
-            Ttl::new(300).expect("a ttl"),
-            RData::A([192, 0, 2, last].into()),
-        )
-    };
     let mut transactions = Vec::new();
     for sequence in base + 1..=base + u64::from(next() % 4) + 1 {
         let kind = [Kind::Change, Kind::Freeze, Kind::Thaw, Kind::Base][usize::from(next() % 4)];
         let removed: Vec<Removed> = (0..next() % 3)
             .map(|_| Removed {
-                record: record(next(), next()),
+                record: record(&mut next),
                 how: [
                     Removal::Deleted,
                     Removal::TurnedOff,
@@ -164,7 +279,7 @@ fn built(rest: &[u8]) -> (Header, Vec<Transaction>) {
             .collect();
         let added: Vec<Added> = (0..next() % 3)
             .map(|_| Added {
-                record: record(next(), next()),
+                record: record(&mut next),
                 refreshed: NonZeroU64::new(u64::from(next()) * 1000),
                 how: [Addition::New, Addition::TurnedOn, Addition::AddedOff]
                     [usize::from(next() % 3)],
@@ -264,6 +379,90 @@ fn check_marks(read: &Reading) {
         order(&transactions, read.header.base),
         "the order of the marks"
     );
+}
+
+/// The octets of the fields of a frame, read a second time from `at`.
+struct Octets<'a> {
+    body: &'a [u8],
+    at: usize,
+}
+
+impl Octets<'_> {
+    /// The next `length` octets, at most eight, as a number.
+    fn number(&mut self, length: usize) -> Option<u64> {
+        let taken = self.body.get(self.at..self.at.checked_add(length)?)?;
+        self.at += length;
+        Some(
+            taken
+                .iter()
+                .fold(0u64, |number, octet| number << 8 | u64::from(*octet)),
+        )
+    }
+
+    /// One record, read from a slice that starts at it, and whether it writes again with no
+    /// compression to the octets it was read from.
+    fn record(&mut self) -> Option<bool> {
+        let rest = self.body.get(self.at..)?;
+        let (record, length) = Record::parse(rest, 0).ok()?;
+        let mut written = Vec::new();
+        let same = record.write(&mut written).is_ok() && written == rest[..length];
+        self.at += length;
+        Some(same)
+    }
+}
+
+/// The verdict on the fields `body` of a frame whose checksum holds, after the transaction of
+/// `sequence`, read a second time: damage of the fields where a field does not read, then damage of
+/// the sequence where it does not follow, then damage of the fields where a record does not write
+/// again to the octets it was read from, a mark holds a record, or a freeze moves its serial.
+fn form(body: &[u8], sequence: u64) -> Result<(), Damage> {
+    let mut octets = Octets { body, at: 0 };
+    // The kind, the sequence, the serials, then the time and the command, then the removed records
+    // each with its flag, and the added records each with its time and its flag.
+    let mut fields = || -> Option<(u64, u64, bool, u64, bool)> {
+        let kind = octets.number(1).filter(|kind| *kind <= 3)?;
+        let (this, before, after) = (octets.number(8)?, octets.number(4)?, octets.number(4)?);
+        octets.number(8)?;
+        octets.number(8)?;
+        octets.number(8)?;
+        let (mut records, mut alike) = (0, true);
+        for timed in [false, true] {
+            for _ in 0..octets.number(4)? {
+                alike &= octets.record()?;
+                if timed {
+                    octets.number(8)?;
+                }
+                octets.number(1).filter(|how| *how <= 2)?;
+                records += 1;
+            }
+        }
+        (octets.at == body.len()).then_some((kind, this, before != after, records, alike))
+    };
+    let (kind, this, moved, records, alike) = fields().ok_or(Damage::Fields)?;
+    if Some(this) != sequence.checked_add(1) {
+        return Err(Damage::Sequence);
+    }
+    if !alike || (kind != 0 && records > 0) || (kind == 1 && moved) {
+        return Err(Damage::Fields);
+    }
+    Ok(())
+}
+
+/// The fields of the frame at `at` of `data`, whose length and check the reading read.
+fn body_at(data: &[u8], at: usize) -> &[u8] {
+    let length = u32::from_be_bytes(data[at..at + 4].try_into().expect("four octets"));
+    let end = at + 8 + usize::try_from(length).expect("a length");
+    &data[at + 8..end - 32]
+}
+
+/// Each frame that `reading` read of `data` reads to the second reading of its form too.
+fn check_forms(data: &[u8], reading: &Reading) {
+    let (mut at, mut before) = (HEADER, reading.header.base);
+    for (transaction, _) in &reading.transactions {
+        let body = body_at(data, at);
+        assert_eq!(form(body, before), Ok(()), "the frame at {at}");
+        (at, before) = (at + 8 + body.len() + 32, transaction.sequence);
+    }
 }
 
 /// Why the frame at `rest` stops a reading, by the layout alone: `None` for short, the damage of
@@ -500,6 +699,7 @@ fuzz_target!(|data: &[u8]| {
             assert_eq!(read.end, End::Whole, "valid transactions read whole");
             assert_eq!(read.header, header);
             check_marks(&read);
+            check_forms(&bytes, &read);
             check_frames(&bytes, &read, &choice);
             let mut again = Vec::new();
             read.header.write(&mut again);
@@ -557,6 +757,7 @@ fuzz_target!(|data: &[u8]| {
         &again[..],
         "the reading writes back to the same octets"
     );
+    check_forms(data, &read);
     check_frames(data, &read, &choice);
     let offset = again.len();
     match (read.end, stop(&data[offset..])) {
@@ -570,14 +771,11 @@ fuzz_target!(|data: &[u8]| {
         }
         (End::Damaged { offset: at, why }, Some(None)) => {
             assert_eq!(at, offset);
-            match mode % 4 {
-                // A sequence of zero has no base below it, so the base wraps to the largest.
-                1 if data.get(HEADER + 9..HEADER + 17) == Some(&[0; 8]) => {
-                    assert!(matches!(why, Damage::Fields | Damage::Sequence), "{why:?}");
-                }
-                1 => assert_eq!(why, Damage::Fields, "a sealed frame follows its base"),
-                _ => assert!(matches!(why, Damage::Fields | Damage::Sequence), "{why:?}"),
-            }
+            let before = read
+                .transactions
+                .last()
+                .map_or(read.header.base, |(transaction, _)| transaction.sequence);
+            assert_eq!(Err(why), form(body_at(data, at), before), "the kind of damage");
         }
         (end, expected) => {
             panic!("the reading stopped as {end:?}, and the layout says {expected:?}")
