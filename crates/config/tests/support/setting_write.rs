@@ -22,11 +22,12 @@ use config::{CommandError, Payload};
 /// The files that take settings, by the first byte of an input modulo [`SLOTS`]. A slot past the
 /// list reads as the last file, so a file added in the next slot takes over spare slots alone and
 /// leaves the meaning of every seed as it is.
-pub const FILES: [&str; 4] = [
+pub const FILES: [&str; 5] = [
     "server.toml",
     "node.toml",
     "blocking.toml",
     "zones/home/zone.toml",
+    "clients.toml",
 ];
 
 /// The slots of the first byte.

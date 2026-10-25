@@ -101,6 +101,8 @@ pub struct ArrayOfTables {
 pub enum Same {
     /// An array of `server.toml`, compared on two checked [`crate::Server`]s.
     Server(fn(&crate::Server, &crate::Server) -> bool),
+    /// An array of `blocking.toml`, compared on two checked [`crate::Blocking`]s.
+    Blocking(fn(&crate::Blocking, &crate::Blocking) -> bool),
 }
 
 /// Whether two checked `server.toml` files hold the same forwards.
@@ -127,11 +129,56 @@ const SERVER_ARRAYS: &[ArrayOfTables] = &[
     },
 ];
 
+/// Whether two checked `blocking.toml` files hold the same sources.
+fn same_sources(old: &crate::Blocking, new: &crate::Blocking) -> bool {
+    old.sources() == new.sources()
+}
+
+/// Whether two checked `blocking.toml` files hold the same `[[block]]` entries.
+fn same_blocks(old: &crate::Blocking, new: &crate::Blocking) -> bool {
+    old.blocks() == new.blocks()
+}
+
+/// Whether two checked `blocking.toml` files hold the same `[[allow]]` entries.
+fn same_allows(old: &crate::Blocking, new: &crate::Blocking) -> bool {
+    old.allows() == new.allows()
+}
+
+/// Whether two checked `blocking.toml` files hold the same pattern rules.
+fn same_patterns(old: &crate::Blocking, new: &crate::Blocking) -> bool {
+    old.patterns() == new.patterns()
+}
+
+/// The arrays of tables of `blocking.toml`.
+const BLOCKING_ARRAYS: &[ArrayOfTables] = &[
+    ArrayOfTables {
+        setting: "source",
+        keys: crate::raw::Source::RULES,
+        same: Same::Blocking(same_sources),
+    },
+    ArrayOfTables {
+        setting: "block",
+        keys: crate::raw::Entry::RULES,
+        same: Same::Blocking(same_blocks),
+    },
+    ArrayOfTables {
+        setting: "allow",
+        keys: crate::raw::Entry::RULES,
+        same: Same::Blocking(same_allows),
+    },
+    ArrayOfTables {
+        setting: "regex",
+        keys: crate::raw::Regex::RULES,
+        same: Same::Blocking(same_patterns),
+    },
+];
+
 /// The arrays of tables of the file at `path`, by the name of the file: the settings that take a
 /// list of tables in a `PATCH`. Empty for a file with none, such as `node.toml` and `zone.toml`.
 pub fn arrays_of(path: &std::path::Path) -> &'static [ArrayOfTables] {
     match path.file_name().and_then(std::ffi::OsStr::to_str) {
         Some(crate::server::FILE) => SERVER_ARRAYS,
+        Some(crate::blocking::FILE) => BLOCKING_ARRAYS,
         _ => &[],
     }
 }
@@ -168,7 +215,7 @@ mod tests {
     use crate::{Blocking, Node, Server, raw, zone_defaults};
 
     /// A table of rules, and where its keys sit: `server.toml` for the first four, then
-    /// `node.toml` and `blocking.toml`.
+    /// `node.toml`, and `blocking.toml` for the last four.
     #[derive(Clone, Copy, Debug)]
     enum Table {
         File,
@@ -177,16 +224,22 @@ mod tests {
         Anchor,
         Node,
         Blocking,
+        Source,
+        Entry,
+        Regex,
     }
 
     impl Table {
-        const ALL: [Self; 6] = [
+        const ALL: [Self; 9] = [
             Self::File,
             Self::Zones,
             Self::Forward,
             Self::Anchor,
             Self::Node,
             Self::Blocking,
+            Self::Source,
+            Self::Entry,
+            Self::Regex,
         ];
 
         fn rules(self) -> &'static [Rule] {
@@ -197,7 +250,15 @@ mod tests {
                 Self::Anchor => raw::NegativeTrustAnchor::RULES,
                 Self::Node => Node::RULES,
                 Self::Blocking => Blocking::RULES,
+                Self::Source => raw::Source::RULES,
+                Self::Entry => raw::Entry::RULES,
+                Self::Regex => raw::Regex::RULES,
             }
+        }
+
+        /// Whether the keys of this table sit at the top of their file, where `CONTEXT` writes.
+        fn is_file(self) -> bool {
+            matches!(self, Self::File | Self::Node | Self::Blocking)
         }
 
         /// Whether a refusal of the text names a setting, or the type refused it, which names
@@ -210,11 +271,8 @@ mod tests {
                         .map(drop)
                         .map_err(Some)
                 }
-                Self::Blocking => {
-                    let raw: raw::Blocking = toml::from_str(text).map_err(|_| None)?;
-                    Blocking::validate(raw, Path::new("blocking.toml"))
-                        .map(drop)
-                        .map_err(Some)
+                Self::Blocking | Self::Source | Self::Entry | Self::Regex => {
+                    blocking(text).map(drop)
                 }
                 Self::File | Self::Zones | Self::Forward | Self::Anchor => outcome(text).map(drop),
             }
@@ -225,16 +283,28 @@ mod tests {
         fn key(self, setting: &str) -> &str {
             match self {
                 Self::Zones => setting.strip_prefix("zones.").unwrap_or(setting),
-                Self::File | Self::Forward | Self::Anchor | Self::Node | Self::Blocking => setting,
+                Self::File
+                | Self::Forward
+                | Self::Anchor
+                | Self::Node
+                | Self::Blocking
+                | Self::Source
+                | Self::Entry
+                | Self::Regex => setting,
             }
         }
 
-        /// The setting that a refusal of `setting` names.
+        /// The setting that a refusal of `setting` names. A refusal of a source names its key
+        /// and the id in its message, and one of an entry names the array.
         fn named(self, setting: &str) -> String {
             match self {
-                Self::File | Self::Zones | Self::Node | Self::Blocking => setting.to_string(),
+                Self::File | Self::Zones | Self::Node | Self::Blocking | Self::Source => {
+                    setting.to_string()
+                }
+                Self::Entry => "block".to_string(),
                 Self::Forward => format!("forward[0].{setting}"),
                 Self::Anchor => format!("negative_trust_anchor[0].{setting}"),
+                Self::Regex => format!("regex[0].{setting}"),
             }
         }
 
@@ -257,8 +327,43 @@ mod tests {
                     "[[negative_trust_anchor]]\nsuffix = \"broken.example\"\n\
                      until = 2026-10-01T18:00:00Z\n{lines}"
                 ),
+                Self::Source => entry_of(
+                    "source",
+                    &[
+                        (&["id"], "id = \"ads\""),
+                        (&["url", "path"], "url = \"https://lists.example/ads.txt\""),
+                    ],
+                    lines,
+                ),
+                Self::Entry => entry_of("block", &[(&["name"], "name = \"ads.example\"")], lines),
+                Self::Regex => entry_of("regex", &[(&["pattern"], "pattern = \"ads\"")], lines),
             }
         }
+    }
+
+    /// One `[[header]]` with `lines`, after each key that an entry needs where `lines` writes
+    /// none of the keys that stand for it: `url` or `path` of a source.
+    fn entry_of(header: &str, needs: &[(&[&str], &str)], lines: &str) -> String {
+        let writes = |key: &str| {
+            lines
+                .lines()
+                .any(|line| line.starts_with(&format!("{key} =")))
+        };
+        let mut text = format!("[[{header}]]\n");
+        for (keys, line) in needs {
+            if !keys.iter().any(|key| writes(key)) {
+                text.push_str(line);
+                text.push('\n');
+            }
+        }
+        text.push_str(lines);
+        text
+    }
+
+    /// What a text of `blocking.toml` comes to.
+    fn blocking(text: &str) -> Result<Blocking, Option<ConfigError>> {
+        let raw: raw::Blocking = toml::from_str(text).map_err(|_| None)?;
+        Blocking::validate(raw, Path::new("blocking.toml")).map_err(Some)
     }
 
     /// What a file text comes to. A refusal of the TOML type, such as `-1` for an unsigned
@@ -350,11 +455,26 @@ mod tests {
         ("refresh_hours", "min_refresh_minutes = 1\n"),
     ];
 
-    fn context(setting: &str) -> &'static str {
+    /// The lines of `CONTEXT` for a setting at the top of its file. An entry of an array of
+    /// tables has none.
+    fn context(table: Table, setting: &str) -> &'static str {
         CONTEXT
             .iter()
+            .filter(|_| table.is_file())
             .find(|(one, _)| *one == setting)
             .map_or("", |(_, lines)| lines)
+    }
+
+    /// The words of a setting that the check takes only beside another key, and the lines a
+    /// text writes before each: `mode = "address"` needs the address, and the other words of
+    /// `mode` refuse one.
+    const WORDS: &[(&str, &str, &str)] = &[("mode", "address", "block_v4 = \"192.0.2.1\"\n")];
+
+    fn word_context(setting: &str, word: &str) -> &'static str {
+        WORDS
+            .iter()
+            .find(|(one, said, _)| *one == setting && *said == word)
+            .map_or("", |(_, _, lines)| lines)
     }
 
     fn end_of(table: Table, setting: &str, end: End) -> i64 {
@@ -368,7 +488,7 @@ mod tests {
 
     /// The setting at `value`, with the settings beside it where `BESIDE` names them.
     fn number(table: Table, setting: &str, value: i64) -> String {
-        let mut lines = context(setting).to_string();
+        let mut lines = context(table, setting).to_string();
         for (_, others) in BESIDE.iter().filter(|(one, _)| *one == setting) {
             for &(other, end) in *others {
                 let key = table.key(other);
@@ -430,7 +550,15 @@ mod tests {
             | "rate_bypass"
             | "ecs_trust"
             | "proxy_protocol_from"
-            | "api_trust" => format!("\"10.{at}.0.0/16\""),
+            | "api_trust"
+            | "bypass" => format!("\"10.{at}.0.0/16\""),
+            "qtype" => format!("\"{}\"", TYPES[at]),
+            "groups" => format!("\"g{at}\""),
+            "source" => {
+                format!("[[source]]\nid = \"s{at}\"\nurl = \"https://lists.example/{at}\"\n")
+            }
+            "block" | "allow" => format!("[[{setting}]]\nname = \"n{at}.example\"\n"),
+            "regex" => format!("[[regex]]\npattern = \"p{at}\"\n"),
             "rebind_nat64" => format!("\"64:ff9b:1:{at:x}::/64\""),
             "forward" => format!("[[forward]]\nsuffix = \"s{at}.lan\"\nto = [\"192.0.2.1\"]\n"),
             "negative_trust_anchor" => format!(
@@ -441,6 +569,12 @@ mod tests {
         }
     }
 
+    /// Distinct query types, one more than a `[[regex]]` takes.
+    const TYPES: [&str; 17] = [
+        "A", "NS", "CNAME", "SOA", "PTR", "MX", "TXT", "AAAA", "SRV", "NAPTR", "DS", "DNSKEY",
+        "HTTPS", "SVCB", "CAA", "TLSA", "SSHFP",
+    ];
+
     fn list(table: Table, setting: &str, count: usize) -> String {
         let entries: Vec<String> = (0..count).map(|at| entry(setting, at)).collect();
         let entries = format!("[{}]", entries.join(", "));
@@ -448,7 +582,7 @@ mod tests {
             (Table::Forward, "to") => table.file_with(Some(&entries), ""),
             _ => table.file(&format!(
                 "{}{} = {entries}\n",
-                context(setting),
+                context(table, setting),
                 table.key(setting)
             )),
         }
@@ -458,10 +592,52 @@ mod tests {
         (0..count).map(|at| entry(setting, at)).collect()
     }
 
+    /// The start of every URL that the test writes, and so the shortest one.
+    const URL: &str = "https://lists.example/";
+
+    /// A string of `count` bytes that the check of `setting` takes for its shape, in ASCII, or
+    /// `None` for a setting with no shape of its own. A URL and a path are ASCII, which their
+    /// checks require. A path goes in parts of 64 bytes: it holds 8 of them at most, and a part
+    /// past what a file system names is refused for that. A name of an entry goes in labels of
+    /// 63 bytes, the longest label.
+    fn shaped(table: Table, setting: &str, count: usize) -> Option<String> {
+        let every = |part: usize, between: char| -> String {
+            (0..count)
+                .map(|at| {
+                    if at % (part + 1) == part {
+                        between
+                    } else {
+                        'a'
+                    }
+                })
+                .collect()
+        };
+        match (table, setting) {
+            // Shorter than any URL, so the check refuses it, for a floor below `URL`.
+            (Table::Source, "url") if count < URL.len() => Some("a".repeat(count)),
+            (Table::Source, "url") => Some(format!("{URL}{}", "a".repeat(count - URL.len()))),
+            (Table::Source, "path") => Some(every(64, '/')),
+            (Table::Entry, "name") => Some(every(63, '.')),
+            _ => None,
+        }
+    }
+
+    /// The shortest string that the check of `setting` takes, where it is longer than one
+    /// byte. The floor of such a setting is held by the refusal of the empty string, and its
+    /// least end by this.
+    fn shortest(setting: &str) -> usize {
+        match setting {
+            "url" => URL.len(),
+            _ => 1,
+        }
+    }
+
     /// A string of `bytes` bytes, in fewer characters: two-byte letters and an `a` for an odd
-    /// count. So a check that counts characters lets one too long through.
+    /// count. So a check that counts characters lets one too long through. A setting with a
+    /// shape of its own gets the ASCII of `shaped`.
     fn note(table: Table, setting: &str, bytes: usize) -> String {
-        let text = format!("{}{}", "é".repeat(bytes / 2), "a".repeat(bytes % 2));
+        let text = shaped(table, setting, bytes)
+            .unwrap_or_else(|| format!("{}{}", "é".repeat(bytes / 2), "a".repeat(bytes % 2)));
         // A note of a forward says why it does not validate, so the entry is `insecure`.
         let insecure = match table {
             Table::Forward => "dnssec = \"insecure\"\n",
@@ -473,24 +649,44 @@ mod tests {
     /// The setting as the string `value`, beside what `CONTEXT` names.
     fn text(table: Table, setting: &str, value: &str) -> String {
         let key = table.key(setting);
-        table.file(&format!("{}{key} = \"{value}\"\n", context(setting)))
+        let before = format!(
+            "{}{}",
+            context(table, setting),
+            word_context(setting, value)
+        );
+        table.file(&format!("{before}{key} = \"{value}\"\n"))
     }
 
     /// The strings written by hand for each pattern, and whether the pattern takes each. No crate
     /// here reads a regular expression, so the test holds the check to these, and holds the
     /// pattern to the one they were written for. A changed pattern needs its strings again.
-    const MATCHES: &[Written] = &[Written {
-        setting: "name",
-        pattern: "^[A-Za-z0-9_.-]+$",
-        cases: &[
-            ("dns1", true),
-            ("Node_2.lan-a", true),
-            ("dns 1", false),
-            ("dns/1", false),
-            ("dns:1", false),
-            ("dnsé", false),
-        ],
-    }];
+    const MATCHES: &[Written] = &[
+        Written {
+            setting: "name",
+            pattern: "^[A-Za-z0-9_.-]+$",
+            cases: &[
+                ("dns1", true),
+                ("Node_2.lan-a", true),
+                ("dns 1", false),
+                ("dns/1", false),
+                ("dns:1", false),
+                ("dnsé", false),
+            ],
+        },
+        Written {
+            setting: "id",
+            pattern: "^[a-z0-9-]+$",
+            cases: &[
+                ("ads", true),
+                ("easy-list-2", true),
+                ("Ads", false),
+                ("ads_list", false),
+                ("ads.list", false),
+                ("ads list", false),
+                ("adsé", false),
+            ],
+        },
+    ];
 
     /// The strings of one pattern, each with whether the pattern takes it.
     struct Written {
@@ -584,8 +780,13 @@ mod tests {
                             &note(table, setting, most + 1),
                         ),
                         Limit::Length { least, most } => {
-                            let of = |count: usize| text(table, setting, &"a".repeat(count));
-                            holds(table, setting, &of(least), &of(least - 1));
+                            let of = |count: usize| {
+                                let value = shaped(table, setting, count)
+                                    .unwrap_or_else(|| "a".repeat(count));
+                                text(table, setting, &value)
+                            };
+                            let least_taken = least.max(shortest(setting));
+                            holds(table, setting, &of(least_taken), &of(least - 1));
                             holds(table, setting, &of(most), &of(most + 1));
                         }
                         Limit::Pattern(pattern) => matches_by_hand(table, setting, pattern),
@@ -595,11 +796,43 @@ mod tests {
         }
     }
 
+    /// A `[[regex]]` takes 16 distinct query types, and a type named twice counts once. So 17
+    /// entries with one twice pass the check, and the rule of `qtype` has no count of entries
+    /// that would refuse them. 17 distinct types are refused by the check.
+    #[test]
+    fn a_type_named_twice_counts_once() {
+        let types = |names: &[&str]| {
+            let names: Vec<String> = names.iter().map(|name| format!("\"{name}\"")).collect();
+            Table::Regex.file(&format!("qtype = [{}]\n", names.join(", ")))
+        };
+        let mut twice = TYPES[..16].to_vec();
+        twice.push("A");
+        blocking(&types(&twice)).expect("17 entries of 16 types");
+        let rule = raw::Regex::RULES
+            .iter()
+            .find(|rule| rule.setting == "qtype");
+        let counts = rule
+            .into_iter()
+            .flat_map(|rule| rule.limits)
+            .any(|limit| matches!(limit, Limit::MostItems(most) if *most < twice.len()));
+        assert!(!counts, "the rule of qtype refuses what the check takes");
+        let Err(Some(error)) = blocking(&types(&TYPES)) else {
+            panic!("17 distinct types pass");
+        };
+        assert_eq!(error.setting.as_deref(), Some("regex[0].qtype"), "{error}");
+    }
+
     /// A setting of the file takes its default from the code. A key of an entry with a `default`
     /// checks to the same entry as one without the key.
     #[test]
     fn each_default_of_an_entry_is_the_default_of_its_check() {
-        for table in [Table::File, Table::Zones, Table::Node, Table::Blocking] {
+        for table in [
+            Table::File,
+            Table::Zones,
+            Table::Node,
+            Table::Blocking,
+            Table::Entry,
+        ] {
             for rule in table.rules() {
                 assert_eq!(
                     rule.default, None,
@@ -608,15 +841,20 @@ mod tests {
                 );
             }
         }
+        // The checked file, as text, so a `Server` and a `Blocking` compare alike.
+        let checked = |table: Table, text: &str| match table {
+            Table::Source | Table::Regex => blocking(text).map(|checked| format!("{checked:?}")),
+            _ => outcome(text).map(|checked| format!("{checked:?}")),
+        };
         let mut defaults = 0;
-        for table in [Table::Forward, Table::Anchor] {
-            let without = outcome(&table.file("")).expect("the entry needs no more keys");
+        for table in [Table::Forward, Table::Anchor, Table::Source, Table::Regex] {
+            let without = checked(table, &table.file("")).expect("the entry needs no more keys");
             for rule in table.rules() {
                 let Some(default) = rule.default else {
                     continue;
                 };
                 let text = table.file(&format!("{} = {default}\n", rule.setting));
-                let with = outcome(&text)
+                let with = checked(table, &text)
                     .unwrap_or_else(|error| panic!("{}: {text:?}: {error:?}", rule.setting));
                 assert_eq!(
                     with, without,
@@ -627,8 +865,9 @@ mod tests {
             }
         }
         assert_eq!(
-            defaults, 3,
-            "dnssec, rebind_protection and probe have defaults"
+            defaults, 8,
+            "dnssec, rebind_protection, probe, subtree, exceptions, format, action and invert \
+             have defaults"
         );
     }
 
@@ -696,10 +935,21 @@ mod tests {
             keys("negative_trust_anchor"),
             Some(raw::NegativeTrustAnchor::RULES)
         );
+        let keys = |setting: &str| {
+            arrays_of(Path::new("blocking.toml"))
+                .iter()
+                .find(|array| array.setting == setting)
+                .map(|array| array.keys)
+        };
+        assert_eq!(keys("source"), Some(raw::Source::RULES));
+        assert_eq!(keys("block"), Some(raw::Entry::RULES));
+        assert_eq!(keys("allow"), Some(raw::Entry::RULES));
+        assert_eq!(keys("regex"), Some(raw::Regex::RULES));
     }
 
     /// Every property of `raw::Server`, of `[zones]`, of a `[[forward]]`, of a
-    /// `[[negative_trust_anchor]]` and of `raw::Node` has one rule, and every rule a property.
+    /// `[[negative_trust_anchor]]`, of `raw::Node`, of `raw::Blocking` and of an entry of each of
+    /// its arrays has one rule, and every rule a property.
     /// `zones` of `raw::Server` is a table, and its keys have the rules of `zone_defaults::RULES`.
     #[test]
     fn each_setting_has_one_rule() {
@@ -710,12 +960,10 @@ mod tests {
         covers(Table::Forward, properties::<raw::Forward>());
         covers(Table::Anchor, properties::<raw::NegativeTrustAnchor>());
         covers(Table::Node, properties::<raw::Node>());
-        // `Blocking::RULES` holds the settings with a range alone until
-        // `05-blocking-and-clients.md` gives the rest, so it is held one way: each rule names a
-        // setting of the file, once.
-        let mut blocking = properties::<raw::Blocking>();
-        blocking.retain(|property| Blocking::RULES.iter().any(|rule| rule.setting == property));
-        covers(Table::Blocking, blocking);
+        covers(Table::Blocking, properties::<raw::Blocking>());
+        covers(Table::Source, properties::<raw::Source>());
+        covers(Table::Entry, properties::<raw::Entry>());
+        covers(Table::Regex, properties::<raw::Regex>());
         assert!(
             zone_defaults::RULES
                 .iter()

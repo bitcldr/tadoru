@@ -181,7 +181,7 @@ file as present and empty:
 - `ReplaceFile` of such a file adds it.
 - `Unset` of such a file is no change: every setting is at its default already, and no file joins
   the generation. It gets the refusals of the present file: a key that `blocking.toml` does not
-  take is refused, and an unknown key of `clients.toml` passes on both until task 2 gives that
+  take is refused, and an unknown key of `clients.toml` passes on both until task 3 gives that
   file its rules. The plan pass of task 1 chose this, because an `Unset` that adds an empty file
   spends a revision on nothing.
 - `CreateFile` and `DeleteFile` keep their rules. Every other path keeps the refusal of today: a
@@ -403,7 +403,7 @@ the empty text that the text read gives.
 
 ## Tasks
 
-Tasks 1, 3 to 6 and 9 to 11 are what an exit criterion needs: "Routes read and write
+Tasks 1, 4 to 7 and 10 to 12 are what an exit criterion needs: "Routes read and write
 `blocking.toml` and `clients.toml`, and they create a file that the generation does not hold yet".
 Each task that adds a route or a field writes `manual/api.md` again, in the same commit:
 `TADORU_WRITE_API_REFERENCE=1 cargo test -p api reference`. It changes the manual page that names
@@ -413,9 +413,14 @@ the route too. Each task compiles and passes the full checks on its own.
       empty text and `ReplaceFile` adds the file. Tests of each payload on each kind of file, a zone
       path still refused, and a race of two writers. The paragraph in
       `03-config-store-and-api/04-command-write-path.md`.
-- [ ] `Blocking::RULES` for every setting of `blocking.toml`, not its ranges alone, and the rules
-      of `clients.toml`, in the mechanism of `03-settings-forms.md`, with the test that holds the
-      schema to the checks. This gives the exit criterion of the schema its third file.
+- [x] `Blocking::RULES` for every setting of `blocking.toml`, not its ranges alone, in the
+      mechanism of `03-settings-forms.md`: the rules of one source, one block or allow entry and
+      one regex, `Same::Blocking`, and the arrays of tables of the file in the write path, with the
+      test that holds the rules to the checks. This gives the exit criterion of the schema its
+      third file.
+- [ ] The rules of `clients.toml`, of one client and of one group, `Same::Clients`, and the arrays
+      of tables of the file in the write path, with the same test. `check_known` and
+      `names_a_table` take the file, so an unknown key of `clients.toml` is refused.
 - [ ] The shared part, with no route: `patch_file`, `replace_file` and the dry run take the file
       that they serve, and read a body as `raw::Blocking` or `raw::Clients` for those two files. The
       text read of an absent file of the two answers empty text. Unit tests of each body.

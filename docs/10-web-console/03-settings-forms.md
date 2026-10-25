@@ -158,13 +158,13 @@ does not copy its number:
   it to the alphabet of the pattern (`02-session-and-node.md`).
   The lists of clients have `Limit::MostItems(MAX_ALLOW_RECURSION)`, `api_trust` has
   `MAX_API_TRUST`, and `acme_names` and `acme_dns01_skip` have the consts of `certificate.rs`.
-- `Blocking::RULES` for the settings of `blocking.toml` that have a range, and only those for now:
-  the eight that `Blocking::DOCUMENTED_RANGES` held, and `min_refresh_minutes`. The three
-  percentages read one const, `PERCENT`, which the check reads too. The ceiling of
-  `min_refresh_minutes` is what `refresh_hours` says, so its limit is the fixed floor,
-  `Limit::AtLeast(1)`, and its description says the rest. The schema of `blocking.toml` is the
-  work of `05-blocking-and-clients.md`. That file gives every other property of `raw::Blocking` its
-  rule, and holds the table to the test of coverage below both ways.
+- `Blocking::RULES` for every setting of `blocking.toml`. The eight settings that
+  `Blocking::DOCUMENTED_RANGES` held and `min_refresh_minutes` came first. The three percentages
+  read one const, `PERCENT`, which the check reads too. The ceiling of `min_refresh_minutes` is
+  what `refresh_hours` says, so its limit is the fixed floor, `Limit::AtLeast(1)`, and its
+  description says the rest. Task 2 of `05-blocking-and-clients.md` gave every other property of
+  `raw::Blocking` its rule: `mode` reads the const `MODES`, which the check reads too, and
+  `source`, `block`, `allow` and `regex` are arrays of tables whose entries have their own rules.
 
 A `Pattern` is written only where the check is a pattern, such as `name`. An address or a URL keeps
 its rule in its check and its description. A pattern for an IPv6 address with a port is a second
@@ -180,27 +180,33 @@ of their own. So there is one list of ranges, not two.
 
 Every setting has a rule, with no limit where no keyword applies. A test compares the keys of each
 table with the properties of the schema of its raw type, both ways. It covers `Server::RULES`,
-`zone_defaults::RULES`, `Forward::RULES`, `NegativeTrustAnchor::RULES` and `Node::RULES`.
-`Blocking::RULES` holds ranges alone until feature 05, so the test holds it one way until then:
-each rule names a property of `raw::Blocking`, once. So a new setting without a rule fails the
+`zone_defaults::RULES`, `Forward::RULES`, `NegativeTrustAnchor::RULES`, `Node::RULES`,
+`Blocking::RULES` and the rules of one source, one block or allow entry and one regex. So a new
+setting without a rule fails the
 build, and a rule of a removed setting fails it too. The property `zones` of `raw::Server` has no
 rule in `Server::RULES`: it is a table, and its keys have their rules in `zone_defaults::RULES`,
 under their dotted names.
 
 The closed choices of today:
 
-| Setting                   | File          | Choices                                   |
-| ------------------------- | ------------- | ----------------------------------------- |
-| `resolution`              | `server.toml` | `forward`, `recurse`                      |
-| `ipv6`                    | `server.toml` | `enabled`, `disabled`, `preferred`        |
-| `qname_minimization`      | `server.toml` | `relaxed`, `strict`, `off`                |
-| `ecs_accept`              | `server.toml` | `off`, `trusted`                          |
-| `dnssec_sha1`             | `server.toml` | `insecure`, `validate`                    |
-| `zones.serial`            | `server.toml` | `increment`, `unixtime`, `date`           |
-| `dnssec` of `[[forward]]` | `server.toml` | `validate`, `insecure`                    |
-| `acme_challenge`          | `node.toml`   | `http-01`, `tls-alpn-01`, `dns-01`        |
-| `log_level`               | `node.toml`   | `error`, `warn`, `info`, `debug`, `trace` |
-| `log_format`              | `node.toml`   | `text`, `json`                            |
+| Setting                      | File            | Choices                                   |
+| ---------------------------- | --------------- | ----------------------------------------- |
+| `resolution`                 | `server.toml`   | `forward`, `recurse`                      |
+| `ipv6`                       | `server.toml`   | `enabled`, `disabled`, `preferred`        |
+| `qname_minimization`         | `server.toml`   | `relaxed`, `strict`, `off`                |
+| `ecs_accept`                 | `server.toml`   | `off`, `trusted`                          |
+| `dnssec_sha1`                | `server.toml`   | `insecure`, `validate`                    |
+| `zones.serial`               | `server.toml`   | `increment`, `unixtime`, `date`           |
+| `dnssec` of `[[forward]]`    | `server.toml`   | `validate`, `insecure`                    |
+| `acme_challenge`             | `node.toml`     | `http-01`, `tls-alpn-01`, `dns-01`        |
+| `log_level`                  | `node.toml`     | `error`, `warn`, `info`, `debug`, `trace` |
+| `log_format`                 | `node.toml`     | `text`, `json`                            |
+| `mode`                       | `blocking.toml` | `zero`, `nodata`, `nxdomain`, `address`   |
+| `private_relay`              | `blocking.toml` | `allow`, `block`                          |
+| `exceptions` of `[[source]]` | `blocking.toml` | `source`, `global`                        |
+| `format` of `[[source]]`     | `blocking.toml` | `auto`, `abp`                             |
+| `action` of `[[regex]]`      | `blocking.toml` | `block`, `allow`                          |
+| `mode` of `[[regex]]`        | `blocking.toml` | `zero`, `nodata`, `nxdomain`, `address`   |
 
 `ecs_send` takes `off` or a pair of prefix lengths, and `acme_directory` takes a name or a URL. Both
 are open text, so they have no `Choices`.
@@ -221,7 +227,8 @@ binds or drops `http_socket`.
 
 Some settings have a bound that another setting moves. `expire` of `[zones]` is at least `refresh`
 plus `retry`. `minimum_ttl` and `prefetch_minimum_ttl` are at most `maximum_ttl`, and
-`upstream_timeout_ms` is at most `resolution_deadline_ms`. A schema keyword cannot say that, so
+`upstream_timeout_ms` is at most `resolution_deadline_ms`. `min_refresh_minutes` of
+`blocking.toml` is at most the hours of `refresh_hours`. A schema keyword cannot say that, so
 their limit is the fixed part alone, and the description says the rest. The test of the rules
 writes the other setting at the end of its own range that lets each end pass. Two ends pass in no
 file: the top of `zones.retry`, 2147483647, is more than any `expire` less a `refresh` of 60 at
