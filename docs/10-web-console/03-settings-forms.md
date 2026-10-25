@@ -666,11 +666,31 @@ nothing. The answer and the manual say so.
 - **Body:** a JSON object, which is checked as the `PATCH` of the same file builds it. Or the whole
   file as `text/plain`, which is checked as the `PUT`. The content type picks one. Each takes the
   refusals of its route: 400 for a body this cannot read, 415 for another content type.
-- **Headers:** `If-Match` as a save reads it, so a stale revision answers 409 `stale-revision`. An
-  `Idempotency-Key` is not read. A dry run records nothing, so a key has nothing to name. The
-  answer speaks for a save without a key. A save with an `Idempotency-Key` runs every check, and
-  it makes a revision even where the change writes what already runs.
-- **Work:** `ConfigManager::check(&command, now) -> Result<CheckedChange, CommandError>`. It takes
+- **Headers:** `If-Match` as a save reads it, so a stale revision answers 409 `stale-revision`.
+  `Idempotency-Key` as a save reads it, because the console sends a key with every save, so a dry
+  run answers as the save with that key would. The maintainer chose this on 2026-10-24 (DRY-001),
+  in place of a dry run that did not read the key:
+  - A key that is not valid, empty or not text, is refused with 400, as the save refuses it.
+  - A key that already names a command answers with that command's outcome, as the save replays
+    it: 200 with `unchanged` and `command` for a change that was applied, or the 409 of the save
+    for one that was refused (`already-refused`), has not settled, or is no revision.
+  - Any other key runs every check and skips the test of `unchanged`, as a save with a key does.
+    The answer then says the save makes a revision even where the change writes what already
+    runs.
+  - Without a key, a change that writes what already runs is `unchanged`. Otherwise the check
+    reads the ledger for the command that the save of the same request makes, the same body
+    against the same revision, as `change_on` names it. So the repeat of a change that a save
+    refused gets the 409 `already-refused` of the save, for a setting out of its range and for a
+    stale `If-Match` alike. The review of the routes found the check answering 422 and
+    `stale-revision` there, and the maintainer chose the read of the ledger in both modes.
+  - A dry run records nothing, with a key or without, so the key stays free for the save.
+
+  `ConfigManager::check` takes `if_changed`, as `submit_on` does: true for a request without a
+  key, where `already_running` comes first, as in `submit_if_changed`. In both modes the check
+  reads the ledger for its command after the refusal of a thaw that waits, which is where the
+  record of a save meets its repeat.
+- **Work:** `ConfigManager::check(&command, if_changed, now) -> DryRun`, which holds the
+  `Result<CheckedChange, CommandError>` and `results_owed`, the flag below. It takes
   the lock of the write path. It runs `next_set`, then `judge` with the number that the save gets,
   which it reads and does not allocate, and then the hook of `with_check`. It records no row, takes
   no revision number, binds no listener, stages nothing and writes no file. The route takes a place
@@ -679,15 +699,29 @@ nothing. The answer and the manual say so.
   `routes.rs`.
 
   ```json
-  {"revision": 41, "unchanged": false, "waits_for_restart": ["udp_workers"]}
+  {"revision": 41, "unchanged": false, "waits_for_restart": ["udp_workers"], "results_owed": false}
   ```
 
-  `revision` is the revision the change was checked against. `unchanged` is true where the change
-  writes what already runs, the test of `submit_if_changed`. So `unchanged` is the answer of a save
-  without a key, which then spends no revision. `waits_for_restart` is the list of
-  `Node::waits_for_restart` for the checked revision and the `Serving` of now.
+  `revision` is the revision the change was checked against. `unchanged` is true where the save
+  makes no new revision. Without a key, that is a change that writes what already runs, the test
+  of `submit_if_changed`. With a key, that is a key that names a change that was applied, and then
+  `command` names that change and `revision` is the revision it became. Without a key, `command`
+  is there too where the ledger holds the same body against the same revision as applied. `waits_for_restart` is the
+  list of `Node::waits_for_restart` for the checked revision and the `Serving` of now, and for an
+  `unchanged` answer, of the revision that runs, as the replay of a save gives it.
+  `results_owed` is true where the try of the save can settle a result that a zone owes, the gate
+  of `try_owed`: no entry holds every zone, and a zone owes a result of its own that is not an
+  append that did not settle. The save tries that result first, and the try can change the answer
+  both ways, so the console calls the answer provisional. The check reads it under the lock,
+  after the read of the ledger, so an `unchanged` answer and a repeat carry false. It is still
+  wider than it needs to be: an owed result of a zone that the change does not reach sets it
+  too.
 - **Refusals:** a 422 is the problem of the save, with `file`, `setting` and `line`. So the form
-  shows it under the field, before "Save changes". A dry run says nothing about a change that lands
+  shows it under the field, before "Save changes". A refusal of the checks that the try of the
+  save can change, a 422, a 409 `zone-frozen` or `zone-state`, or a `file-exists` or
+  `file-missing`, carries the member `"results_owed": true` where the flag holds, an extension of
+  RFC 9457. A stale revision, a repeat, `stopping` and a failure of the ledger do not depend on the
+  try, and carry none. A dry run says nothing about a change that lands
   between the check and the save: `If-Match` on the save refuses that.
 - **Timeout:** after `WRITE_TIMEOUT` the answer is 503 `still-checking`: the check did not finish,
   and it changed nothing. The work ends by itself on its blocking thread.
@@ -787,7 +821,7 @@ the build. It also updates the manual page that names the route or the setting.
       steps of the save and the `with_check` hook, and keep nothing: no zone due for room, no
       prepared checkpoint, no bound of the room count. Tests: a check and a save of each case give
       the same answer, and a check changes nothing on disk, in the ledger or in memory. (#332)
-- [ ] The routes of the dry run: `POST /api/server/check` and `POST /api/node/check` with the
+- [x] The routes of the dry run: `POST /api/server/check` and `POST /api/node/check` with the
       socket, the 503 `still-checking`, `PATHS`, and `manual/api.md` written again.
       `manual/troubleshooting.md` names `still-checking`. The answer says when a zone owes the
       result of a change of records (`owed_zones()` is not empty), so the console can call it
