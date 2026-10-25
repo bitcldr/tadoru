@@ -2136,7 +2136,7 @@ impl ConfigManager {
         // listed, and the generation commits the thaw (`06-freeze-thaw.md`).
         if let Payload::Thaw { zone, thaw, .. } = &command.payload {
             self.check_thaw(zone, thaw, files, (current, &command.id))?;
-            let journal = self.journal_reading(zone)?.header.id.octets();
+            let journal = self.journal_decoded(zone)?.outline().header.id.octets();
             let mark = thaw.mark(journal).map_err(|error| {
                 CommandError::Invalid(ConfigError::invalid(
                     &self.roots.config.path,

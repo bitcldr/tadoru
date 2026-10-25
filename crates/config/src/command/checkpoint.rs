@@ -459,8 +459,8 @@ impl ConfigManager {
         // A frozen zone takes no checkpoint, by hand or by a trigger: its files wait for the edit
         // and the thaw. The journal says whether a freeze stands, read after the finish, so a
         // journal that a writer left in place of the current one is read too (`06-freeze-thaw.md`).
-        if let Ok(reading) = self.journal_reading(zone)
-            && let Ok(zone::journal::Freezing::Frozen(frozen)) = zone::journal::state(&reading)
+        if let Ok(reading) = self.journal_decoded(zone)
+            && let Ok(zone::journal::Freezing::Frozen(frozen)) = reading.outline().state()
         {
             return Err(frozen_refusal(
                 self,
@@ -620,14 +620,17 @@ impl ConfigManager {
     /// A journal that is missing, does not read, is of another zone or does not end whole has no
     /// head to checkpoint.
     pub(super) fn journal_head(&self, zone: &zone::ZoneId) -> Result<JournalMark, CommandError> {
-        self.journal_reading(zone).map(|reading| mark_of(&reading))
+        self.journal_decoded(zone)
+            .map(|reading| mark_of(reading.outline()))
     }
 
-    /// The journal of `zone` as [`ConfigManager::journal_head`] reads it.
-    pub(super) fn journal_reading(
+    /// The journal of `zone` as [`ConfigManager::journal_head`] reads it, with every record: the
+    /// checkpoint keeps its full reading (plan pass AUP-002), and its helpers take the outline of
+    /// the same pass.
+    pub(super) fn journal_decoded(
         &self,
         zone: &zone::ZoneId,
-    ) -> Result<zone::journal::Reading, CommandError> {
+    ) -> Result<zone::journal::Decoded, CommandError> {
         let path = self
             .roots
             .state
@@ -643,13 +646,14 @@ impl ConfigManager {
             ),
             _ => refused(self, zone, &format!("its journal cannot be read: {error}")),
         })?;
-        let reading = zone::journal::read(&bytes).map_err(|error| {
+        let decoded = zone::journal::decode(&bytes).map_err(|error| {
             refused(
                 self,
                 zone,
                 &format!("the header of its journal does not read: {error}"),
             )
         })?;
+        let reading = decoded.outline();
         if reading.header.zone != *zone {
             return Err(refused(
                 self,
@@ -662,7 +666,7 @@ impl ConfigManager {
             ));
         }
         match reading.end {
-            zone::journal::End::Whole => Ok(reading),
+            zone::journal::End::Whole => Ok(decoded),
             zone::journal::End::Short { .. } => Err(refused(
                 self,
                 zone,
@@ -744,8 +748,9 @@ impl ConfigManager {
             .recorded_generation(revision)?
             .ok_or_else(|| refused(self, zone, "the running revision has no record"))?;
         self.settled(zone)?;
-        let reading = self.journal_reading(zone)?;
-        if mark_of(&reading) != head {
+        let decoded = self.journal_decoded(zone)?;
+        let reading = decoded.outline();
+        if mark_of(reading) != head {
             return Err(refused(
                 self,
                 zone,
@@ -762,10 +767,10 @@ impl ConfigManager {
                 &format!("revision {revision} holds no such zone"),
             ));
         }
-        let history = super::updates::history_of(&reading);
+        let history = super::updates::history_of(reading);
         // The zone that this process serves at the head, where its head proves it. Otherwise the
         // zone at its files with the journal replayed.
-        let snapshot = self.served_at_head(zone, head, history, revision, &record, &reading);
+        let snapshot = self.served_at_head(zone, head, history, revision, &record, reading);
         let replayed;
         let at_head = match snapshot.as_ref().and_then(|snapshot| {
             snapshot.zones.iter().find(|served| {
@@ -852,7 +857,7 @@ impl ConfigManager {
         history: [u8; 32],
         revision: u64,
         record: &ConfigGeneration,
-        reading: &zone::journal::Reading,
+        reading: &zone::journal::Outline,
     ) -> Option<std::sync::Arc<crate::live::Snapshot>> {
         let Some(Head::At {
             place,
@@ -871,7 +876,7 @@ impl ConfigManager {
             || place.sequence != head.sequence
             || held != history
             || at != revision
-            || reading.transactions.is_empty()
+            || reading.frames.is_empty()
             || marked_at_head
         {
             return None;
@@ -983,10 +988,10 @@ impl std::fmt::Debug for Prepared {
 }
 
 /// The last whole transaction of `reading`, or its header base where it holds none.
-fn mark_of(reading: &zone::journal::Reading) -> JournalMark {
-    let (sequence, checksum) = reading.transactions.last().map_or(
+fn mark_of(reading: &zone::journal::Outline) -> JournalMark {
+    let (sequence, checksum) = reading.frames.last().map_or(
         (reading.header.base, reading.header.base_checksum),
-        |(transaction, checksum)| (transaction.sequence, *checksum),
+        |frame| (frame.sequence, frame.checksum),
     );
     JournalMark {
         journal: reading.header.id.octets(),
@@ -1026,17 +1031,17 @@ impl AfterBase {
     /// The transactions of `reading` past sequence `base`, in a zone of `size` records at the
     /// last of them. The size after each earlier one is worked out back from there, by the
     /// records that each one added and removed.
-    pub(super) fn of(reading: &zone::journal::Reading, base: u64, size: u64) -> Self {
+    pub(super) fn of(reading: &zone::journal::Outline, base: u64, size: u64) -> Self {
         let mut after = Self::starting(size);
         let mut at = size;
-        for (transaction, _) in reading.transactions.iter().rev() {
-            if transaction.sequence > base {
+        for frame in reading.frames.iter().rev() {
+            if frame.sequence > base {
                 after.count = after.count.saturating_add(1);
-                after.bytes = after.bytes.saturating_add(frame_length(transaction));
+                after.bytes = after.bytes.saturating_add(counted_length(frame));
                 after.work = after.work.saturating_add(at);
                 at = at
-                    .saturating_sub(added_by(transaction))
-                    .saturating_add(removed_by(transaction));
+                    .saturating_sub(added_by(frame.counts))
+                    .saturating_add(removed_by(frame.counts));
             }
         }
         after
@@ -1053,11 +1058,12 @@ impl AfterBase {
     /// Count one more transaction: its frame, and the size of the zone after it.
     pub(super) fn append(&mut self, transaction: &zone::journal::Transaction) {
         self.count = self.count.saturating_add(1);
+        let counts = zone::journal::Counts::of(transaction);
         self.bytes = self.bytes.saturating_add(frame_length(transaction));
         self.size = self
             .size
-            .saturating_add(added_by(transaction))
-            .saturating_sub(removed_by(transaction));
+            .saturating_add(added_by(counts))
+            .saturating_sub(removed_by(counts));
         self.work = self.work.saturating_add(self.size);
     }
 
@@ -1086,29 +1092,32 @@ fn frame_length(transaction: &zone::journal::Transaction) -> u64 {
     u64::try_from(length).unwrap_or(u64::MAX)
 }
 
-/// The records that `transaction` added to the zone, the records turned off counted with it: a
-/// record new or added off. A record turned on was in the zone already, in its list of records
-/// turned off, which a replay copies too.
-fn added_by(transaction: &zone::journal::Transaction) -> u64 {
-    let added = transaction
-        .added
-        .iter()
-        .filter(|added| added.how != zone::journal::Addition::TurnedOn)
-        .count();
-    u64::try_from(added).unwrap_or(u64::MAX)
+/// The length of a frame that the triggers count: its octets, or none for a frame past
+/// [`zone::journal::MAX_FRAME`]. The triggers learned the length by writing the transaction again,
+/// and the writer refuses such a frame, so it counted none. That stays so (plan pass AUP-003,
+/// option B); a task of `10-dynamic-updates-later.md` asks the maintainer whether it counts.
+fn counted_length(frame: &zone::journal::Summary) -> u64 {
+    let largest = u64::try_from(zone::journal::MAX_FRAME).unwrap_or(u64::MAX);
+    if frame.length > largest {
+        0
+    } else {
+        frame.length
+    }
 }
 
-/// The records that `transaction` took from the zone, the records turned off counted with it: a
-/// record deleted, or deleted while off. A record turned off stays in the zone, in its list of
-/// records turned off. Review found the two counted as a removal and an add, so a zone that turns
-/// records off read smaller than its replay (OF1-003).
-fn removed_by(transaction: &zone::journal::Transaction) -> u64 {
-    let removed = transaction
-        .removed
-        .iter()
-        .filter(|removed| removed.how != zone::journal::Removal::TurnedOff)
-        .count();
-    u64::try_from(removed).unwrap_or(u64::MAX)
+/// The records that a frame of `counts` added to the zone, the records turned off counted with
+/// it: a record new or added off. A record turned on was in the zone already, in its list of
+/// records turned off, which a replay copies too.
+fn added_by(counts: zone::journal::Counts) -> u64 {
+    u64::from(counts.new).saturating_add(u64::from(counts.added_off))
+}
+
+/// The records that a frame of `counts` took from the zone, the records turned off counted with
+/// it: a record deleted, or deleted while off. A record turned off stays in the zone, in its list
+/// of records turned off. Review found the two counted as a removal and an add, so a zone that
+/// turns records off read smaller than its replay (OF1-003).
+fn removed_by(counts: zone::journal::Counts) -> u64 {
+    u64::from(counts.deleted).saturating_add(u64::from(counts.deleted_while_off))
 }
 
 /// How many transactions past the place where its checkpoint failed make a zone of `records`
@@ -1142,14 +1151,13 @@ impl Default for Limits {
 
 /// The last change transaction of `reading` past sequence `base`. A freeze, a thaw and a base
 /// transaction change no record, so they start no quiet timer.
-fn last_change(reading: &zone::journal::Reading, base: u64) -> Option<&zone::journal::Transaction> {
+fn last_change(reading: &zone::journal::Outline, base: u64) -> Option<&zone::journal::Summary> {
     reading
-        .transactions
+        .frames
         .iter()
         .rev()
-        .map(|(transaction, _)| transaction)
-        .take_while(|transaction| transaction.sequence > base)
-        .find(|transaction| transaction.kind == zone::journal::Kind::Change)
+        .take_while(|frame| frame.sequence > base)
+        .find(|frame| frame.kind == zone::journal::Kind::Change)
 }
 
 /// The point that the replay of a zone starts from, which the triggers count from: the floor of
@@ -1612,7 +1620,7 @@ impl ConfigManager {
             }
             Err(_) => return JournalPast::Unread,
         };
-        let Ok(reading) = zone::journal::read(&bytes) else {
+        let Ok(reading) = zone::journal::outline(&bytes) else {
             return JournalPast::Unread;
         };
         let marks = record
@@ -2217,7 +2225,7 @@ enum JournalPast {
     Listed,
     /// The journal, and the sequence that its replay starts from.
     Read {
-        reading: zone::journal::Reading,
+        reading: zone::journal::Outline,
         base: u64,
     },
 }
@@ -2460,7 +2468,7 @@ fn refused(manager: &ConfigManager, zone: &zone::ZoneId, problem: &str) -> Comma
 mod tests {
     use super::*;
     use dns_proto::{Class, Name, RData, Record, Ttl};
-    use zone::journal::{Added, Addition, Header, JournalId, Kind, Reading, Transaction};
+    use zone::journal::{Added, Addition, Header, JournalId, Kind, Outline, Transaction};
 
     fn transaction(sequence: u64) -> Transaction {
         let record = Record::new(
@@ -2486,8 +2494,8 @@ mod tests {
     }
 
     /// The journal of `example-test` after a base of 0, which holds `transactions`, written out and
-    /// read.
-    fn journal_of(transactions: &[Transaction]) -> Reading {
+    /// outlined.
+    fn journal_of(transactions: &[Transaction]) -> Outline {
         let mut bytes = Vec::new();
         Header {
             zone: zone::ZoneId::new("example-test").unwrap(),
@@ -2500,13 +2508,30 @@ mod tests {
         for transaction in transactions {
             transaction.write(&mut bytes).unwrap();
         }
-        let reading = zone::journal::read(&bytes).unwrap();
+        let outline = zone::journal::outline(&bytes).unwrap();
         assert_eq!(
-            reading.transactions.len(),
+            outline.frames.len(),
             transactions.len(),
             "every frame reads"
         );
-        reading
+        outline
+    }
+
+    /// A frame past `MAX_FRAME` counts no octet in the triggers, as it did when they wrote each
+    /// frame again and the writer refused it. A frame of `MAX_FRAME` octets counts them all. The
+    /// summaries are built here, so no frame of 512 MiB is written (plan pass AUP-003, option B).
+    #[test]
+    fn a_frame_past_the_largest_counts_no_octet_in_the_triggers() {
+        let largest = u64::try_from(zone::journal::MAX_FRAME).unwrap();
+        let mut reading = journal_of(&[transaction(1), transaction(2), transaction(3)]);
+        reading.frames[1].length = largest + 1;
+        reading.frames[2].length = largest;
+        let after = AfterBase::of(&reading, 1, 10);
+        assert_eq!(
+            after.bytes, largest,
+            "the frame past the largest counts none"
+        );
+        assert_eq!((after.count, after.work), (2, 10 + 9));
     }
 
     /// The triggers count each transaction past the base, by the bytes of its frame and by the

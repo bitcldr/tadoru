@@ -245,24 +245,28 @@ the design of each stays in `05-dynamic-updates.md`.
       tests of the triggers write their journal and read it, in place of a reading built by hand.
       A test holds a journal put in place with frames to its last frame. Another holds the wait of
       a thaw to the checksum of its frame, which no test held before (review RAVA-006).
-- [ ] The outline, 5 of 7: the open and the replay. The writers open a journal with its outline,
-      and the place of a new journal keeps nothing of its frames. Each update, the append of a
-      waiting thaw, the lost reading of a replay, the scans of the start and the recovery of the
-      changes of records read no record. The replay of a start, of a generation and of a
-      checkpoint reads its records with its outline in one pass.
-- [ ] The outline, 6 of 7: the other readers of the metadata: the triggers of a checkpoint, the
-      wait of a thaw, the freeze, and the check of a hand edit read no record. The triggers keep
-      counting no octet for a frame past `MAX_FRAME`. The checkpoint keeps its full reading, as
-      the replay does. The free `journal::state` goes, and its tests move to `Outline::state`.
+- [x] The outline, 5 of 7: the open and the replay, and every reader that shares their helpers.
+      The writers open a journal with its outline, and the place of a new journal reads its
+      extent. Each update, the append and the wait of a thaw, and the lost reading of a replay
+      read no record. So do the scans of the start, the recovery of the changes of records, the
+      triggers of a checkpoint and the check of a hand edit. The triggers keep counting no octet
+      for a frame past `MAX_FRAME`, with a test of a summary past it. The replay of a start, of a
+      generation and of a checkpoint reads every record with its outline in one pass. So does
+      the checkpoint, which keeps its full reading. The helpers take the outline. These readers
+      share them, so they move in one commit.
+- [ ] The outline, 6 of 7: the check of a thaw, the freeze and the mark of a thaw read the outline
+      of the journal, where they read the full reading of the checkpoint. The free
+      `journal::state` goes, and its tests move to `Outline::state`.
 - [ ] The outline, 7 of 7: a memory test of an update over a journal with a frame of many short
       records, with its control. The peak and the time of a start, and the time of an update
       over a long journal, before and after, in `docs/99-reference/benchmarks.md`.
 - [ ] The trigger of a checkpoint counts the octets of a frame past `MAX_FRAME` as the file holds
-      them. Today it learns the length of each frame by writing it again, and the writer refuses
-      a frame past 512 MiB, so such a frame counts no octet. Only a journal of an older build or
-      one made by hand holds such a frame. Counting it makes its zone due, as ADR-070 and
-      ADR-081 say ("more than 4 MiB of them"). An operator sees that change, so it waits for the
-      maintainer. A regression test of a summary past `MAX_FRAME` (plan pass AUP-003 of the
+      them. Today `counted_length` counts none past `MAX_FRAME`, as the triggers did when they
+      wrote each frame again and the writer refused it. Only a journal of an older build or one
+      made by hand holds such a frame. Counting it makes its zone due, as ADR-070 and ADR-081 say
+      ("more than 4 MiB of them"). An operator sees that change, so it waits for the maintainer.
+      The task counts `Summary::length` there, and turns the test
+      `a_frame_past_the_largest_counts_no_octet_in_the_triggers` around (plan pass AUP-003 of the
       outline). Not part of the outline.
 - [x] The check of a pruned journal, 1 of 4: a reading under the lock takes a new head of a zone
       only where the journal holds what this process wrote: where this process holds a head `At` of

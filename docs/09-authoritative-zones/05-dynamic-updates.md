@@ -730,9 +730,14 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   frame come from the journal and never from the writer, whose bound a frame can pass. The readers
   that write nothing read the outline or the extent. They are the frozen journals of a restore,
   the chain and the marks of a generation, and the header and the freeze of a journal command.
-  They are also the export, the serial of a rollback and the gauge. The writers and the start
-  still read every record, until the tasks of `10-dynamic-updates-later.md` move them. The replay
-  and the checkpoint keep the full reading (review JFFP-007 of the decoded size).
+  They are also the export, the serial of a rollback and the gauge. Each update reads the outline
+  through `Journal::open`, and the place of a new journal reads the extent. The append and the
+  wait of a thaw, the lost reading of a replay, the scans of the start and the triggers read the
+  outline too. So do the recovery of the changes of records and the check of a hand edit. The
+  replay of a start, of a generation and of a checkpoint reads every record and its outline in one
+  pass (`journal::decode`). So do the checkpoint, which keeps its full reading, and the check of a
+  thaw, the freeze and the mark of a thaw. The decision of a cut reads every record too (review
+  JFFP-007 of the decoded size).
 - The random journal id is the caller's to make, because `zone` takes no randomness.
 - Each generation records `ZoneMarks` per zone whose journal it can mark: the zone id, the base and
   the head, each a `JournalMark` of the journal id, the sequence and the checksum. It also lists in

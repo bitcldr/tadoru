@@ -596,7 +596,7 @@ impl ConfigManager {
         } else {
             match std::fs::read(&path)
                 .map_err(|error| error.to_string())
-                .and_then(|bytes| zone::journal::read(&bytes).map_err(|error| error.to_string()))
+                .and_then(|bytes| zone::journal::outline(&bytes).map_err(|error| error.to_string()))
             {
                 Ok(reading)
                     if reading.header.zone == *id && reading.end == zone::journal::End::Whole =>

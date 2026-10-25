@@ -37,17 +37,17 @@ pub(super) struct FileOf {
 
 impl FileOf {
     /// The file that `reading` read.
-    pub(super) fn of(reading: &zone::journal::Reading) -> Self {
+    pub(super) fn of(reading: &zone::journal::Outline) -> Self {
         let frames = reading
-            .transactions
+            .frames
             .iter()
-            .map(|(transaction, checksum)| {
+            .map(|summary| {
                 let frame = Frame {
-                    digest: transaction.command,
-                    kind: transaction.kind,
-                    checksum: *checksum,
+                    digest: summary.command,
+                    kind: summary.kind,
+                    checksum: summary.checksum,
                 };
-                (transaction.sequence, frame)
+                (summary.sequence, frame)
             })
             .collect();
         let end = match reading.end {
