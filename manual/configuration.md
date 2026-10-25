@@ -2034,7 +2034,9 @@ are their own operations, and they use neither `If-Match` nor an idempotency key
   change written against a tag that no longer runs gets 409 and the current revision. Read again to
   get the new tag. A tag of a revision alone, as an older server gave it, gets 409 too, and so does a
   weak tag, because the server compares tags strongly. A list of tags matches where one of them
-  does. A client that means to overwrite sends no `If-Match`, or `*` without quotes.
+  does. An `If-Match` that is empty, or holds only commas and spaces, is a list of no tag. It
+  matches nothing, and gets 409 too. A client that means to overwrite sends no `If-Match`, or `*`
+  without quotes.
 - The reads of the configuration carry the tag: `/api/server` and `/api/node`, as JSON and as
   text, `/api/clients` and `/api/zones/{id}`. A row of `/api/revisions` carries the tag of its
   revision in `tag`. Reads of state that changes with no new revision, such as `/api/health`, the

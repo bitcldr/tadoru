@@ -55,7 +55,8 @@ fn a_key_is_one_field_line_of_1_to_255_octets() {
 
 /// `If-Match` is optional. `*` holds for whatever is current, an empty field is the empty list,
 /// and a list of tags over two field lines reads. An octet outside visible ASCII, a joined form past
-/// 1,024 octets, and a field that is no list of tags are each a `400`.
+/// 1,024 octets, and a field that is no list of tags are each a `400`. A `*` beside another
+/// element, empty or not, is no list of tags.
 #[test]
 fn if_match_reads_as_a_list_of_tags() {
     let version = "0f".repeat(16);
@@ -79,6 +80,8 @@ fn if_match_reads_as_a_list_of_tags() {
         (long.as_bytes(), "holds 1025 octets"),
         (b"\"a\" \"b\"", "has to be * or a list of entity tags"),
         (b"*, \"a\"", "has to be * or a list of entity tags"),
+        (b"*,", "has to be * or a list of entity tags"),
+        (b", *", "has to be * or a list of entity tags"),
     ] {
         refused_400(
             precondition_of(&headers(&[("if-match", value)])).expect_err(words),

@@ -88,7 +88,8 @@ pub fn holds_record(row: &Recorded) -> bool {
 /// What a submitter read before it wrote: the entity tags of its `If-Match` that name a revision
 /// and its record (ADR-099). The change applies where one of them is the tag of the running
 /// revision, which the applier checks under its lock. With none, nothing matches, as for a tag of a
-/// revision alone or a weak tag. `said` names what was sent, for the answer of a refusal.
+/// revision alone, a weak tag or an empty list. `said` names what was sent, for the answer of a
+/// refusal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Against {
     pub tags: Vec<RecordTag>,
