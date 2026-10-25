@@ -6,7 +6,8 @@
 ## What
 
 The History page lists every revision of the settings files, newest first. Each row says when,
-who, what changed in the words of the server, and whether the server applied it. An `operator`
+who, what changed, and whether the server applied it. What changed is the summary of the server,
+then each file that changed, with the settings that changed in it. An `operator`
 or an `admin` rolls the settings back to an older revision. A `viewer` reads the list.
 
 ## Why
@@ -29,10 +30,19 @@ signal? }`. The revision goes in the path with `encodeURIComponent`.
   rows with a smaller revision. `limit` is from 1 to 1000, and 200 without it. An empty page is
   the end of the list. A bad `before` or `limit` answers 400 `/problems/bad-request`.
 - A `Revision` is `{ revision, command, summary, origin, actor?, state, problem?, at, tag?,
-running, restorable }`. `tag` is the entity tag of the revision, as a read of it carries in `ETag`. A
+running, restorable, changed? }`. `tag` is the entity tag of the revision, as a read of it carries in `ETag`. A
   change that made no generation, such as a refused one, has no `tag` (ADR-029). `running` is
   true only on the row of the revision that runs now. A page that does not hold that row has no
   row with `running`.
+- `changed` is `{ files, more? }`. Each file is `{ file, change, settings?, more_settings? }`.
+  `change` is `added`, `replaced` or `removed`. `settings` gives the settings that differ, by
+  dotted name and with no value, such as `zones.default_ttl`. An empty list means that only
+  comments or the layout changed. `settings` is absent for a master file such as `records.zone`,
+  and for a text that does not read. The server names at most 64 files and 32 settings of each.
+  `more` and `more_settings` count the rest, and a name longer than 256 bytes is counted, not
+  named. A refused change has `changed` too: what it tried to change.
+- `changed` is absent for a row from a server before 10.04, for a change refused before it built
+  a set of files, such as a stale `If-Match`, and where the server could not record it.
 - `restorable` is true on a row that a rollback can reach now. The server still keeps the
   generation of that revision, its record reads and names the revision, the revision does not
   run, and the row is not `failed`. It is a fact of the moment of the read: a prune can remove
@@ -51,7 +61,9 @@ running, restorable }`. `tag` is the entity tag of the revision, as a read of it
   (`01-forms.md`).
 
 C8: the server gives the pages of the list, marks the running row, and marks each row that a
-rollback can reach with `restorable`. It gives no file text and no difference. An older server of
+rollback can reach with `restorable`. Each row names the files and the settings that it changed
+in `changed` (tadoru#431), which no release of the server has yet. It gives no file text and no
+value of a setting. An older server of
 contract 2 sends no `restorable`. Then the page guesses the 10 generations from the rows loaded,
 as before. A 422 of the server stays the fallback in both cases.
 
@@ -65,6 +77,7 @@ as before. A 422 of the server stays the fallback in both cases.
 | Revision  When            Who              What                    State   |
 | 43        10-18 21:40:12  dana             roll back to rev...     Running |
 | 42        10-18 21:31:05  dana             set max_retries t...    Applied |
+|                                            Changed server.toml: max_re...  |
 |                                                    [Roll back to this]     |
 | 41        10-18 21:02:44  On the server    replace server.toml    Refused  |
 |           The configuration would not be valid: ...                        |
@@ -77,8 +90,8 @@ The design stays small, so a change after the review is cheap.
 ### The table
 
 - `revisionRows(revisions)` in `lib/revisions/view.ts` gives the rows in the order of the server.
-  Each row has the revision, the time, the words of who, the summary of the server, and the
-  state. Each text is a `Phrase`.
+  Each row has the revision, the time, the words of who, the summary of the server, what
+  changed, and the state. Each text is a `Phrase`.
 - Who: the `actor` for `api`, "On the server" for `filesystem`, "From the cluster" for `cluster`,
   and the word of the server otherwise. An actor such as `uid:998` stays as it is.
 - The state: `activated` is "Applied" in `pine`, and `failed` is "Refused" in `crimson`. `staged`
@@ -90,8 +103,36 @@ The design stays small, so a change after the review is cheap.
   keeps the old guess: the newest `activated` row. When any row carries the field, only the
   field counts.
 - A `failed` row shows its `problem` under it, in the words of the server.
-- The table uses TanStack Table. On a phone, each row stacks in two lines: the revision, the state
-  and the time, then who and the summary.
+- The table uses TanStack Table. On a phone, each row stacks: the revision, the state and the
+  time on the first line, then who, then what changed.
+
+### What changed
+
+- The What column shows the summary of the server first, because it holds the values, such as
+  "set max_retries to 4 in server.toml". A row without `changed` shows only the summary.
+- For a row with `changed`, `whatOf(changed)` in `lib/revisions/changes.ts` gives a line for
+  each file under the summary, in `muted-foreground`. The line gives the change and the file, then
+  the settings: "Changed server.toml: max_retries, failure_ttl". `added` says "Added", `replaced`
+  says "Changed" and `removed` says "Removed". A change that a newer server sends shows its word
+  as it comes.
+- A file without `settings` gives the change and the file alone, such as "Added
+  zones/lab/records.zone". A changed file with an empty list says "only comments or layout". A
+  file with only `more_settings` says "with 3 settings".
+- `changed` with no file and a `more` gives the count alone, "70 files changed". `changed` with
+  no file and no count gives no `what`, and the row shows only the summary.
+- File names and setting names use the mono face, one step smaller than the text around them.
+  They break anywhere, so a long path never widens the table. The component asks `t` for the
+  text with `MARKS` in place of the names, and `lineParts` cuts it at the marks. So a name is
+  never read as markup, and a name such as `<0>` shows as it is.
+- The list of the files has `role="list"`.
+- The short form shows 3 files and 5 settings of each (`SHOWN_FILES`, `SHOWN_SETTINGS`). What it
+  leaves out goes into the counts of the server: "and 4 more settings" after the settings of a
+  file, and "and 2 more files" under the files.
+- When the short form leaves out a name that the server gave, "Show all changes" under the lines
+  shows every file and every setting in place, with the counts of the server only. "Show fewer
+  changes" goes back. The button carries `aria-expanded`, and `aria-describedby` with the
+  revision number, as "Roll back to this" does. A count of the server alone offers no
+  button, because the full form can only show the same count.
 
 ### The pages
 
@@ -158,34 +199,53 @@ The design stays small, so a change after the review is cheap.
 
 ### Words on the screen
 
-| Key                               | Text                                                                                                                                               |
-| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `revisions.title`                 | History                                                                                                                                            |
-| `revisions.intro`                 | Every change of the settings files, newest first.                                                                                                  |
-| `revisions.readAgain`             | Read again                                                                                                                                         |
-| `revisions.empty`                 | No revisions yet.                                                                                                                                  |
-| `revisions.revision`              | Revision                                                                                                                                           |
-| `revisions.when`                  | When                                                                                                                                               |
-| `revisions.who`                   | Who                                                                                                                                                |
-| `revisions.what`                  | What                                                                                                                                               |
-| `revisions.state`                 | State                                                                                                                                              |
-| `revisions.origin.filesystem`     | On the server                                                                                                                                      |
-| `revisions.origin.cluster`        | From the cluster                                                                                                                                   |
-| `revisions.origin.other`          | {{origin}}                                                                                                                                         |
-| `revisions.stateWord.running`     | Running                                                                                                                                            |
-| `revisions.stateWord.applied`     | Applied                                                                                                                                            |
-| `revisions.stateWord.refused`     | Refused                                                                                                                                            |
-| `revisions.stateWord.interrupted` | Interrupted                                                                                                                                        |
-| `revisions.stateWord.other`       | {{state}}                                                                                                                                          |
-| `revisions.rollBackTo`            | Roll back to this                                                                                                                                  |
-| `revisions.askTitle`              | Roll back to revision {{revision}}?                                                                                                                |
-| `revisions.askDescription`        | Every settings file goes back to its content at revision {{revision}}, as a new revision. The changes after it are undone. Accounts do not change. |
-| `revisions.askAction`             | Roll back                                                                                                                                          |
-| `revisions.rolledBack`            | Rolled back to revision {{revision}} as revision {{created}}                                                                                       |
-| `revisions.stale`                 | Another change came first. Look at the list again before you roll back.                                                                            |
-| `revisions.notInList`             | Revision {{revision}} is not in the revisions shown                                                                                                |
-| `revisions.older`                 | Load older revisions                                                                                                                               |
-| `revisions.oldest`                | No older revisions.                                                                                                                                |
+| Key                                  | Text                                                                                                                                               |
+| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `revisions.title`                    | History                                                                                                                                            |
+| `revisions.intro`                    | Every change of the settings files, newest first.                                                                                                  |
+| `revisions.readAgain`                | Read again                                                                                                                                         |
+| `revisions.empty`                    | No revisions yet.                                                                                                                                  |
+| `revisions.revision`                 | Revision                                                                                                                                           |
+| `revisions.when`                     | When                                                                                                                                               |
+| `revisions.who`                      | Who                                                                                                                                                |
+| `revisions.what`                     | What                                                                                                                                               |
+| `revisions.state`                    | State                                                                                                                                              |
+| `revisions.origin.filesystem`        | On the server                                                                                                                                      |
+| `revisions.origin.cluster`           | From the cluster                                                                                                                                   |
+| `revisions.origin.other`             | {{origin}}                                                                                                                                         |
+| `revisions.stateWord.running`        | Running                                                                                                                                            |
+| `revisions.stateWord.applied`        | Applied                                                                                                                                            |
+| `revisions.stateWord.refused`        | Refused                                                                                                                                            |
+| `revisions.stateWord.interrupted`    | Interrupted                                                                                                                                        |
+| `revisions.stateWord.other`          | {{state}}                                                                                                                                          |
+| `revisions.rollBackTo`               | Roll back to this                                                                                                                                  |
+| `revisions.askTitle`                 | Roll back to revision {{revision}}?                                                                                                                |
+| `revisions.askDescription`           | Every settings file goes back to its content at revision {{revision}}, as a new revision. The changes after it are undone. Accounts do not change. |
+| `revisions.askAction`                | Roll back                                                                                                                                          |
+| `revisions.rolledBack`               | Rolled back to revision {{revision}} as revision {{created}}                                                                                       |
+| `revisions.stale`                    | Another change came first. Look at the list again before you roll back.                                                                            |
+| `revisions.notInList`                | Revision {{revision}} is not in the revisions shown                                                                                                |
+| `revisions.older`                    | Load older revisions                                                                                                                               |
+| `revisions.oldest`                   | No older revisions.                                                                                                                                |
+| `revisions.change.added`             | Added {{file}}                                                                                                                                     |
+| `revisions.change.replaced`          | Changed {{file}}                                                                                                                                   |
+| `revisions.change.removed`           | Removed {{file}}                                                                                                                                   |
+| `revisions.change.other`             | {{change}} {{file}}                                                                                                                                |
+| `revisions.change.addedSettings`     | Added {{file}}: {{settings}}                                                                                                                       |
+| `revisions.change.replacedSettings`  | Changed {{file}}: {{settings}}                                                                                                                     |
+| `revisions.change.removedSettings`   | Removed {{file}}: {{settings}}                                                                                                                     |
+| `revisions.change.otherSettings`     | {{change}} {{file}}: {{settings}}                                                                                                                  |
+| `revisions.change.layout`            | Changed {{file}}: only comments or layout                                                                                                          |
+| `revisions.change.moreSettings`      | and {{count, number}} more settings                                                                                                                |
+| `revisions.change.moreSettings_one`  | and {{count, number}} more setting                                                                                                                 |
+| `revisions.change.settingsCount`     | with {{count, number}} settings                                                                                                                    |
+| `revisions.change.settingsCount_one` | with {{count, number}} setting                                                                                                                     |
+| `revisions.change.moreFiles`         | and {{count, number}} more files                                                                                                                   |
+| `revisions.change.moreFiles_one`     | and {{count, number}} more file                                                                                                                    |
+| `revisions.change.filesCount`        | {{count, number}} files changed                                                                                                                    |
+| `revisions.change.filesCount_one`    | {{count, number}} file changed                                                                                                                     |
+| `revisions.change.showAll`           | Show all changes                                                                                                                                   |
+| `revisions.change.showFewer`         | Show fewer changes                                                                                                                                 |
 
 ## Tasks
 
@@ -207,6 +267,11 @@ The design stays small, so a change after the review is cheap.
 - [x] Offer "Roll back to this" on the rows with `restorable: true`, and keep the guess for a
       server that sends no `restorable`, with the tests of `canRollBack`. Write ADR-035, remove
       the C8 rollback row of `server-requests.md`, and update `manual/history.md`.
+- [x] Take the API types of `changed`. Write `whatOf` in `lib/revisions/changes.ts`, with its
+      tests and the words of the files.
+- [x] Show what changed under the summary in the What column, with "Show all changes" for a
+      long list, and on a phone. Update `manual/history.md`, and the C8 row of
+      `server-requests.md`, which stays until the server release.
 
 ## Testing
 
@@ -232,7 +297,15 @@ The design stays small, so a change after the review is cheap.
   revision. An older page goes under the rows loaded, with no row twice. A server that marks no
   row `running` gets no "Load older revisions". A failed page keeps the rows and its problem. A
   new first page leaves the older pages.
-- `tests/lib/revisions/words.test.ts`: holds `common.json` to the table above.
+- `tests/lib/revisions/changes.test.ts`: the word of each change, with and without settings, and
+  the word of the server for an unknown change. An empty list of a changed file says only
+  comments or layout. A count alone says the count. The short form shows 3 files and 5 settings,
+  and counts the rest with the counts of the server. The full form comes only when the short one
+  leaves out a name. No file with a count says the count alone, and no file with no count gives
+  no what. A name that looks like markup comes out of i18next and `lineParts` as it is. A row
+  with `changed` keeps its summary, and a row without it has no what.
+- `tests/lib/revisions/words.test.ts`: holds `common.json` to the table above, with each key of
+  the files that a revision changed.
 - By hand: a rollback, a stale rollback from a second tab, a row of `?revision=` in the list and
   out of it, and a `viewer` with no "Roll back to this". The page at 360 px and wide, in both
   themes, and with the keyboard only.

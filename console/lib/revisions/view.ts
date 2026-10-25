@@ -6,6 +6,7 @@
 // since the Unix epoch.
 import type { Revision } from "../api/revisions.ts"
 import type { Notice } from "../feedback/toast.ts"
+import { type What, whatOf } from "./changes.ts"
 import { formatDayClock } from "../format.ts"
 import { SECOND_MS } from "../hours.ts"
 import type { Phrase } from "../phrase.ts"
@@ -18,11 +19,14 @@ export type StateWord = Phrase & { color: "pine" | "crimson" | "ochre" }
 
 // One row of the table. `who` is the actor as the server gives it, or a text
 // of common.json. `summary` and `problem` are the words of the server.
+// `what` gives the files and the settings that the revision changed, and is
+// null for a row without `changed`.
 export type RevisionRow = {
   revision: number
   time: string
   who: Phrase | string
   summary: string
+  what: What | null
   state: StateWord
   problem: string | null
 }
@@ -52,6 +56,7 @@ export function revisionRows(revisions: readonly Revision[]): RevisionRow[] {
     time: formatDayClock(revision.at * SECOND_MS),
     who: whoOf(revision),
     summary: revision.summary,
+    what: revision.changed ? whatOf(revision.changed) : null,
     state: revision === running ? RUNNING : stateOf(revision.state),
     problem: revision.state === "failed" ? (revision.problem ?? null) : null,
   }))

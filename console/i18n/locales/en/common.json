@@ -839,7 +839,28 @@
     "stale": "Another change came first. Look at the list again before you roll back.",
     "notInList": "Revision {{revision}} is not in the revisions shown",
     "older": "Load older revisions",
-    "oldest": "No older revisions."
+    "oldest": "No older revisions.",
+    "change": {
+      "added": "Added {{file}}",
+      "replaced": "Changed {{file}}",
+      "removed": "Removed {{file}}",
+      "other": "{{change}} {{file}}",
+      "addedSettings": "Added {{file}}: {{settings}}",
+      "replacedSettings": "Changed {{file}}: {{settings}}",
+      "removedSettings": "Removed {{file}}: {{settings}}",
+      "otherSettings": "{{change}} {{file}}: {{settings}}",
+      "layout": "Changed {{file}}: only comments or layout",
+      "moreSettings": "and {{count, number}} more settings",
+      "moreSettings_one": "and {{count, number}} more setting",
+      "settingsCount": "with {{count, number}} settings",
+      "settingsCount_one": "with {{count, number}} setting",
+      "moreFiles": "and {{count, number}} more files",
+      "moreFiles_one": "and {{count, number}} more file",
+      "filesCount": "{{count, number}} files changed",
+      "filesCount_one": "{{count, number}} file changed",
+      "showAll": "Show all changes",
+      "showFewer": "Show fewer changes"
+    }
   },
   "emptyPage": {
     "title": "This page is not ready yet"

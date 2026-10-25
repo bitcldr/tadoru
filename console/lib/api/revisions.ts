@@ -9,6 +9,11 @@ import type { Applied, Guard } from "./settings.ts"
 
 export type Revision = components["schemas"]["Revision"]
 
+// The files and the settings that a revision changed, by name and with no
+// value. A row from an older server, or a change refused before it built a
+// set of files, has none.
+export type Changes = components["schemas"]["Changes"]
+
 // One page of the list, as the query of the route. `before` asks for the
 // rows with a smaller revision, and no `before` starts at the newest row.
 // `limit` is from 1 to 1000, and the server takes 200 without it.

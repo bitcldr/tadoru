@@ -31,8 +31,7 @@ The table has one row for each revision:
   - "On the server": somebody edited a settings file on the server.
   - "From the cluster": the change came from another node of the cluster.
   - Another word: a newer server sent an origin that this console does not know.
-- "What": what changed, in the words of the server, such as "set max_retries to 4 in
-  server.toml".
+- "What": what changed. See [What changed](#what-changed).
 - "State": what the server did with the revision.
   - "Running" in green: the server uses this revision now. The server says which revision runs.
     An older server does not say it. Then the running revision is the newest applied revision.
@@ -46,8 +45,33 @@ The table has one row for each revision:
 A newer revision can be refused. Then an older revision still runs, and the row "Running" is not
 the top row.
 
-On a phone, each row has two lines. The first line gives the revision, the state and the time. The
-second line gives who and what changed.
+On a phone, each row stacks. The first line gives the revision, the state and the time. The
+next lines give who, then what changed.
+
+## What changed
+
+The "What" column starts with what changed in the words of the server, such as "set max_retries
+to 4 in server.toml". Under it, a gray line names each settings file that the revision changed:
+
+- "Changed server.toml: max_retries, failure_ttl": the revision changed these settings in the file.
+  The line gives the names of the settings, not their values.
+- "Added zones/lab/records.zone" or "Removed zones/lab/records.zone": the revision added or
+  removed the file. A file of records, or a file the server could not read, shows no settings.
+- "Changed server.toml: only comments or layout": the settings stay the same. Only the comments,
+  the spaces or the order changed.
+- "with 3 settings": the server counted the settings, but did not name them.
+- "70 files changed": the server counted the files, but did not name them.
+
+A refused revision names what it tried to change. The settings did not change.
+
+A long list shows the first 3 files and the first 5 settings of each. Then "and 4 more
+settings" and "and 2 more files" count the rest. Click "Show all changes" under the list to see
+every file and every setting. Click "Show fewer changes" to make the list short again. The server
+names at most 64 files and 32 settings of each, so a very large change still ends with "and N
+more".
+
+A revision from an older Tadoru server shows only the words of the server. So do some refused
+revisions, such as a change that the server refused because another change came first.
 
 ## Older revisions
 

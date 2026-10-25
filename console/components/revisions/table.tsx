@@ -4,6 +4,7 @@ import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-tab
 import { type ReactNode, useId, useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
+import { WhatCell } from "@/components/revisions/what"
 import { textOf } from "@/lib/phrase"
 import type { RevisionRow, StateWord } from "@/lib/revisions/view"
 
@@ -16,14 +17,13 @@ const STATE_CLASS: Readonly<Record<StateWord["color"], string>> = {
 type ColumnId = "revision" | "when" | "who" | "what" | "state"
 
 // The class of the header and of the cells of each column. On a phone, the
-// header goes and each row stacks in two lines: the revision, the state and
-// the time, then who and the summary. The who cell holds the summary on a
-// phone, so the summary column goes there.
+// header goes and each row stacks: the revision, the state and the time on
+// the first line, then who, then what changed.
 const COLUMN_CLASS: Readonly<Record<ColumnId, { head: string; cell: string }>> = {
   revision: { head: "text-right", cell: "text-right font-medium whitespace-nowrap tabular-nums max-md:order-1" },
   when: { head: "", cell: "whitespace-nowrap tabular-nums max-md:order-3" },
-  who: { head: "", cell: "break-words max-md:order-4 max-md:basis-full md:max-w-48" },
-  what: { head: "", cell: "w-full min-w-0 break-words max-md:hidden" },
+  who: { head: "", cell: "break-words max-md:order-4 max-md:basis-full max-md:font-medium md:max-w-48" },
+  what: { head: "", cell: "w-full min-w-0 break-words max-md:order-5 max-md:basis-full" },
   state: { head: "", cell: "font-medium whitespace-nowrap max-md:order-2" },
 }
 
@@ -67,18 +67,18 @@ export function RevisionTable({ rows, marked, actions }: RevisionTableProps) {
         helper.display({
           id: "who" satisfies ColumnId,
           header: t("revisions.who"),
-          cell: ({ row }) => (
-            <div className="max-md:flex max-md:flex-wrap max-md:gap-x-2">
-              <span className="font-medium md:font-normal">{textOf(row.original.who, t)}</span>
-              {/* On a phone, the summary follows who on the second line. */}
-              <span className="text-muted-foreground min-w-0 break-words md:hidden">{row.original.summary}</span>
-            </div>
-          ),
+          cell: ({ row }) => textOf(row.original.who, t),
         }),
-        helper.accessor("summary", {
+        helper.display({
           id: "what" satisfies ColumnId,
           header: t("revisions.what"),
-          cell: ({ row }) => row.original.summary,
+          cell: ({ row }) => (
+            <WhatCell
+              summary={row.original.summary}
+              what={row.original.what}
+              describedBy={`${numberId}-${row.original.revision}`}
+            />
+          ),
         }),
         helper.display({
           id: "state" satisfies ColumnId,
@@ -142,7 +142,9 @@ export function RevisionTable({ rows, marked, actions }: RevisionTableProps) {
                   <td colSpan={span} className="px-3 pt-1 pb-2.5 max-md:block">
                     <div className="flex flex-col gap-2 md:flex-row md:items-start md:justify-between md:gap-4">
                       {revision.problem !== null ? (
-                        <p className="text-muted-foreground max-w-prose text-sm break-words">{revision.problem}</p>
+                        <p className="text-muted-foreground max-w-prose text-sm [overflow-wrap:anywhere]">
+                          {revision.problem}
+                        </p>
                       ) : (
                         <span />
                       )}
