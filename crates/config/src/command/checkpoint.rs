@@ -2308,15 +2308,11 @@ pub(super) const GAUGE_SETTLE: std::time::Duration = std::time::Duration::from_s
 /// a short frame, a torn append. A journal damaged before its end gives `None`, because a start
 /// stops its zone and replays nothing.
 fn whole_journal(zone: &zone::ZoneId, bytes: &[u8]) -> Option<(zone::journal::Header, Vec<u64>)> {
-    let reading = zone::journal::read(bytes).ok()?;
+    let reading = zone::journal::outline(bytes).ok()?;
     if reading.header.zone != *zone || matches!(reading.end, zone::journal::End::Damaged { .. }) {
         return None;
     }
-    let sequences = reading
-        .transactions
-        .iter()
-        .map(|(transaction, _)| transaction.sequence)
-        .collect();
+    let sequences = reading.frames.iter().map(|frame| frame.sequence).collect();
     Some((reading.header, sequences))
 }
 
