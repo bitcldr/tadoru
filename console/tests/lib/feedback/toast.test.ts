@@ -40,6 +40,15 @@ test("saved with an action passes its label and its callback to Sonner", () => {
   ])
 })
 
+test("saved with a second line shows it as the description", () => {
+  const success = mock.method(toast, "success", () => 1)
+  saved("Changes saved to home.arpa, serial 7", undefined, "1 change was in effect already.")
+  assert.deepEqual(success.mock.calls[0]?.arguments, [
+    "Changes saved to home.arpa, serial 7",
+    { description: "1 change was in effect already." },
+  ])
+})
+
 test("failed shows the title of the problem with its detail under it", () => {
   const error = mock.method(toast, "error", () => 1)
   failed(PASS_FAILED, t)

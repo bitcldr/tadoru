@@ -14,9 +14,10 @@ export type ToastAction = {
 }
 
 // The change worked. The message uses the verb of the button, such as
-// "Changes saved". The action is optional.
-export function saved(message: string, action?: ToastAction): void {
-  if (action) toast.success(message, { action })
+// "Changes saved". The action and the second line are optional.
+export function saved(message: string, action?: ToastAction, description?: string): void {
+  const options = { ...(action ? { action } : {}), ...(description ? { description } : {}) }
+  if (Object.keys(options).length > 0) toast.success(message, options)
   else toast.success(message)
 }
 

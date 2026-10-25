@@ -298,6 +298,14 @@ export function recordsSave(draft: RecordsDraft, etag: string | undefined, rando
   return { draft: { ...draft, pending: { key, body } }, key, body, origins, etag }
 }
 
+// Why the draft cannot save now, or null where it can: no change, no tag of
+// the records yet, or more lines than one request takes.
+export function saveBlock(draft: RecordsDraft, etag: string | undefined): "empty" | "noTag" | "tooMany" | null {
+  if (draft.edits.length === 0) return "empty"
+  if (etag === undefined || etag === "") return "noTag"
+  return lineCount(changeBody(draft).body) > MAX_RECORD_LINES ? "tooMany" : null
+}
+
 function validTtl(text: string): boolean {
   return /^\d+$/.test(text) && Number(text) <= MAX_TTL
 }

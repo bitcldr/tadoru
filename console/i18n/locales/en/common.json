@@ -1446,7 +1446,20 @@
       "saved": "Changes saved to {{name}}, serial {{serial}}",
       "inEffect_one": "{{count}} change was in effect already.",
       "inEffect": "{{count}} changes were in effect already.",
-      "unchanged": "{{name}} already had these records. Nothing changed."
+      "unchanged": "{{name}} already had these records. Nothing changed.",
+      "reviewTitle": "Review the changes to {{name}}",
+      "reviewHelp": "Save changes sends them as one change of the zone, and its serial moves forward once.",
+      "reviewAdd": "Add",
+      "reviewRemove": "Remove",
+      "reviewTurnOff": "Turn off",
+      "reviewTurnOn": "Turn on",
+      "reviewChange": "Change",
+      "newData": "New data:",
+      "newTtl": "New TTL of every record of this name and type:",
+      "unknown": "The server did not say whether it saved the changes. Click \"Save changes\" to ask again. The same request cannot apply twice.",
+      "noTag": "The records are still loading. Save when they have loaded.",
+      "tooMany": "One save takes at most 1000 changes. Undo some of them, then save.",
+      "moved": "The records changed since you read them. They are read again. Check your changes, then save again."
     },
     "form": {
       "addTitle": "Add a record",
