@@ -4100,6 +4100,96 @@ mod tests {
         assert!(held(saved), "a refused check gave back what the save bound");
     }
 
+    /// The dry run of a change runs the check half of the preflight and not its bind half
+    /// (`10-web-console/03-settings-forms.md`). A certificate file that does not read is refused by
+    /// the dry run and by the save in the same words. A new listener on a port that the test holds
+    /// passes the dry run, and the port stays the test's, while the save of it is refused.
+    #[test]
+    fn a_dry_run_checks_what_a_save_checks_and_binds_nothing() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let first = listeners::tests::free_address();
+        let roots = roots_with(dir.path(), &format!("listen = [\"{first}\"]\n"));
+        let reload = Arc::new(test_reload(&runtime, &roots.config.path));
+        let manager = with_hooks(config::ConfigManager::open(&roots).unwrap(), &reload);
+        manager.adopt(100).unwrap();
+        let node = |id: &str, content: String| config::Command {
+            id: config::CommandId::new(id).unwrap(),
+            origin: config::ChangeOrigin::Filesystem,
+            revision: None,
+            payload: config::Payload::ReplaceFile {
+                path: std::path::PathBuf::from("node.toml"),
+                content,
+            },
+        };
+
+        let missing = dir.path().join("missing.pem");
+        let unreadable = || node("certificate", node_naming(first, &missing, &missing));
+        let checked = manager
+            .check(&unreadable(), 200)
+            .expect_err("a certificate file that does not read")
+            .to_string();
+        assert!(checked.contains("tls_certificate_file"), "{checked}");
+        let saved = manager.submit(unreadable(), 200).expect_err("the save");
+        assert_eq!(saved.to_string(), checked);
+
+        // `console_listen` on a network address, which a build without the console refuses, in
+        // the same words for the dry run and the save. A build with it serves the console there.
+        let fixture = certificates::tests::fixture;
+        let chain =
+            certificates::tests::placed(dir.path(), "chain.pem", &fixture("p256.crt"), 0o644);
+        let key = certificates::tests::placed(dir.path(), "key.pem", &fixture("p256.key"), 0o600);
+        let console = listeners::tests::free_address();
+        let with_console = || {
+            let text = format!(
+                "{}console_listen = [\"{console}\"]\n",
+                node_naming(first, &chain, &key)
+            );
+            node("console", text)
+        };
+        let checked = manager.check(&with_console(), 250);
+        let saved = manager.submit(with_console(), 250);
+        #[cfg(not(feature = "console"))]
+        {
+            let checked = checked.expect_err("no console in this build").to_string();
+            assert!(
+                checked.contains(&format!(
+                    "console_listen names {console}, and this build holds no console"
+                )),
+                "{checked}"
+            );
+            assert_eq!(saved.expect_err("the save").to_string(), checked);
+        }
+        #[cfg(feature = "console")]
+        {
+            assert!(
+                matches!(checked, Ok(config::CheckedChange::Passed { .. })),
+                "{checked:?}"
+            );
+            saved.expect("the console is served");
+        }
+
+        let held_port = listeners::tests::free_address();
+        let holder = std::net::TcpListener::bind(held_port).unwrap();
+        let listening = || node("held", format!("listen = [\"{first}\", \"{held_port}\"]\n"));
+        // A bind of the held port would refuse, so a pass is a dry run that bound nothing.
+        let checked = manager.check(&listening(), 300);
+        assert!(
+            matches!(checked, Ok(config::CheckedChange::Passed { .. })),
+            "{checked:?}"
+        );
+        let saved = manager
+            .submit(listening(), 300)
+            .expect_err("the port is the test's")
+            .to_string();
+        assert!(saved.contains("cannot listen on"), "{saved}");
+        drop(holder);
+        assert!(!held(held_port), "the dry run or the save kept the port");
+    }
+
     /// A revision the last run staged and did not flip, whose `node.toml` names a certificate file
     /// that does not read, is written off by the recovery with the reason, and the pointer stays
     /// where it was. The check half runs once. Control: the same revision with files that read is
