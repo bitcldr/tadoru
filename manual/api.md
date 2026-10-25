@@ -1720,7 +1720,7 @@ Role: `operator` or `admin`.
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
-| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), a change already refused, a key that names a change of the records of a zone, or a rollback that changes the files of a frozen zone (`zone-frozen`). A request with a key that was refused goes again with a new key, or with none |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused, a key that names a change of the records of a zone, or a rollback that changes the files of a frozen zone (`zone-frozen`). A request with a key that was refused goes again with a new key, or with none |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | The revision is not one to go back to (`invalid-configuration`), and the `detail` says why: `revision N failed, so a rollback cannot reach it` for a row that says `failed`, `revision N is already running`, `there is no revision N in the command log` for a revision with no record, or a directory of its configuration that is gone or does not match its record. The `file` names the directory of the revision, or the configuration root for one that runs, and for the first three the `setting` is `payload`. The refused rollback is a revision of its own, which says `failed` |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
@@ -2804,6 +2804,14 @@ What to change about an account. Anything left out is left alone.
 | `display` | string | no | The name to show, at most 128 characters and no control characters. An empty string clears it. |
 | `name` | string | no | A new name: lower case letters, digits, and `-` `_` `.`, at most 64 characters. The tokens and the sessions stay, because they hang off the identifier rather than the name. |
 | `role` | string | no | A new role: `admin`, `operator` or `viewer`. |
+
+<a id="schema-changeresult"></a>
+
+### ChangeResult
+
+The result of a change of records.
+
+One of `applied`, `unchanged`.
 
 <a id="schema-changes"></a>
 
