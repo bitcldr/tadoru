@@ -29,7 +29,7 @@ use state::JournalPlace;
 use zone::Origin;
 
 use super::ConfigManager;
-use super::updates::{AtFiles, Head, ZoneState};
+use super::updates::{AtFiles, Head, MarkedAtHead, ZoneState, marked_at_head};
 
 /// The zones of one moment: the live snapshot, and the state of each zone of an operator in it.
 #[derive(Debug)]
@@ -91,6 +91,9 @@ struct Listed {
     /// again.
     at_files: u64,
     zones: Arc<AtFiles>,
+    /// The zones that the record of `revision` marks at one place as base and head
+    /// ([`marked_at_head`]).
+    at_head: Arc<MarkedAtHead>,
     /// What names the record of `revision` ([`crate::ConfigGeneration::identity`]).
     identity: [u8; 32],
     /// The inputs of the version of the records of each zone in the record of `revision`.
@@ -429,7 +432,7 @@ impl ConfigManager {
         };
         let zones = listed
             .as_ref()
-            .map(|listed| self.statuses(&snapshot, &listed.zones))
+            .map(|listed| self.statuses(&snapshot, &listed.zones, &listed.at_head))
             .map_err(Arc::clone);
         let identity = listed.as_ref().ok().map(|listed| listed.identity);
         let heads = match &listed {
@@ -446,19 +449,23 @@ impl ConfigManager {
         }))
     }
 
-    /// The zones that the record of `revision` lists at their files, or why it does not read.
+    /// The zones that the record of `revision` lists at their files, or why it does not read. The
+    /// record is read once, for the listing, the marks at the heads, the identity and the inputs.
     fn read_listed(&self, revision: u64, at_files: u64) -> Result<Listed, Arc<str>> {
-        let read = self.listed_at_files(revision, true).and_then(|zones| {
-            let identity = self.recorded_identity(revision)?;
-            let record = self.recorded_generation(revision)?;
-            Ok(zones.zip(identity).zip(record))
+        let read = self.recorded_with_bytes(revision).and_then(|read| {
+            read.map(|(record, bytes)| {
+                let zones = self.listed_in(&record, revision, true)?;
+                Ok((zones, record, bytes))
+            })
+            .transpose()
         });
         match read {
-            Ok(Some(((zones, identity), record))) => Ok(Listed {
+            Ok(Some((zones, record, bytes))) => Ok(Listed {
                 revision,
                 at_files,
                 zones: Arc::new(zones),
-                identity,
+                at_head: Arc::new(marked_at_head(&record)),
+                identity: record.identity(&bytes),
                 inputs: Arc::new(inputs_of(&record)),
             }),
             Ok(None) => Err(Arc::from(format!(
@@ -489,15 +496,16 @@ impl ConfigManager {
     }
 
     /// The state of each zone of an operator in `snapshot`, by id, with `listed` as the zones at
-    /// their files that the record of its revision lists. Each zone is found by its key, never by
-    /// a scan.
+    /// their files that the record of its revision lists, and `at_head` as the zones that it marks
+    /// at one place as base and head. Each zone is found by its key, never by a scan.
     fn statuses(
         &self,
         snapshot: &crate::live::Snapshot,
         listed: &[(zone::ZoneId, Arc<str>)],
+        at_head: &MarkedAtHead,
     ) -> BTreeMap<zone::ZoneId, ZoneStatus> {
         let mut serving: BTreeMap<zone::ZoneId, (ZoneState, Arc<str>)> = self
-            .states_of(snapshot, listed)
+            .states_of(snapshot, listed, at_head)
             .into_iter()
             .map(|(id, state, reason)| (id, (state, reason)))
             .collect();
