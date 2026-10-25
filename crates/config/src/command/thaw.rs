@@ -564,8 +564,8 @@ impl ConfigManager {
         if let Some(problem) = self.waiting_command(zone, Some(id))? {
             return Err(refused(self, zone, &problem));
         }
-        let reading = self.journal_decoded(zone)?;
-        let follows = reading.outline().frames.last().is_some_and(|last| {
+        let reading = self.journal_outline(zone)?;
+        let follows = reading.frames.last().is_some_and(|last| {
             last.kind == zone::journal::Kind::Freeze
                 && last.sequence.checked_add(1) == Some(thaw.sequence)
                 && last.serial_after == thaw.serial_before

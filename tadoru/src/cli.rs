@@ -11516,8 +11516,8 @@ mod tests {
         freeze_zone(&roots, "home-arpa").unwrap();
         let journal = roots.state.path.join("zones/home-arpa/updates.jnl");
         let bytes = std::fs::read(&journal).unwrap();
-        let reading = zone::journal::read(&bytes).unwrap();
-        let freezing = zone::journal::state(&reading).unwrap();
+        let reading = zone::journal::outline(&bytes).unwrap();
+        let freezing = reading.state().unwrap();
         assert_eq!(freezing.frozen().map(|frozen| frozen.serial), Some(1));
         let control = state::ControlStore::open(&roots.state.path).unwrap();
         let audit = control.audit(0, 10).unwrap();
@@ -11567,12 +11567,12 @@ mod tests {
         drop(held);
         thaw_zone(&roots, "home-arpa", config::ThawSerial::AsWritten).unwrap();
         let journal = roots.state.path.join("zones/home-arpa/updates.jnl");
-        let reading = zone::journal::read(&std::fs::read(&journal).unwrap()).unwrap();
+        let reading = zone::journal::outline(&std::fs::read(&journal).unwrap()).unwrap();
         assert_eq!(
-            reading.transactions.last().unwrap().0.kind,
+            reading.frames.last().unwrap().kind,
             zone::journal::Kind::Thaw
         );
-        assert!(zone::journal::state(&reading).unwrap().frozen().is_none());
+        assert!(reading.state().unwrap().frozen().is_none());
         let again =
             thaw_zone(&roots, "home-arpa", config::ThawSerial::AsWritten).expect_err("not frozen");
         assert!(again.contains("is not frozen"), "{again}");

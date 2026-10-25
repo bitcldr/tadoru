@@ -735,9 +735,11 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   wait of a thaw, the lost reading of a replay, the scans of the start and the triggers read the
   outline too. So do the recovery of the changes of records and the check of a hand edit. The
   replay of a start, of a generation and of a checkpoint reads every record and its outline in one
-  pass (`journal::decode`). So do the checkpoint, which keeps its full reading, and the check of a
-  thaw, the freeze and the mark of a thaw. The decision of a cut reads every record too (review
-  JFFP-007 of the decoded size).
+  pass (`journal::decode`). So does the build of the files of a checkpoint, which keeps its full
+  reading. The head of a checkpoint and its check of a freeze read the outline, with the same
+  refusals. So do the check of a thaw, the freeze and the mark of a thaw.
+  The decision of a cut reads every record too. `Outline::state` gives the order of the marks
+  (review JFFP-007 of the decoded size).
 - The random journal id is the caller's to make, because `zone` takes no randomness.
 - Each generation records `ZoneMarks` per zone whose journal it can mark: the zone id, the base and
   the head, each a `JournalMark` of the journal id, the sequence and the checksum. It also lists in
