@@ -190,7 +190,7 @@ the design of each stays in `05-dynamic-updates.md`.
       freeze and a thaw that find the difference are refused with true words and stop the zone
       (review RJGC-001), and after the checkpoint a start with the journal kept serves both
       updates.
-- [ ] The check of a pruned journal, 2 of 4: the cause stays beside the stop
+- [x] The check of a pruned journal, 2 of 4: the cause stays beside the stop
       (`ConfigManager::differing`), so each later generation that changes and marks a zone stopped
       for a journal that differs is refused with the reason of the stop, and a published deletion
       takes the cause with the stop (ADR-172 point 3, review RJGA-003 and RJG-003). Tests: after
