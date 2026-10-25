@@ -37,8 +37,10 @@ use tadoru_core::{
     Blocked, ClientId, ClientName, Clients, GroupId, GroupName, NotAdded, WrittenTwice,
 };
 
+use crate::blocking::{ID_PATTERN, MODES, RELAY};
 use crate::error::ConfigError;
 use crate::raw;
+use crate::rules::{Limit, Rule};
 
 /// The name of this file inside the config root.
 pub const FILE: &str = "clients.toml";
@@ -78,6 +80,59 @@ const _: () = assert!(MAX_GROUPS <= GroupId::MAX);
 /// These are the names an operator typed for these machines, and they are compiled
 /// while the revision is checked. A list this long belongs in a source with a `path`.
 pub const MAX_GROUP_ENTRIES: usize = 1_000;
+
+/// The rule of each setting of this file: its two arrays of tables. The keys of one entry have
+/// theirs in `raw::Client::RULES` and `raw::Group::RULES`.
+///
+/// `group` is the 64 tables a file can write, with `default` among them. The count holds
+/// `default` whether the file writes it, so a file of groups that leaves it out carries 63, and
+/// the description says so.
+pub const RULES: &[Rule] = &[
+    Rule::of("client", &[Limit::Tables(MAX_CLIENTS)]),
+    Rule::of("group", &[Limit::Tables(MAX_GROUPS)]),
+];
+
+/// The length of a client name and of a group name.
+const NAME: Limit = Limit::Length {
+    least: 1,
+    most: ClientName::MAX,
+};
+
+impl raw::Client {
+    /// The rule of each key of one `[[client]]`, in the order that a `PATCH` writes them. `name`
+    /// and one selector are required, and none has a default.
+    ///
+    /// The bound of the selectors is across the three lists, so each list has it alone, and the
+    /// description says the rest. `group` names a `[[group]]` of the file, which its name
+    /// holds to the alphabet, so the rule of `group` has no limit of its own.
+    pub const RULES: &'static [Rule] = &[
+        Rule::of("name", &[NAME, Limit::Pattern(ID_PATTERN)]),
+        Rule::of("addresses", &[Limit::MostItems(MAX_SELECTORS)]),
+        Rule::of("subnets", &[Limit::MostItems(MAX_SELECTORS)]),
+        Rule::of("arrived_on", &[Limit::MostItems(MAX_SELECTORS)]),
+        Rule::of("group", &[]),
+    ];
+}
+
+impl raw::Group {
+    /// The rule of each key of one `[[group]]`, with the default that the check gives a key the
+    /// entry leaves out. `name` and `sources` are required. `sources` is the word `all` or a list
+    /// of 64 ids at most, a value of two shapes that no limit says. A key of the answer left out takes the one of
+    /// `blocking.toml`, so it has no default here.
+    pub const RULES: &'static [Rule] = &[
+        Rule::of("name", &[NAME, Limit::Pattern(ID_PATTERN)]),
+        Rule::of("sources", &[]),
+        Rule::of("blocking", &[]).with_default("true"),
+        Rule::of("allow", &[Limit::MostItems(MAX_GROUP_ENTRIES)]),
+        Rule::of("block", &[Limit::MostItems(MAX_GROUP_ENTRIES)]),
+        Rule::of("mode", &[Limit::Choices(MODES)]),
+        Rule::of("block_v4", &[]),
+        Rule::of("block_v6", &[]),
+        Rule::of("cname_blocking", &[]),
+        Rule::of("canary", &[]),
+        Rule::of("private_relay", &[Limit::Choices(RELAY)]),
+    ];
+}
 
 /// Which sources of `blocking.toml` a group uses.
 ///

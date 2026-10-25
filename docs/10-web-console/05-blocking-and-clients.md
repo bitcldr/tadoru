@@ -176,14 +176,15 @@ The rule sits in the command applier, under its lock, and not in the handler.
 Where the generation does not hold `blocking.toml` or `clients.toml`, `apply_payload` treats that
 file as present and empty:
 
-- `Set` of such a file starts from empty text. `set_in_text` writes the line, and the file joins the
-  generation with the scope that its name gives (`scope_of`).
+- `Set` of such a file starts from empty text and goes through `edit_text`. It writes a setting of
+  one value as a line with `set_in_text`, and an array of tables as blocks (ADR-092). The file
+  joins the generation with the scope that its name gives (`scope_of`).
 - `ReplaceFile` of such a file adds it.
 - `Unset` of such a file is no change: every setting is at its default already, and no file joins
   the generation. It gets the refusals of the present file: a key that `blocking.toml` does not
-  take is refused, and an unknown key of `clients.toml` passes on both until task 3 gives that
-  file its rules. The plan pass of task 1 chose this, because an `Unset` that adds an empty file
-  spends a revision on nothing.
+  take is refused, and so is a key that `clients.toml` does not take, since task 3 gave that file
+  its rules. The plan pass of task 1 chose this, because an `Unset` that adds an empty file spends
+  a revision on nothing.
 - `CreateFile` and `DeleteFile` keep their rules. Every other path keeps the refusal of today: a
   zone file still needs `CreateFile`, and a typing mistake in a path is still refused.
 
@@ -418,7 +419,7 @@ the route too. Each task compiles and passes the full checks on its own.
       one regex, `Same::Blocking`, and the arrays of tables of the file in the write path, with the
       test that holds the rules to the checks. This gives the exit criterion of the schema its
       third file.
-- [ ] The rules of `clients.toml`, of one client and of one group, `Same::Clients`, and the arrays
+- [x] The rules of `clients.toml`, of one client and of one group, `Same::Clients`, and the arrays
       of tables of the file in the write path, with the same test. `check_known` and
       `names_a_table` take the file, so an unknown key of `clients.toml` is refused.
 - [ ] The shared part, with no route: `patch_file`, `replace_file` and the dry run take the file

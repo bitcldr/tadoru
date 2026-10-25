@@ -793,7 +793,8 @@ pub struct Clients {
     /// The clients this server knows about. 256 at most.
     #[serde(rename = "client", skip_serializing_if = "Option::is_none")]
     pub client: Option<Vec<Client>>,
-    /// The groups a client joins. 64 at most.
+    /// The groups a client joins. 64 at most, and `default` is one of them whether the file
+    /// writes it, so a file that leaves it out holds 63 others.
     #[serde(rename = "group", skip_serializing_if = "Option::is_none")]
     pub group: Option<Vec<Group>>,
 }
@@ -807,13 +808,16 @@ pub struct Client {
     /// a name. `default` is refused: that is the name every query matching no selector has.
     pub name: Option<String>,
     /// Source addresses that are this client, of either family. A subnet goes in `subnets`,
-    /// and a link-local IPv6 address is refused.
+    /// and a link-local IPv6 address is refused. A client has one selector at least and 64 at
+    /// most, across `addresses`, `subnets` and `arrived_on` together.
     pub addresses: Option<Vec<String>>,
     /// Prefixes whose addresses are this client, such as `192.168.20.0/24`. A bare address is
-    /// a range of one. `/0` is refused, because that is what the `default` client means.
+    /// a range of one. `/0` is refused, because that is what the `default` client means. It
+    /// counts toward the 64 selectors of the client.
     pub subnets: Option<Vec<String>>,
     /// Listening addresses of this server. A query sent to one of them is this client, which
-    /// is how an operator names a link rather than a machine.
+    /// is how an operator names a link rather than a machine. It counts toward the 64 selectors
+    /// of the client.
     pub arrived_on: Option<Vec<String>>,
     /// The `[[group]]` this client is in, by name. A client with no group is in `default`, and
     /// a name no `[[group]]` in this file declares is refused.
@@ -830,24 +834,28 @@ pub struct Group {
     /// What to call this group. The alphabet and the length of a client name. `default` is
     /// allowed here and means the group every client with no `group` key is in.
     pub name: Option<String>,
-    /// Which sources of `blocking.toml` apply: the word `all`, or a list of their ids. It is
-    /// required, because an absent key that meant `all` and an empty list that meant none
+    /// Which sources of `blocking.toml` apply: the word `all`, or a list of 64 of their ids at
+    /// most. It is required, because an absent key that meant `all` and an empty list that meant none
     /// were two lines differing by two characters.
     pub sources: Option<SourceChoice>,
     /// Whether anything is tested for this group at all. `true` by default, and `false` is
     /// how an operator says "no blocking for these machines".
     pub blocking: Option<bool>,
     /// Names allowed for this group alone, above the `[[allow]]` entries of `blocking.toml`.
-    /// A name covers the names under it. No note here, unlike a baseline entry.
+    /// A name covers the names under it. No note here, unlike a baseline entry. 1000 at most.
     pub allow: Option<Vec<String>>,
     /// Names blocked for this group alone, above the `[[block]]` entries of `blocking.toml`.
+    /// 1000 at most.
     pub block: Option<Vec<String>>,
     /// What a blocked answer is for this group: `zero`, `nodata`, `nxdomain` or `address`.
-    /// The `mode` of `blocking.toml` where this group names none.
+    /// The `mode` of `blocking.toml` where this group names none. `address` needs `block_v4`
+    /// or `block_v6`.
     pub mode: Option<String>,
-    /// The IPv4 address to answer with, where this group's mode is `address`.
+    /// The IPv4 address to answer with. Only where this group's mode is `address`, which an
+    /// address needs written.
     pub block_v4: Option<String>,
-    /// The IPv6 address to answer with, where this group's mode is `address`.
+    /// The IPv6 address to answer with. Only where this group's mode is `address`, which an
+    /// address needs written.
     pub block_v6: Option<String>,
     /// Whether the names inside an answer are tested for this group as well as the name asked
     /// for. The `cname_blocking` of `blocking.toml` where this group names none.

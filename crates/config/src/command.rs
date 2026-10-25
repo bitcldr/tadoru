@@ -3919,6 +3919,7 @@ fn names_a_table(path: &Path, setting: &str) -> bool {
         Some(crate::server::FILE) => &[crate::server::Server::RULES, crate::zone_defaults::RULES],
         Some(crate::node::FILE) => &[crate::node::Node::RULES],
         Some(crate::blocking::FILE) => &[crate::blocking::Blocking::RULES],
+        Some(crate::clients::FILE) => &[crate::clients::RULES],
         // The `[update]` table of `raw::Zone`, with its `[[update.allow]]`.
         Some(crate::zones::META) => return name == "update" || name.starts_with("update."),
         _ => return false,
@@ -3960,6 +3961,7 @@ fn check_known(file: &Path, path: &Path, setting: &str) -> Result<(), CommandErr
         Some(crate::node::FILE) => toml::from_str::<crate::raw::Node>(&text).err(),
         Some(crate::server::FILE) => toml::from_str::<crate::raw::Server>(&text).err(),
         Some(crate::blocking::FILE) => toml::from_str::<crate::raw::Blocking>(&text).err(),
+        Some(crate::clients::FILE) => toml::from_str::<crate::raw::Clients>(&text).err(),
         Some(crate::zones::META) => toml::from_str::<crate::raw::Zone>(&text).err(),
         _ => None,
     };

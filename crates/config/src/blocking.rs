@@ -302,10 +302,10 @@ const MAX_REFRESH_HOURS: u32 = 365 * 24;
 const PERCENT: (u32, u32) = (0, 100);
 
 /// The words of `mode`, of the file, of a `[[regex]]` and of a `[[group]]`.
-const MODES: &[&str] = &["zero", "nodata", "nxdomain", "address"];
+pub(crate) const MODES: &[&str] = &["zero", "nodata", "nxdomain", "address"];
 
 /// The words of `private_relay`, of the file and of a `[[group]]`.
-const RELAY: &[&str] = &["allow", "block"];
+pub(crate) const RELAY: &[&str] = &["allow", "block"];
 
 /// The words of `exceptions` of a `[[source]]`. The first is the default.
 const EXCEPTIONS: &[&str] = &["source", "global"];
@@ -316,8 +316,9 @@ const FORMATS: &[&str] = &["auto", "abp"];
 /// The words of `action` of a `[[regex]]`. The first is the default.
 const ACTIONS: &[&str] = &["block", "allow"];
 
-/// The alphabet of a source id, as a pattern of JSON Schema. `SourceId::new` reads the same
-/// bytes, and the test of the rules holds the check to strings written by hand for it.
+/// The alphabet of a source id, of a client name and of a group name, as a pattern of JSON
+/// Schema. `SourceId::new` and `ClientName::new` read the same bytes, and the test of the rules
+/// holds each check to strings written by hand for it.
 pub const ID_PATTERN: &str = "^[a-z0-9-]+$";
 
 /// The numbers a body is held to, as far as one file or one source names them.
