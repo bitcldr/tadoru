@@ -27,6 +27,7 @@ use tadoru_core::Role;
 use crate::guard::TheGuardAnswers;
 use crate::problem::Problem;
 use crate::setting_rules::SettingRules;
+use crate::settings_file::SettingsFile;
 use crate::{ApiState, Blocking, WRITE_TIMEOUT, auth, setup as setup_token};
 
 /// Every route under `/api`.
@@ -1818,23 +1819,55 @@ fn wants_text(headers: &HeaderMap) -> bool {
 /// (`ConfigManager::file_of`). Reading the whole generation for it held up to
 /// `MAX_TOTAL_BYTES` for each request, and served a damaged file as if it were what
 /// runs. Review found the first.
-async fn file_text(state: &ApiState, name: &str) -> axum::response::Response {
-    let revision = state.live.snapshot().revision;
-    let contents = match state.config.file_of(revision, std::path::Path::new(name)) {
-        Ok(Some(contents)) => contents,
-        Ok(None) => {
-            return Problem::not_found(format!("revision {revision} has no {name}"))
-                .into_response();
+///
+/// A generation without `blocking.toml` or `clients.toml` answers empty text, because an absent
+/// file of either name is the empty file. So `tadoru config edit` starts from it, with the tag to
+/// send back. Every other file keeps the 404, and a file that does not read keeps the 500.
+///
+/// The text and the tag are of one revision: the number is read once, and [`file_text_at`] uses it
+/// for both.
+pub(crate) async fn file_text(state: &ApiState, file: SettingsFile) -> axum::response::Response {
+    file_text_at(state, file, state.live.snapshot().revision).await
+}
+
+/// [`file_text`] of `revision`, which the text and the tag both name.
+pub(crate) async fn file_text_at(
+    state: &ApiState,
+    file: SettingsFile,
+    revision: u64,
+) -> axum::response::Response {
+    let name = file.path();
+    let read = match state.config.file_of(revision, std::path::Path::new(name)) {
+        // An absent file is empty only in a generation that is there. Without its directory, the
+        // file is gone with the rest of the revision, and that is damage. Review found the empty
+        // answer hiding it.
+        Ok(None) if file.optional() => {
+            let directory = state.config.generations().directory(revision);
+            match std::fs::symlink_metadata(&directory) {
+                Ok(metadata) if metadata.is_dir() => Ok(Some(Vec::new())),
+                Ok(_) => Err(String::from(": its generation is not a directory.")),
+                Err(_) => Err(String::from(": its generation is gone.")),
+            }
         }
+        Ok(read) => Ok(read),
         Err(error) => {
             // The whole error goes to the log, which is the operator's. The answer names the
             // file and the way out, and no path of the state root, which is not the caller's
             // to know. Review found the path in the answer and no way out.
             tracing::error!(%error, file = name, revision, "a running file could not be read");
-            let problem = match &error {
+            Err(match &error {
                 config::CommandError::Invalid(invalid) => format!(": {}.", invalid.problem),
                 _ => String::from(": could not be read."),
-            };
+            })
+        }
+    };
+    let contents = match read {
+        Ok(Some(contents)) => contents,
+        Ok(None) => {
+            return Problem::not_found(format!("revision {revision} has no {name}"))
+                .into_response();
+        }
+        Err(problem) => {
             return Problem::storage(
                 "The configuration could not be read",
                 format!(
@@ -1898,7 +1931,7 @@ async fn read_server(
     // activation, which is exactly when somebody is watching.
     let snapshot = state.live.snapshot();
     if wants_text(&headers) {
-        return file_text(&state, config::server::FILE).await;
+        return file_text(&state, SettingsFile::Server).await;
     }
     tagged(
         &state,
@@ -1945,7 +1978,7 @@ async fn read_node(
     }
     let snapshot = state.live.snapshot();
     if wants_text(&headers) {
-        return file_text(&state, config::node::FILE).await;
+        return file_text(&state, SettingsFile::Node).await;
     }
     tagged(
         &state,
@@ -2623,7 +2656,7 @@ async fn patch_server(
     patch_file(
         &state,
         &headers,
-        config::server::FILE,
+        SettingsFile::Server,
         &body,
         &caller,
         turned_off,
@@ -2774,7 +2807,7 @@ async fn patch_node(
     patch_file(
         &state,
         &headers,
-        config::node::FILE,
+        SettingsFile::Node,
         &body,
         &caller,
         Vec::new(),
@@ -2823,18 +2856,7 @@ async fn replace_server(
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
-    // The file's own text. A body that is not UTF-8 is not a configuration file, and it
-    // used to answer with the framework's bare status rather than a problem document.
-    // Found by review.
-    let content = match crate::problem::text_of(&body) {
-        Ok(content) => content,
-        Err(problem) => return problem.into_response(),
-    };
-    let payload = Payload::ReplaceFile {
-        path: PathBuf::from(config::server::FILE),
-        content,
-    };
-    apply(&state, &headers, payload, &caller).await
+    replace_file(&state, &headers, SettingsFile::Server, &body, &caller).await
 }
 
 /// Replace `node.toml` with the text in the body.
@@ -2878,18 +2900,34 @@ async fn replace_node(
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
-    // The file's own text. A body that is not UTF-8 is not a configuration file, and it
-    // used to answer with the framework's bare status rather than a problem document.
-    // Found by review.
-    let content = match crate::problem::text_of(&body) {
-        Ok(content) => content,
-        Err(problem) => return problem.into_response(),
-    };
-    let payload = Payload::ReplaceFile {
-        path: PathBuf::from(config::node::FILE),
-        content,
-    };
-    apply(&state, &headers, payload, &caller).await
+    replace_file(&state, &headers, SettingsFile::Node, &body, &caller).await
+}
+
+/// Replace `file` with the text of `body`: one `ReplaceFile`.
+///
+/// The payload comes from the body alone, as for [`patch_file`]. The applier adds a
+/// `blocking.toml` or a `clients.toml` that the generation does not hold, under its lock.
+pub(crate) async fn replace_file(
+    state: &ApiState,
+    headers: &HeaderMap,
+    file: SettingsFile,
+    body: &[u8],
+    caller: &auth::Caller,
+) -> axum::response::Response {
+    match replace_payload(file, body) {
+        Ok(payload) => apply(state, headers, payload, caller).await,
+        Err(problem) => problem.into_response(),
+    }
+}
+
+/// The `ReplaceFile` of `file` with the text of `body`. A body that is not UTF-8 is not a
+/// configuration file, and it used to answer with the framework's bare status rather than a
+/// problem document. Found by review.
+pub(crate) fn replace_payload(file: SettingsFile, body: &[u8]) -> Result<Payload, Problem> {
+    Ok(Payload::ReplaceFile {
+        path: PathBuf::from(file.path()),
+        content: crate::problem::text_of(body)?,
+    })
 }
 
 /// What a first boot is asked for: the token, and who the first administrator is.
@@ -5239,15 +5277,18 @@ impl utoipa::ToSchema for ServerPatch {
 /// A batch, so several settings become one revision: a client that changes two
 /// things asked for one change, and half of it applying is a state nobody asked
 /// for.
+///
+/// The payload comes from the body and the file alone. Whether the generation holds the file is the
+/// applier's to decide, under its lock, so two writers that race see one outcome.
 pub(crate) async fn patch_file(
     state: &ApiState,
     headers: &HeaderMap,
-    file: &str,
+    file: SettingsFile,
     body: &str,
     caller: &auth::Caller,
     turned_off: Vec<state::telemetry::Column>,
 ) -> axum::response::Response {
-    match settings_payload(headers, file, body) {
+    match settings_payload(headers, file.path(), body) {
         Ok(payload) => {
             apply_and_say(
                 state,
