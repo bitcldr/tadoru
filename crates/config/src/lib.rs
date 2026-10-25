@@ -9,6 +9,7 @@
 pub mod atomic;
 pub mod blocking;
 pub mod certificate;
+pub mod changes;
 pub mod check;
 pub mod clients;
 pub mod command;
