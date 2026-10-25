@@ -8026,6 +8026,7 @@ mod tests {
     use super::*;
     use config::{Decided, Source};
 
+    mod change_run;
     /// The era of record changes that a restore moves (ADR-095 Decision 10).
     mod restore_era;
     mod restore_ledger;

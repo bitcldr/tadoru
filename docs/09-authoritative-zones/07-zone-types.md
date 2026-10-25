@@ -2368,7 +2368,7 @@ as for the other `zone` commands.
 - [x] The record change of ADR-095, task 11a: `tadoru`: `tadoru zone change` with the record route,
       a random key for each run and the version as `If-Match` (ADR-095 Decision 11), with
       `manual/cli.md`.
-- [ ] The record change of ADR-095, task 11b (needs 11a): `tadoru`: tests of `tadoru zone change`
+- [x] The record change of ADR-095, task 11b (needs 11a): `tadoru`: tests of `tadoru zone change`
       against a fake server: the body of the options, one key and one `If-Match` for the tries of a
       run, a new key for each run, which answers go again, the wait of `Retry-After`, and the words
       after a 500 or a lost try.
