@@ -71,6 +71,9 @@ thread_local! {
     /// Set by a test to hold the writer to fewer octets than [`MAX_FRAME`], so a test tells the
     /// bound of the writer from the reader with a frame of a few records.
     static WRITER_BOUND: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// The largest capacity of the buffer in which the check of form writes a record again, since
+    /// a test set it to zero, so a test sees that the check holds one record and not a frame.
+    static SCRATCH_HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The random id of one journal, which each outcome row of the ledger records beside the sequence
@@ -564,13 +567,6 @@ impl Transaction {
         self.write_within(out, writer_bound())
     }
 
-    /// The frame of the transaction again, with no bound but the four octets of its length, for
-    /// the check of the form of a frame that a reader read. A frame that an older build wrote past
-    /// [`MAX_FRAME`] writes again too, so it reads as it did (ADR-168).
-    fn write_again(&self, out: &mut Vec<u8>) -> Result<[u8; 32], JournalError> {
-        self.write_within(out, usize::MAX)
-    }
-
     /// [`Transaction::write`] with a frame of `largest` octets at the most, so a test holds the
     /// bound with a few records. The frame is encoded in `out` itself, with the bound checked after
     /// each record, and `out` is cut back to where it was on an error.
@@ -652,18 +648,19 @@ impl Transaction {
 }
 
 /// Read a journal: the header, then each transaction until the bytes end or a frame does not
-/// read. A transaction reads only where writing it again gives the same octets, so a name
-/// compressed into a record reads as damage.
+/// read. A transaction reads only where each of its records, written again on its own, gives the
+/// octets it was read from, so a name compressed into a record reads as damage (ADR-171).
 pub fn read(bytes: &[u8]) -> Result<Reading, HeaderError> {
     let (header, mut offset) = Header::read(bytes)?;
     let mut transactions = Vec::new();
     let mut sequence = header.base;
+    let mut scratch = Vec::new();
     let end = loop {
         let rest = &bytes[offset..];
         if rest.is_empty() {
             break End::Whole;
         }
-        match frame(rest, sequence) {
+        match frame(rest, sequence, &mut scratch) {
             Ok((transaction, checksum, length)) => {
                 sequence = transaction.sequence;
                 transactions.push((transaction, checksum));
@@ -680,12 +677,17 @@ pub fn read(bytes: &[u8]) -> Result<Reading, HeaderError> {
     })
 }
 
-/// The transaction that starts `rest`, its checksum and its octets, after the one of `sequence`.
-/// `Err(None)` for a short frame, and the damage otherwise.
-fn frame(rest: &[u8], sequence: u64) -> Result<(Transaction, [u8; 32], usize), Option<Damage>> {
+/// The transaction that starts `rest`, its checksum and its octets, after the one of `sequence`,
+/// with `scratch` for the check of its form. `Err(None)` for a short frame, and the damage
+/// otherwise.
+fn frame(
+    rest: &[u8],
+    sequence: u64,
+    scratch: &mut Vec<u8>,
+) -> Result<(Transaction, [u8; 32], usize), Option<Damage>> {
     let total = frame_octets(rest)?;
     let frame = rest.get(..total).ok_or(None)?;
-    let (transaction, checksum) = frame_body(frame, sequence).map_err(Some)?;
+    let (transaction, checksum) = transaction_of(frame, sequence, scratch).map_err(Some)?;
     Ok((transaction, checksum, total))
 }
 
@@ -712,8 +714,45 @@ fn frame_octets(head: &[u8]) -> Result<usize, Option<Damage>> {
 }
 
 /// The transaction of `frame`, the octets of one frame whose length [`frame_octets`] read, and its
-/// checksum, where it follows the transaction of `sequence`.
-fn frame_body(frame: &[u8], sequence: u64) -> Result<(Transaction, [u8; 32]), Damage> {
+/// checksum, where it follows the transaction of `sequence`: [`frame_body`], with each record kept.
+fn transaction_of(
+    frame: &[u8],
+    sequence: u64,
+    scratch: &mut Vec<u8>,
+) -> Result<(Transaction, [u8; 32]), Damage> {
+    let (mut removed, mut added) = (Vec::new(), Vec::new());
+    let read = frame_body(frame, sequence, scratch, |entry| match entry {
+        Entry::Removed(record, how) => removed.push(Removed {
+            record: record.into_owned(),
+            how,
+        }),
+        Entry::Added(record, refreshed, how) => added.push(Added {
+            record: record.into_owned(),
+            refreshed,
+            how,
+        }),
+    });
+    let (head, checksum) = read?;
+    Ok((head.into_transaction(removed, added), checksum))
+}
+
+/// The fields before the records of `frame`, the octets of one frame whose length
+/// [`frame_octets`] read, and its checksum, where it follows the transaction of `sequence`. Each
+/// record goes to `take` as it is read, and `scratch` holds it written again.
+///
+/// The frame written again must be the same octets, or two journals that read alike can differ
+/// on disk. A record is read from a slice of its own and written with no compression. So the
+/// frame writes again to its octets where each record does, and the marks and the freeze keep
+/// their rules. The check holds one record at a time, and no copy of the frame (ADR-171). The
+/// format alone holds this, so a frame past the bound of the writer reads too (ADR-168). The kinds
+/// of damage come in the order of the check that wrote the whole frame again. A field that does
+/// not read comes first, then the sequence, then the form.
+fn frame_body<'a>(
+    frame: &'a [u8],
+    sequence: u64,
+    scratch: &mut Vec<u8>,
+    take: impl FnMut(Entry<'a>),
+) -> Result<(Head, [u8; 32]), Damage> {
     let split = frame
         .len()
         .checked_sub(layout::CHECKSUM)
@@ -724,19 +763,20 @@ fn frame_body(frame: &[u8], sequence: u64) -> Result<(Transaction, [u8; 32]), Da
         return Err(Damage::Checksum);
     }
     let body = signed.get(layout::LENGTH..).ok_or(Damage::Size)?;
-    let transaction = fields(body).ok_or(Damage::Fields)?;
+    let walked = walk(body, scratch, take).ok_or(Damage::Fields)?;
+    let head = walked.head;
     // No sequence follows the largest, so a base of `u64::MAX` takes no frame after it.
-    if Some(transaction.sequence) != sequence.checked_add(1) {
+    if Some(head.sequence) != sequence.checked_add(1) {
         return Err(Damage::Sequence);
     }
-    // Written again, the transaction must be the same octets, or two journals that read alike
-    // could differ on disk. The format alone holds this: a frame past the bound of the writer
-    // writes again too, and into a buffer of its own size.
-    let mut again = Vec::with_capacity(frame.len());
-    if transaction.write_again(&mut again).ok() != Some(checksum) || again != frame {
+    // A mark that holds a record, or a freeze that moves its serial, is a frame that the writer
+    // refuses, so it does not write again.
+    let mark_holds_records = head.kind.is_mark() && walked.records > 0;
+    let freeze_moves = head.kind == Kind::Freeze && head.serial_before != head.serial_after;
+    if walked.form == Form::Other || mark_holds_records || freeze_moves {
         return Err(Damage::Fields);
     }
-    Ok((transaction, checksum))
+    Ok((head, checksum))
 }
 
 /// Where [`Frames`] stopped, at [`Frames::offset`].
@@ -780,6 +820,8 @@ pub struct Frames<R> {
     sequence: u64,
     ceiling: Option<u64>,
     buffer: Vec<u8>,
+    /// The record that the check of form writes again: the largest record read so far.
+    scratch: Vec<u8>,
     progress: Progress,
 }
 
@@ -800,6 +842,7 @@ impl<R: Read> Frames<R> {
             sequence,
             ceiling: None,
             buffer: Vec::new(),
+            scratch: Vec::new(),
             progress: Progress::Reading,
         }
     }
@@ -898,7 +941,7 @@ impl<R: Read> Frames<R> {
                 return Ok(Err(Stop::Short));
             }
         }
-        Ok(frame_body(&self.buffer, self.sequence).map_err(Stop::Damaged))
+        Ok(transaction_of(&self.buffer, self.sequence, &mut self.scratch).map_err(Stop::Damaged))
     }
 }
 
@@ -921,8 +964,65 @@ fn fill(source: &mut impl Read, buffer: &mut [u8]) -> io::Result<usize> {
     Ok(filled)
 }
 
-/// The fields of a transaction after its length and its check, and before its checksum.
-fn fields(bytes: &[u8]) -> Option<Transaction> {
+/// The fields of a transaction that come before its records.
+#[derive(Debug, Clone, Copy)]
+struct Head {
+    kind: Kind,
+    sequence: u64,
+    serial_before: u32,
+    serial_after: u32,
+    time: u64,
+    command: [u8; 16],
+}
+
+impl Head {
+    /// The transaction of these fields and of `removed` and `added`.
+    fn into_transaction(self, removed: Vec<Removed>, added: Vec<Added>) -> Transaction {
+        Transaction {
+            kind: self.kind,
+            sequence: self.sequence,
+            serial_before: self.serial_before,
+            serial_after: self.serial_after,
+            time: self.time,
+            command: self.command,
+            removed,
+            added,
+        }
+    }
+}
+
+/// One record of a frame as [`walk`] read it, borrowed from the frame, with its flags.
+enum Entry<'a> {
+    Removed(Record<'a>, Removal),
+    Added(Record<'a>, Option<NonZeroU64>, Addition),
+}
+
+/// Whether each record of a frame, written again on its own, gives the octets it was read from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Form {
+    /// Every record does.
+    Written,
+    /// A record writes again to other octets, or does not write.
+    Other,
+}
+
+/// The fields of a frame as [`walk`] read them.
+struct Walked {
+    head: Head,
+    /// How many records the frame holds, removed and added.
+    records: u64,
+    form: Form,
+}
+
+/// Read the fields of a transaction after its length and its check, and before its checksum, and
+/// give each record to `take` as it is read. Each record is written again into `scratch` and held
+/// to its octets, and the reading goes on after one that differs, so a field that does not read
+/// further on is still a field that does not read. `None` where a field does not read.
+fn walk<'a>(
+    bytes: &'a [u8],
+    scratch: &mut Vec<u8>,
+    mut take: impl FnMut(Entry<'a>),
+) -> Option<Walked> {
     let mut at = Cursor { bytes, pos: 0 };
     let kind = match at.u8()? {
         0 => Kind::Change,
@@ -931,25 +1031,34 @@ fn fields(bytes: &[u8]) -> Option<Transaction> {
         3 => Kind::Base,
         _ => return None,
     };
-    let sequence = at.u64()?;
-    let serial_before = at.u32()?;
-    let serial_after = at.u32()?;
-    let time = at.u64()?;
-    let command = at.array()?;
-    let mut removed = Vec::new();
+    let head = Head {
+        kind,
+        sequence: at.u64()?,
+        serial_before: at.u32()?,
+        serial_after: at.u32()?,
+        time: at.u64()?,
+        command: at.array()?,
+    };
+    let (mut records, mut form) = (0, Form::Written);
+    let mut note = |written: Form| {
+        records += 1;
+        if written == Form::Other {
+            form = Form::Other;
+        }
+    };
     for _ in 0..at.u32()? {
-        let record = at.record()?;
+        let (record, written) = at.record(scratch)?;
         let how = match at.u8()? {
             0 => Removal::Deleted,
             1 => Removal::TurnedOff,
             2 => Removal::DeletedWhileOff,
             _ => return None,
         };
-        removed.push(Removed { record, how });
+        note(written);
+        take(Entry::Removed(record, how));
     }
-    let mut added = Vec::new();
     for _ in 0..at.u32()? {
-        let record = at.record()?;
+        let (record, written) = at.record(scratch)?;
         let refreshed = NonZeroU64::new(at.u64()?);
         let how = match at.u8()? {
             0 => Addition::New,
@@ -957,21 +1066,13 @@ fn fields(bytes: &[u8]) -> Option<Transaction> {
             2 => Addition::AddedOff,
             _ => return None,
         };
-        added.push(Added {
-            record,
-            refreshed,
-            how,
-        });
+        note(written);
+        take(Entry::Added(record, refreshed, how));
     }
-    (at.pos == bytes.len()).then_some(Transaction {
-        kind,
-        sequence,
-        serial_before,
-        serial_after,
-        time,
-        command,
-        removed,
-        added,
+    (at.pos == bytes.len()).then_some(Walked {
+        head,
+        records,
+        form,
     })
 }
 
@@ -1137,12 +1238,21 @@ impl<'a> Cursor<'a> {
         Some(u64::from_be_bytes(self.array()?))
     }
 
-    /// One record, read from its own octets so a name can point at nothing outside it.
-    fn record(&mut self) -> Option<Record<'static>> {
+    /// One record, read from a slice that starts at it, so a name can point at nothing before it,
+    /// as the writer wrote it on its own. It is written again into `scratch`, with no compression,
+    /// and the form says whether that gives the octets it was read from (ADR-171).
+    fn record(&mut self, scratch: &mut Vec<u8>) -> Option<(Record<'a>, Form)> {
         let rest = self.bytes.get(self.pos..)?;
         let (record, length) = Record::parse(rest, 0).ok()?;
+        scratch.clear();
+        let written = match record.write(scratch) {
+            Ok(()) if rest.get(..length) == Some(&scratch[..]) => Form::Written,
+            _ => Form::Other,
+        };
+        #[cfg(test)]
+        SCRATCH_HELD.with(|held| held.set(held.get().max(scratch.capacity())));
         self.pos += length;
-        Some(record.into_owned())
+        Some((record, written))
     }
 }
 
@@ -1832,6 +1942,171 @@ mod tests {
         assert_eq!(read.end, expected);
     }
 
+    /// The check of form of this build on one frame, with a buffer of its own.
+    fn verdict(frame: &[u8], sequence: u64) -> Result<(Transaction, [u8; 32]), Damage> {
+        transaction_of(frame, sequence, &mut Vec::new())
+    }
+
+    /// The frame of `body`, the fields of a transaction: its length, the check of the length,
+    /// the fields and the checksum.
+    fn sealed_frame(body: &[u8]) -> Vec<u8> {
+        let length = u32::try_from(body.len() + layout::CHECKSUM).unwrap();
+        let mut frame = length.to_be_bytes().to_vec();
+        frame.extend_from_slice(&length_check(length));
+        frame.extend_from_slice(body);
+        let checksum = *blake3::hash(&frame).as_bytes();
+        frame.extend_from_slice(&checksum);
+        frame
+    }
+
+    /// The fields before the records of a transaction of `kind` and `sequence`, from serial
+    /// `before` to `after`.
+    fn head_octets(kind: u8, sequence: u64, before: u32, after: u32) -> Vec<u8> {
+        let mut head = vec![kind];
+        head.extend_from_slice(&sequence.to_be_bytes());
+        head.extend_from_slice(&before.to_be_bytes());
+        head.extend_from_slice(&after.to_be_bytes());
+        head.extend_from_slice(&1_791_374_400u64.to_be_bytes());
+        head.extend_from_slice(&[5; 16]);
+        head
+    }
+
+    /// One record in wire form.
+    fn wire(record: &Record<'_>) -> Vec<u8> {
+        let mut out = Vec::new();
+        record.write(&mut out).unwrap();
+        out
+    }
+
+    /// Where a frame has two faults, the kind of its damage is the one of the check that wrote the
+    /// whole frame again: a field that does not read comes before the sequence, and the sequence
+    /// before a record that writes again to other octets, a mark with a record, and a freeze that
+    /// moves its serial. A record is read from its own octets, so a name at its start that points
+    /// into the record before it does not read (JFFP-001).
+    #[test]
+    fn the_kind_of_damage_keeps_its_order() {
+        let ttl = Ttl::new(300).unwrap();
+        // `www.home.arpa CNAME`, its target a pointer to its owner at the start of the record.
+        let owner = Name::from_text("www.home.arpa").unwrap();
+        let mut compressed = wire(&Record::new(
+            owner.clone(),
+            Class::IN,
+            ttl,
+            RData::Cname(owner),
+        ));
+        compressed.truncate(15 + 8);
+        compressed.extend_from_slice(&[0, 2, 0xc0, 0x00]);
+        let address = wire(&record("a.home.arpa", 1));
+        // An address whose owner points at the owner of the record before it, at octet 45 of the
+        // fields: the kind, the sequence, the serials, the time, the command and the count.
+        let pointing = [&[0xc0, 45][..], &address[13..]].concat();
+        let added = |records: &[&[u8]]| {
+            let mut body = 0u32.to_be_bytes().to_vec();
+            body.extend_from_slice(&u32::try_from(records.len()).unwrap().to_be_bytes());
+            for record in records {
+                body.extend_from_slice(record);
+                body.extend_from_slice(&[0; 9]);
+            }
+            body
+        };
+        let removed = |records: &[&[u8]]| {
+            let mut body = u32::try_from(records.len()).unwrap().to_be_bytes().to_vec();
+            for record in records {
+                body.extend_from_slice(record);
+                body.push(0);
+            }
+            body.extend_from_slice(&0u32.to_be_bytes());
+            body
+        };
+        let change = head_octets(0, 42, 7, 8);
+        let cut = [&compressed[..], &[0; 9], &address[..5]].concat();
+        let cases: [(&str, Vec<u8>, Damage, Damage); 5] = [
+            (
+                "a compressed name",
+                [&change[..], &added(&[&compressed])].concat(),
+                Damage::Fields,
+                Damage::Sequence,
+            ),
+            (
+                "a pointer into the record before",
+                [&change[..], &removed(&[&address, &pointing])].concat(),
+                Damage::Fields,
+                Damage::Fields,
+            ),
+            (
+                "a compressed name, then a record cut short",
+                [&change[..], &0u32.to_be_bytes(), &2u32.to_be_bytes(), &cut].concat(),
+                Damage::Fields,
+                Damage::Fields,
+            ),
+            (
+                "a freeze with a record",
+                [&head_octets(1, 42, 7, 7)[..], &removed(&[&address])].concat(),
+                Damage::Fields,
+                Damage::Sequence,
+            ),
+            (
+                "a freeze that moves its serial",
+                [&head_octets(1, 42, 7, 8)[..], &removed(&[])].concat(),
+                Damage::Fields,
+                Damage::Sequence,
+            ),
+        ];
+        for (case, body, right, wrong) in cases {
+            let frame = sealed_frame(&body);
+            for (after, expected) in [(41, right), (50, wrong)] {
+                assert_eq!(
+                    verdict(&frame, after),
+                    Err(expected),
+                    "{case}, after {after}"
+                );
+            }
+        }
+        // The control: the same address after the record before it, written in full, reads.
+        let whole = sealed_frame(&[&change[..], &removed(&[&address, &address])].concat());
+        assert_eq!(verdict(&whole, 41).unwrap().0.removed.len(), 2);
+    }
+
+    /// The check of form holds one record at a time: over a frame of three records of 65,535
+    /// octets and a thousand short ones, about 215 KB, its buffer holds 131,072 octets at most,
+    /// the most that a record of 65,548 octets grows a buffer to, and not the frame.
+    #[test]
+    fn the_check_holds_one_record_at_a_time() {
+        let data: &'static [u8] = Box::leak(vec![7u8; 65_535].into_boxed_slice());
+        let owner = Name::from_text("a").unwrap();
+        let large = Record::new(
+            owner.clone(),
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::Unknown(dns_proto::UnknownRdata::new(RecordType::new(65_280), data).unwrap()),
+        );
+        let short = Record::new(
+            owner,
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::A([192, 0, 2, 1].into()),
+        );
+        let mut written = transaction(42);
+        written.removed = [large.clone(), large.clone(), large]
+            .into_iter()
+            .chain(std::iter::repeat_n(short, 1_000))
+            .map(|record| Removed {
+                record,
+                how: Removal::Deleted,
+            })
+            .collect();
+        let mut bytes = Vec::new();
+        header(false).write(&mut bytes);
+        written.write(&mut bytes).unwrap();
+        SCRATCH_HELD.with(|held| held.set(0));
+        let reading = read(&bytes).unwrap();
+        let held = SCRATCH_HELD.with(std::cell::Cell::get);
+        assert_eq!(reading.end, End::Whole);
+        assert_eq!(reading.transactions[0].0, written);
+        assert!(bytes.len() > 214_000, "{}", bytes.len());
+        assert!((65_548..=131_072).contains(&held), "{held}");
+    }
+
     /// The writer refuses a frame past its largest: the small change of [`FIXTURE`] takes 130
     /// octets, its length 122, so it writes within 130 and not within 129, and leaves no octet.
     #[test]
@@ -1858,10 +2133,10 @@ mod tests {
         assert_eq!(out, [1]);
     }
 
-    /// The reader writes a frame again with no bound, whatever the bound of the writer: with the
-    /// writer held to 100 octets, which refuses each frame of [`journal`] now, the journal still
-    /// reads whole. Review found a reader that took the bound of the writer passing every test,
-    /// because no frame of a test passed the bound (JFF-004).
+    /// The reader checks a frame with no bound of the writer: with the writer held to 100 octets,
+    /// which refuses each frame of [`journal`] now, the journal still reads whole. Review found a
+    /// reader that took the bound of the writer passing every test, because no frame of a test
+    /// passed the bound (JFF-004). The reader now writes each record again on its own (ADR-171).
     #[test]
     fn the_reader_takes_a_frame_past_the_bound_of_the_writer() {
         let (bytes, starts) = journal();
