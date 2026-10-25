@@ -16,6 +16,15 @@ export type Problem = {
   // carries true where the save tries an owed result of a zone first. The
   // save can then answer otherwise.
   results_owed?: boolean
+  // A refusal of a change of the records of a zone (POST
+  // /api/zones/{id}/records) names the rule that it breaks, the command
+  // that the answer names, and the line that caused it: its list, such as
+  // `add`, its index in that list, in the order sent, and an excerpt.
+  rule?: string
+  command?: string
+  list?: string
+  index?: number
+  excerpt?: string
 }
 
 const PROBLEM_CONTENT_TYPE = "application/problem+json"
@@ -103,5 +112,10 @@ function readProblem(value: unknown): Problem | undefined {
   if (typeof fields.file === "string") problem.file = fields.file
   if (typeof fields.current_revision === "number") problem.current_revision = fields.current_revision
   if (typeof fields.results_owed === "boolean") problem.results_owed = fields.results_owed
+  if (typeof fields.rule === "string") problem.rule = fields.rule
+  if (typeof fields.command === "string") problem.command = fields.command
+  if (typeof fields.list === "string") problem.list = fields.list
+  if (typeof fields.index === "number") problem.index = fields.index
+  if (typeof fields.excerpt === "string") problem.excerpt = fields.excerpt
   return problem
 }

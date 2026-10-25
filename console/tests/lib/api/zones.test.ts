@@ -3,6 +3,7 @@ import { afterEach, test } from "node:test"
 
 import {
   addZone,
+  changeRecords,
   changeZone,
   exportZone,
   freezeZone,
@@ -213,5 +214,92 @@ for (const [status, body] of [
     assert.ok(!result.ok)
     assert.equal(result.problem.status, status)
     assert.equal(result.problem.type, body.type)
+  })
+}
+
+const RECORDS_TAG = '"0c32f53fd4aed9a5850da91b1694746d"'
+const CHANGE = {
+  add: ["www.home.arpa. IN A 192.168.1.20"],
+  remove: ["www.home.arpa. 300 IN A 192.168.1.10"],
+  set_ttl: [{ owner: "www.home.arpa.", type: "A", ttl: 600 }],
+}
+const CHANGED = {
+  command: "records:e792c1fcd6bf619af67cfc466efb8cc6:8f23047ed954d11c105eb4c9a26cc1af",
+  result: "applied" as const,
+  version: "7c3458c6c52501ca8be14a9c71b81834",
+  serial: 2026102001,
+  outcomes: {
+    add: ["applied" as const],
+    remove: ["applied" as const],
+    turn_off: [],
+    turn_on: [],
+    set_ttl: ["in_effect" as const],
+  },
+}
+
+test("changeRecords sends POST with the body, the tag of the records, the key and the forgery token", async () => {
+  session.set({ identity: OPERATOR, csrf: "token-1" })
+  const { calls, send } = stubFetch(() => json(CHANGED, 200, { etag: '"7c3458c6c52501ca8be14a9c71b81834"' }))
+  const result = await changeRecords("a b", CHANGE, { ifMatch: RECORDS_TAG, idempotencyKey: "key-7" }, send)
+  assert.equal(calls[0]?.url, "/api/zones/a%20b/records")
+  assert.equal(calls[0]?.init.method, "POST")
+  const headers = headersOf(calls[0])
+  assert.equal(headers.get("if-match"), RECORDS_TAG)
+  assert.equal(headers.get("idempotency-key"), "key-7")
+  assert.equal(headers.get("x-csrf-token"), "token-1")
+  assert.equal(headers.get("content-type"), "application/json")
+  assert.deepEqual(JSON.parse(String(calls[0]?.init.body)), CHANGE)
+  assert.deepEqual(result, { ok: true, data: CHANGED, etag: '"7c3458c6c52501ca8be14a9c71b81834"' })
+})
+
+test("changeRecords has no call shape without If-Match", () => {
+  const { send } = stubFetch(() => json(CHANGED))
+  const call = () =>
+    // @ts-expect-error: changeRecords takes a Guard, with ifMatch.
+    changeRecords("home-arpa", CHANGE, KEY_GUARD, send)
+  assert.equal(typeof call, "function")
+})
+
+for (const [status, body] of [
+  [
+    400,
+    {
+      type: "/problems/unreadable-body",
+      title: "The body is not one this route can use",
+      detail: "the line holds a relative name or @. Write every name absolute, with its final dot",
+      list: "add",
+      index: 0,
+      excerpt: "x.home.arpa. IN CNAME nas",
+    },
+  ],
+  [
+    409,
+    {
+      type: "/problems/version-moved",
+      title: "The records moved",
+      detail: "the records of zone home-arpa changed since the version that If-Match names. Read them again",
+      rule: "version-moved",
+      command: "records:f7bee74e6c6a48269aa64a00ec3a0f94:6799870e3b1850b3cd9d6181c3a16a32",
+    },
+  ],
+  [
+    422,
+    {
+      type: "/problems/lifetime-differs",
+      title: "A rule refuses the change",
+      detail: "the add states a TTL of 600, and its set has 300",
+      rule: "lifetime-differs",
+      list: "add",
+      index: 1,
+      excerpt: "www.home.arpa. 600 IN A 192.168.1.21",
+      command: "records:45d8dc4081e5c23f2ba30a244c8b7e40:edb2bfbac1f3e69ca3adcc8a24d58d37",
+    },
+  ],
+] as const) {
+  test(`changeRecords gives the problem of a ${status} with its rule and its line`, async () => {
+    const { send } = stubFetch(() => problem(status, body))
+    const result = await changeRecords("home-arpa", CHANGE, { ifMatch: RECORDS_TAG, idempotencyKey: "key-7" }, send)
+    assert.ok(!result.ok)
+    assert.deepEqual(result.problem, { ...body, status })
   })
 }
