@@ -19,6 +19,7 @@ import {
   type RecordsDraft,
   recordsSave,
   rowEdits,
+  saveBlock,
   withEdit,
   withoutEdit,
 } from "../../../lib/zones/records-draft.ts"
@@ -218,4 +219,17 @@ test("editedParts gives the new data with its spaces, and the new TTL of the set
   const ttl = editOfRow(WWW, "192.168.1.10", "900")
   assert.ok(ttl?.kind === "edit")
   assert.deepEqual(editedParts(ttl), { data: null, ttl: 900 })
+})
+
+test("saveBlock says why a draft cannot save", () => {
+  const one = draft({ kind: "remove", line: OLD })
+  assert.equal(saveBlock(emptyDraft(), TAG), "empty")
+  assert.equal(saveBlock(one, undefined), "noTag")
+  assert.equal(saveBlock(one, ""), "noTag")
+  assert.equal(saveBlock(one, TAG), null)
+  const many = Array.from({ length: MAX_RECORD_LINES + 1 }, (_, index): RecordEdit => ({
+    kind: "add",
+    line: `h${index}.home.arpa. IN A 192.0.2.1`,
+  }))
+  assert.equal(saveBlock(draft(...many), TAG), "tooMany")
 })

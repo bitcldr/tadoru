@@ -499,6 +499,19 @@ the zone.
 | `zones.edit.inEffect_one`      | {{count}} change was in effect already.                                                                                                               |
 | `zones.edit.inEffect`          | {{count}} changes were in effect already.                                                                                                             |
 | `zones.edit.unchanged`         | {{name}} already had these records. Nothing changed.                                                                                                  |
+| `zones.edit.reviewTitle`       | Review the changes to {{name}}                                                                                                                        |
+| `zones.edit.reviewHelp`        | Save changes sends them as one change of the zone, and its serial moves forward once.                                                                 |
+| `zones.edit.reviewAdd`         | Add                                                                                                                                                   |
+| `zones.edit.reviewRemove`      | Remove                                                                                                                                                |
+| `zones.edit.reviewTurnOff`     | Turn off                                                                                                                                              |
+| `zones.edit.reviewTurnOn`      | Turn on                                                                                                                                               |
+| `zones.edit.reviewChange`      | Change                                                                                                                                                |
+| `zones.edit.newData`           | New data:                                                                                                                                             |
+| `zones.edit.newTtl`            | New TTL of every record of this name and type:                                                                                                        |
+| `zones.edit.unknown`           | The server did not say whether it saved the changes. Click "Save changes" to ask again. The same request cannot apply twice.                          |
+| `zones.edit.noTag`             | The records are still loading. Save when they have loaded.                                                                                            |
+| `zones.edit.tooMany`           | One save takes at most 1000 changes. Undo some of them, then save.                                                                                    |
+| `zones.edit.moved`             | The records changed since you read them. They are read again. Check your changes, then save again.                                                    |
 | `zones.form.addTitle`          | Add a record                                                                                                                                          |
 | `zones.form.editTitle`         | Edit a record                                                                                                                                         |
 | `zones.form.fixed`             | To change the name or the type, remove the record and add a new one.                                                                                  |

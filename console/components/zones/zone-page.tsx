@@ -3,22 +3,26 @@
 import { RiAddLine, RiDownloadLine, RiRefreshLine } from "@remixicon/react"
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
-import { useCallback, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Ask } from "@/components/feedback/ask"
 import { Failure, Loading, StaleProblem } from "@/components/feedback/states"
+import { SaveBar } from "@/components/settings/save-bar"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { AnameTable } from "@/components/zones/aname-table"
 import { NewRecords } from "@/components/zones/new-records"
 import { RecordDialog, type RecordDialogMode } from "@/components/zones/record-dialog"
+import { RecordsReview } from "@/components/zones/records-review"
 import { RecordsTable, type RecordsEditing } from "@/components/zones/records-table"
 import { StubPanel } from "@/components/zones/stub-panel"
 import { ReplaceDialog } from "@/components/zones/replace-dialog"
 import { ThawDialog } from "@/components/zones/thaw-dialog"
 import { ZoneMenu } from "@/components/zones/zone-menu"
 import { useSession } from "@/contexts/session"
+import { useUnsaved } from "@/contexts/unsaved"
 import { useRead } from "@/hooks/use-read"
+import { useRecordsSave } from "@/hooks/use-records-save"
 import { useZoneChange } from "@/hooks/use-zone-change"
 import { useZoneRecords } from "@/hooks/use-zone-records"
 import { exportZone, type RecordLine, readZone } from "@/lib/api/zones"
@@ -29,7 +33,16 @@ import { questionKeys, stampZone } from "@/lib/zones/change"
 import { zoneFileName } from "@/lib/zones/download"
 import { zoneHeader } from "@/lib/zones/header"
 import { loadMoreCount } from "@/lib/zones/paging"
-import { editId, emptyDraft, type RecordsDraft, rowEdits, withEdit, withoutEdit } from "@/lib/zones/records-draft"
+import {
+  editId,
+  emptyDraft,
+  type RecordsDraft,
+  rowEdits,
+  saveBlock,
+  withEdit,
+  withoutEdit,
+} from "@/lib/zones/records-draft"
+import { reviewRows } from "@/lib/zones/records-review"
 import { anameLines, stubPanel } from "@/lib/zones/stub"
 import {
   canChangeRecords,
@@ -81,6 +94,19 @@ function ZoneBody({ id }: { id: string }) {
   // (ADR-038), and the dialog that adds or edits one record.
   const [draft, setDraft] = useState<RecordsDraft>(emptyDraft)
   const [dialog, setDialog] = useState<RecordDialogMode | null>(null)
+  // The version of the records that the table shows, for If-Match.
+  const [recordsTag, setRecordsTag] = useState<string | undefined>(undefined)
+  const save = useRecordsSave({
+    id,
+    name: withoutFinalDot(zone?.data.name ?? id),
+    etag: recordsTag,
+    draft,
+    setDraft,
+    reload,
+  })
+  const editable = zone !== null && canChangeRecords(zone.data, role)
+  // The shell asks before it leaves a page with changes.
+  useUnsaved(editable ? draft.edits.length : 0)
   const header = useMemo(
     () => (zone ? zoneHeader(zone.data, zone.at, i18n.language, t) : null),
     [zone, i18n.language, t],
@@ -104,7 +130,6 @@ function ZoneBody({ id }: { id: string }) {
   const menu = zoneMenu(zone.data, role)
   const keys = questionKeys(change.asked ?? "turnOff")
   const { stub: stubRow, anames } = zone.data
-  const editable = canChangeRecords(zone.data, role)
   const editing: RecordsEditing | undefined = editable
     ? {
         menu: (line) => recordMenu(line, zone.data.name),
@@ -162,7 +187,32 @@ function ZoneBody({ id }: { id: string }) {
         </div>
       ) : null}
       {editable ? <NewRecords edits={draft.edits} onUndo={(undone) => setDraft(withoutEdit(draft, undone))} /> : null}
-      {stub ? null : <Records key={round} id={id} apex={zone.data.name} editing={editing} />}
+      {editable && save.moved ? (
+        <p role="status" className="text-ochre text-sm font-medium">
+          {t("zones.edit.moved")}
+        </p>
+      ) : null}
+      {stub ? null : <Records key={round} id={id} apex={zone.data.name} editing={editing} onTag={setRecordsTag} />}
+      {editable && draft.edits.length > 0 ? (
+        <SaveBar
+          count={draft.edits.length}
+          waiting={0}
+          onDiscard={() => setDraft(emptyDraft())}
+          review={<Button onClick={() => save.setOpen(true)}>{t("settings.review")}</Button>}
+        />
+      ) : null}
+      {editable ? (
+        <RecordsReview
+          open={save.open}
+          onOpenChange={save.setOpen}
+          name={header.name}
+          rows={reviewRows(draft, zone.data.name)}
+          block={saveBlock(draft, recordsTag)}
+          saving={save.saving}
+          shown={save.shown}
+          onSave={() => void save.save()}
+        />
+      ) : null}
       {editable ? (
         <RecordDialog
           mode={dialog}
@@ -238,9 +288,18 @@ function Gone({ text }: { text: string }) {
 // The records of the zone: the table, the line about a restart, and the
 // button for the next page. A failed page keeps the lines loaded and names
 // the problem above the button.
-function Records({ id, apex, editing }: { id: string; apex: string; editing?: RecordsEditing }) {
+type RecordsProps = {
+  id: string
+  apex: string
+  editing?: RecordsEditing
+  // Gets the version of the records that the table shows, for If-Match.
+  onTag: (etag: string | undefined) => void
+}
+
+function Records({ id, apex, editing, onTag }: RecordsProps) {
   const { t } = useTranslation()
-  const { records, pageSize, next, problem, notice, loading, loadNext, restart } = useZoneRecords(id)
+  const { records, pageSize, next, etag, problem, notice, loading, loadNext, restart } = useZoneRecords(id)
+  useEffect(() => onTag(etag), [etag, onTag])
   if (records.length === 0 && loading) return <Loading rows={6} className="h-10" />
   if (records.length === 0 && problem) return <Failure problem={problem} onRetry={restart} busy={loading} />
   return (
