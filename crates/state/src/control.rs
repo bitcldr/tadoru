@@ -53,6 +53,14 @@ pub const MAX_TEXT: usize = 4096;
 /// database through this column.
 pub const MAX_GENERATION_BYTES: usize = 1 << 20;
 
+/// The longest text of what one command changed ([`ControlStore::set_changes`]).
+///
+/// `config` names at most 64 files, and at most 32 settings of 256 bytes each for a file. A text
+/// that is still longer, as names that TOML escapes many times over make it, is written by
+/// `config` again with the files alone, which a few hundred bytes of path each keep far below
+/// this. So no row holds more, and a page of 1000 rows of the history holds at most 64 MiB.
+pub const MAX_CHANGES_BYTES: usize = 64 * 1024;
+
 /// The most rows one query of the audit or of the revisions returns.
 ///
 /// A caller asking for more gets this. A `usize` that reached SQLite as a
@@ -339,6 +347,13 @@ const MIGRATIONS: &[Migration] = &[
         version: 15,
         statements: ledger_prune::MIGRATION_15,
     },
+    // What each command changed, by file and by setting, as TOML text that `config` writes and
+    // reads (`docs/10-web-console/04-revision-history.md`). `ADD COLUMN` touches no row, so it costs
+    // the same for any size of history, and a row from before this migration holds none.
+    Migration {
+        version: 16,
+        statements: "ALTER TABLE commands ADD COLUMN changes TEXT;",
+    },
 ];
 
 /// The query of [`ControlStore::last_failure`]. It names the condition of the index
@@ -352,14 +367,14 @@ const LAST_FAILURE: &str =
 /// The query of [`ControlStore::revisions`]. `UNIQUE` on `revision` indexes it, so SQLite reads
 /// the newest revisions from that index and the rows without one cost it nothing.
 const REVISIONS: &str = "SELECT id, revision, origin, actor, summary, state, problem, generation,
-        received_at, finished_at
+        received_at, finished_at, changes
      FROM commands WHERE revision IS NOT NULL
      ORDER BY revision DESC LIMIT ?1";
 
 /// The query of [`ControlStore::revisions`] for a page below a revision. `revision` is `UNIQUE`,
 /// so SQLite seeks its index, and a page of old rows costs what the first page costs.
 const REVISIONS_BEFORE: &str = "SELECT id, revision, origin, actor, summary, state, problem,
-        generation, received_at, finished_at
+        generation, received_at, finished_at, changes
      FROM commands WHERE revision IS NOT NULL AND revision < ?2
      ORDER BY revision DESC LIMIT ?1";
 
@@ -398,6 +413,11 @@ pub struct Recorded {
     /// Seconds since the Unix epoch.
     pub received_at: i64,
     pub finished_at: Option<i64>,
+    /// What the command changed, by file and by setting, as the applier wrote it down
+    /// ([`ControlStore::set_changes`]). Opaque here, as `generation` is. `None` for a row from
+    /// before migration 16, for a command that did not get as far as a set of files, and in the
+    /// rows of the audit, the last failure and the recovery, which do not read it.
+    pub changes: Option<String>,
 }
 
 /// Revisions, commands, and the audit trail.
@@ -952,6 +972,43 @@ impl ControlStore {
                 "commands",
                 id.as_str(),
                 "no such command at received, or its record is written already, and a record is \
+                 written once, from received",
+            )),
+        }
+    }
+
+    /// Write down what command `id` changed, by file and by setting: the text that `config` makes
+    /// of it, kept opaque here.
+    ///
+    /// Once, and only while the command is at `received`: the save writes it between the set of
+    /// files and its checks, so a refusal keeps it, and nothing rewrites what a revision changed
+    /// afterwards. A text over [`MAX_CHANGES_BYTES`] is refused, and so is the id of a record
+    /// change, whose row the triggers of `record_changes` hold.
+    pub fn set_changes(&self, id: &CommandId, text: &str) -> Result<(), StoreError> {
+        not_a_record_change(id)?;
+        if text.len() > MAX_CHANGES_BYTES {
+            return Err(StoreError::Failed {
+                operation: "writing down what a command changed",
+                problem: format!(
+                    "the text is {} bytes, over the {MAX_CHANGES_BYTES} allowed",
+                    text.len()
+                ),
+            });
+        }
+        let changed = self
+            .lock()
+            .execute(
+                "UPDATE commands SET changes = ?2 \
+                 WHERE id = ?1 AND state = ?3 AND changes IS NULL",
+                params![id.as_str(), text, CommandState::Received.label()],
+            )
+            .map_err(|error| StoreError::failed("writing down what a command changed", &error))?;
+        match changed {
+            1 => Ok(()),
+            _ => Err(StoreError::unreadable(
+                "commands",
+                id.as_str(),
+                "no such command at received, or what it changed is written already, and that is \
                  written once, from received",
             )),
         }
@@ -1790,10 +1847,10 @@ impl ControlStore {
         self.lock()
             .query_row(
                 "SELECT id, revision, origin, actor, summary, state, problem, generation,
-                        received_at, finished_at
+                        received_at, finished_at, changes
                  FROM commands WHERE revision = ?1",
                 params![revision],
-                row_to_recorded,
+                row_with_changes,
             )
             .optional()
             .map_err(|error| StoreError::failed("reading a command by revision", &error))?
@@ -1881,8 +1938,8 @@ impl ControlStore {
             .prepare(query)
             .map_err(|error| StoreError::failed("preparing the revisions query", &error))?;
         let rows = match before {
-            Some(before) => statement.query_map(params![limit, before], row_to_recorded),
-            None => statement.query_map(params![limit], row_to_recorded),
+            Some(before) => statement.query_map(params![limit, before], row_with_changes),
+            None => statement.query_map(params![limit], row_with_changes),
         }
         .map_err(|error| StoreError::failed("reading the revisions", &error))?;
         collect(rows)
@@ -2196,10 +2253,10 @@ fn read_one(connection: &Connection, id: &CommandId) -> Result<Option<Recorded>,
     connection
         .query_row(
             "SELECT id, revision, origin, actor, summary, state, problem, generation,
-                    received_at, finished_at
+                    received_at, finished_at, changes
              FROM commands WHERE id = ?1",
             params![id.as_str()],
-            row_to_recorded,
+            row_with_changes,
         )
         .optional()
         .map_err(|error| StoreError::failed("reading a command", &error))?
@@ -2213,7 +2270,19 @@ fn read_one(connection: &Connection, id: &CommandId) -> Result<Option<Recorded>,
 /// is how an audit trail starts lying.
 type RowResult = Result<Recorded, StoreError>;
 
+/// A row of the ten columns that every read of a command selects, with no `changes`.
 fn row_to_recorded(row: &rusqlite::Row<'_>) -> rusqlite::Result<RowResult> {
+    row_read(row, false)
+}
+
+/// [`row_to_recorded`] for a query that selects `changes` after the ten columns: the reads of the
+/// history and of one command. The audit, the last failure and the recovery do not read it, so
+/// they do not carry it.
+fn row_with_changes(row: &rusqlite::Row<'_>) -> rusqlite::Result<RowResult> {
+    row_read(row, true)
+}
+
+fn row_read(row: &rusqlite::Row<'_>, with_changes: bool) -> rusqlite::Result<RowResult> {
     let id: String = row.get(0)?;
     let revision: Option<i64> = row.get(1)?;
     let origin: String = row.get(2)?;
@@ -2224,6 +2293,10 @@ fn row_to_recorded(row: &rusqlite::Row<'_>) -> rusqlite::Result<RowResult> {
     let generation: Option<Vec<u8>> = row.get(7)?;
     let received_at: i64 = row.get(8)?;
     let finished_at: Option<i64> = row.get(9)?;
+    let changes: Option<String> = match with_changes {
+        true => row.get(10)?,
+        false => None,
+    };
 
     Ok(build(
         id,
@@ -2236,6 +2309,7 @@ fn row_to_recorded(row: &rusqlite::Row<'_>) -> rusqlite::Result<RowResult> {
         generation,
         received_at,
         finished_at,
+        changes,
     ))
 }
 
@@ -2251,6 +2325,7 @@ fn build(
     generation: Option<Vec<u8>>,
     received_at: i64,
     finished_at: Option<i64>,
+    changes: Option<String>,
 ) -> RowResult {
     let Some(command_id) = CommandId::new(id.clone()) else {
         return Err(StoreError::unreadable(
@@ -2295,6 +2370,7 @@ fn build(
         generation,
         received_at,
         finished_at,
+        changes,
     })
 }
 
@@ -4641,5 +4717,77 @@ mod tests {
             .finish_in_journals(&id("old"), CommandState::Activated, None, 2, &[place(4, 2)])
             .unwrap();
         assert_eq!(store.highest_sequence([4; 16]).unwrap(), Some(2));
+    }
+
+    /// Migration 16 moves a ledger of 15 forward. Its rows keep what they hold and have no
+    /// changes, and a new row takes them.
+    #[test]
+    fn migration_16_keeps_the_rows_and_gives_them_no_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let connection = open(&path, Durability::Flush, &MIGRATIONS[..15]).unwrap();
+        connection
+            .execute(
+                "INSERT INTO commands (id, revision, origin, summary, state, received_at)
+                 VALUES ('old', 1, 'filesystem', 'from before', 'activated', 1)",
+                [],
+            )
+            .unwrap();
+        drop(connection);
+
+        let store = ControlStore::open(dir.path()).unwrap();
+        let old = store.by_revision(1).unwrap().expect("the row stays");
+        assert_eq!((old.summary.as_str(), old.changes), ("from before", None));
+        let page = store.revisions(None, 10).unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].changes, None);
+        // A finished row from before is not written into afterwards.
+        assert!(store.set_changes(&id("old"), "files = []\n").is_err());
+
+        assert_eq!(
+            revision(store.record(&id("new"), &api(), "new", 2).unwrap()),
+            2
+        );
+        store.set_changes(&id("new"), "files = []\n").unwrap();
+        let new = store.get(&id("new")).unwrap().unwrap();
+        assert_eq!(new.changes.as_deref(), Some("files = []\n"));
+    }
+
+    /// What a command changed is written once, from `received`, and every read of the row gives
+    /// it, a refusal after it included. A second write, a staged row, a command the ledger does
+    /// not hold, the id of a record change and a text past the bound are refused, and the first
+    /// text stays.
+    #[test]
+    fn changes_are_written_once_and_only_from_received() {
+        let (_dir, store) = store();
+        assert!(store.set_changes(&id("none"), "files = []\n").is_err());
+        assert_eq!(
+            revision(store.record(&id("c1"), &api(), "one", 100).unwrap()),
+            1
+        );
+        let long = "x".repeat(MAX_CHANGES_BYTES + 1);
+        assert!(store.set_changes(&id("c1"), &long).is_err());
+        assert_eq!(store.get(&id("c1")).unwrap().unwrap().changes, None);
+
+        store.set_changes(&id("c1"), "first").unwrap();
+        assert!(store.set_changes(&id("c1"), "second").is_err());
+        store
+            .set_state(&id("c1"), CommandState::Failed, Some("refused"), 101)
+            .unwrap();
+        let row = store.by_revision(1).unwrap().unwrap();
+        assert_eq!(row.changes.as_deref(), Some("first"), "a refusal keeps it");
+        assert_eq!(store.revisions(None, 1).unwrap()[0].changes, row.changes);
+        assert_eq!(store.get(&id("c1")).unwrap().unwrap().changes, row.changes);
+        // The reads that do not use it do not carry it.
+        assert_eq!(store.last_failure().unwrap().unwrap().changes, None);
+        assert_eq!(store.audit(0, 10).unwrap()[0].changes, None);
+
+        assert_eq!(
+            revision(store.record(&id("c2"), &api(), "two", 102).unwrap()),
+            2
+        );
+        store.stage(&id("c2"), b"a generation").unwrap();
+        assert!(store.set_changes(&id("c2"), "late").is_err(), "staged");
+        assert_eq!(store.unfinished().unwrap()[0].changes, None);
     }
 }

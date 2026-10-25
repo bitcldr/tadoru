@@ -941,6 +941,38 @@ mod tests {
         })
     }
 
+    /// The command of a record change takes no record of what it changed: it is at `received`
+    /// after its start, and `set_changes` refuses its id, so the triggers of its row never meet
+    /// the write and its `changes` stays empty.
+    #[test]
+    fn a_record_change_takes_no_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::open(dir.path()).unwrap();
+        let started = store.start_record_change(
+            &request(1),
+            &WIDE,
+            &crate::JournalBases::new(4),
+            100,
+            |_| pending(),
+        );
+        let id = new_id(started.unwrap());
+        assert_eq!(command_row(&store, id.as_str()).unwrap().0, "received");
+        let refused = store.set_changes(&id, "files = []\n");
+        assert!(
+            matches!(refused, Err(StoreError::Refused { .. })),
+            "{refused:?}"
+        );
+        let changes: Option<String> = store
+            .lock_for_tests()
+            .query_row(
+                "SELECT changes FROM commands WHERE id = ?1",
+                [id.as_str()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(changes, None);
+    }
+
     /// Each start writes its command, its zone and its row in one transaction, past every
     /// trigger, and the row reads back as it was written. The state of the command follows the
     /// result, a settled row finishes as it settles, the id names the key, and the body of a

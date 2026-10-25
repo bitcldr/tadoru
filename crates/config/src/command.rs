@@ -392,6 +392,7 @@ pub mod record_submit;
 mod remake;
 mod rollback;
 mod room;
+mod row_changes;
 mod thaw;
 mod updates;
 pub mod view;
@@ -1751,6 +1752,13 @@ impl ConfigManager {
     ) -> Result<Flipped, CommandError> {
         let current = self.generations.current().map_err(CommandError::Invalid)?;
         let next = self.next_set(command, current, now)?;
+        // Between step 1 and step 2, what the set changes goes into the row of the command, so a
+        // refusal of the checks keeps it (`04-revision-history.md`). A dry run never comes here.
+        #[cfg(test)]
+        crash_point(CrashBefore::Changes);
+        self.write_changes(command, current, &next.files);
+        #[cfg(test)]
+        crash_point(CrashBefore::Judge);
         let Judged {
             snapshot,
             replay,
@@ -5780,6 +5788,10 @@ impl ConfigManager {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CrashBefore {
     Record,
+    /// Past the set of files, before what it changes is written into the row.
+    Changes,
+    /// Past that write, before the checks of the set.
+    Judge,
     Flip,
     /// Past the flip, before the warnings of a hand edit whose serial did not move.
     UnmovedWarning,

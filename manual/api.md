@@ -1581,6 +1581,17 @@ curl -s --unix-socket $S -H "$A" \
   {
     "actor": "alice",
     "at": 1789137416,
+    "changed": {
+      "files": [
+        {
+          "change": "replaced",
+          "file": "server.toml",
+          "settings": [
+            "max_retries"
+          ]
+        }
+      ]
+    },
     "command": "api:2644e6b680cedf4d73fba923",
     "origin": "api",
     "restorable": false,
@@ -2682,6 +2693,14 @@ dashboard alerts on `ok` going false.
 | `problem` | string | no | Why the last hourly read of the files was refused, or why the last ACME order failed. A refusal of the authority names the step, the problem type and its detail. A failure on the way, such as an authority that does not answer, names that. The certificate before it keeps serving. Absent where the last attempt worked. |
 | `state` | string | yes | `ok`; `expires_soon`, inside 14 days for files and inside a sixth of the lifetime for ACME; `reload_failed` where the last hourly read of the files was refused; `renewal_failing` where the last ACME order failed; `waiting_for_acme` before the first ACME certificate; or `expired`. Where two hold, the word is the first of `expired`, `reload_failed` or `renewal_failing`, and `expires_soon`. |
 
+<a id="schema-change"></a>
+
+### Change
+
+How a file changed.
+
+One of `added`, `replaced`, `removed`.
+
 <a id="schema-changeaccount"></a>
 
 ### ChangeAccount
@@ -2693,6 +2712,18 @@ What to change about an account. Anything left out is left alone.
 | `display` | string | no | The name to show, at most 128 characters and no control characters. An empty string clears it. |
 | `name` | string | no | A new name: lower case letters, digits, and `-` `_` `.`, at most 64 characters. The tokens and the sessions stay, because they hang off the identifier rather than the name. |
 | `role` | string | no | A new role: `admin`, `operator` or `viewer`. |
+
+<a id="schema-changes"></a>
+
+### Changes
+
+What changed in the files of one revision: each file, and the settings of each, by name and
+with no value. At most 64 files, and 32 settings for each file.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `files` | array of [`FileChange`](#schema-filechange) | yes | The files that changed, in the order of their paths, at most 64. |
+| `more` | integer | no | How many files past the first 64 changed. Absent at 0. |
 
 <a id="schema-checkedchange"></a>
 
@@ -2939,6 +2970,19 @@ A change the server refused.
 | `at` | integer | yes | When it was refused, in seconds since the Unix epoch. |
 | `problem` | string | yes | Why it was refused, in the words the caller was given. |
 | `revision` | integer | yes | The revision the refused change asked for. The number is spent: a refusal is in the history like anything else. |
+
+<a id="schema-filechange"></a>
+
+### FileChange
+
+What changed in one file.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `change` | [`Change`](#schema-change) | yes | `added`, `replaced` or `removed`. |
+| `file` | string | yes | The path in the config root. |
+| `more_settings` | integer | no | How many settings past the first 32 differ, with each name longer than 256 bytes. Absent at 0. |
+| `settings` | array of string | no | The settings that differ, by dotted name, for a file of settings whose texts both read as TOML. A table that one side alone holds gives its keys, or its own name where it is empty, because an empty table can mean something, as an empty `[update.aging]` turns aging on. An empty list means that only comments or the layout changed. Absent for a master file, for a file whose text did not read, and where the names did not fit in the row. |
 
 <a id="schema-flushcache"></a>
 
@@ -3470,6 +3514,7 @@ One revision, as the history shows it.
 | --- | --- | --- | --- |
 | `actor` | string | no | Who or what inside that origin. Absent for an origin with nobody behind it. |
 | `at` | integer | yes | When it was recorded, in seconds since the Unix epoch. |
+| `changed` | [`Changes`](#schema-changes) | no | The files that the revision changed, and the settings of each, by name and with no value. A refused change has it too: what it tried to change. Absent for a row recorded by a version before 10.04, for a change refused before it built a set of files (such as a stale `If-Match`), and where the server could not record it, which it logs as a warning. |
 | `command` | string | yes | The command that asked for it. A client whose change timed out with no key to retry with looks for this. |
 | `origin` | string | yes | Where it came from: `api`, `filesystem` or `cluster`. |
 | `problem` | string | no | Why it was refused. Absent for a change that was applied. |
