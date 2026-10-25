@@ -2956,6 +2956,168 @@
         }
       }
     },
+    "/api/revisions/{revision}/difference": {
+      "get": {
+        "tags": ["revisions"],
+        "summary": "What a rollback to an older revision changes now: each file, each setting, and the value that\nruns beside the value that comes back.",
+        "description": "The same comparison as the `changed` of a row, with the running revision before and the\nrevision of the path after, with no bound of files or settings and with the values. A\nrevision whose row says `failed` answers the 422 that a rollback to it answers.\n\nRole: any role.",
+        "operationId": "difference",
+        "parameters": [
+          {
+            "name": "revision",
+            "in": "path",
+            "description": "The revision that a rollback would bring back",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "example": 38
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "List the files after this path, which is the `next` of the page before. Absent, the page\nstarts at the first path.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "The most files the page holds, from 1 to 1000, and 200 by default.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "example": 2
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of the files that a rollback changes, in the order of their paths. The running revision gives no files. Send `tag` in `If-Match` with the rollback, so a change that lands after the preview answers 409. This is what the files hold. A rollback can also move the serial of a zone, which this does not show, and it is refused where it changes the files of a frozen zone (409 `zone-frozen`) or while a thaw waits for the start (422), which this does not check",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Difference"
+                },
+                "example": {
+                  "files": [
+                    {
+                      "change": "replaced",
+                      "file": "server.toml",
+                      "settings": [
+                        {
+                          "restored": 2,
+                          "running": 4,
+                          "setting": "max_retries"
+                        },
+                        {
+                          "running": ["nas.example.com"],
+                          "setting": "rebind_allow"
+                        }
+                      ]
+                    },
+                    {
+                      "change": "replaced",
+                      "file": "zones/home-arpa/records.zone"
+                    }
+                  ],
+                  "next": "zones/home-arpa/records.zone",
+                  "revision": 38,
+                  "running": 43,
+                  "tag": "\"43.4f1c09a2be57d3e8106fa9c4d2b0e771\""
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The revision is not a number, `after` is not a path in the config root, or `limit` is not a number from 1 to 1000. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A credential that may not read",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The revision is not kept: no record of it, or its configuration is gone. The server keeps the 10 configurations before the one that runs",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The row of the revision says `failed`: the refusal of a rollback to it, `revision N failed, so a rollback cannot reach it`, with the same type and fields",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "A file does not match its record, the record of the running revision does not read, or the kept configurations could not be listed (`storage`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Two comparisons run already and none ended within 5 seconds (`busy-comparing`), or the running revision changed and went while this one read it (`unavailable`). Try again",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/revisions/{revision}/rollback": {
       "post": {
         "tags": ["revisions"],
@@ -3079,7 +3241,7 @@
             }
           },
           "422": {
-            "description": "The revision is not one to go back to (`invalid-configuration`), and the `detail` says why: `revision N failed, so a rollback cannot reach it` for a row that says `failed`, `revision N is already running`, `there is no revision N in the command log` for a revision with no record, or a directory of its configuration that is gone or does not match its record. The `file` names the directory of the revision, or the configuration root for one that runs, and for the first three the `setting` is `payload`. The refused rollback is a revision of its own, which says `failed`",
+            "description": "The revision is not one to go back to (`invalid-configuration`), and the `detail` says why: `revision N failed, so a rollback cannot reach it` for a row that says `failed`, `revision N is already running`, `there is no revision N in the command log` for a revision with no record, or a directory of its configuration that is gone or does not match its record. The `file` names the directory of the revision, relative to the state root (`generations/N`) for a row that says `failed`, or the configuration root for one that runs, and for the first three the `setting` is `payload`. The refused rollback is a revision of its own, which says `failed`",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3087,7 +3249,7 @@
                 },
                 "example": {
                   "detail": "revision 4 failed, so a rollback cannot reach it",
-                  "file": "/var/lib/tadoru/generations/4",
+                  "file": "generations/4",
                   "setting": "payload",
                   "status": 422,
                   "title": "The configuration would not be valid",
@@ -7584,6 +7746,40 @@
           }
         }
       },
+      "Difference": {
+        "type": "object",
+        "description": "What a rollback to `revision` changes now, one page of files in the order of their paths.",
+        "required": ["revision", "running", "tag", "files"],
+        "properties": {
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FileDifference"
+            },
+            "description": "The files whose digests differ, each with every setting that differs and its two values.\nEmpty for the running revision."
+          },
+          "next": {
+            "type": "string",
+            "description": "The `after` of the next page: the last file of this page. Absent on the last page."
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The revision of the path, whose content a rollback brings back.",
+            "minimum": 0
+          },
+          "running": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The revision that runs, which the files are compared with. A later page can name another\none where a change landed in between, and then the reader starts again.",
+            "minimum": 0
+          },
+          "tag": {
+            "type": "string",
+            "description": "The entity tag of the running revision, quotes and all, as `If-Match` takes it. A rollback\nsent with it after this preview answers 409 where anything changed in between."
+          }
+        }
+      },
       "DiscoveryAnswered": {
         "type": "object",
         "description": "One plain address with encrypted listeners, and whether the local zones give the name it.",
@@ -7797,6 +7993,28 @@
               "type": "string"
             },
             "description": "The settings that differ, by dotted name, for a file of settings whose texts both read as\nTOML. A table that one side alone holds gives its keys, or its own name where it is empty,\nbecause an empty table can mean something, as an empty `[update.aging]` turns aging on. An\nempty list means that only comments or the layout changed. Absent for a master file, for a\nfile whose text did not read, and where the names did not fit in the row."
+          }
+        }
+      },
+      "FileDifference": {
+        "type": "object",
+        "description": "What a rollback changes in one file.",
+        "required": ["file", "change"],
+        "properties": {
+          "change": {
+            "$ref": "#/components/schemas/Change",
+            "description": "`added` for a file that the rollback brings back, `removed` for one that it deletes, and\n`replaced` for one whose content it changes."
+          },
+          "file": {
+            "type": "string",
+            "description": "The path in the config root."
+          },
+          "settings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SettingDifference"
+            },
+            "description": "Each setting that differs, for a file of settings whose two texts read as TOML. An empty\nlist means that only comments or the layout differ. Absent for a master file, which holds\nrecords: a rollback can also move the serial of a zone whose `records.zone` is the same,\nand this does not show it."
           }
         }
       },
@@ -10401,6 +10619,23 @@
           }
         },
         "additionalProperties": false
+      },
+      "SettingDifference": {
+        "type": "object",
+        "description": "One setting that a rollback changes, with the value that runs and the value that comes back.",
+        "required": ["setting"],
+        "properties": {
+          "restored": {
+            "description": "The value that the rollback brings back, as JSON as `running` is. Absent where that file\ndoes not hold it: the default applies after the rollback."
+          },
+          "running": {
+            "description": "The value that runs, as JSON of the type of the setting: a number, a string, a list, a\ntable as an object. Absent where the running file does not hold it: the default applies."
+          },
+          "setting": {
+            "type": "string",
+            "description": "The dotted name, as `changed` of a revision gives it."
+          }
+        }
       },
       "Setup": {
         "type": "object",

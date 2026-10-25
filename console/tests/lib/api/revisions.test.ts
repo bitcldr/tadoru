@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { afterEach, test } from "node:test"
 
 import { NETWORK_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
-import { readRevisions, type Revision, rollBack } from "../../../lib/api/revisions.ts"
+import { type Difference, readDifference, readRevisions, type Revision, rollBack } from "../../../lib/api/revisions.ts"
 import * as session from "../../../lib/session/store.ts"
 import { headersOf, heldFetch, json, problem, stubFetch } from "../../helpers.ts"
 
@@ -138,5 +138,59 @@ for (const [status, body] of PROBLEMS) {
     assert.equal(result.problem.type, body.type)
     assert.equal(result.problem.title, body.title)
     if ("current_revision" in body) assert.equal(result.problem.current_revision, body.current_revision)
+  })
+}
+
+const DIFFERENCE: Difference = {
+  revision: 38,
+  running: 43,
+  tag: '"43.4f1c"',
+  files: [
+    {
+      file: "server.toml",
+      change: "replaced",
+      settings: [{ setting: "max_retries", running: 4, restored: 2 }],
+    },
+    { file: "zones/home-arpa/records.zone", change: "replaced" },
+  ],
+  next: "zones/home-arpa/records.zone",
+}
+
+test("readDifference sends GET to the difference of the revision and gives the page", async () => {
+  const { calls, send } = stubFetch(() => json(DIFFERENCE))
+  const result = await readDifference(38, { limit: 200 }, undefined, send)
+  assert.equal(calls[0]?.url, "/api/revisions/38/difference?limit=200")
+  assert.equal(calls[0]?.init.method, "GET")
+  assert.equal(headersOf(calls[0]).get("accept"), "application/json")
+  assert.deepEqual(result, { ok: true, data: DIFFERENCE, etag: undefined })
+})
+
+test("readDifference asks for the files after a path, encoded", async () => {
+  const { calls, send } = stubFetch(() => json({ ...DIFFERENCE, files: [] }))
+  await readDifference(38, { limit: 200, after: "zones/home arpa/records.zone" }, undefined, send)
+  assert.equal(calls[0]?.url, "/api/revisions/38/difference?limit=200&after=zones%2Fhome%20arpa%2Frecords.zone")
+})
+
+test("readDifference passes its signal to fetch", async () => {
+  const { calls, send } = heldFetch()
+  const controller = new AbortController()
+  void readDifference(38, {}, controller.signal, send)
+  await Promise.resolve()
+  assert.equal(calls[0]?.init.signal, controller.signal)
+})
+
+const DIFFERENCE_PROBLEMS = [
+  [404, { type: "/problems/not-found", title: "Not found", detail: "revision 38 is not kept" }],
+  [422, { type: "/problems/invalid-configuration", title: "Not valid", detail: "revision 38 failed" }],
+  [503, { type: "/problems/busy-comparing", title: "Too many comparisons run at once" }],
+] as const
+
+for (const [status, body] of DIFFERENCE_PROBLEMS) {
+  test(`readDifference gives the problem of a ${status}`, async () => {
+    const { send } = stubFetch(() => problem(status, body))
+    const result = await readDifference(38, {}, undefined, send)
+    assert.ok(!result.ok)
+    assert.equal(result.problem.status, status)
+    assert.equal(result.problem.type, body.type)
   })
 }

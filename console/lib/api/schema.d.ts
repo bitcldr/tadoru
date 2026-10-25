@@ -447,6 +447,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/revisions/{revision}/difference": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What a rollback to an older revision changes now: each file, each setting, and the value that
+         *     runs beside the value that comes back.
+         * @description The same comparison as the `changed` of a row, with the running revision before and the
+         *     revision of the path after, with no bound of files or settings and with the values. A
+         *     revision whose row says `failed` answers the 422 that a rollback to it answers.
+         *
+         *     Role: any role.
+         */
+        get: operations["difference"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/revisions/{revision}/rollback": {
         parameters: {
             query?: never;
@@ -1515,6 +1540,32 @@ export interface components {
             /** @description The names of the cuts, each once, though several stores hold it. */
             cuts: number;
         };
+        /** @description What a rollback to `revision` changes now, one page of files in the order of their paths. */
+        Difference: {
+            /**
+             * @description The files whose digests differ, each with every setting that differs and its two values.
+             *     Empty for the running revision.
+             */
+            files: components["schemas"]["FileDifference"][];
+            /** @description The `after` of the next page: the last file of this page. Absent on the last page. */
+            next?: string;
+            /**
+             * Format: int64
+             * @description The revision of the path, whose content a rollback brings back.
+             */
+            revision: number;
+            /**
+             * Format: int64
+             * @description The revision that runs, which the files are compared with. A later page can name another
+             *     one where a change landed in between, and then the reader starts again.
+             */
+            running: number;
+            /**
+             * @description The entity tag of the running revision, quotes and all, as `If-Match` takes it. A rollback
+             *     sent with it after this preview answers 409 where anything changed in between.
+             */
+            tag: string;
+        };
         /** @description One plain address with encrypted listeners, and whether the local zones give the name it. */
         DiscoveryAnswered: {
             address: string;
@@ -1659,6 +1710,23 @@ export interface components {
              *     file whose text did not read, and where the names did not fit in the row.
              */
             settings?: string[];
+        };
+        /** @description What a rollback changes in one file. */
+        FileDifference: {
+            /**
+             * @description `added` for a file that the rollback brings back, `removed` for one that it deletes, and
+             *     `replaced` for one whose content it changes.
+             */
+            change: components["schemas"]["Change"];
+            /** @description The path in the config root. */
+            file: string;
+            /**
+             * @description Each setting that differs, for a file of settings whose two texts read as TOML. An empty
+             *     list means that only comments or the layout differ. Absent for a master file, which holds
+             *     records: a rollback can also move the serial of a zone whose `records.zone` is the same,
+             *     and this does not show it.
+             */
+            settings?: components["schemas"]["SettingDifference"][];
         };
         /**
          * @description What `POST /api/cache/flush` asks for: a name, a name and every name below it, or everything.
@@ -4016,6 +4084,21 @@ export interface components {
             ttl: number;
             /** @description The type of the set, such as `A`, or `TYPE65280`. */
             type: string;
+        };
+        /** @description One setting that a rollback changes, with the value that runs and the value that comes back. */
+        SettingDifference: {
+            /**
+             * @description The value that the rollback brings back, as JSON as `running` is. Absent where that file
+             *     does not hold it: the default applies after the rollback.
+             */
+            restored?: unknown;
+            /**
+             * @description The value that runs, as JSON of the type of the setting: a number, a string, a list, a
+             *     table as an object. Absent where the running file does not hold it: the default applies.
+             */
+            running?: unknown;
+            /** @description The dotted name, as `changed` of a revision gives it. */
+            setting: string;
         };
         /** @description What a first boot is asked for: the token, and who the first administrator is. */
         Setup: {
@@ -7113,6 +7196,146 @@ export interface operations {
             };
         };
     };
+    difference: {
+        parameters: {
+            query?: {
+                /**
+                 * @description List the files after this path, which is the `next` of the page before. Absent, the page
+                 *     starts at the first path.
+                 */
+                after?: string;
+                /**
+                 * @description The most files the page holds, from 1 to 1000, and 200 by default.
+                 * @example 2
+                 */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /**
+                 * @description The revision that a rollback would bring back
+                 * @example 38
+                 */
+                revision: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of the files that a rollback changes, in the order of their paths. The running revision gives no files. Send `tag` in `If-Match` with the rollback, so a change that lands after the preview answers 409. This is what the files hold. A rollback can also move the serial of a zone, which this does not show, and it is refused where it changes the files of a frozen zone (409 `zone-frozen`) or while a thaw waits for the start (422), which this does not check */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "files": [
+                     *         {
+                     *           "change": "replaced",
+                     *           "file": "server.toml",
+                     *           "settings": [
+                     *             {
+                     *               "restored": 2,
+                     *               "running": 4,
+                     *               "setting": "max_retries"
+                     *             },
+                     *             {
+                     *               "running": [
+                     *                 "nas.example.com"
+                     *               ],
+                     *               "setting": "rebind_allow"
+                     *             }
+                     *           ]
+                     *         },
+                     *         {
+                     *           "change": "replaced",
+                     *           "file": "zones/home-arpa/records.zone"
+                     *         }
+                     *       ],
+                     *       "next": "zones/home-arpa/records.zone",
+                     *       "revision": 38,
+                     *       "running": 43,
+                     *       "tag": "\"43.4f1c09a2be57d3e8106fa9c4d2b0e771\""
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Difference"];
+                };
+            };
+            /** @description The revision is not a number, `after` is not a path in the config root, or `limit` is not a number from 1 to 1000. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A credential that may not read */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The revision is not kept: no record of it, or its configuration is gone. The server keeps the 10 configurations before the one that runs */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The row of the revision says `failed`: the refusal of a rollback to it, `revision N failed, so a rollback cannot reach it`, with the same type and fields */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A file does not match its record, the record of the running revision does not read, or the kept configurations could not be listed (`storage`) */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Two comparisons run already and none ended within 5 seconds (`busy-comparing`), or the running revision changed and went while this one read it (`unavailable`). Try again */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     rollback: {
         parameters: {
             query?: never;
@@ -7204,7 +7427,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The revision is not one to go back to (`invalid-configuration`), and the `detail` says why: `revision N failed, so a rollback cannot reach it` for a row that says `failed`, `revision N is already running`, `there is no revision N in the command log` for a revision with no record, or a directory of its configuration that is gone or does not match its record. The `file` names the directory of the revision, or the configuration root for one that runs, and for the first three the `setting` is `payload`. The refused rollback is a revision of its own, which says `failed` */
+            /** @description The revision is not one to go back to (`invalid-configuration`), and the `detail` says why: `revision N failed, so a rollback cannot reach it` for a row that says `failed`, `revision N is already running`, `there is no revision N in the command log` for a revision with no record, or a directory of its configuration that is gone or does not match its record. The `file` names the directory of the revision, relative to the state root (`generations/N`) for a row that says `failed`, or the configuration root for one that runs, and for the first three the `setting` is `payload`. The refused rollback is a revision of its own, which says `failed` */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -7213,7 +7436,7 @@ export interface operations {
                     /**
                      * @example {
                      *       "detail": "revision 4 failed, so a rollback cannot reach it",
-                     *       "file": "/var/lib/tadoru/generations/4",
+                     *       "file": "generations/4",
                      *       "setting": "payload",
                      *       "status": 422,
                      *       "title": "The configuration would not be valid",
