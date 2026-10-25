@@ -2,8 +2,9 @@
 //!
 //! `Frames` reads each record of a frame, checks it and drops it, so it holds the frame, one decoded
 //! record and that record written again. `journal::read` keeps each record that it decodes, and no
-//! second copy of the frame. A short record decodes to several times its octets, and a record of
-//! SVCB or APL of the worst shape to many times, which is why a reader that keeps them shows.
+//! second copy of the frame. `journal::outline` keeps no record and no copy (review JFFP-007). A
+//! short record decodes to several times its octets, and a record of SVCB or APL of the worst shape
+//! to many times, which is why a reader that keeps them shows.
 //!
 //! How each case is measured, with its control, is in `tests/support/peak.rs`, which `config`
 //! includes too. Each control holds what its case must not. So a measure that cannot see it fails
@@ -19,7 +20,7 @@ use peak::{MISSED, can_measure, child_step, in_a_child, peak_of, report};
 
 use dns_proto::{RData, Record, SvcParam};
 use zone::ZoneId;
-use zone::journal::{Frames, Header, JournalId, read};
+use zone::journal::{Frames, Header, JournalId, outline, read};
 
 /// The octets of the header of every journal of this file.
 const HEADER: usize = 162;
@@ -130,7 +131,8 @@ fn ran_as_child() -> bool {
 }
 
 /// Run `step` of a case in this child over `journal`: the reader of frames, the reading of the
-/// whole journal, or two copies of it. Each checks what it read, so no step measures nothing.
+/// whole journal, its outline, or two copies of it. Each checks what it read, so no step measures
+/// nothing.
 fn run(step: &str, journal: &[u8]) {
     match step {
         "frames" => report(peak_of(|| {
@@ -144,6 +146,10 @@ fn run(step: &str, journal: &[u8]) {
         "read" => report(peak_of(|| {
             let reading = read(journal).unwrap();
             assert_eq!(reading.transactions.len(), 1);
+        })),
+        "outline" => report(peak_of(|| {
+            let outlined = outline(journal).unwrap();
+            assert_eq!((outlined.frames.len(), outlined.sequence()), (1, 42));
         })),
         "two copies" => report(peak_of(|| {
             let copies = [journal.to_vec(), journal.to_vec()];
@@ -249,7 +255,38 @@ fn frames_of_records_of_the_worst_shape_hold_one_record() {
     );
 }
 
-/// The peaks of both readers over the journals of the three cases above, for
+/// The outline holds no record and no copy of the frame: over a frame of 500,000 short records, and
+/// over one of records of SVCB and APL of the worst shape, it holds below a quarter of the frame. One
+/// decoded record of the worst shape takes about a megabyte. The control of each, the reading of the
+/// whole journal, keeps the records and reaches four times the frame.
+#[test]
+fn the_outline_of_a_frame_holds_no_record() {
+    const TEST: &str = "the_outline_of_a_frame_holds_no_record";
+    if ran_as_child() || !can_measure() {
+        return;
+    }
+    let directory = std::env::temp_dir();
+    for name in ["short", "worst"] {
+        let frame = frame_octets(&journal_named(name));
+        let Some(control) = in_a_child(TEST, &format!("{name}:read"), &directory) else {
+            return;
+        };
+        assert!(
+            control >= 4 * frame,
+            "the reading of {frame} octets of {name} records raised the peak by {control}, so \
+             the measure does not see the records it keeps"
+        );
+        let Some(peak) = in_a_child(TEST, &format!("{name}:outline"), &directory) else {
+            return;
+        };
+        assert!(
+            peak < frame / 4,
+            "the outline held {peak} octets for a frame of {frame} of {name} records"
+        );
+    }
+}
+
+/// The peaks of the readers over the journals of the three cases above, for
 /// `docs/99-reference/benchmarks.md`. It prints them, and each step checks what it read, so a build
 /// before ADR-171 runs it too. Its children run as the first case, because the harness starts a
 /// child without `--ignored`. Run by hand, in a release build:
@@ -263,7 +300,7 @@ fn measure_the_peaks_of_the_readers() {
     }
     for name in ["short", "large", "worst"] {
         let frame = frame_octets(&journal_named(name));
-        for reader in ["frames", "read"] {
+        for reader in ["frames", "read", "outline"] {
             let step = format!("{name}:{reader}");
             if let Some(peak) = in_a_child(TEST, &step, &std::env::temp_dir()) {
                 println!("MEASURE {step} frame {frame} peak {peak}");

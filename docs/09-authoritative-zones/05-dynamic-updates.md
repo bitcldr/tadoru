@@ -722,9 +722,14 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   checks each record, and drops it before the next one. It gives the header and the end. For each
   whole frame it gives a summary: the kind, the sequence, the two serials, the time, the command
   and the checksum. The summary also gives the length of the frame and how many records carry
-  each flag. Both readers run one loop and one check of a frame. So they refuse the same journals,
-  with the same kind of damage at the same offset. No caller reads the outline yet: the tasks of
-  `10-dynamic-updates-later.md` move them to it (review JFFP-007 of the decoded size).
+  each flag. `journal::extent` keeps only the header, the last sequence and the end.
+  `journal::decode` gives the outline and the records in one pass, for a replay. Each record pairs
+  with the summary of its frame. The four readers run one loop and one check of a frame. So they
+  refuse the same journals, with the same kind of damage at the same offset. A test and the fuzz
+  target `journal_read` hold the three to the reading that keeps every record. The bounds of each
+  frame come from the journal and never from the writer, whose bound a frame can pass. No caller
+  reads them yet: the tasks of `10-dynamic-updates-later.md` move the callers to them (review
+  JFFP-007 of the decoded size).
 - The random journal id is the caller's to make, because `zone` takes no randomness.
 - Each generation records `ZoneMarks` per zone whose journal it can mark: the zone id, the base and
   the head, each a `JournalMark` of the journal id, the sequence and the checksum. It also lists in

@@ -7,7 +7,9 @@
 //!
 //! [`read`] reads a journal from its bytes, every record of it. [`outline`] reads it the same way
 //! for a reader that takes no record. It decodes and checks one record at a time, and keeps none
-//! past it. One loop reads both, so they refuse the same journals alike.
+//! past it. [`extent`] keeps nothing of the frames but the last sequence, and [`decode`] gives the
+//! outline and the records in one pass, for a replay. One loop reads all four, so they refuse the
+//! same journals alike.
 //!
 //! [`Frames`] reads a journal from a source a frame at a time,
 //! with one frame in memory, for a reader that does not hold the whole file: the copy of a prune.
@@ -497,6 +499,37 @@ pub struct Counts {
     pub added_off: u32,
 }
 
+/// The journal as [`decode`] reads it: its outline, and the transaction of each whole frame with
+/// every record. The two come from one pass, so the transaction of each frame pairs with its
+/// summary, in order, as [`Decoded::frames`] gives them, and no other value can be built.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Decoded {
+    outline: Outline,
+    transactions: Vec<Transaction>,
+}
+
+impl Decoded {
+    /// The outline of the journal.
+    pub fn outline(&self) -> &Outline {
+        &self.outline
+    }
+
+    /// The summary and the transaction of each whole frame, in the order of the journal.
+    pub fn frames(&self) -> impl Iterator<Item = (&Summary, &Transaction)> {
+        self.outline.frames.iter().zip(&self.transactions)
+    }
+}
+
+/// The journal as [`extent`] reads it: its header, the sequence of its last whole frame, or the
+/// base of the header where it holds none, and where the reading stopped. Nothing of the frames
+/// is kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Extent {
+    pub header: Header,
+    pub sequence: u64,
+    pub end: End,
+}
+
 impl Outline {
     /// The sequence of the last whole frame, or the base of the header where there is none.
     pub fn sequence(&self) -> u64 {
@@ -515,6 +548,23 @@ impl Outline {
             time: frame.time,
         });
         freezing(self.header.base, marks)
+    }
+}
+
+impl Summary {
+    /// The summary of `transaction`, read with `checksum` from a frame of `length` octets.
+    fn of(transaction: &Transaction, checksum: [u8; 32], length: usize) -> Self {
+        Self {
+            kind: transaction.kind,
+            sequence: transaction.sequence,
+            serial_before: transaction.serial_before,
+            serial_after: transaction.serial_after,
+            time: transaction.time,
+            command: transaction.command,
+            checksum,
+            length: u64::try_from(length).unwrap_or(u64::MAX),
+            counts: Counts::of(transaction),
+        }
     }
 }
 
@@ -809,7 +859,42 @@ pub fn outline(bytes: &[u8]) -> Result<Outline, HeaderError> {
     })
 }
 
-/// The one loop of [`read`] and [`outline`]: the header, then each whole
+/// Read a journal as [`read`] does, and give its outline and the transaction of each of its
+/// frames, with every record, in one pass: the reading of a replay.
+pub fn decode(bytes: &[u8]) -> Result<Decoded, HeaderError> {
+    let mut transactions = Vec::new();
+    let (header, frames, _, end) = scan(bytes, |frame, sequence, scratch| {
+        let (transaction, checksum) = transaction_of(frame, sequence, scratch)?;
+        let summary = Summary::of(&transaction, checksum, frame.len());
+        transactions.push(transaction);
+        Ok((summary, summary.sequence))
+    })?;
+    let outline = Outline {
+        header,
+        frames,
+        end,
+    };
+    Ok(Decoded {
+        outline,
+        transactions,
+    })
+}
+
+/// Read a journal as [`read`] does, and keep nothing of its frames: the header, the sequence of
+/// the last whole frame, and where the reading stopped.
+pub fn extent(bytes: &[u8]) -> Result<Extent, HeaderError> {
+    let (header, _, sequence, end) = scan(bytes, |frame, sequence, scratch| {
+        let (head, _) = frame_body(frame, sequence, scratch, drop)?;
+        Ok(((), head.sequence))
+    })?;
+    Ok(Extent {
+        header,
+        sequence,
+        end,
+    })
+}
+
+/// The one loop of [`read`], [`outline`], [`decode`] and [`extent`]: the header, then each whole
 /// frame as `frame_of` keeps it, the sequence of the last of them or the base, and where the
 /// reading stopped. `frame_of` gets the octets of one frame whose length read, the sequence before
 /// it and the buffer of the check of its form, and gives what it keeps with the sequence of the
@@ -1618,7 +1703,8 @@ mod tests {
     }
 
     /// The outline gives each field of each frame as it was written, the checksum that the writer
-    /// gave, the length of the frame and how many records carry each flag. A frame of no
+    /// gave, the length of the frame and how many records carry each flag. The extent gives the
+    /// last sequence, and the decoded reading gives the outline and the records. A frame of no
     /// record takes 89 octets: the length and its check, the smallest transaction and its checksum.
     #[test]
     fn an_outline_gives_each_field_of_each_frame() {
@@ -1699,6 +1785,22 @@ mod tests {
         let outlined = outline(&bytes).unwrap();
         assert_eq!(outlined, expected);
         assert_eq!(outlined.sequence(), 47);
+        assert_eq!(
+            extent(&bytes).unwrap(),
+            Extent {
+                header: header(true),
+                sequence: 47,
+                end: End::Whole
+            }
+        );
+        let decoded = decode(&bytes).unwrap();
+        assert_eq!(decoded.outline(), &expected);
+        assert!(decoded.frames().map(|(_, t)| t).eq(&written), "the records");
+        assert!(
+            decoded
+                .frames()
+                .all(|(summary, t)| summary.sequence == t.sequence)
+        );
         assert_eq!(Counts::of(&written[0]), counts([0, 0, 1, 1, 0, 1]));
         assert_eq!(Counts::of(&written[1]), counts([1, 1, 0, 0, 1, 0]));
 
@@ -1708,6 +1810,28 @@ mod tests {
             (alone.frames.len(), alone.sequence(), alone.end),
             (0, 41, End::Whole)
         );
+        assert_eq!(extent(&bytes[..layout::HEADER]).unwrap().sequence, 41);
+    }
+
+    /// A header that does not read is refused by each reader as by `read`: cut short, another
+    /// magic, or a field that fails its checksum.
+    #[test]
+    fn a_header_that_does_not_read_is_refused_by_each_reader() {
+        let (bytes, _) = journal();
+        let mut magic = bytes.clone();
+        magic[0] = b'X';
+        let mut damaged = bytes.clone();
+        damaged[20] ^= 1;
+        for (broken, why) in [
+            (&bytes[..layout::HEADER - 1], HeaderError::Short),
+            (&magic[..], HeaderError::Magic),
+            (&damaged[..], HeaderError::Damaged),
+        ] {
+            assert_eq!(read(broken).err(), Some(why));
+            assert_eq!(outline(broken).err(), Some(why));
+            assert_eq!(extent(broken).err(), Some(why));
+            assert_eq!(decode(broken).err(), Some(why));
+        }
     }
 
     /// A freeze, a thaw and a base hold no record, and a freeze records one serial. The writer
@@ -1963,7 +2087,7 @@ mod tests {
 
     /// A journal cut at any octet after its header reads the whole frames before the cut and
     /// stops short, or whole where the cut falls between frames. A cut inside the header is a
-    /// short header.
+    /// short header. The outline, the extent and the decoded reading stop at the same place.
     #[test]
     fn a_cut_anywhere_is_short() {
         let (bytes, starts) = journal();
@@ -1973,6 +2097,9 @@ mod tests {
                 Err(error) => {
                     assert!(length < starts[0], "{length}");
                     assert_eq!(error, HeaderError::Short, "{length}");
+                    assert_eq!(outline(cut).err(), Some(HeaderError::Short), "{length}");
+                    assert_eq!(extent(cut).err(), Some(HeaderError::Short), "{length}");
+                    assert_eq!(decode(cut).err(), Some(HeaderError::Short), "{length}");
                 }
                 Ok(read) => {
                     let whole = starts.iter().filter(|start| **start <= length).count() - 1;
@@ -1984,13 +2111,23 @@ mod tests {
                         },
                     };
                     assert_eq!(read.end, expected, "{length}");
+                    let outlined = outline(cut).unwrap();
+                    assert_eq!(outlined.frames.len(), whole, "{length}");
+                    assert_eq!(outlined.end, expected, "{length}");
+                    let decoded = decode(cut).unwrap();
+                    assert_eq!(decoded.outline(), &outlined, "{length}");
+                    assert_eq!(decoded.frames().count(), whole, "{length}");
+                    let extended = extent(cut).unwrap();
+                    let last = 41 + u64::try_from(whole).unwrap();
+                    assert_eq!((extended.sequence, extended.end), (last, expected));
                 }
             }
         }
     }
 
     /// Any bit flipped in a length or its check fails the check, and one in the fields fails the
-    /// checksum. Either stops the reading at that frame, with the frames before it read.
+    /// checksum. Either stops the reading at that frame, with the frames before it read, and the
+    /// outline, the extent and the decoded reading stop there too.
     #[test]
     fn a_flipped_bit_is_damage() {
         let (bytes, starts) = journal();
@@ -2009,6 +2146,11 @@ mod tests {
                     why,
                 };
                 assert_eq!(read.end, expected, "{at} bit {bit}");
+                let outlined = outline(&flipped).unwrap();
+                assert_eq!(decode(&flipped).unwrap().outline(), &outlined);
+                assert_eq!((outlined.frames.len(), outlined.end), (1, expected.clone()));
+                let extended = extent(&flipped).unwrap();
+                assert_eq!((extended.sequence, extended.end), (42, expected));
             }
         }
     }
@@ -2235,13 +2377,33 @@ mod tests {
         transaction(43).write(&mut bytes).unwrap();
         let read = read(&bytes).unwrap();
         assert!(read.transactions.is_empty());
-        assert_eq!(
-            read.end,
-            End::Damaged {
-                offset: start,
-                why: Damage::Sequence
-            }
-        );
+        let expected = End::Damaged {
+            offset: start,
+            why: Damage::Sequence,
+        };
+        assert_eq!(read.end, expected);
+        let outlined = outline(&bytes).unwrap();
+        assert_eq!(decode(&bytes).unwrap().outline(), &outlined);
+        assert_eq!((outlined.frames.len(), outlined.end), (0, expected.clone()));
+        assert_eq!(extent(&bytes).unwrap().end, expected);
+    }
+
+    /// A frame past the bound of the writer reads in each reader alike, as ADR-168 says, and the
+    /// oracle takes its length from the journal and not from the writer (review RAU-001). Under a
+    /// bound of 100 octets the writer refuses both frames of the journal, which read whole.
+    #[test]
+    fn a_frame_past_the_bound_of_the_writer_reads_in_each_reader() {
+        let (bytes, starts) = journal();
+        let lengths = [starts[1] - starts[0], starts[2] - starts[1]];
+        assert!(lengths.iter().all(|length| *length > 100), "{lengths:?}");
+        with_writer_bound(100, || {
+            let refused = transaction(42).write(&mut Vec::new());
+            assert!(matches!(refused, Err(JournalError::TooLong { .. })));
+            let outlined = held_to_reading(&bytes, "past the bound").unwrap();
+            let read: Vec<u64> = outlined.frames.iter().map(|frame| frame.length).collect();
+            assert_eq!(read, lengths.map(|length| u64::try_from(length).unwrap()));
+            assert_eq!(outlined.end, End::Whole);
+        });
     }
 
     /// No sequence follows the largest: behind a header base of `u64::MAX`, a frame of sequence 0
@@ -2413,14 +2575,10 @@ mod tests {
     }
 
     /// Every seed of the target `journal_read` that is a journal, as it is or sealed as one frame,
-    /// reads as the check that wrote the whole frame again read it: the same transactions, the
-    /// same end and the same kind of damage (ADR-171). The seeds hold a journal of each kind of
-    /// damage, the marks and their order, and a frame of many short records.
-    #[test]
-    fn a_frame_reads_as_the_check_that_wrote_it_again_did() {
+    /// with its path.
+    fn seed_journals() -> Vec<(std::path::PathBuf, Vec<u8>)> {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/journal_read");
-        let (mut journals, mut fields) = (0, 0);
-        let mut ends = Vec::new();
+        let mut journals = Vec::new();
         for entry in std::fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
             let bytes = std::fs::read(&path).unwrap();
@@ -2445,6 +2603,137 @@ mod tests {
                 }
                 _ => continue,
             };
+            journals.push((path, journal));
+        }
+        journals
+    }
+
+    /// The summary of `transaction`, read with `checksum` from a frame of `length` octets, worked
+    /// out here: its fields, and the count of its records of each flag.
+    fn summary_by_hand(transaction: &Transaction, checksum: [u8; 32], length: usize) -> Summary {
+        let removed = |how| transaction.removed.iter().filter(|r| r.how == how).count();
+        let added = |how| transaction.added.iter().filter(|a| a.how == how).count();
+        let count = |n: usize| u32::try_from(n).unwrap();
+        Summary {
+            kind: transaction.kind,
+            sequence: transaction.sequence,
+            serial_before: transaction.serial_before,
+            serial_after: transaction.serial_after,
+            time: transaction.time,
+            command: transaction.command,
+            checksum,
+            length: u64::try_from(length).unwrap(),
+            counts: Counts {
+                deleted: count(removed(Removal::Deleted)),
+                turned_off: count(removed(Removal::TurnedOff)),
+                deleted_while_off: count(removed(Removal::DeletedWhileOff)),
+                new: count(added(Addition::New)),
+                turned_on: count(added(Addition::TurnedOn)),
+                added_off: count(added(Addition::AddedOff)),
+            },
+        }
+    }
+
+    /// Hold the outline, the extent and the decoded reading of `journal` to its reading, worked
+    /// out here: the same refusal of its header, or a summary of each frame of the reading, the
+    /// last sequence and the end. The length of each frame comes from its length field in
+    /// `journal`, and never from the writer, whose bound a frame can pass (review RAU-001). The
+    /// lengths add up to where the reading stopped. Gives the outline, or `None` where the header
+    /// does not read.
+    fn held_to_reading(journal: &[u8], name: &str) -> Option<Outline> {
+        let reading = match read(journal) {
+            Ok(reading) => reading,
+            Err(why) => {
+                assert_eq!(outline(journal).err(), Some(why), "{name}");
+                assert_eq!(extent(journal).err(), Some(why), "{name}");
+                assert_eq!(decode(journal).err(), Some(why), "{name}");
+                return None;
+            }
+        };
+        let mut at = layout::HEADER;
+        let mut frames = Vec::new();
+        for (transaction, checksum) in &reading.transactions {
+            let field: [u8; 4] = journal[at..at + 4].try_into().unwrap();
+            let length = layout::LENGTH + usize::try_from(u32::from_be_bytes(field)).unwrap();
+            frames.push(summary_by_hand(transaction, *checksum, length));
+            at += length;
+        }
+        let stop = match reading.end {
+            End::Whole => journal.len(),
+            End::Short { offset } | End::Damaged { offset, .. } => offset,
+        };
+        assert_eq!(at, stop, "{name}: the frames end where the reading stops");
+        let expected = Outline {
+            header: reading.header.clone(),
+            frames,
+            end: reading.end.clone(),
+        };
+        assert_eq!(outline(journal).as_ref(), Ok(&expected), "{name}");
+        let decoded = decode(journal).unwrap();
+        assert_eq!(decoded.outline(), &expected, "{name}");
+        let records = reading.transactions.iter().map(|(t, _)| t);
+        assert!(decoded.frames().map(|(_, t)| t).eq(records), "{name}");
+        let sequence = expected
+            .frames
+            .last()
+            .map_or(reading.header.base, |frame| frame.sequence);
+        let (header, end) = (reading.header.clone(), reading.end.clone());
+        let extended = Extent {
+            header,
+            sequence,
+            end,
+        };
+        assert_eq!(extent(journal), Ok(extended), "{name}");
+        Some(expected)
+    }
+
+    /// Every seed of the target `journal_read` that is a journal gives the outline, the extent
+    /// and the decoded reading that the reading which keeps every record gives, or the same
+    /// refusal of its header (`held_to_reading`). The seeds hold records of every flag.
+    #[test]
+    fn an_outline_reads_as_the_reading_of_every_seed() {
+        let mut seen = Counts::default();
+        for (path, journal) in seed_journals() {
+            let Some(expected) = held_to_reading(&journal, &path.display().to_string()) else {
+                continue;
+            };
+            for counts in expected.frames.iter().map(|frame| frame.counts) {
+                seen.deleted += counts.deleted;
+                seen.turned_off += counts.turned_off;
+                seen.deleted_while_off += counts.deleted_while_off;
+                seen.new += counts.new;
+                seen.turned_on += counts.turned_on;
+                seen.added_off += counts.added_off;
+            }
+        }
+        let Counts {
+            deleted,
+            turned_off,
+            deleted_while_off,
+            new,
+            turned_on,
+            added_off,
+        } = seen;
+        let flags = [
+            deleted,
+            turned_off,
+            deleted_while_off,
+            new,
+            turned_on,
+            added_off,
+        ];
+        assert!(flags.iter().all(|seen| *seen > 0), "{seen:?}");
+    }
+
+    /// Every seed of the target `journal_read` that is a journal, as it is or sealed as one frame,
+    /// reads as the check that wrote the whole frame again read it: the same transactions, the
+    /// same end and the same kind of damage (ADR-171). The seeds hold a journal of each kind of
+    /// damage, the marks and their order, and a frame of many short records.
+    #[test]
+    fn a_frame_reads_as_the_check_that_wrote_it_again_did() {
+        let (mut journals, mut fields) = (0, 0);
+        let mut ends = Vec::new();
+        for (path, journal) in seed_journals() {
             journals += 1;
             let reading = read(&journal);
             assert_eq!(reading, read_written_again(&journal), "{}", path.display());
@@ -2767,6 +3056,15 @@ mod tests {
                         written_again(&flipped, after),
                         "{at} {mask:#x} {after}"
                     );
+                    // The public readers over a journal of that frame, after a base of `after`.
+                    let mut journal = Vec::new();
+                    Header {
+                        base: after,
+                        ..header(false)
+                    }
+                    .write(&mut journal);
+                    journal.extend_from_slice(&flipped);
+                    held_to_reading(&journal, &format!("{at} {mask:#x} {after}"));
                     match read {
                         Ok(_) => whole += 1,
                         Err(Damage::Fields) => fields += 1,
@@ -2953,6 +3251,11 @@ mod tests {
                 );
                 assert_eq!(
                     written_again(&frame, after),
+                    Err(expected),
+                    "{case}, after {after}"
+                );
+                assert_eq!(
+                    summary_of(&frame, after, &mut Vec::new()),
                     Err(expected),
                     "{case}, after {after}"
                 );
