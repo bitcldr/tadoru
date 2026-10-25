@@ -334,7 +334,7 @@ fn a_line_of_another_form_names_its_line() {
 /// line with a NUL is quoted with it, which the JSON of the answer escapes.
 #[test]
 fn the_excerpt_of_a_line_is_cut_and_escaped() {
-    let long = format!("www TXT \"{}\"", "ÃŠ".repeat(150));
+    let long = format!("www TXT \"{}\"", "é".repeat(150));
     let problem = refused(&serde_json::json!({ "add": [long] }).to_string());
     let excerpt = problem.excerpt.clone().unwrap();
     assert_eq!(excerpt.len(), 199, "9 octets and 95 characters of two");
