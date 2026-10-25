@@ -5,15 +5,16 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Ask } from "@/components/feedback/ask"
+import { type Paging, useOlderPages } from "@/components/feedback/older-pages"
 import { Empty, Failure, Loading, StaleProblem } from "@/components/feedback/states"
 import { rowId, RevisionTable } from "@/components/revisions/table"
 import { Button } from "@/components/ui/button"
 import { useSession } from "@/contexts/session"
 import { useRead } from "@/hooks/use-read"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
-import { readRevisions, rollBack } from "@/lib/api/revisions"
+import { readRevisions, type Revision, type RevisionsPage, rollBack } from "@/lib/api/revisions"
 import { notify } from "@/lib/feedback/toast"
-import { afterOlder, FIRST_PAGE, loaded, type Older, olderPage } from "@/lib/revisions/paging"
+import { afterOlder, FIRST_PAGE, loaded, olderPage } from "@/lib/revisions/paging"
 import {
   afterRollBack,
   canRollBack,
@@ -31,6 +32,14 @@ import { sendGuarded } from "@/lib/settings/save"
 // renders, as useRead needs.
 const readFirst = (signal: AbortSignal) => readRevisions(FIRST_PAGE, signal)
 
+// The rules of the older pages, from lib/revisions/paging.ts.
+const PAGING: Paging<Revision, RevisionsPage> = {
+  loaded,
+  next: olderPage,
+  read: readRevisions,
+  after: afterOlder,
+}
+
 // The History page: every revision of the settings files, newest first,
 // and "Roll back to this" for an operator and an admin. The design is a
 // draft in docs/04-server/04-history.md. The page does not poll (ADR-009).
@@ -45,23 +54,12 @@ export function History() {
   const marked = markedRevision(useSearchParams().get("revision"))
   // A failed read keeps the rows that the page had, with its problem.
   const { panel, reading, readAgain } = useRead(readFirst)
-  const first = panel.data
-  // The older pages belong to the first page that they were loaded under. A
-  // new read of the first page starts the list again at the top.
-  const [older, setOlder] = useState<Older | null>(null)
-  const [loadingOlder, setLoadingOlder] = useState(false)
-  const list = useMemo(() => (first ? loaded(first, older) : null), [first, older])
-  // When the button goes at the end of the list, the focus moves to the line
-  // that says so, and a keyboard user does not lose it.
-  const endLine = useRef<HTMLParagraphElement | null>(null)
-  const focusEnd = useRef(false)
-  const oldest = list?.oldest ?? false
-  useEffect(() => {
-    if (!oldest || !focusEnd.current) return
-    focusEnd.current = false
-    endLine.current?.focus()
-  }, [oldest])
-  const revisions = list?.revisions ?? null
+  // "Load older revisions" adds the page below, until the end of the list.
+  const { list, footer } = useOlderPages(panel.data, PAGING, {
+    more: t("revisions.older"),
+    end: t("revisions.oldest"),
+  })
+  const revisions = list?.rows ?? null
   const rows = useMemo(() => (revisions ? revisionRows(revisions) : null), [revisions])
 
   // The revision that the question asks about, and the one whose rollback
@@ -104,21 +102,6 @@ export function History() {
     setRolling(null)
     notify(after.notices, t)
     readAgain()
-  }
-
-  // Adds the page below the smallest revision loaded. Leaving the page
-  // stops the read.
-  const loadOlder = async () => {
-    const page = list ? olderPage(list.revisions) : null
-    if (loadingOlder || first === null || list === null || page === null) return
-    setLoadingOlder(true)
-    const signal = alive()
-    const result = await readRevisions(page, signal)
-    if (signal.aborted) return
-    const next = afterOlder(first, list, result)
-    focusEnd.current = next.oldest
-    setOlder(next)
-    setLoadingOlder(false)
   }
 
   let body: React.ReactNode
@@ -166,26 +149,7 @@ export function History() {
             )
           }}
         />
-        <StaleProblem problem={list.problem} />
-        {list.more ? (
-          <div>
-            {/* aria-disabled, not disabled: a disabled button drops the focus
-                of a keyboard user while the page loads. */}
-            <Button
-              variant="outline"
-              className="aria-disabled:opacity-50"
-              aria-disabled={loadingOlder}
-              onClick={() => void loadOlder()}
-            >
-              {t("revisions.older")}
-            </Button>
-          </div>
-        ) : null}
-        {list.oldest ? (
-          <p ref={endLine} tabIndex={-1} className="text-muted-foreground text-sm">
-            {t("revisions.oldest")}
-          </p>
-        ) : null}
+        {footer}
       </>
     )
   }
