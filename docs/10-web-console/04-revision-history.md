@@ -48,8 +48,8 @@ this file gives the list no `ETag`.
 ## Design
 
 The reads are in `crates/api`, the work behind them in `crates/config` and `crates/state`. Nothing
-here changes a file of the config root. One write changes: a rollback refuses a revision that never
-ran. That refusal is in the command write path, like every rollback (ADR-005, ADR-019).
+here changes a file of the config root. One write changes: a rollback refuses a revision whose row
+says `failed`. That refusal is in the command write path, like every rollback (ADR-005, ADR-019).
 
 ### The running revision
 
@@ -84,11 +84,13 @@ A rollback reads the content and holds it to its record. A directory that does n
 record answers 422 then (`ConfigManager::next_files`). `restorable` reads no file. A hash of each
 kept generation for each read of the list costs `KEEP` times the size of the files, zones included.
 
-Point 4 is a change of the write path. A command can fail between its stage and its flip. Today a
-rollback to its revision finds a record and a directory, and applies it. That content never ran.
-The check of that content passed once, and a later step refused it, such as a pointer that the
-applier failed to write. "Roll back" means going back to files that ran. So the rollback refuses
-such a revision with 422: "revision N never ran: its change was refused". A row in the state
+Point 4 is a change of the write path. A command can fail between its stage and its flip. Before
+this change, a rollback to its revision found a record and a directory, and applied it. That
+content never ran. The check of that content passed once, and a later step refused it, such as a
+pointer that the applier failed to write. "Roll back" means going back to files that ran. So the rollback refuses
+every row that says `failed` with 422: "revision N failed, so a rollback cannot reach it". Most
+such rows never ran. Rarely, a start marks a row failed because a later change overtook it, and
+that one may have run once: the refusal fails safe there, and its words stay true. A row in the state
 `staged` or `received` is a change that a crash interrupted, and recovery finishes or supersedes it.
 A rollback to one stays as today.
 
@@ -301,8 +303,9 @@ the build. It also updates the manual page that names the route.
       a problem, and `running` in `Revision`. `manual/api.md` written again.
 - [x] `restorable` in `Revision`, with `Generations::try_revisions`, `ConfigManager::kept` and the
       500 on a listing that fails. `manual/api.md` written again. (#334)
-- [ ] The refusal of a rollback to a `failed` revision, and the description of the rollback route
-      in the schema. `manual/troubleshooting.md` names the refusal "revision N never ran".
+- [x] The refusal of a rollback to a `failed` revision, and the description of the rollback route
+      in the schema. `manual/troubleshooting.md` names the refusal "revision N failed, so a
+      rollback cannot reach it".
 - [ ] `changes_between` in `crates/config/src/changes.rs`, with `Side`, `Changes`, the bounds and
       the TOML form, and its tests.
 - [ ] `control.sqlite` migration 9, `ControlStore::set_changes`, the write between step 1 and step 2
@@ -321,6 +324,11 @@ the build. It also updates the manual page that names the route.
       while `restorable` reads false for a link. The rollback refuses a link with `O_NOFOLLOW`, as
       ADR-030 opens a path, and answers 422. Its test links a kept directory to a copy of itself:
       the row reads false, and the rollback answers 422.
+- [ ] Follow-up hardening: a row stays `staged` where the write of `failed` after a refusal fails
+      (`let _ = self.control.set_state(..)` in `ConfigManager::apply_locked`). That revision never
+      ran, yet it reads `restorable` true and a rollback applies it. The fix makes such a row read
+      false and the rollback refuse it, as for a `failed` row. Its test fails the write of `failed`
+      after a refusal past the stage: the row reads false, and the rollback answers 422.
 
 ## Testing
 
@@ -339,10 +347,10 @@ the build. It also updates the manual page that names the route.
   whose directory stays reads true.
 - **A listing that fails is not "nothing kept".** With `generations/` made unreadable, the read
   answers 500, not a list where every row reads false.
-- **A revision that never ran is not restorable, and the rollback refuses it.** Fail a command
+- **A revision that failed is not restorable, and the rollback refuses it.** Fail a command
   after its stage, with a pointer that cannot be written. Its row reads `restorable` false, and a
-  rollback to it answers 422 with "never ran". Control: an applied revision of the same content
-  rolls back.
+  rollback to it answers 422 with "failed, so a rollback cannot reach it". Control: an applied
+  revision of the same content rolls back.
 - **`changes_between` names what changed.** The cases are written by hand:
 
   | Case                                | Gives                                         |
