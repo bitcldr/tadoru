@@ -145,7 +145,7 @@ the design of each stays in `05-dynamic-updates.md`.
       name that points into the record before it. A test of a buffer that holds one record of a
       frame of about 215 KB. The reader of a frame held the frame, its records and the frame
       written again (review JFF-002 of the frames).
-- [ ] The decoded size, 2 of 5: the check held to the check that wrote the whole frame again. The
+- [x] The decoded size, 2 of 5: the check held to the check that wrote the whole frame again. The
       tests run over every seed of `journal_read`. They also run over each octet of a frame that
       holds every type of record that `dns-proto` reads, flipped and sealed again. Each runs after
       the right sequence and after a wrong one. A test of the names in the data of each type, compressed.
