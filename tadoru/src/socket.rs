@@ -34,6 +34,8 @@ pub struct Answer {
     /// The entity tag of the read, as the `ETag` header gave it, quotes and all, where it carried
     /// one. It goes back in `If-Match` as it came (ADR-099).
     pub tag: Option<String>,
+    /// The seconds that `Retry-After` asked for, where it gave a whole number. A date is not read.
+    pub retry_after: Option<u64>,
     pub body: String,
 }
 
@@ -272,6 +274,11 @@ impl Running {
             .get(hyper::header::ETAG)
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
+        let retry_after = response
+            .headers()
+            .get(hyper::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.trim().parse().ok());
         let collected = response.into_body().collect().await.map_err(|error| {
             format!(
                 "{}: the answer could not be read: {error}",
@@ -280,7 +287,12 @@ impl Running {
         })?;
         let body = String::from_utf8_lossy(&collected.to_bytes()).into_owned();
         pump.abort();
-        Ok(Answer { status, tag, body })
+        Ok(Answer {
+            status,
+            tag,
+            retry_after,
+            body,
+        })
     }
 }
 
@@ -347,6 +359,7 @@ mod tests {
         let answer = Answer {
             status: 422,
             tag: None,
+            retry_after: None,
             body: r#"{"type":"/problems/invalid-configuration","detail":"500 is outside 1 to 100","file":"/var/lib/tadoru/config/server.toml","setting":"latency_alpha","line":7}"#
                     .to_string(),
         };
@@ -362,6 +375,7 @@ mod tests {
         let gone = Answer {
             status: 422,
             tag: None,
+            retry_after: None,
             body: r#"{"detail":"No such file or directory (os error 2)","file":"/var/lib/tadoru/state/generations/4"}"#.to_string(),
         };
         assert_eq!(
@@ -373,6 +387,7 @@ mod tests {
         let plain = Answer {
             status: 409,
             tag: None,
+            retry_after: None,
             body: r#"{"detail":"revision 5 is running"}"#.to_string(),
         };
         assert_eq!(plain.problem(), "revision 5 is running");
@@ -380,6 +395,7 @@ mod tests {
         let bare = Answer {
             status: 500,
             tag: None,
+            retry_after: None,
             body: "something else\n".to_string(),
         };
         assert_eq!(bare.problem(), "something else");
