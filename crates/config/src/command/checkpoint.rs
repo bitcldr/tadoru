@@ -900,11 +900,8 @@ impl ConfigManager {
         let one = self
             .replay_one(&zones_dir, &served, recorded, revision, ReadFor::Generation)
             .map_err(|stop| {
-                refused(
-                    self,
-                    zone,
-                    &format!("the next start stops it for its journal: {stop}"),
-                )
+                self.stop_where_it_differs(zone, &stop);
+                refused(self, zone, &stop.refusal())
             })?;
         // The journal ends at the head, so the replay ends there too.
         let at_files = one.at_files;

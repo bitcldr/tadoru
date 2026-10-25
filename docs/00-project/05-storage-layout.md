@@ -241,6 +241,12 @@ asked, and no member of the service's group needs to read them.
 The service account needs write access to the config directory (API and CLI writes
 land there) but not to `bootstrap.toml`.
 
+No other process writes `zones/` of the state root, the journals and the files beside them, while
+the server runs. The server does not guard against one (ADR-172). It finds a journal that differs
+from what it wrote at the next whole read of it, by an update or a change of the configuration, and
+then refuses the update or stops the zone. Other files of the state root keep their own rules:
+`tadoru accounts` writes `auth.sqlite` beside a running server (ADR-026).
+
 ### Files outside both roots
 
 The TLS certificate and its key (`08-encrypted-transports/01-dot.md`) can live outside both

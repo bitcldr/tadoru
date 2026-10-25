@@ -171,13 +171,42 @@ the design of each stays in `05-dynamic-updates.md`.
       only a remake is left. A frame above the floor can be cut before it, as now. Look at a copy of
       the kept frames as the file holds them, once read and checked. The prune copies them so
       (review JFFP-008 of the decoded size). Not part of the decoded size.
-- [ ] A gate of its own for the check of a pruned journal, apart from `Head::Unsettled`, so that
-      `held_replays` does not replay the zone: it refuses the updates of the zone while the whole
-      check of the renamed journal runs outside the lock, then checks the gate, the old head and
-      the name again under the lock before the head moves. Today a change of the content of the
-      same inode after the check of the copy, or a swap of the name after its open, passes the
-      check after the rename (review JFG-002 of the frames). The first build read nothing again,
-      so the gap is older than the check.
+- [x] The check of a pruned journal, 1 of 4: a reading under the lock takes a new head of a zone
+      only where the journal holds what this process wrote: where this process holds a head `At` of
+      the journal of the file, the file ends at its place and holds its history. Otherwise it
+      answers `Stop::Differs`, and the first reading that finds it stops the zone in this process,
+      with its head unsettled: a generation, also one refused because it changes the zone, a
+      checkpoint, a freeze and a thaw. Each refusal says that this process stops the zone until a
+      start reads the journal again (ADR-172). The check after the rename reads no frame. Each
+      update reads the journal whole and refuses one whose history differs, and a change of
+      `zones/` by another process is outside what the server guarantees. A gate of the zone for a
+      read after the rename was weighed and not taken: it refused every writer of the zone at each
+      prune, and closed no window against such a process (review JFG-002 of the frames, plan pass
+      JFGP-001 and JFGP-006, review RJG-002, RJG-004, RJGA-002, RJGA-004 and RJGA-005). Tests:
+      after a prune, frame 6 written again with a valid checksum and the same length, in place and
+      as a file swapped in under the name, and a whole frame 7 appended, are refused as lost by the
+      next update, and stop the zone at the next generation, which serves none of it. A file of the
+      same octets swapped in, and no change, let the generation take its head. A checkpoint, a
+      freeze and a thaw that find the difference are refused with true words and stop the zone
+      (review RJGC-001), and after the checkpoint a start with the journal kept serves both
+      updates.
+- [ ] The check of a pruned journal, 2 of 4: the cause stays beside the stop
+      (`ConfigManager::differing`), so each later generation that changes and marks a zone stopped
+      for a journal that differs is refused with the reason of the stop, and a published deletion
+      takes the cause with the stop (ADR-172 point 3, review RJGA-003 and RJG-003). Tests: after
+      the stop by a generation, or by the first generation that changes the zone, each edit of
+      `records.zone` is refused with true words, the zone stays stopped, and a start with the
+      journal kept serves the file. A zone made again after a deletion is another zone.
+- [ ] The check of a pruned journal, 3 of 4: a check after the rename that fails stops the zone in
+      this process under the same hold, with its head unsettled, where a head left unsettled alone
+      let the next generation serve the file (ADR-172 point 1, review RJGA-001). Tests: a renamed
+      journal that is another file of the same octets or with frame 6 written again, cut to its
+      header, or with another header stops the zone, and the next generation serves none of it.
+- [ ] The check of a pruned journal, 4 of 4: the check after the rename also reads the name with
+      no link followed, and the name must give the file that the check opened, on a Unix target
+      (ADR-172 point 1, review RJG-001). A check that fails stops the zone. Tests: a swap of the
+      name after its open, to a file of the same octets or to frame 6 written again, and a link in
+      place of the name, stop the zone, and the next generation serves none of the file.
 - [x] The prune, 4 of 4: the restore takes `prune.lock` exclusive after the lock of the state root,
       and holds it until `mark_finished`. Where a backup holds it, the restore says so and waits.
       The restore keeps the file in place, and puts back nothing over it. `tadoru restore --yes`

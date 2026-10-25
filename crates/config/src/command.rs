@@ -490,6 +490,10 @@ pub struct ConfigManager {
     /// The zones that the replay of the start stopped, with the reason, which every generation of
     /// this process keeps stopped (`command/updates.rs`).
     stopped: Mutex<std::collections::HashMap<zone::ZoneId, Arc<str>>>,
+    /// The zones of [`ConfigManager::stopped`] that this process stopped because their journal
+    /// differs from what it wrote, with the reason (ADR-172). Each generation that changes and
+    /// marks one is refused with that reason, and each goes with its stop.
+    differing: Mutex<std::collections::HashMap<zone::ZoneId, Arc<str>>>,
     /// The zones that owe the result of a change of records, one each at most, which no writer of
     /// the zone's journal passes (ADR-095 Decision 6, [`ConfigManager::owed_barrier`]). `None`
     /// holds every zone: a command whose zone the ledger does not give.
@@ -657,6 +661,7 @@ impl ConfigManager {
             updates_waiting: None,
             heads: view::Counted::default(),
             stopped: Mutex::default(),
+            differing: Mutex::default(),
             owed: Mutex::default(),
             start_stops: Mutex::default(),
             at_files: view::Counted::default(),

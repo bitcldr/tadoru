@@ -1390,6 +1390,18 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
     revision. So the next update finds the zone served holding its journal. A head `Unsettled`
     stays. A zone that the check stopped is kept stopped, and its head `At` becomes `Unsettled`.
     The update path names the stop before an unsettled head.
+  - Before the check takes a new head for a zone with a head `At` of the journal that the file
+    holds, the file must end at the place of that head and hold its history (ADR-172). The history
+    covers the header and the checksum of each frame. A head of another journal is left to the
+    chain, because the finish of a replacement of ADR-079 changes the journal under it. Otherwise
+    the reading answers `Stop::Differs` with "the journal differs from what this process wrote",
+    and the first reading that finds it stops the zone in this process: a generation, one that is
+    refused because it changes the zone included, a checkpoint, a freeze and a thaw. Each refusal
+    says that this process stops the zone until a start of the server reads the journal again,
+    never what the next start does, because a start has no head. Each writer of this process moves
+    the head to what it appended, so only a change from outside the server meets it. Review found
+    a frame written again with a valid checksum after a prune, and a generation that served it
+    under a new head (JFG-002), then the false words of a refusal (RJG-002, RJGA-002).
   - A restore submits `Payload::Adopt`, which puts back other files. Its generation lists each
     zone that the parent marked or listed, and each zone whose journal under the parent is lost.
     Such a zone serves its files, or is stopped where the start would stop it. For any other zone
@@ -1740,10 +1752,12 @@ The zone at the head is the zone that this process serves, where its head proves
 the last whole transaction of the journal, with the digest of that journal, under the running
 revision, which is also the revision of the live snapshot. While that revision is live, the zone
 served holds the journal up to that place. Any other head, or none, replays the journal from the
-files, as before. A journal with no transaction, or one whose base is its head already, goes to the
-replay too, which says why it takes no checkpoint. The checkpoint builds its files once, under the
-lock of the applier, and the staging of its command takes that build. Benchmarks found that the
-checkpoint grew by about 1.6 s per transaction, with a replay one by one. With the fold, a
+files, as before. Where a head `At` of that journal ends at the same place with another digest, the
+check of the generation of the checkpoint then stops it, so no file takes octets that this process
+did not write (ADR-172). A journal with no transaction, or one whose base is its head already, goes
+to the replay too, which says why it takes no checkpoint. The checkpoint builds its files once,
+under the lock of the applier, and the staging of its command takes that build. Benchmarks found
+that the checkpoint grew by about 1.6 s per transaction, with a replay one by one. With the fold, a
 checkpoint of a journal of 100 takes about 7.9 s, and one after one update about 6.8 s
 (`benchmarks.md`).
 
@@ -2014,12 +2028,18 @@ the prune checks that `updates.jnl` is the file that it read, by its device, its
 length, and that it holds the header of the copy (`check_renamed`). Only then does the head move.
 Otherwise the head becomes unsettled at its place, and the cached bound stays. Review found the head
 moved on what the copy kept alone, then a read of the whole new journal under the lock, and then a
-tail of any length parsed under it. The check after the rename does not catch a change of the
-content of the same inode after the read, nor a swap of the name after its open. A gate of its own
-for that check is an open task of `10-dynamic-updates-later.md`. A head
-set unsettled for a read after the rename outside the lock was weighed and not taken: while a zone
-has an unsettled head, every update of another zone replays that zone from its files and its journal
-under the lock (`held_replays`), and its own updates answer SERVFAIL.
+tail of any length parsed under it. The check after the rename
+reads no frame, so it does not catch a write of the same length to the same file after the check of
+the copy (review JFG-002). A read of the whole journal under the lock can catch it later, where the
+change is in the file when it reads (ADR-172). Each update reads the journal whole through `bound`
+and refuses one whose history is not the history of the head. A reading of a generation, a
+checkpoint, a freeze and a thaw holds the head the same way before it takes a new one, and stops
+the zone where the file differs. A change of `zones/` by another process while the server runs is
+outside what the server guarantees. A gate of the zone for a read of the whole renamed journal
+outside the lock was weighed and not taken: it refused every writer of the zone at each prune, and
+a change after its read passed all the same. A head set unsettled for that read was not taken
+either: while a zone has an unsettled head, every update of another zone replays that zone from its
+files and its journal under the lock (`held_replays`), and its own updates answer SERVFAIL.
 
 A copy that a failure or a crash left is deleted
 by the copy itself, or by the next start, which sweeps the directory of every zone and never touches

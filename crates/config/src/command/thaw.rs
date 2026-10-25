@@ -205,11 +205,8 @@ impl ConfigManager {
                 super::updates::ReadFor::Generation,
             )
             .map_err(|stop| {
-                refused(
-                    self,
-                    zone,
-                    &format!("the next start stops it for its journal: {stop}"),
-                )
+                self.stop_where_it_differs(zone, &stop);
+                refused(self, zone, &stop.refusal())
             })?;
         // A zone that is not frozen is an answer, as `Freeze::Already` is: a thaw that lost a race
         // to another, or that is sent again after a lost answer, meets it. Review found it answered

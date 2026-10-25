@@ -530,13 +530,13 @@ zone or keeps it at its files. Where an update did not finish, it marks the zone
 the server stops. The rest of the server answers in each case. `tadoru health` counts these zones,
 and the `zones` list of the health route names each zone with the reason.
 
-| State       | The zone answers           | Why                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| ----------- | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `off`       | No name                    | `zone.toml` sets `enabled = false`. A name of the zone goes to the zone above it, a `[[forward]]`, a zone that this server holds itself, or the upstream. Set `enabled = true` to serve it again                                                                                                                                                                                                                       |
-| `stopped`   | SERVFAIL                   | For example, the journal is lost, is damaged, does not read, ends short of what the server recorded, or holds an update that does not apply to the files. Or `the marks of the journal are out of order`: an update after a freeze, two freezes, or a thaw with no freeze before it. Or the updates break a rule with the rest of the configuration, such as a `[[forward]]` under a delegation that an update removed |
-| `at_files`  | From its files             | Nothing says which updates of the journal the files hold, for example after a rollback or an edit of the records. Or the journal is missing, the files hold every update that the server knows, and the next update makes the journal again. Or an update could not make the missing journal again. Or `control.sqlite` cannot be read, so nothing says whether the zone had a journal                                 |
-| `unsettled` | With or without the update | An update did not finish: its write to the journal, or the change of the answers after it. The answers can hold that update or not, and come from the files after a later change of the configuration                                                                                                                                                                                                                  |
-| `frozen`    | As before                  | `tadoru zone freeze` or `POST /api/zones/{id}/freeze` froze it, so you can edit its files. It answers REFUSED to an update until its thaw. After a day, the entry carries a `note`, because a freeze that was forgotten refuses every update of a DHCP server. Run `tadoru zone thaw`                                                                                                                                  |
+| State       | The zone answers           | Why                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ----------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `off`       | No name                    | `zone.toml` sets `enabled = false`. A name of the zone goes to the zone above it, a `[[forward]]`, a zone that this server holds itself, or the upstream. Set `enabled = true` to serve it again                                                                                                                                                                                                                                                                                |
+| `stopped`   | SERVFAIL                   | For example, the journal is lost, is damaged, does not read, ends short of what the server recorded, holds other updates than the ones that the server wrote, or holds an update that does not apply to the files. Or `the marks of the journal are out of order`: an update after a freeze, two freezes, or a thaw with no freeze before it. Or the updates break a rule with the rest of the configuration, such as a `[[forward]]` under a delegation that an update removed |
+| `at_files`  | From its files             | Nothing says which updates of the journal the files hold, for example after a rollback or an edit of the records. Or the journal is missing, the files hold every update that the server knows, and the next update makes the journal again. Or an update could not make the missing journal again. Or `control.sqlite` cannot be read, so nothing says whether the zone had a journal                                                                                          |
+| `unsettled` | With or without the update | An update did not finish: its write to the journal, or the change of the answers after it. The answers can hold that update or not, and come from the files after a later change of the configuration                                                                                                                                                                                                                                                                           |
+| `frozen`    | As before                  | `tadoru zone freeze` or `POST /api/zones/{id}/freeze` froze it, so you can edit its files. It answers REFUSED to an update until its thaw. After a day, the entry carries a `note`, because a freeze that was forgotten refuses every update of a DHCP server. Run `tadoru zone thaw`                                                                                                                                                                                           |
 
 A zone is `stopped` for its journal where an update in it gives a record a refresh time that a zone
 cannot hold. The reason names the record and ends in one of these:
@@ -1658,6 +1658,25 @@ is another file, or holds another length or header, the log holds the warning `t
 not the copy that the prune read again, so the zone takes no update until the next start`. The zone
 serves what it served, and every update of it answers SERVFAIL. Start the server again. The start
 reads the journal that the disk holds, and stops the zone where it is damaged, as above.
+
+Do not let another program write `zones/` in the state root while the server runs. The server
+cannot see each such write, and an update that it answered can be lost to one. The server finds a
+change that is in the journal at the next read of the whole journal. Each update reads it, and so
+does each change of the configuration, each checkpoint, freeze and thaw:
+
+- An update of the zone answers SERVFAIL, and the log gives its reason:
+  `the journal of zone <zone-id> is lost or differs from what is known of it`.
+- A change of the configuration, a checkpoint, a freeze or a thaw stops the zone with the reason
+  `the journal differs from what this process wrote`. The zone answers SERVFAIL until the server
+  stops, or until a change of the configuration deletes the zone.
+- A change of the configuration that changes that zone as it finds the change, and a checkpoint, a
+  freeze or a thaw of it, are refused with
+  `this process stops it for its journal until a start of the server reads the journal again`.
+
+Find the program that wrote the journal, such as a tool that restores or syncs files, and stop it.
+Then start the server again. The start reads the journal that the disk holds by its own rules: it
+serves it, or stops the zone where it is damaged, as above. Where that journal is not the one that
+you want, restore it from a backup.
 
 ## A ledger that keeps growing
 
