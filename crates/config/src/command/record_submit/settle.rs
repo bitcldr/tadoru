@@ -96,6 +96,12 @@ impl OwedResult {
         Self::new(key, command, OwedKind::Landed { served })
     }
 
+    /// Whether the try of a generation settles it, or tries to: every result but an append that
+    /// did not settle, which `try_owed` holds as it is.
+    pub(in crate::command) fn tries(&self) -> bool {
+        !matches!(self.kind, OwedKind::Append { .. })
+    }
+
     /// The command whose result is owed.
     pub(in crate::command) fn command(&self) -> &CommandId {
         &self.command

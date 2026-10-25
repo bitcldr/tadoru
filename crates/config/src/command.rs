@@ -238,6 +238,19 @@ pub enum CheckedChange {
     },
 }
 
+/// What [`ConfigManager::check`] answers: the outcome, and whether the save could answer otherwise.
+#[derive(Debug)]
+pub struct DryRun {
+    /// What the save of the change would answer, as far as a check without the try can tell.
+    pub outcome: Result<CheckedChange, CommandError>,
+    /// Whether the check judged the change while a zone owes a result of a change of records that
+    /// the try of the save can settle ([`ConfigManager::owes_a_try`]). The try comes first in the
+    /// save, and it can turn a pass into a refusal or a refusal into a pass. False where the check
+    /// answered before it judged anything: an unchanged change, a repeat of the ledger, a thaw
+    /// that waits, or a manager that is stopping.
+    pub results_owed: bool,
+}
+
 /// Why a command did not happen, or why it did not happen again.
 #[derive(Debug, thiserror::Error)]
 pub enum CommandError {
@@ -1419,7 +1432,33 @@ impl ConfigManager {
     /// holds the settlement puts the head of the zone back, so the zone no longer counts a whole
     /// file in the room of the set, and the save can pass what the dry run refused. `If-Match` on
     /// the save refuses a change that lands in between.
-    pub fn check(&self, command: &Command, now: i64) -> Result<CheckedChange, CommandError> {
+    ///
+    /// `if_changed` speaks for a save without a key, [`ConfigManager::submit_if_changed`]: a change
+    /// that writes what runs is [`CheckedChange::Unchanged`]. Without
+    /// it, the check speaks for a save with a key, [`ConfigManager::submit`]: where the ledger holds
+    /// the command, the answer is the one its repeat gets, such as
+    /// [`CommandError::AlreadyApplied`], and otherwise every check runs, though the change writes
+    /// what runs. Either way the ledger is read for the command after the thaw that waits, where
+    /// the record of the save meets its repeat: the repeat of a change that a save without a key
+    /// refused gets that refusal again, as its save does. The check records nothing, so a key
+    /// stays free for the save.
+    pub fn check(&self, command: &Command, if_changed: bool, now: i64) -> DryRun {
+        let mut results_owed = false;
+        let outcome = self.check_held(command, if_changed, now, &mut results_owed);
+        DryRun {
+            outcome,
+            results_owed,
+        }
+    }
+
+    /// [`ConfigManager::check`], which sets `results_owed` under the lock, before it judges.
+    fn check_held(
+        &self,
+        command: &Command,
+        if_changed: bool,
+        now: i64,
+        results_owed: &mut bool,
+    ) -> Result<CheckedChange, CommandError> {
         // A payload that makes no revision meets the words that its save meets.
         refuse_no_revision(&command.payload, &self.roots)?;
         if !is_hand_edit(&command.payload) {
@@ -1430,12 +1469,18 @@ impl ConfigManager {
             )));
         }
         let _applying = self.hold_applying()?;
-        if let Some(applied) = self.already_running(command)? {
+        if if_changed && let Some(applied) = self.already_running(command)? {
             return Ok(CheckedChange::Unchanged {
                 revision: applied.revision,
             });
         }
         self.no_waiting_thaw()?;
+        // A save meets its repeat in the record of its command, after the thaw that waits
+        // (`apply_locked`), with a key and without. This reads the ledger and writes nothing.
+        if let Some(recorded) = self.control.get(&command.id)? {
+            return Err(repeat_answer(recorded));
+        }
+        *results_owed = self.owes_a_try();
         let current = self.generations.current().map_err(CommandError::Invalid)?;
         let next = self.next_set(command, current, now)?;
         // The number that the save of this change gets, which a refusal before it moved past the
@@ -4646,6 +4691,21 @@ impl ConfigManager {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .contains_key(&None)
+    }
+
+    /// Whether the try of a generation can settle a result that a zone owes, and so change what
+    /// the generation meets: a zone owes a result of its own that the try settles, and no entry of
+    /// every zone holds the try back. The gate of `try_owed`: an entry of every zone, a row that a
+    /// start left and an append that did not settle stay held whatever the try does.
+    pub(crate) fn owes_a_try(&self) -> bool {
+        let owed = self
+            .owed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        !owed.contains_key(&None)
+            && owed
+                .values()
+                .any(|entry| matches!(entry, Owed::Result(result) if result.tries()))
     }
 
     /// The zones that owe the result of a change of records, each of its own, in the order of

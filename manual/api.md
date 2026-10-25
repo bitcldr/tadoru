@@ -601,6 +601,96 @@ curl -s -X PUT --unix-socket $S -H "$A" \
 }
 ```
 
+### POST /api/node/check
+
+Check a change of `node.toml` as its save would check it, and change nothing.
+
+Role: `operator` or `admin`, or the server's own uid or root on the socket.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| header | `if-match` | string | no | The ETag of a read of the configuration, as the save takes it. A check against a tag that does not run is refused with 409, as its save is |
+| header | `idempotency-key` | string | no | The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change, the same body against the same revision, gets that refusal, as the save does. The check records nothing, so the key stays free for the save |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated check and ignored for a bearer token |
+| body | `acme_challenge` | string | no | How the authority checks that the names are yours. `"http-01"` asks on port 80 of `acme_http_listen`, and `"tls-alpn-01"` asks on the TLS listeners. `"dns-01"` asks for a TXT record in a zone of this server, which the server writes and removes. The default is `"http-01"`. |
+| body | `acme_contact` | array of string | no | The `mailto:` addresses of the account at the authority. Empty by default. |
+| body | `acme_directory` | string | no | The ACME authority: `"letsencrypt"`, `"letsencrypt-staging"`, or the `https://` URL of a directory. The default is `"letsencrypt"`. |
+| body | `acme_dns01_skip` | array of string | no | The addresses that the wait of dns-01 does not ask, such as the public address of a router with no NAT loopback, which drops a query from inside to its own public address. IP addresses with no port, up to 16. Empty by default, and a non-empty list needs `acme_challenge` to be `"dns-01"`. |
+| body | `acme_http_listen` | array of string | no | Where to answer the HTTP-01 challenge, on TCP for every entry. An address with a port after it, or without one to default to 80. The rules of `tls_listen` apply, and an address and port of another TCP listener cannot also be here. Empty by default, and `"http-01"` needs one. |
+| body | `acme_names` | array of string | no | The names on the certificate that the server gets and renews from an ACME authority, such as Let's Encrypt. A host name per entry, up to 100. An IP address and a name written twice are refused. A wildcard, one `*.` label before a host name, needs `acme_challenge` to be `"dns-01"`. Empty by default, which turns ACME off. A non-empty list cannot go with `tls_certificate_file`, and it needs `acme_terms_agreed` and a TLS listener. |
+| body | `acme_terms_agreed` | boolean | no | Whether you read the terms of the authority and agree to them. `false` by default, and a non-empty `acme_names` needs `true`. |
+| body | `advertise_encrypted` | boolean | no | Whether this node answers `_dns.resolver.arpa` with its encrypted endpoints, where `tls_server_name` names it. `true` by default. |
+| body | `allow_recursion` | array of string | no | Which clients this server resolves for. An address or a subnet per entry, and a query from anywhere else is answered REFUSED. The default is loopback and the private ranges. An empty list resolves for nobody, which is a server that answers its own zones alone. |
+| body | `api_client_header` | string | no | The header a proxy of `api_trust` names the client in. The default is `"X-Forwarded-For"`. |
+| body | `api_listen` | array of string | no | Where to serve the management API alone, over TLS, for a script on another host. An address with a port after it, or without one to default to 8453. The rules of `console_listen` apply: a non-empty list needs a certificate source, and a wildcard address is refused. Each address serves TLS 1.3 alone. A caller there gets none of the trust that the socket gives its owner. Empty by default. The file also takes one address as a string, and `""` as an empty list. |
+| body | `api_trust` | array of string | no | The reverse proxies whose client header `console_listen` and `api_listen` believe. An address or a subnet per entry, up to 16, and empty by default. Entries that together hold every address of a family, such as `0.0.0.0/0`, are refused. |
+| body | `cache_snapshot_minutes` | integer | no | How often the answer cache is written to disk, in minutes, so a restart starts warm. 0 to 1440, and 15 by default. 0 turns the snapshot off and deletes the file. |
+| body | `clock_grace_minutes` | integer | no | How long after a start the clock counts as unconfirmed where no time client has set it. 0 to 60 minutes, and 10 by default. 0 trusts a clock past the build floor from the start. A shorter window applies at once; a longer one waits for the next start. |
+| body | `clock_grace_names` | array of string | no | The names a time client on this network asks for, each with every name below it. They answer without DNSSEC validation while the clock is not trusted. Up to 64 entries, and the default covers the pools of the common Linux distributions and the public time servers. |
+| body | `clock_synchronized_file` | string | no | The file whose presence says a time client set the clock since this machine booted. An absolute path, or an empty string where there is none. The default is `/run/systemd/timesync/synchronized`, the file systemd-timesyncd writes, on every platform. |
+| body | `console_listen` | array of string | no | Where to serve the web console and the management API, over TLS, on one origin. An address with a port after it, or without one to default to 5343. The rules of `listen` apply, and an address and port of another TCP listener cannot also be here. Empty by default. A non-empty list needs `tls_certificate_file` and `tls_private_key_file`, or `acme_names`. A binary built without the console refuses a non-empty list. |
+| body | `ecs_trust` | array of string | no | Senders whose EDNS Client Subnet option this server honours, where `ecs_accept` is `"trusted"`. A resolver in front of this one, whose own clients the option names. An address or a subnet per entry, up to 64, and empty by default. |
+| body | `encrypted_allow_recursion` | array of string | no | Which clients this server resolves for when a query arrives encrypted, over TLS. It replaces `allow_recursion` for those queries alone. The same entries and the same default: loopback and the private ranges. A phone outside the house needs `["0.0.0.0/0", "::/0"]`, which gives any stranger who connects the resolver, the blocking and the local zones. |
+| body | `exclude_ports` | array of [`PortEntry`](#schema-portentry) | no | Source ports this server never sends a query from, such as a port a VPN on this machine uses. A number for one port, or a string such as `"8000-8100"` for a range. Empty by default, and then the operating system picks each port. A list that leaves fewer than 4096 of the ports from 1024 up is refused, because a resolver with few source ports has given up the protection they give against a forged answer. |
+| body | `http3_listen` | array of string | no | Where to answer DNS over HTTPS on HTTP/3, on UDP for every entry, with the certificate of DNS over TLS. An address with a port after it, or without one to default to 443. The rules of `listen` apply. An address and port in `listen` or `quic_listen` cannot also be here, and one in `https_listen` can, because that one is TCP. Empty by default. A non-empty list needs `tls_certificate_file` and `tls_private_key_file`. |
+| body | `http_client_header` | string | no | The header a trusted proxy names the client in. The server reads the last address of the last such header. The default is `"X-Forwarded-For"`. |
+| body | `http_listen` | array of string | no | Where to answer plain HTTP from a reverse proxy that holds the TLS session with the client. An address with a port after it, or without one to default to 8053. The rules of `listen` apply, and an address and port of another listener cannot also be here. It answers only the proxies in `http_trust`, and 403 to anybody else. Empty by default. |
+| body | `http_path` | string | no | The URL path of every HTTP listener. It starts with `/` and holds no `?`, `#` or space. The default is `"/dns-query"`. |
+| body | `http_socket` | boolean | no | Whether to answer plain HTTP from a reverse proxy on `doh.sock`, a Unix socket in the runtime directory. The file mode of the socket, 0660, decides who connects. `false` by default. |
+| body | `http_trust` | array of string | no | The reverse proxies whose client header this server believes, on `https_listen` and `http_listen`. An address or a subnet per entry, up to 64, and empty by default. |
+| body | `https_listen` | array of string | no | Where to answer DNS over HTTPS, on TCP for every entry, with the certificate of DNS over TLS. An address with a port after it, or without one to default to 443. The rules of `listen` apply. An address and port in `listen`, `tls_listen` or `http_listen` cannot also be here. Empty by default. A non-empty list needs `tls_certificate_file` and `tls_private_key_file`. |
+| body | `listen` | array of string | no | Where to answer DNS, on UDP and TCP for every entry. An address with a port after it, or without one to default to 5300. A name, a wildcard address and port zero are all refused. The default is `["127.0.0.1:5300"]`. |
+| body | `log_format` | string | no | How the server writes a log line: `"text"` for a person, or `"json"` for one JSON object to a line, for a log collector. The default is `"text"`. The environment variable `TADORU_LOG_FORMAT` wins where it is set. A new value takes effect at once. |
+| body | `log_level` | string | no | How much the server logs: `"error"`, `"warn"`, `"info"`, `"debug"` or `"trace"`, for every part of the server. The default is `"info"`. The environment variable `TADORU_LOG` wins where it is set, and it also takes a level for each part. A new value takes effect at once. |
+| body | `metrics_listen` | string | no | Where Prometheus reads, as one address, or an empty string to turn it off. The default is `127.0.0.1:9153`. Turning it on takes effect at once, and an address that cannot be bound is logged rather than refused: the revision still stands. Moving it and turning it off take effect at the next start, because the exporter installs a process-wide recorder that keeps one address for the life of the process. |
+| body | `name` | string | no | The name of this node, as a person reads it, such as `dns1`: a label for the console and a list of nodes, and not an identity. 1 to 63 characters, of ASCII letters, digits, `-`, `_` and `.`. None by default, and then `GET /api/info` names the host name of the machine. |
+| body | `outbound_addresses` | array of string | no | The addresses of this machine that queries go out from, chosen at random for each query among those of the destination's family. One address per entry, up to 64. Empty by default, and then the operating system picks. A family with no entry is left to the operating system. An address this machine does not hold is refused where the revision becomes active. |
+| body | `proxy_protocol_from` | array of string | no | Load balancers that put a PROXY protocol header in front of what they relay, to name the client behind them. A source in the list must send the header on every DNS listener, and a source outside it never has one read. An address or a subnet per entry, up to 64, and empty by default. Entries that together hold every address of a family, such as `0.0.0.0/0`, are refused. |
+| body | `quic_backlog` | integer | no | How many connection attempts wait for a QUIC listener to take them. Past it, a new attempt is dropped with no answer, and the client sends it again. 16 to 4096, and 256 by default. |
+| body | `quic_idle_timeout_seconds` | integer | no | The idle timeout every QUIC listener announces, in seconds. A connection with no traffic for this long closes, or sooner where the client announces less. 5 to 300, and 30 by default. |
+| body | `quic_listen` | array of string | no | Where to answer DNS over QUIC, on UDP for every entry, with the certificate of DNS over TLS. An address with a port after it, or without one to default to 853. The rules of `listen` apply, and port 53 is refused as well. An address and port in `listen` cannot also be here, and one in `tls_listen` can, because that one is TCP. Empty by default. A non-empty list needs `tls_certificate_file` and `tls_private_key_file`. |
+| body | `quic_max_streams` | integer | no | How many queries or requests one QUIC connection can have open at once. A client that wants more waits for one to finish. 1 to 1000, and 100 by default. |
+| body | `rate_bypass` | array of string | no | Clients no rate limit applies to, such as a monitoring box that asks every name every minute. An address or a subnet per entry, up to 64, and empty by default. |
+| body | `tls_certificate_file` | string | no | The certificate that DNS over TLS presents: a PEM file with the chain, the leaf first. An absolute path. None by default. It goes with `tls_private_key_file`, and one without the other is refused. |
+| body | `tls_listen` | array of string | no | Where to answer DNS over TLS, on TCP for every entry. An address with a port after it, or without one to default to 853. The rules of `listen` apply, and port 53 is refused as well. An address and port in `listen` cannot also be here. Empty by default. A non-empty list needs `tls_certificate_file` and `tls_private_key_file`. |
+| body | `tls_private_key_file` | string | no | The private key of the leaf in `tls_certificate_file`, as a PEM file. An absolute path. None by default. The server reads the key in place and never copies it, so a backup of the server does not carry it. |
+| body | `tls_server_name` | string | no | The host name that this node names when a client asks for its encrypted endpoints, at `_dns.resolver.arpa`. A host name of two labels or more, in any case and with no final dot. An IP address, a wildcard, and `resolver.arpa` or a name under it are refused. None by default, which answers that question with no endpoint. A name here needs an address in `tls_listen`, `https_listen`, `quic_listen` or `http3_listen`. |
+| body | `udp_workers` | integer | no | How many UDP workers to run, each with its own socket. 0 to 256, and zero means one per core, which is the default. An address that starts serving with this revision gets this count; an address already served keeps its count until a restart. |
+| body | `text/plain` | string | yes | The change, as its save takes it: the settings to change as JSON, as `PATCH /api/node` takes them, or the whole file as text, as `PUT /api/node` takes it. The content type picks one |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`CheckedChange`](#schema-checkedchange) as `application/json` | The change passed every check of its save that binds nothing, or its save would make no new revision (`unchanged`). The bind of a listener is not checked, so a port in use passes here and the save refuses it |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`), by its key or as the same body without a key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 1 MiB (`body-too-large`). |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | A content type other than `application/json` and `text/plain` |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | A setting the server cannot use, with its file, setting and line, as the save refuses it. Where a zone owes a result of a change of records that the save tries first, this and a 409 of the state of a zone carry `"results_owed": true`, because the save can answer otherwise |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the ledger failed, or reading the credential failed |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes wait (`too-many-changes`), or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+
+```bash
+curl -s -X POST --unix-socket $S -H "$A" \
+  -H 'content-type: application/json' \
+  -d '{"udp_workers":4}' \
+  http://localhost/api/node/check
+```
+
+```json
+{
+  "results_owed": false,
+  "revision": 41,
+  "unchanged": false,
+  "waits_for_restart": [
+    "udp_workers"
+  ]
+}
+```
+
 ### GET /api/server
 
 How this server resolves.
@@ -794,6 +884,104 @@ curl -s -X PUT --unix-socket $S -H "$A" \
 {
   "command": "api:57bd2e94af10c8d63e0b95f2",
   "revision": 2
+}
+```
+
+### POST /api/server/check
+
+Check a change of `server.toml` as its save would check it, and change nothing.
+
+Role: `operator` or `admin`, or the server's own uid or root on the socket.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| header | `if-match` | string | no | The ETag of a read of the configuration, as the save takes it. A check against a tag that does not run is refused with 409, as its save is |
+| header | `idempotency-key` | string | no | The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change, the same body against the same revision, gets that refusal, as the save does. The check records nothing, so the key stays free for the save |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated check and ignored for a bearer token |
+| body | `aggressive_nsec` | boolean | no | Whether a cached, validated NSEC or NSEC3 record answers the other names it proves absent, with no question upstream, as RFC 8198 says. On by default. It does nothing while `dnssec_validation` is off. A name that a zone just added can stay absent here while the proof lives. That is three hours at most, and less where the zone's SOA says so. Turn it off to stop a checked denial answering the names it was not stored under. In the recursive mode, a name below a cached NXDOMAIN gets that NXDOMAIN with the setting on or off. A change keeps the answer cache. Turning it off drops the ranges that the server holds. |
+| body | `cache_bytes` | integer | no | How much memory the cache accounts for, in bytes. At least 32768, and 67108864 by default. The cache divides it between shards, so a budget near the floor leaves each shard very little. |
+| body | `case_randomization` | boolean | no | Whether each outgoing query writes its name in a random mixture of upper and lower case, and refuses a reply whose question comes back in another one. Every server treats the two as one name, so this costs nothing, and each letter is a bit a forged answer has to guess. On by default. A server that rewrites the case is found and asked in plain case for an hour. Turn it off to rule it out while debugging a middlebox. |
+| body | `delegation_bytes` | integer | no | How much memory the recursive mode's store of zone cuts accounts for, in bytes. At least 524288, and 8388608 by default. Nothing in it is served to a client: it is what the walk learned about which servers hold which zone. |
+| body | `dnssec_sha1` | string | no | What a zone signed with SHA-1, DNSSEC algorithms 5 and 7, proves. `insecure`, the default, treats the two as unsupported, as RFC 9905 says. Such a zone then answers without the AD bit, as an unsigned zone does, where no other algorithm signs it. `validate` checks them the way the other algorithms are checked, for a zone that has not moved to a stronger algorithm yet. A change empties the cache, because an answer stored under one of the two is not an answer under the other. |
+| body | `dnssec_validation` | boolean | no | Whether an answer is checked against the DNSSEC signatures of its zone, from the root's keys down. On by default. A name whose chain is broken then answers SERVFAIL rather than with data an attacker can write. Turn it off to rule validation out while debugging, and to get the behavior of a server without it. |
+| body | `ecs_accept` | string | no | Whether an EDNS Client Subnet option from a sender in `ecs_trust` is honoured, as `"off"` or `"trusted"`. Off by default. An option from anybody else is read and not used. |
+| body | `ecs_exclude` | array of string | no | Zones whose servers never hear part of a client's address, beside the root, every top-level domain and the common public suffixes such as `co.uk`, which this server already leaves out. A name per entry, up to 64, and empty by default. |
+| body | `ecs_send` | string | no | Whether queries this server sends carry part of the client's address (RFC 7871), as `"off"` or a pair of prefix lengths such as `"24/56"`: the bits of an IPv4 client and of an IPv6 one. Off by default. It gives a server behind one public address nothing, because its clients are on private addresses, which no option carries. |
+| body | `failure_ttl` | integer | no | How long a resolution failure is remembered, in seconds (RFC 9520). 1 to 300, and 60 by default. |
+| body | `forward` | array of [`Forward`](#schema-forward) | no | The suffixes that go to a resolver of your choosing rather than to `forwarders`. 32 at most, and none by default. Each is a `[[forward]]` table. |
+| body | `forwarders` | array of string | no | Where to send a question this server cannot answer, in the `forward` mode. An address with a port after it, or without one to default to 53. A name is refused, because resolving one needs the resolver this list configures. A wildcard address and a port of zero are refused as well: neither is somewhere to send a query, and a wildcard means this machine. An entry that is one of this machine's own listening addresses is refused as the change is applied. 8 addresses at most, counting each address in the parentheses of an encrypted entry. Empty by default, which answers NXDOMAIN for every name this server does not hold. |
+| body | `hedge` | boolean | no | Whether the recursive mode asks a second name server where the first takes three times its own average to reply. On by default. The first reply that is of use wins. Off, every zone gets one query at a time. |
+| body | `ipv6` | string | no | Whether the recursive mode reaches a name server over IPv6: `"enabled"`, the default, uses whichever family answers and races the two for a server it has not measured. `"disabled"` never uses an IPv6 address, for a network with an IPv6 route and no IPv6 connectivity. `"preferred"` tries IPv6 first for a server it has not measured. |
+| body | `lame_interval_minutes` | integer | no | How long the recursive mode leaves a name server alone after it answered for a zone as though it did not hold it, in minutes. 30 to 1440, and 30 by default, which is the least RFC 4697 section 2.2.1 recommends. The server is left alone for that zone only. Where every server of a zone is marked, the zone is asked anyway. |
+| body | `latency_alpha` | integer | no | How far one measurement moves an upstream's average round-trip time, in hundredths. 1 to 100, and 20 by default. |
+| body | `local_zones` | boolean | no | Whether this server answers the 97 reverse zones of RFC 6303 and RFC 7793 itself. They are the reverse names of the addresses that no name on the public internet answers for: the private ranges, the shared address space a carrier hands out, loopback, link-local, the documentation ranges and the broadcast address. On by default, and turning it off sends those queries to the forwarders, which is what a router that knows the names of the addresses it handed out needs. `localhost`, `test`, `invalid`, `home.arpa`, `local` and `onion` are answered here whatever this is set to. |
+| body | `max_concurrent_resolutions` | integer | no | How many resolutions this server runs at once, across every client. A query past it is answered SERVFAIL. 1 to 1024, and 256 by default: this server holds 1024 query sockets, and a resolution holds two at its worst, so 256 leave half of them for everything else. |
+| body | `max_retries` | integer | no | How many attempts after the first failure. 0 to 10, and 2 by default. Every upstream is tried at least once whatever this says. |
+| body | `maximum_ttl` | integer | no | The longest, in seconds, so a week-long answer cannot pin a name that changed. 60 to 604800, and 86400 by default. |
+| body | `minimum_ttl` | integer | no | The shortest time to live an answer is stored with, in seconds. 0 to 86400, and 0 by default. It must not exceed `maximum_ttl`. |
+| body | `negative_trust_anchor` | array of [`NegativeTrustAnchor`](#schema-negativetrustanchor) | no | The suffixes this server does not validate for a while, because their signatures are broken and their names still have to answer (RFC 7646). 32 at most, and none by default. Each is a `[[negative_trust_anchor]]` table. An entry acts until its `until`, and the cached answers under its suffix go when it starts and when it ends. No entry acts while the server does not trust its clock. |
+| body | `prefetch_minimum_ttl` | integer | no | The shortest time to live an answer needs, in seconds, to be refreshed before it expires. 1 to 86400, and 10 by default. It must not exceed `maximum_ttl`. |
+| body | `prefetch_trigger_percent` | integer | no | The share of an answer's time to live left, in percent, where a hit refreshes it before it expires. 0 to 50, and 10 by default. 0 turns prefetch off. |
+| body | `qname_minimization` | string | no | How much of a name the recursive mode tells each server on the way down (RFC 9156). `relaxed` tells each one only the next label, and where a server denies a name in the middle of a chain, asks the whole name once at that zone. `strict` never sends the whole name to a server that has not earned it, so a zone whose servers answer such a name wrongly stops resolving here while other resolvers still reach it. `off` sends the whole name to every server. `relaxed` by default. The forwarding mode sends whole names whatever this says, because the resolver it forwards to sees the whole name anyway. |
+| body | `rate_connections` | integer | no | How many TCP connections one client address can hold open at once. Five times as many can be opened in a minute. A connection past either is closed before it is read. 0 to 1000, and 20 by default. Zero turns both limits off. |
+| body | `rate_queries_per_minute` | integer | no | How many queries one client address can send in a minute before this server drops the rest until the minute ends. 0 to 1000000, and 1000 by default. Zero turns the limit off. The subnet around the address, a /24 or a /56, is allowed eight times as many. |
+| body | `rate_resolutions_in_flight` | integer | no | How many resolutions one client address can have running at once. 0 to 1000, and 100 by default. Zero turns the limit off. |
+| body | `rate_resolutions_per_minute` | integer | no | How many resolutions one client address can start in a minute. A resolution is a question the cache could not answer, which costs this server a forward or a walk. 0 to 100000, and 100 by default. Zero turns the limit off. A client past it still gets cached answers. |
+| body | `rebind_allow` | array of string | no | Names whose private answers are expected, so the check lets them through. At most 64, and empty by default. One name per entry, and a name under an entry is not covered by it. |
+| body | `rebind_inside` | array of string | no | Addresses and prefixes this network calls its own, added to the ranges the check already holds. At most 16, and empty by default. Write the global IPv6 prefix your provider delegates to you here, such as `2001:db8:1234::/56`. It reaches the inside of one network only, so no default can name it. An entry can be one address instead of a prefix. Three entries are refused: a prefix of length zero, which holds every address of its family, a range inside the part of IPv6 that holds an IPv4 address, which you write in its IPv4 form instead, and the same entry twice. `0.0.0.0` and `::` stay served whatever you write here. |
+| body | `rebind_nat64` | array of string | no | The NAT64 prefixes this network reaches IPv4 through, such as `64:ff9b::/96`. At most 4, and empty by default. An address inside one of these carries an IPv4 address (RFC 6052), and that address is what the check reads: a public one is served, and a private one is refused. This is a separate setting from `rebind_inside` because it is a separate rule. An entry has to be an IPv6 prefix of length 32, 40, 48, 56, 64 or 96, which is where RFC 6052 puts the address. |
+| body | `rebind_protection` | boolean | no | Whether an answer from outside that points at a private address is refused. On by default. It is what stops a name on the internet becoming a way to reach the router. |
+| body | `resolution` | string | no | How a question no zone and no `[[forward]]` covers is answered. `forward` hands it to `forwarders`, and `recurse` walks from the root down to the servers that hold the name. `forward` by default, because nobody compared the checks of a walk with those of another validator yet. `recurse` beside a non-empty `forwarders` is refused, because the file then says two things. |
+| body | `resolution_deadline_ms` | integer | no | How long one resolution takes at most, across every attempt, in milliseconds. 100 to 10000, and 3000 by default. |
+| body | `retention_days` | integer | no | How long a query log row is kept, in days. 1 to 3650, and 30 by default. |
+| body | `root_hints` | array of string | no | The addresses the recursive mode asks for the root's servers when it has none, one IP address per entry and no port. At most 64. Left out, the server uses the list built into it, which is the one the root's operator publishes. An empty list is refused, because a recursive server with no way to a root answers nothing. So is an address that is not a host on a network, such as loopback, and an address named twice. |
+| body | `stale_answer_ttl` | integer | no | The time to live a stale answer goes out with, in seconds. 1 to 300, and 30 by default. |
+| body | `stale_max_wait_ms` | integer | no | How long a query waits for a refresh before it gets the stale answer, in milliseconds. 0 to 1800, and 1800 by default. 0 sends the stale answer at once and refreshes behind it. |
+| body | `stale_reset_ttl` | integer | no | After a failed refresh, how long stale data answers at once with no new attempt, in seconds. 1 to 300, and 30 by default. |
+| body | `stale_ttl` | integer | no | How long past its time to live an answer is kept for serve-stale, in seconds (RFC 8767). 0 to 604800, and 259200, three days, by default. 0 turns serve-stale off. |
+| body | `store_clients` | boolean | no | Whether the query log stores who asked: the address, and the client that `clients.toml` names for it. On by default. |
+| body | `store_names` | boolean | no | Whether the query log stores the name that was asked for. On by default, and turning it off stops new rows carrying it. |
+| body | `upstream_timeout_ms` | integer | no | How long to wait for one upstream before trying elsewhere, in milliseconds. 100 to 10000, and 2000 by default. It must not outlive `resolution_deadline_ms`. |
+| body | `zones.default_ttl` | integer | no | The lifetime of a record that the API adds without one, in seconds. 0 to 2147483647, and 3600 by default. |
+| body | `zones.expire` | integer | no | How long a secondary serves the zone without a check, in seconds. At least `refresh` plus `retry`, at most 2147483647, and 1209600 (two weeks) by default. |
+| body | `zones.minimum` | integer | no | The lifetime of a negative answer from a created zone, in seconds (RFC 2308 section 4). 0 to 2147483647, and 300 by default. |
+| body | `zones.name_server` | string | no | The primary name server of a zone that the API creates, which its SOA and its NS set name. A host name: labels of letters, digits and hyphens, with no hyphen at either end. An address, a wildcard and the root are refused. No default, because no name is right for every network. |
+| body | `zones.query_from` | array of string | no | The networks whose clients get answers from a zone. Every address by default. 64 entries at most. |
+| body | `zones.refresh` | integer | no | How often a secondary checks the serial of a created zone, in seconds. 60 to 2147483647, and 3600 by default. |
+| body | `zones.responsible` | string | no | The mailbox of the person responsible for a created zone: a local part, which the apex of the zone completes, or a whole address. `hostmaster` by default (RFC 2142 section 7). A local part is letters, digits, dots and the signs of a plain mailbox, 63 bytes at most, and its dots become `\.` in the RNAME: `first.last@example.com` is `first\.last.example.com.`. A quoted local part, a space and a mailbox outside ASCII are refused. |
+| body | `zones.retry` | integer | no | How long a secondary waits after a failed check, in seconds. 0 to 2147483647, and 900 by default. |
+| body | `zones.serial` | string | no | How the server moves the serial of a zone on each change it makes: `increment`, `unixtime` or `date`. `increment` by default, which never runs ahead of a date however many changes a day brings. |
+| body | `zones.soa_ttl` | integer | no | The lifetime of the SOA record of a created zone, in seconds. 0 to 2147483647, and 3600 by default. |
+| body | `text/plain` | string | yes | The change, as its save takes it: the settings to change as JSON, as `PATCH /api/server` takes them, or the whole file as text, as `PUT /api/server` takes it. The content type picks one |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`CheckedChange`](#schema-checkedchange) as `application/json` | The change passed every check of its save that binds nothing, or its save would make no new revision (`unchanged`). The bind of a listener is not checked |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`), by its key or as the same body without a key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 1 MiB (`body-too-large`). |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | A content type other than `application/json` and `text/plain` |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | A setting the server cannot use, with its file, setting and line, as the save refuses it. Where a zone owes a result of a change of records that the save tries first, this and a 409 of the state of a zone carry `"results_owed": true`, because the save can answer otherwise |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the ledger failed, or reading the credential failed |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes wait (`too-many-changes`), or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+
+```bash
+curl -s -X POST --unix-socket $S -H "$A" \
+  -H 'content-type: application/json' \
+  -d '{"max_retries":4}' \
+  http://localhost/api/server/check
+```
+
+```json
+{
+  "results_owed": false,
+  "revision": 41,
+  "unchanged": false,
+  "waits_for_restart": []
 }
 ```
 
@@ -2499,6 +2687,20 @@ What to change about an account. Anything left out is left alone.
 | `display` | string | no | The name to show, at most 128 characters and no control characters. An empty string clears it. |
 | `name` | string | no | A new name: lower case letters, digits, and `-` `_` `.`, at most 64 characters. The tokens and the sessions stay, because they hang off the identifier rather than the name. |
 | `role` | string | no | A new role: `admin`, `operator` or `viewer`. |
+
+<a id="schema-checkedchange"></a>
+
+### CheckedChange
+
+What a dry run of a change answers: what the save of the same request would do.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `command` | string | no | The command that the request names, where the ledger holds it as applied: the change of the `Idempotency-Key`, or without a key the same body against the same revision. The save answers with that command and its revision again. Absent otherwise. |
+| `results_owed` | boolean | yes | Whether a zone owes a result of a change of records that the save tries to settle first. The try can change the answer both ways, so this answer is provisional while it is true. A refusal of the checks carries the same member, `"results_owed": true`, where it holds. |
+| `revision` | integer | no | The revision that ran where the change was checked. For an `unchanged` change, the revision that holds what it writes. Where `command` is present, the revision that command became. Absent where no revision runs. |
+| `unchanged` | boolean | yes | Whether the save would make no new revision. Without an `Idempotency-Key`, that is a change that writes what already runs. With a key, that is a key that names a change already applied, and a save with a key makes a revision even where the change writes what runs. |
+| `waits_for_restart` | array of string | yes | The settings of `node.toml` whose change would wait for a restart, against what the process serves now, in the order of its rules. Empty where none would. |
 
 <a id="schema-checkpointed"></a>
 

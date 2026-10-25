@@ -1,0 +1,1018 @@
+//! The dry run of a change of `server.toml` or `node.toml` (`10-web-console/03-settings-forms.md`,
+//! "A dry run"): `POST /api/server/check` and `POST /api/node/check`.
+//!
+//! A dry run checks a change the way the save of the same request checks it, and records nothing
+//! ([`config::ConfigManager::check`]). The body is the body of the `PATCH` as JSON, or the whole
+//! file as `text/plain`, as the `PUT` takes it. The caller, `If-Match` and the answers of a refusal
+//! are those of the save.
+//!
+//! The dry run reads `Idempotency-Key` as a save reads it, so it answers as the save of the same
+//! request would (DRY-001, 2026-10-24). A key that the save refuses is refused. A key that names a
+//! command answers with that command's outcome. Any other key runs every check, though the change
+//! writes what already runs, as a save with a key makes a revision then. Without a key, a change
+//! that writes what runs is `unchanged`, and a repeat of a change that a save refused, the same
+//! body against the same revision, gets that refusal again, as its save does. The dry run records
+//! nothing, so the key stays free for the save.
+
+use axum::Json;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::IntoResponse as _;
+use config::{Command, CommandError, Payload};
+use serde::Serialize;
+
+use crate::problem::Problem;
+use crate::routes::{keyed_id, now_seconds, settings_payload, too_many_changes, waits_for_restart};
+use crate::{ApiState, WRITE_TIMEOUT, auth};
+
+/// What a dry run of a change answers: what the save of the same request would do.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct CheckedChange {
+    /// The revision that ran where the change was checked. For an `unchanged` change, the revision
+    /// that holds what it writes. Where `command` is present, the revision that command became.
+    /// Absent where no revision runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    /// Whether the save would make no new revision. Without an `Idempotency-Key`, that is a change
+    /// that writes what already runs. With a key, that is a key that names a change already
+    /// applied, and a save with a key makes a revision even where the change writes what runs.
+    pub unchanged: bool,
+    /// The command that the request names, where the ledger holds it as applied: the change of the
+    /// `Idempotency-Key`, or without a key the same body against the same revision. The save
+    /// answers with that command and its revision again. Absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// The settings of `node.toml` whose change would wait for a restart, against what the process
+    /// serves now, in the order of its rules. Empty where none would.
+    pub waits_for_restart: Vec<String>,
+    /// Whether a zone owes a result of a change of records that the save tries to settle first.
+    /// The try can change the answer both ways, so this answer is provisional while it is true. A
+    /// refusal of the checks carries the same member, `"results_owed": true`, where it holds.
+    pub results_owed: bool,
+}
+
+/// The 503 of a dry run that did not finish in time.
+fn still_checking() -> Problem {
+    Problem::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "still-checking",
+        "The check did not finish",
+        format!(
+            "the write path held this check for {} seconds, so it has no answer yet. A check \
+             writes nothing, so nothing of it is recorded. Send it again in a moment",
+            WRITE_TIMEOUT.as_secs()
+        ),
+    )
+}
+
+/// Whether the content type of `headers` is `text/plain`, with any parameter.
+fn says_text(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("text/plain"))
+}
+
+/// The payload of `body` for `file`: the whole file as `text/plain`, as the `PUT` makes it, or the
+/// settings of a JSON object, as the `PATCH` makes it. The content type picks one, so another type
+/// is refused with 415.
+fn payload_of(headers: &HeaderMap, file: &str, body: &[u8]) -> Result<Payload, Problem> {
+    let text = crate::problem::text_of(body)?;
+    if says_text(headers) {
+        return Ok(Payload::ReplaceFile {
+            path: std::path::PathBuf::from(file),
+            content: text,
+        });
+    }
+    settings_payload(headers, file, &text).map_err(|problem| {
+        if problem.status == StatusCode::UNSUPPORTED_MEDIA_TYPE.as_u16() {
+            Problem::new(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "wrong-content-type",
+                "This route takes application/json or text/plain",
+                "send the settings to change as `content-type: application/json`, or the whole \
+                 file as `content-type: text/plain`",
+            )
+        } else {
+            problem
+        }
+    })
+}
+
+/// Check the change of `file` in `body` as its save would check it.
+async fn check_file(
+    state: &ApiState,
+    headers: &HeaderMap,
+    caller: &auth::Caller,
+    file: &str,
+    body: &[u8],
+) -> axum::response::Response {
+    let payload = match payload_of(headers, file, body) {
+        Ok(payload) => payload,
+        Err(problem) => return problem.into_response(),
+    };
+    let against = match crate::entity_tag::against(headers) {
+        Ok(against) => against,
+        Err(problem) => return problem.into_response(),
+    };
+    // The identifier of the save of this request, as `routes::change_on` derives it.
+    let keyed = headers.contains_key("idempotency-key");
+    let id = match keyed_id(headers, &payload, caller) {
+        Ok(Some(id)) => id,
+        Ok(None) => match &against {
+            Some(against) => config::command_id_against("api", &payload, against),
+            None => config::command_id("api", &payload, state.live.revision()),
+        },
+        Err(problem) => return problem.into_response(),
+    };
+    let command = Command {
+        id,
+        origin: config::ChangeOrigin::Api {
+            user: caller.name.clone(),
+        },
+        revision: against,
+        payload,
+    };
+    // A place among the changes that wait, as a save takes one: a check waits for the same lock.
+    let Ok(place) = state.writing.clone().try_acquire_owned() else {
+        return too_many_changes().into_response();
+    };
+    let config = std::sync::Arc::clone(&state.config);
+    let now = now_seconds();
+    let checking = tokio::task::spawn_blocking(move || {
+        let _place = place;
+        config.check(&command, !keyed, now)
+    });
+    // The check goes on to its end on its blocking thread, and writes nothing.
+    let Ok(checked) = tokio::time::timeout(WRITE_TIMEOUT, checking).await else {
+        return still_checking().into_response();
+    };
+    match checked {
+        Ok(dry) => answer(state, dry),
+        Err(error) => Problem::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "The change could not be checked",
+            error.to_string(),
+        )
+        .into_response(),
+    }
+}
+
+/// The answer of a dry run that ended.
+fn answer(state: &ApiState, dry: config::DryRun) -> axum::response::Response {
+    let config::DryRun {
+        outcome,
+        results_owed,
+    } = dry;
+    let running = || waits_for_restart(state, &state.live.snapshot().node);
+    let answer = match outcome {
+        Ok(config::CheckedChange::Passed { revision, node }) => CheckedChange {
+            revision,
+            unchanged: false,
+            command: None,
+            waits_for_restart: waits_for_restart(state, &node),
+            results_owed,
+        },
+        Ok(config::CheckedChange::Unchanged { revision }) => CheckedChange {
+            revision: Some(revision),
+            unchanged: true,
+            command: None,
+            waits_for_restart: running(),
+            results_owed: false,
+        },
+        // The answer of the repeat of a command that the ledger holds, as the save gives it again.
+        Err(CommandError::AlreadyApplied(applied)) => CheckedChange {
+            revision: Some(applied.revision),
+            unchanged: true,
+            command: Some(applied.id.to_string()),
+            waits_for_restart: running(),
+            results_owed: false,
+        },
+        // A refusal of the checks that the try of the save can change carries the flag. A stale
+        // revision, a repeat, a stop and a failure of the ledger do not depend on the try.
+        Err(
+            error @ (CommandError::Invalid(_)
+            | CommandError::Frozen(_)
+            | CommandError::ZoneState(_)
+            | CommandError::Exists(_)
+            | CommandError::Missing(_)),
+        ) if results_owed => return owing(Problem::from(&error)),
+        Err(error) => return Problem::from(&error).into_response(),
+    };
+    (StatusCode::OK, Json(answer)).into_response()
+}
+
+/// `problem` with the member `"results_owed": true`, the extension of a refusal that the try of
+/// the save can change (RFC 9457 section 3.2).
+fn owing(problem: Problem) -> axum::response::Response {
+    let status = StatusCode::from_u16(problem.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let mut document = serde_json::to_value(&problem).unwrap_or_default();
+    if let Some(members) = document.as_object_mut() {
+        members.insert("results_owed".into(), serde_json::Value::Bool(true));
+    }
+    (
+        status,
+        [(header::CONTENT_TYPE, "application/problem+json")],
+        document.to_string(),
+    )
+        .into_response()
+}
+
+/// Check a change of `server.toml` as its save would check it, and change nothing.
+///
+/// Role: `operator` or `admin`, or the server's own uid or root on the socket.
+#[utoipa::path(
+    post,
+    path = "/api/server/check",
+    tag = "configuration",
+    params(
+        ("if-match" = Option<String>, Header, description = "The ETag of a read of the configuration, as the save takes it. A check against a tag that does not run is refused with 409, as its save is"),
+        ("idempotency-key" = Option<String>, Header, description = "The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change, the same body against the same revision, gets that refusal, as the save does. The check records nothing, so the key stays free for the save"),
+        ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated check and ignored for a bearer token"),
+    ),
+    request_body(
+        description = "The change, as its save takes it: the settings to change as JSON, as `PATCH /api/server` takes them, or the whole file as text, as `PUT /api/server` takes it. The content type picks one",
+        content(
+            (crate::routes::ServerPatch = "application/json", example = json!({"max_retries": 4})),
+            (String = "text/plain", example = "forwarders = [\"1.1.1.1\"]\nmax_retries = 3\n"),
+        ),
+    ),
+    responses(
+        (status = 200, body = CheckedChange, description = "The change passed every check of its save that binds nothing, or its save would make no new revision (`unchanged`). The bind of a listener is not checked", example = json!({"revision": 41, "unchanged": false, "waits_for_restart": [], "results_owed": false})),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
+        (status = 415, body = Problem, content_type = "application/problem+json", description = "A content type other than `application/json` and `text/plain`"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`), by its key or as the same body without a key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "A setting the server cannot use, with its file, setting and line, as the save refuses it. Where a zone owes a result of a change of records that the save tries first, this and a 409 of the state of a zone carry `\"results_owed\": true`, because the save can answer otherwise"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes wait (`too-many-changes`), or the server is stopping (`stopping`)"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the ledger failed, or reading the credential failed"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+    ),
+)]
+pub(crate) async fn check_server(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    local: auth::FromSocket,
+    client: crate::guard::Client,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds()) {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
+    check_file(&state, &headers, &caller, config::server::FILE, &body).await
+}
+
+/// Check a change of `node.toml` as its save would check it, and change nothing.
+///
+/// Role: `operator` or `admin`, or the server's own uid or root on the socket.
+#[utoipa::path(
+    post,
+    path = "/api/node/check",
+    tag = "configuration",
+    params(
+        ("if-match" = Option<String>, Header, description = "The ETag of a read of the configuration, as the save takes it. A check against a tag that does not run is refused with 409, as its save is"),
+        ("idempotency-key" = Option<String>, Header, description = "The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change, the same body against the same revision, gets that refusal, as the save does. The check records nothing, so the key stays free for the save"),
+        ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated check and ignored for a bearer token"),
+    ),
+    request_body(
+        description = "The change, as its save takes it: the settings to change as JSON, as `PATCH /api/node` takes them, or the whole file as text, as `PUT /api/node` takes it. The content type picks one",
+        content(
+            (crate::setting_rules::NodePatch = "application/json", example = json!({"udp_workers": 4})),
+            (String = "text/plain", example = "listen = [\"127.0.0.1:5300\"]\nudp_workers = 4\n"),
+        ),
+    ),
+    responses(
+        (status = 200, body = CheckedChange, description = "The change passed every check of its save that binds nothing, or its save would make no new revision (`unchanged`). The bind of a listener is not checked, so a port in use passes here and the save refuses it", example = json!({"revision": 41, "unchanged": false, "waits_for_restart": ["udp_workers"], "results_owed": false})),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
+        (status = 415, body = Problem, content_type = "application/problem+json", description = "A content type other than `application/json` and `text/plain`"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`), by its key or as the same body without a key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "A setting the server cannot use, with its file, setting and line, as the save refuses it. Where a zone owes a result of a change of records that the save tries first, this and a 409 of the state of a zone carry `\"results_owed\": true`, because the save can answer otherwise"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes wait (`too-many-changes`), or the server is stopping (`stopping`)"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the ledger failed, or reading the credential failed"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+    ),
+)]
+pub(crate) async fn check_node(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    local: auth::FromSocket,
+    client: crate::guard::Client,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds()) {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
+    check_file(&state, &headers, &caller, config::node::FILE, &body).await
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering::SeqCst;
+
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use tadoru_core::Role;
+    use tower::ServiceExt as _;
+
+    use crate::testing::Hold;
+
+    /// Clears the hold of a held write path when the test ends, on a failure too.
+    struct Release(Arc<Hold>);
+
+    impl Drop for Release {
+        fn drop(&mut self) {
+            self.0.held.store(false, SeqCst);
+        }
+    }
+
+    /// A served state whose preflight refuses `max_retries = 7` in both halves, on the socket door.
+    fn refusing() -> (
+        tempfile::TempDir,
+        crate::ApiState,
+        axum::Router,
+        Arc<config::ConfigManager>,
+        Arc<Hold>,
+    ) {
+        let hold = Arc::new(Hold::default());
+        hold.refusing.store(true, SeqCst);
+        let (dir, state, manager, _token, writer) =
+            crate::testing::served_holding(Role::Operator, Arc::clone(&hold));
+        drop(writer);
+        let router = crate::testing::router(state.clone(), crate::Door::Socket);
+        (dir, state, router, manager, hold)
+    }
+
+    /// A request of `method` to `uri` with the test token, `headers` and `body`.
+    fn request(method: &str, uri: &str, headers: &[(&str, &str)], body: &str) -> Request<Body> {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("authorization", format!("Bearer {}", crate::testing::TOKEN));
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        request.body(Body::from(body.to_owned())).unwrap()
+    }
+
+    const JSON: (&str, &str) = ("content-type", "application/json");
+    const TEXT: (&str, &str) = ("content-type", "text/plain; charset=utf-8");
+
+    /// The status and the body of one request.
+    async fn call(router: &axum::Router, request: Request<Body>) -> (StatusCode, String) {
+        let response = router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    fn json(body: &str) -> serde_json::Value {
+        serde_json::from_str(body).unwrap_or_else(|_| panic!("not JSON: {body}"))
+    }
+
+    /// The members of a problem that a dry run and a save share: the identifier of the command
+    /// that a refusal names differs, as a save's row names its own number.
+    fn problem(body: &str) -> serde_json::Value {
+        let mut problem = json(body);
+        let object = problem.as_object_mut().expect("a problem object");
+        object.remove("instance");
+        problem
+    }
+
+    /// What the ledger and the files of the running revision show, which a check must leave.
+    async fn seen(
+        router: &axum::Router,
+        manager: &config::ConfigManager,
+    ) -> (String, usize, Option<u64>) {
+        let (status, revisions) = call(router, request("GET", "/api/revisions", &[], "")).await;
+        assert_eq!(status, StatusCode::OK, "{revisions}");
+        (
+            revisions,
+            manager.audit(0, 10_000).unwrap().len(),
+            manager.generations().current().unwrap(),
+        )
+    }
+
+    /// The dry run says what the save says, for the cases of the Testing table that the routes
+    /// reach: a value out of its range, a refusal of the check half of the preflight (the stand-in
+    /// of a certificate file that does not read, or of `console_listen`), a stale `If-Match`, and
+    /// a good change. Each is checked, then saved. After the check of the good change,
+    /// `/api/revisions` has no new row and the file is the same. The text of the whole file gets
+    /// the answers of the `PUT`.
+    #[tokio::test]
+    async fn the_dry_run_says_what_the_save_says() {
+        let (_dir, _state, router, manager, _hold) = refusing();
+        let stale = {
+            let tag = crate::entity_tag::tag_of_for_tests(&manager, 1);
+            let last = tag.len() - 2;
+            let mut other = tag.into_bytes();
+            other[last] = if other[last] == b'0' { b'1' } else { b'0' };
+            String::from_utf8(other).unwrap()
+        };
+        for (body, headers, status, says) in [
+            (
+                r#"{"max_retries": 11}"#,
+                vec![JSON],
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "max_retries",
+            ),
+            (
+                r#"{"max_retries": 7}"#,
+                vec![JSON],
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "the certificate file does not read",
+            ),
+            (
+                r#"{"max_retries": 5}"#,
+                vec![JSON, ("if-match", stale.as_str())],
+                StatusCode::CONFLICT,
+                "stale-revision",
+            ),
+            (
+                "max_retries = 11\n",
+                vec![TEXT],
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "max_retries",
+            ),
+            (
+                "max_retries = 7\n",
+                vec![TEXT],
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "the certificate file does not read",
+            ),
+        ] {
+            let before = seen(&router, &manager).await;
+            let (checked, check) = call(
+                &router,
+                request("POST", "/api/server/check", &headers, body),
+            )
+            .await;
+            assert_eq!(checked, status, "{body}: {check}");
+            assert!(check.contains(says), "{check}");
+            assert!(
+                seen(&router, &manager).await == before,
+                "the check of {body} recorded something"
+            );
+            let method = if headers.contains(&TEXT) {
+                "PUT"
+            } else {
+                "PATCH"
+            };
+            let (saved, save) = call(&router, request(method, "/api/server", &headers, body)).await;
+            assert_eq!(saved, status, "{body}: {save}");
+            assert_eq!(problem(&check), problem(&save), "{body}");
+        }
+
+        for (headers, body) in [
+            (vec![JSON], r#"{"max_retries": 4}"#),
+            (vec![TEXT], "max_retries = 6\n"),
+        ] {
+            let before = seen(&router, &manager).await;
+            let text = manager.files_of(before.2.unwrap()).unwrap();
+            let (status, check) = call(
+                &router,
+                request("POST", "/api/server/check", &headers, body),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{check}");
+            let answer = json(&check);
+            assert_eq!(answer["revision"], before.2.unwrap(), "{check}");
+            assert_eq!(answer["unchanged"], false, "{check}");
+            assert_eq!(answer["results_owed"], false, "{check}");
+            assert!(answer.get("command").is_none(), "{check}");
+            assert!(
+                seen(&router, &manager).await == before,
+                "the check of {body} recorded a row"
+            );
+            assert!(
+                manager.files_of(before.2.unwrap()).unwrap() == text,
+                "the file moved"
+            );
+            let method = if headers.contains(&TEXT) {
+                "PUT"
+            } else {
+                "PATCH"
+            };
+            let (saved, save) = call(&router, request(method, "/api/server", &headers, body)).await;
+            assert_eq!(saved, StatusCode::OK, "{save}");
+            assert!(json(&save)["revision"].as_u64().unwrap() > before.2.unwrap());
+        }
+
+        // `node.toml` takes its own route, and the change of the same text spends no revision.
+        let (status, check) = call(
+            &router,
+            request("POST", "/api/node/check", &[JSON], r#"{"udp_workers": 3}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{check}");
+        assert_eq!(json(&check)["unchanged"], false, "{check}");
+        let (status, save) = call(
+            &router,
+            request("PATCH", "/api/node", &[JSON], r#"{"udp_workers": 3}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{save}");
+        let (status, again) = call(
+            &router,
+            request("POST", "/api/node/check", &[JSON], r#"{"udp_workers": 3}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{again}");
+        let again = json(&again);
+        assert_eq!(again["unchanged"], true);
+        assert_eq!(again["revision"], json(&save)["revision"]);
+    }
+
+    /// A viewer gets 403, a session without its forgery token gets 403, the socket with no
+    /// credential gets 200, and a TCP door with no credential gets 401. Another content type is
+    /// 415, and a key that does not read is 400, as for the save.
+    #[tokio::test]
+    async fn the_dry_run_has_the_callers_of_the_save() {
+        let (_dir, state, _manager, _token) = crate::testing::served_as(Role::Viewer);
+        let router = crate::testing::router(state.clone(), crate::Door::Socket);
+        let (status, body) = call(
+            &router,
+            request(
+                "POST",
+                "/api/server/check",
+                &[JSON],
+                r#"{"max_retries": 4}"#,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+        // An operator's session, without the forgery token it echoes, and with it.
+        let (_dir, operator_state, _manager, _token) = crate::testing::served_as(Role::Operator);
+        let operators = crate::testing::router(operator_state, crate::Door::Socket);
+        let login = Request::builder()
+            .method("POST")
+            .uri("/api/session")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({"user": "tester", "password": "a long enough passphrase"})
+                    .to_string(),
+            ))
+            .unwrap();
+        let response = operators.clone().oneshot(login).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let jar = response.headers()["set-cookie"]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let identity: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(identity["role"], "operator");
+        let csrf = identity["csrf"].as_str().unwrap().to_owned();
+        let session = |csrf: Option<&str>| {
+            let mut request = Request::builder()
+                .method("POST")
+                .uri("/api/node/check")
+                .header("content-type", "application/json")
+                .header("cookie", &jar);
+            if let Some(csrf) = csrf {
+                request = request.header("x-csrf-token", csrf);
+            }
+            request.body(Body::from(r#"{"udp_workers": 4}"#)).unwrap()
+        };
+        let (status, body) = call(&operators, session(None)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert!(body.contains("forgery-token"), "{body}");
+        let (status, body) = call(&operators, session(Some(&csrf))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        // The kernel's word on the socket, with no credential.
+        for path in ["/api/server/check", "/api/node/check"] {
+            let body = if path.starts_with("/api/server") {
+                r#"{"max_retries": 4}"#
+            } else {
+                r#"{"udp_workers": 4}"#
+            };
+            let mut local = Request::builder()
+                .method("POST")
+                .uri(path)
+                .header("content-type", "application/json")
+                .body(Body::from(body))
+                .unwrap();
+            local.extensions_mut().insert(crate::Local {
+                uid: 998,
+                pid: None,
+            });
+            let (status, answer) = call(&router, local).await;
+            assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+        }
+
+        // A TCP door never carries the kernel's word.
+        let tcp = crate::testing::router(state, crate::Door::Api);
+        let bare = Request::builder()
+            .method("POST")
+            .uri("/api/server/check")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"max_retries": 4}"#))
+            .unwrap();
+        let (status, body) = call(&tcp, bare).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+
+        let (_dir, _state, router, _manager, _hold) = refusing();
+        let (status, body) = call(
+            &router,
+            request(
+                "POST",
+                "/api/server/check",
+                &[("content-type", "application/x-www-form-urlencoded")],
+                "max_retries = 4\n",
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{body}");
+        assert!(body.contains("text/plain"), "{body}");
+        let empty = [JSON, ("idempotency-key", "  ")];
+        let (checked, check) = call(
+            &router,
+            request("POST", "/api/server/check", &empty, r#"{"max_retries": 4}"#),
+        )
+        .await;
+        let (saved, save) = call(
+            &router,
+            request("PATCH", "/api/server", &empty, r#"{"max_retries": 4}"#),
+        )
+        .await;
+        assert_eq!(checked, StatusCode::BAD_REQUEST, "{check}");
+        assert_eq!((checked, problem(&check)), (saved, problem(&save)));
+    }
+
+    /// A dry run with a key answers as the save with that key (DRY-001). A key that names no
+    /// command runs every check, though the change writes what runs, and the save of it makes a
+    /// revision. A key that names an applied change answers with that change, and one that names
+    /// a refused change with that refusal, as the repeat of the save does. A keyed check records
+    /// nothing, so the key stays free for the save.
+    #[tokio::test]
+    async fn a_keyed_dry_run_answers_as_the_keyed_save() {
+        let (_dir, _state, router, manager, _hold) = refusing();
+        let (status, first) = call(
+            &router,
+            request("PATCH", "/api/server", &[JSON], r#"{"max_retries": 4}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{first}");
+        let running = json(&first)["revision"].as_u64().unwrap();
+
+        // Without a key, the same change is unchanged.
+        let (status, keyless) = call(
+            &router,
+            request(
+                "POST",
+                "/api/server/check",
+                &[JSON],
+                r#"{"max_retries": 4}"#,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{keyless}");
+        let keyless = json(&keyless);
+        assert_eq!(keyless["unchanged"], true);
+        assert_eq!(keyless["revision"], running);
+
+        // With a key that names nothing, every check runs, and the key stays free.
+        let keyed = [JSON, ("idempotency-key", "the-form")];
+        let before = seen(&router, &manager).await;
+        let (status, check) = call(
+            &router,
+            request("POST", "/api/server/check", &keyed, r#"{"max_retries": 4}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{check}");
+        let check = json(&check);
+        assert_eq!(check["unchanged"], false);
+        assert_eq!(check["revision"], running);
+        assert!(
+            seen(&router, &manager).await == before,
+            "a keyed check recorded something"
+        );
+        let (status, save) = call(
+            &router,
+            request("PATCH", "/api/server", &keyed, r#"{"max_retries": 4}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{save}");
+        let save = json(&save);
+        assert_eq!(
+            save["revision"],
+            running + 1,
+            "the save of the key made no revision"
+        );
+
+        // The key now names the change: the check and the save answer with it.
+        let (status, check) = call(
+            &router,
+            request("POST", "/api/server/check", &keyed, r#"{"max_retries": 4}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{check}");
+        let (status, again) = call(
+            &router,
+            request("PATCH", "/api/server", &keyed, r#"{"max_retries": 4}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{again}");
+        let (check, again) = (json(&check), json(&again));
+        assert_eq!(again, save, "the repeat of the save answered otherwise");
+        assert_eq!(check["unchanged"], true);
+        assert_eq!(check["revision"], save["revision"]);
+        assert_eq!(check["command"], save["command"]);
+        assert_eq!(check["waits_for_restart"], serde_json::json!([]));
+
+        // A key whose save was refused: the check before it says what the save says, and the
+        // check after it gets the repeat of the refusal, as the save does.
+        let refused = [JSON, ("idempotency-key", "the-bad-one")];
+        let (checked, check) = call(
+            &router,
+            request(
+                "POST",
+                "/api/server/check",
+                &refused,
+                r#"{"max_retries": 11}"#,
+            ),
+        )
+        .await;
+        let (saved, save) = call(
+            &router,
+            request("PATCH", "/api/server", &refused, r#"{"max_retries": 11}"#),
+        )
+        .await;
+        assert_eq!(checked, StatusCode::UNPROCESSABLE_ENTITY, "{check}");
+        assert_eq!((checked, problem(&check)), (saved, problem(&save)));
+        let (checked, check) = call(
+            &router,
+            request(
+                "POST",
+                "/api/server/check",
+                &refused,
+                r#"{"max_retries": 11}"#,
+            ),
+        )
+        .await;
+        let (saved, save) = call(
+            &router,
+            request("PATCH", "/api/server", &refused, r#"{"max_retries": 11}"#),
+        )
+        .await;
+        assert_eq!(checked, StatusCode::CONFLICT, "{check}");
+        assert!(check.contains("already-refused"), "{check}");
+        assert_eq!((checked, problem(&check)), (saved, problem(&save)));
+
+        // The same key with the text of the file is another change, as for the save.
+        let text = [TEXT, ("idempotency-key", "the-form")];
+        let (status, check) = call(
+            &router,
+            request("POST", "/api/server/check", &text, "max_retries = 4\n"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{check}");
+        assert_eq!(json(&check)["unchanged"], false, "{check}");
+    }
+
+    /// Without a key, the repeat of a change that a save refused, the same body against the same
+    /// revision, is the same command, so the check and the save each answer the refusal of the
+    /// ledger: for a setting out of its range, and for a stale `If-Match`.
+    #[tokio::test]
+    async fn a_keyless_repeat_of_a_refused_save_answers_as_the_save() {
+        let (_dir, _state, router, manager, _hold) = refusing();
+        let stale = {
+            let tag = crate::entity_tag::tag_of_for_tests(&manager, 1);
+            let last = tag.len() - 2;
+            let mut other = tag.into_bytes();
+            other[last] = if other[last] == b'0' { b'1' } else { b'0' };
+            String::from_utf8(other).unwrap()
+        };
+        for (headers, body, first) in [
+            (
+                vec![JSON],
+                r#"{"max_retries": 11}"#,
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                vec![JSON, ("if-match", stale.as_str())],
+                r#"{"max_retries": 5}"#,
+                StatusCode::CONFLICT,
+            ),
+        ] {
+            let (status, refused) =
+                call(&router, request("PATCH", "/api/server", &headers, body)).await;
+            assert_eq!(status, first, "{refused}");
+            let before = seen(&router, &manager).await;
+            let (checked, check) = call(
+                &router,
+                request("POST", "/api/server/check", &headers, body),
+            )
+            .await;
+            assert!(
+                seen(&router, &manager).await == before,
+                "the check recorded something"
+            );
+            let (saved, save) =
+                call(&router, request("PATCH", "/api/server", &headers, body)).await;
+            assert_eq!(checked, StatusCode::CONFLICT, "{check}");
+            assert!(check.contains("already-refused"), "{check}");
+            assert_eq!(
+                (checked, problem(&check)),
+                (saved, problem(&save)),
+                "{body}"
+            );
+        }
+    }
+
+    /// A refusal that the try of the save can change carries `"results_owed": true`, and one that
+    /// the try cannot change, such as a stale revision, does not. Without an owed result, no
+    /// refusal carries it.
+    #[tokio::test]
+    async fn a_refusal_says_where_the_save_can_answer_otherwise() {
+        let (_dir, state, _manager, _token) = crate::testing::served();
+        let refusal = || {
+            config::CommandError::Invalid(config::ConfigError::invalid(
+                std::path::Path::new("server.toml"),
+                "max_retries",
+                "is past 10",
+            ))
+        };
+        let read = |response: axum::response::Response| async move {
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            (status, json(&String::from_utf8_lossy(&bytes)))
+        };
+        let (status, owing) = read(super::answer(
+            &state,
+            config::DryRun {
+                outcome: Err(refusal()),
+                results_owed: true,
+            },
+        ))
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(owing["results_owed"], true, "{owing}");
+        assert_eq!(owing["setting"], "max_retries", "{owing}");
+        let (_, plain) = read(super::answer(
+            &state,
+            config::DryRun {
+                outcome: Err(refusal()),
+                results_owed: false,
+            },
+        ))
+        .await;
+        assert!(plain.get("results_owed").is_none(), "{plain}");
+        let stale = config::CommandError::Stale {
+            submitted: "revision 1".into(),
+            current: "2".into(),
+        };
+        let (status, stale) = read(super::answer(
+            &state,
+            config::DryRun {
+                outcome: Err(stale),
+                results_owed: true,
+            },
+        ))
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(stale.get("results_owed").is_none(), "{stale}");
+    }
+
+    /// A check that waits past the write timeout answers 503 `still-checking`, and one that finds
+    /// every place among the changes taken answers 503 `too-many-changes`. Neither records
+    /// anything.
+    #[tokio::test(start_paused = true)]
+    async fn a_held_write_path_answers_still_checking() {
+        let (_dir, state, router, manager, hold) = refusing();
+        let _release = Release(Arc::clone(&hold));
+        let entered = hold.entered.load(SeqCst);
+        hold.held.store(true, SeqCst);
+        let save = {
+            let router = router.clone();
+            tokio::spawn(async move {
+                call(
+                    &router,
+                    request("PATCH", "/api/server", &[JSON], r#"{"max_retries": 4}"#),
+                )
+                .await
+            })
+        };
+        for _ in 0..5000 {
+            if hold.entered.load(SeqCst) > entered {
+                break;
+            }
+            tokio::task::yield_now().await;
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(
+            hold.entered.load(SeqCst) > entered,
+            "the save never held the write path"
+        );
+        let rows = manager.audit(0, 10_000).unwrap().len();
+        let check = {
+            let router = router.clone();
+            tokio::spawn(async move {
+                call(
+                    &router,
+                    request(
+                        "POST",
+                        "/api/server/check",
+                        &[JSON],
+                        r#"{"max_retries": 5}"#,
+                    ),
+                )
+                .await
+            })
+        };
+        for _ in 0..100 {
+            if check.is_finished() {
+                break;
+            }
+            tokio::time::advance(std::time::Duration::from_secs(1)).await;
+            tokio::task::yield_now().await;
+        }
+        let (status, body) = check.await.unwrap();
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert!(body.contains("still-checking"), "{body}");
+        hold.held.store(false, SeqCst);
+        let (status, body) = save.await.unwrap();
+        assert!(
+            status == StatusCode::OK || status == StatusCode::SERVICE_UNAVAILABLE,
+            "{body}"
+        );
+
+        let _all = state
+            .writing
+            .clone()
+            .acquire_many_owned(u32::try_from(crate::WRITING_AT_ONCE).unwrap())
+            .await
+            .unwrap();
+        let (status, body) = call(
+            &router,
+            request(
+                "POST",
+                "/api/server/check",
+                &[JSON],
+                r#"{"max_retries": 5}"#,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert!(body.contains("too-many-changes"), "{body}");
+        // The save's own row, and none of a check.
+        assert!(manager.audit(0, 10_000).unwrap().len() <= rows + 1);
+    }
+
+    /// The document gives both routes both bodies and the answer of a dry run.
+    #[test]
+    fn the_document_gives_both_bodies_and_the_answer() {
+        let document =
+            serde_json::to_value(<crate::routes::ApiDoc as utoipa::OpenApi>::openapi()).unwrap();
+        for path in ["/api/server/check", "/api/node/check"] {
+            let post = &document["paths"][path]["post"];
+            let content = &post["requestBody"]["content"];
+            assert!(
+                content.get("application/json").is_some(),
+                "{path}: {content}"
+            );
+            assert_eq!(
+                content["text/plain"]["schema"]["type"], "string",
+                "{path}: {content}"
+            );
+            let answer = &post["responses"]["200"]["content"]["application/json"]["schema"];
+            assert_eq!(
+                answer["$ref"], "#/components/schemas/CheckedChange",
+                "{path}"
+            );
+            for status in [
+                "400", "401", "403", "409", "415", "422", "429", "500", "503",
+            ] {
+                assert!(post["responses"].get(status).is_some(), "{path}: {status}");
+            }
+        }
+        let schema = &document["components"]["schemas"]["CheckedChange"];
+        let mut required: Vec<_> = schema["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|name| name.as_str().unwrap())
+            .collect();
+        required.sort_unstable();
+        assert_eq!(required, ["results_owed", "unchanged", "waits_for_restart"]);
+    }
+}

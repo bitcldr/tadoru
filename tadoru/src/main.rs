@@ -4129,7 +4129,8 @@ mod tests {
         let missing = dir.path().join("missing.pem");
         let unreadable = || node("certificate", node_naming(first, &missing, &missing));
         let checked = manager
-            .check(&unreadable(), 200)
+            .check(&unreadable(), true, 200)
+            .outcome
             .expect_err("a certificate file that does not read")
             .to_string();
         assert!(checked.contains("tls_certificate_file"), "{checked}");
@@ -4150,7 +4151,7 @@ mod tests {
             );
             node("console", text)
         };
-        let checked = manager.check(&with_console(), 250);
+        let checked = manager.check(&with_console(), true, 250).outcome;
         let saved = manager.submit(with_console(), 250);
         #[cfg(not(feature = "console"))]
         {
@@ -4176,7 +4177,7 @@ mod tests {
         let holder = std::net::TcpListener::bind(held_port).unwrap();
         let listening = || node("held", format!("listen = [\"{first}\", \"{held_port}\"]\n"));
         // A bind of the held port would refuse, so a pass is a dry run that bound nothing.
-        let checked = manager.check(&listening(), 300);
+        let checked = manager.check(&listening(), true, 300).outcome;
         assert!(
             matches!(checked, Ok(config::CheckedChange::Passed { .. })),
             "{checked:?}"
