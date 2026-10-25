@@ -2508,9 +2508,11 @@ impl ConfigManager {
     /// replay of the start left it at its files, where the check of a remake read its missing
     /// journal as lost or the remake failed (ADR-079), or where it holds a head of an earlier
     /// revision than the one of `snapshot`, from an update of this process or from the replay of the
-    /// start. After such a head a generation served the zone from its files, and the zone takes no
-    /// update until the next start replays its journal. A zone whose append or publish did not
-    /// settle is [`ZoneState::Unsettled`]. The first source that names a zone gives its reason, in
+    /// start, and that revision does not mark it at that head as base and head. After such a head
+    /// a generation served the zone from its files, and the zone takes no update until the next
+    /// start replays its journal. Marks at the head, as after a checkpoint or a thaw, say that the
+    /// files hold every transaction, so the zone takes updates and is not named. A zone whose
+    /// append or publish did not settle is [`ZoneState::Unsettled`]. The first source that names a zone gives its reason, in
     /// that order. A record that cannot be read names no listed zone, and the log says so. A zone
     /// that `bound` accepts, or whose check of a remake passes, leaves the reasons of the start and
     /// of a remake.
@@ -2519,10 +2521,21 @@ impl ConfigManager {
         snapshot: &crate::live::Snapshot,
     ) -> Vec<(zone::ZoneId, ZoneState, Arc<str>)> {
         // A record that cannot be read names no listed zone and is logged, so the health report
-        // still answers.
-        let listed = match self.listed_at_files(snapshot.revision, false) {
-            Ok(Some(listed)) => listed,
-            Ok(None) => Vec::new(),
+        // still answers. It is read once, for the listing and for the marks at the heads, and one
+        // that does not read marks no zone at its head, the safe side.
+        let read = self
+            .recorded_generation(snapshot.revision)
+            .and_then(|record| {
+                record
+                    .map(|record| {
+                        let listed = self.listed_in(&record, snapshot.revision, false)?;
+                        Ok((listed, marked_at_head(&record)))
+                    })
+                    .transpose()
+            });
+        let (listed, at_head) = match read {
+            Ok(Some(read)) => read,
+            Ok(None) => (Vec::new(), MarkedAtHead::new()),
             Err(error) => {
                 tracing::warn!(
                     %error,
@@ -2530,25 +2543,22 @@ impl ConfigManager {
                     "the record of the revision cannot be read, so the health report names no \
                      zone that it lists"
                 );
-                Vec::new()
+                (Vec::new(), MarkedAtHead::new())
             }
         };
-        self.states_of(snapshot, &listed)
+        self.states_of(snapshot, &listed, &at_head)
     }
 
-    /// Each zone that the record of `revision` lists as unmarked and that has no anchor, the last
-    /// remake made under the revision (ADR-079), with the reason that names it at its files.
-    /// `None` where no record of the revision reads: no row, no record in it, or a record of
-    /// another revision. With `strict`, a chain of a listed zone that the ledger cannot give is an
-    /// error, and without it a warning, and the zone counts as at its files.
-    pub(super) fn listed_at_files(
+    /// Each zone that `record`, the record of `revision`, lists as unmarked and that has no
+    /// anchor, the last remake made under the revision (ADR-079), with the reason that names it at
+    /// its files. With `strict`, a chain of a listed zone that the ledger cannot give is an error,
+    /// and without it a warning, and the zone counts as at its files.
+    pub(super) fn listed_in(
         &self,
+        record: &crate::ConfigGeneration,
         revision: u64,
         strict: bool,
-    ) -> Result<Option<AtFiles>, CommandError> {
-        let Some(record) = self.recorded_generation(revision)? else {
-            return Ok(None);
-        };
+    ) -> Result<AtFiles, CommandError> {
         let mut listed = Vec::new();
         for zone in &record.unmarked {
             let Ok(id) = zone::ZoneId::new(zone) else {
@@ -2576,11 +2586,11 @@ impl ConfigManager {
                 ));
             }
         }
-        Ok(Some(listed))
+        Ok(listed)
     }
 
     /// Whether the record of `revision` lists zone `id` at its files with no anchor, as
-    /// [`ConfigManager::listed_at_files`] reads it for every zone, or `None` where the record does
+    /// [`ConfigManager::listed_in`] reads it for every zone, or `None` where the record does
     /// not read. The chain of `id` alone is read, so a listed zone whose chain the ledger cannot
     /// give holds back no other zone. An error where the ledger cannot say for `id`.
     pub(super) fn listed_unanchored(
@@ -2599,11 +2609,13 @@ impl ConfigManager {
     }
 
     /// The states of [`ConfigManager::zone_states`], with `listed` as the zones that the record of
-    /// the revision lists at their files ([`ConfigManager::listed_at_files`]).
+    /// the revision lists at their files ([`ConfigManager::listed_in`]), and `at_head` as
+    /// the zones that it marks at one place as base and head ([`marked_at_head`]).
     pub(super) fn states_of(
         &self,
         snapshot: &crate::live::Snapshot,
         listed: &[(zone::ZoneId, Arc<str>)],
+        at_head: &MarkedAtHead,
     ) -> Vec<(zone::ZoneId, ZoneState, Arc<str>)> {
         // By key, so the cost grows with the zones and the log of their count: the view builds
         // these at each change (`command/view.rs`). Review found a scan of the zones per zone.
@@ -2662,19 +2674,35 @@ impl ConfigManager {
         for (id, owes) in &owed {
             name(id, ZoneState::Unsettled, Arc::from(owes.as_str()));
         }
-        let heads: Vec<(zone::ZoneId, bool)> = self
+        let mut earlier: Vec<(zone::ZoneId, state::JournalPlace)> = Vec::new();
+        let mut heads: Vec<(zone::ZoneId, bool)> = self
             .heads
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
             .filter_map(|(id, head)| match head {
-                Head::At { revision, .. } if *revision < snapshot.revision => {
-                    Some((id.clone(), false))
+                Head::At {
+                    revision, place, ..
+                } if *revision < snapshot.revision => {
+                    earlier.push((id.clone(), *place));
+                    None
                 }
                 Head::Unsettled { .. } => Some((id.clone(), true)),
                 Head::At { .. } => None,
             })
             .collect();
+        // A head of an earlier revision names the zone at its files only where the files of the
+        // revision can lack its transactions. Where the revision marks the zone at that head as
+        // base and head, and lists it not, as after a checkpoint or a thaw, its files hold every
+        // transaction, and `bound` takes the next update. A server named such a zone at its files,
+        // after a checkpoint of the tick and a generation of another zone, while it took updates.
+        // Each zone is found by its key in `at_head`, and a record that did not read marks none.
+        heads.extend(
+            earlier
+                .iter()
+                .filter(|(id, place)| at_head.get(id) != Some(place))
+                .map(|(id, _)| (id.clone(), false)),
+        );
         for (id, unsettled) in &heads {
             let (state, reason) = match unsettled {
                 false => (
@@ -4443,6 +4471,34 @@ pub enum ZoneState {
 
 /// Zones at their files, each with the reason.
 pub(super) type AtFiles = Vec<(zone::ZoneId, Arc<str>)>;
+
+/// Each zone that a record marks at one place as both base and head, and does not list, with that
+/// place, by id ([`marked_at_head`]).
+pub(super) type MarkedAtHead = std::collections::HashMap<zone::ZoneId, state::JournalPlace>;
+
+/// The zones that `record` marks at one place as both base and head, as a checkpoint or a thaw
+/// marks them, and does not list as unmarked. The files of such a zone hold its journal up to that
+/// place, so a head of an earlier revision at that place does not name the zone at its files
+/// ([`ConfigManager::zone_states`]). Built once per record, so each zone is found by its key.
+pub(super) fn marked_at_head(record: &crate::ConfigGeneration) -> MarkedAtHead {
+    let unmarked: std::collections::HashSet<&str> =
+        record.unmarked.iter().map(String::as_str).collect();
+    record
+        .journals
+        .iter()
+        .filter(|marks| marks.base == marks.head && !unmarked.contains(marks.zone.as_str()))
+        .filter_map(|marks| {
+            let id = zone::ZoneId::new(&marks.zone).ok()?;
+            Some((
+                id,
+                state::JournalPlace {
+                    journal: marks.head.journal,
+                    sequence: marks.head.sequence,
+                },
+            ))
+        })
+        .collect()
+}
 
 /// What the start did with the journal of each zone (`ConfigManager::replay_and_publish`).
 #[derive(Debug, Default)]
@@ -23936,6 +23992,109 @@ pub(super) mod tests {
         assert!(manager.zone_states(&live.snapshot()).is_empty());
         let older = super::super::tests::served_of(&manager, first);
         assert!(manager.zone_states(&older).is_empty());
+    }
+
+    /// A head of an earlier revision is named at its files unless the record of the revision marks
+    /// the zone at the place of that head as both base and head, and does not list it. Each case
+    /// changes one part of the record of a checkpoint and the generation after it.
+    #[test]
+    fn only_marks_at_the_head_unlisted_leave_an_earlier_head_unnamed() {
+        let (_dir, manager, live) = serving();
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        manager
+            .checkpoint(&example_test(), ChangeOrigin::Filesystem, 210)
+            .unwrap();
+        generation(&manager, "note", note(), 250);
+        let snapshot = live.snapshot();
+        let record = manager
+            .recorded_generation(snapshot.revision)
+            .unwrap()
+            .unwrap();
+        let named = |record: &crate::ConfigGeneration| {
+            manager
+                .states_of(&snapshot, &[], &marked_at_head(record))
+                .into_iter()
+                .any(|(id, state, _)| id == example_test() && state == ZoneState::AtFiles)
+        };
+        fn marks(record: &mut crate::ConfigGeneration) -> &mut crate::generation::ZoneMarks {
+            record
+                .journals
+                .iter_mut()
+                .find(|marks| marks.zone == "example-test")
+                .unwrap()
+        }
+        assert!(
+            !named(&record),
+            "the marks of the checkpoint are at the head"
+        );
+        // Base and head at one place, another sequence than the head's.
+        let mut elsewhere = record.clone();
+        let at = marks(&mut elsewhere);
+        at.head.sequence += 1;
+        at.base = at.head;
+        assert!(named(&elsewhere), "marks at another sequence");
+        // Base and head at one place, in another journal than the head's.
+        let mut other_journal = record.clone();
+        let at = marks(&mut other_journal);
+        at.head.journal = [0xff; 16];
+        at.base = at.head;
+        assert!(named(&other_journal), "marks in another journal");
+        // The head at the place of the head, and a base before it.
+        let mut apart = record.clone();
+        marks(&mut apart).base.sequence = 0;
+        assert!(named(&apart), "a base before the head");
+        // The marks at the head, and the zone listed as unmarked.
+        let mut listed = record.clone();
+        listed.unmarked.push("example-test".into());
+        assert!(named(&listed), "a listed zone");
+    }
+
+    /// A checkpoint of the tick after updates, then generations that change another zone alone:
+    /// the files of the checkpoint hold every transaction, so the next update is taken, and the
+    /// states do not name the zone at its files. A later update past the checkpoint, then a
+    /// generation of its files alone, names it again. Found on a server whose health named a zone
+    /// at its files that then took the next change of records.
+    #[test]
+    fn a_checkpoint_then_another_zones_generation_leaves_the_zone_taking_updates() {
+        let (_dir, manager, live) = serving();
+        add_other(&manager);
+        // Past one transaction the zone is due, so the tick checkpoints it, as on the server.
+        manager.set_checkpoint_limits_for_tests(1, u64::MAX);
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        manager
+            .submit_update(command("u2", add("b", 2)), 201)
+            .unwrap();
+        let ran = manager.run_one_due_checkpoint(210, std::time::Instant::now(), false);
+        assert!(
+            matches!(&ran, Some((zone, Ok(super::super::Checkpointed::Made(_)))) if *zone == example_test()),
+            "{ran:?}"
+        );
+        let other_meta = |on: bool| Payload::ReplaceFile {
+            path: std::path::PathBuf::from("zones/other-test/zone.toml"),
+            content: format!("enabled = {on}\n{}", meta("other.test")),
+        };
+        generation(&manager, "off", other_meta(false), 250);
+        generation(&manager, "on", other_meta(true), 260);
+        let states = manager.zone_states(&live.snapshot());
+        assert!(states.is_empty(), "{states:?}");
+        manager
+            .submit_update(command("u3", add("c", 3)), 300)
+            .unwrap();
+        assert!(manager.zone_states(&live.snapshot()).is_empty());
+        // Past the checkpoint, a generation of the files alone lacks u3, so it names the zone.
+        generation_of_files(&manager, "note", note(), 310);
+        let states = manager.zone_states(&live.snapshot());
+        assert_eq!(states.len(), 1, "{states:?}");
+        assert_eq!(states[0].1, ZoneState::AtFiles);
+        assert!(
+            states[0].2.contains("a change of the configuration served"),
+            "{}",
+            states[0].2
+        );
     }
 
     /// An append whose publish did not return leaves a head `Unsettled`: the zone takes no
