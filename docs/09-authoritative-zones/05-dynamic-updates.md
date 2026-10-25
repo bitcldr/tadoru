@@ -1300,7 +1300,12 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   - A bad frame at or below the floor is refused and names the remake. So is a point below the
     floor. A point past the last good frame is refused. The refusal names the bad frame, the last
     whole frame, or the base where no frame is whole. It names no remake, because a lower point can
-    still take the cut.
+    still take the cut. A point past `i64::MAX`, the highest sequence that the ledger records, is
+    refused before the command says anything, and the refusal names `--at` and the remake.
+    `Journal::append` writes no frame past that sequence, but the copy of a cut keeps the frames
+    as the file holds them, so the ledger would refuse such a cut at each run (plan pass
+    CBP-002). The base needs no check of its own: the file holds the floor, and the ledger or the
+    record of a revision holds the floor as an `i64`.
   - The cut keeps the header base and checksum of the file, which the floor can be above. The count
     of transactions gone is the highest known pair that counts for the current journal, less the
     point. The pairs are those of the lost rule and the last whole frame. The cut drops the whole

@@ -171,7 +171,7 @@ the design of each stays in `05-dynamic-updates.md`.
       one octet past the bound is refused and one at it is written, and the bound comes back after
       the closure, nested or after a panic. A bound past `MAX_FRAME` gives `MAX_FRAME` (plan pass
       CBP-006).
-- [ ] A cut that keeps a frame past `MAX_FRAME`, 2 of 7: the cut refuses a point past `i64::MAX`,
+- [x] A cut that keeps a frame past `MAX_FRAME`, 2 of 7: the cut refuses a point past `i64::MAX`,
       the highest sequence that the ledger records, before it says anything. The copy of 3 of 7
       drops the check of `Journal::append`, so the ledger would refuse such a cut at each run (plan
       pass CBP-002). The base needs no check of its own: the file holds the floor, and the ledger
