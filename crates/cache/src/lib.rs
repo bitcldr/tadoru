@@ -350,6 +350,10 @@ pub struct NameEntry {
     /// (`06-advanced-cache/01-serve-stale.md`). A `Vec`, because a name holds one or two at most
     /// and an empty one allocates nothing.
     failures: Vec<(RecordType, Cached)>,
+    /// How many types the allocation of `types` holds before it must resize, kept as the shard
+    /// keeps the slots of its map (`shard.rs`). A tombstone lowers the capacity of the map and
+    /// frees nothing, so the capacity alone counted the entry short.
+    type_slots: usize,
 }
 
 impl NameEntry {
@@ -438,6 +442,7 @@ impl NameEntry {
                 asked: AtomicBool::new(false),
             },
         );
+        self.type_slots = self.type_slots.max(self.types.capacity());
     }
 
     /// Store the fact that one question could not be answered.
@@ -610,6 +615,7 @@ impl NameEntry {
         match slot {
             Some(rtype) => {
                 self.types.insert(rtype, cached);
+                self.type_slots = self.type_slots.max(self.types.capacity());
             }
             None => self.denial = Some(cached),
         }
@@ -660,7 +666,19 @@ impl NameEntry {
     /// about the name, so it has no window and goes where its own lifetime ends.
     fn expire(&mut self, now: Instant, window: Duration) {
         let kept = |entry: &Cached| entry.within(now, window);
+        let before = self.types.len();
         self.types.retain(|_, entry| kept(entry));
+        // A removal can leave a tombstone, and a map with tombstones and no slot left grows at its
+        // next insert with no type more. A map of a few types is cheap to move, so it is moved
+        // into a new one of the same size, which has none.
+        if self.types.len() < before && self.types.capacity() < self.type_slots {
+            let old = std::mem::take(&mut self.types);
+            let mut types =
+                HashMap::with_capacity_and_hasher(self.type_slots, old.hasher().clone());
+            types.extend(old);
+            self.types = types;
+            self.type_slots = self.types.capacity();
+        }
         self.denial.take_if(|entry| !kept(entry));
         self.failures.retain(|(_, entry)| entry.is_live(now));
     }
@@ -788,8 +806,10 @@ impl NameEntry {
         self.types.contains_key(&rtype)
     }
 
+    /// What this name occupies: its type map at every bucket it holds, its failure list, and what
+    /// each value owns. A function of the entry alone, so the reads before and after a write agree.
     fn heap_size(&self) -> usize {
-        self.types.capacity() * (size_of::<RecordType>() + size_of::<Cached>())
+        shard::map_bytes::<RecordType, Cached>(self.type_slots.max(self.types.capacity()))
             + self.failures.capacity() * size_of::<(RecordType, Cached)>()
             + self
                 .types
@@ -6679,6 +6699,288 @@ mod tests {
                 key_of(&forward()).heap_size(),
                 key_of(&shared()).heap_size() + suffix().wire_len()
             );
+        }
+    }
+
+    /// The map of a shard: what it is counted at, and when it grows.
+    mod table {
+        use super::*;
+
+        /// One shard at `bytes`, for tests that read the map of that shard.
+        fn one_shard(bytes: usize) -> Cache {
+            Cache::with_shards(1, TtlLimits::default(), StaleLimits::OFF, bytes)
+        }
+
+        /// A short name, so that the bytes of a shard allow more names than its map has slots.
+        fn short(n: usize) -> Vec<u8> {
+            let label = format!("n{n}");
+            let mut wire = vec![u8::try_from(label.len()).unwrap_or(u8::MAX)];
+            wire.extend_from_slice(label.as_bytes());
+            wire.push(0);
+            wire
+        }
+
+        /// Ask for a name `times` times and store it, as a query does. Returns whether it was kept.
+        fn churn(cache: &Cache, wire: &[u8], times: usize, now: Instant) -> bool {
+            let key = key(wire);
+            for _ in 0..times {
+                cache.record(&key);
+            }
+            cache.insert(
+                Generation::INITIAL,
+                addresses(wire, 3_600, 1),
+                Kept::UNCHECKED,
+                now,
+            )
+        }
+
+        /// The floor under what a shard's map occupies: the most slots its capacity has shown
+        /// since the map last shrank. A removal can lower the capacity, but it frees nothing.
+        struct Floor(usize);
+
+        impl Floor {
+            fn read(&mut self, cache: &Cache) {
+                let shard = reading(&cache.shards[0]);
+                self.0 = self.0.max(shard.map_capacity());
+                assert!(
+                    shard.accounted_bytes() >= shard.entry_bytes() + self.0 * shard::SLOT,
+                    "the shard counts {} bytes, and its map alone holds {} slots of {} bytes",
+                    shard.accounted_bytes(),
+                    self.0,
+                    shard::SLOT
+                );
+                assert!(shard.accounted_bytes() <= shard.budget());
+            }
+        }
+
+        /// The map is counted at every slot it holds, tombstones included, after every write of
+        /// a churn that evicts one name for each one it admits, and again after the budget
+        /// shrinks. The count read the capacity of the map, which fell by one at each tombstone
+        /// while the allocation stayed.
+        #[test]
+        fn the_map_is_counted_at_every_slot_it_holds() {
+            let cache = one_shard(Cache::MIN_SHARD_BYTES);
+            let now = Instant::now();
+            let mut floor = Floor(0);
+            for n in 0..3_000 {
+                churn(&cache, &host(n), 3, now);
+                floor.read(&cache);
+            }
+            cache.reload(
+                TtlLimits::default(),
+                StaleLimits::OFF,
+                4 * Cache::MIN_SHARD_BYTES,
+            );
+            // A new budget hands the spare slots back, so the floor starts again from what the
+            // map holds.
+            floor = Floor(0);
+            for n in 3_000..3_500 {
+                churn(&cache, &host(n), 3, now);
+                floor.read(&cache);
+            }
+            cache.reload(
+                TtlLimits::default(),
+                StaleLimits::OFF,
+                Cache::MIN_SHARD_BYTES,
+            );
+            floor = Floor(0);
+            for n in 3_500..6_500 {
+                churn(&cache, &host(n), 3, now);
+                floor.read(&cache);
+            }
+        }
+
+        /// A shard at the floor keeps its names while it churns. Its map doubled once a
+        /// tombstone took the last free slot, and eviction then took two thirds of the names to
+        /// pay for the doubled map, for good.
+        #[test]
+        fn a_shard_keeps_its_names_while_it_churns() {
+            let cache = one_shard(Cache::MIN_SHARD_BYTES);
+            let now = Instant::now();
+            let mut filled = 0;
+            for n in 0..200 {
+                churn(&cache, &host(n), 3, now);
+                filled = filled.max(cache.len());
+            }
+            assert!(filled >= 25, "the shard filled to {filled} names");
+            for n in 200..5_000 {
+                churn(&cache, &host(n), 3, now);
+                assert!(
+                    cache.len() * 10 >= filled * 9,
+                    "after {n} names the shard holds {} of the {filled} it filled to",
+                    cache.len()
+                );
+            }
+        }
+
+        /// The map is counted at its buckets, and not at the names it can still take: a map
+        /// for 56 names has 64 buckets, and one for 112 has 128. A removal leaves the count
+        /// alone, because it frees nothing.
+        #[test]
+        fn a_map_is_counted_at_its_buckets() {
+            let cache = one_shard(Cache::DEFAULT_BYTES);
+            let now = Instant::now();
+            let counted = || reading(&cache.shards[0]).counted_map_bytes();
+            for n in 0..30 {
+                assert!(churn(&cache, &host(n), 1, now));
+            }
+            assert_eq!(reading(&cache.shards[0]).map_capacity(), 56);
+            // Each bucket holds a slot and a control byte, and a group of control bytes follows.
+            assert_eq!(counted(), 64 * (shard::SLOT + 1) + 16);
+            for n in 0..20 {
+                let flushed = cache.flush(&tadoru_core::cached::Flush::Name(name(&host(n))));
+                assert_eq!(flushed.answers, 1);
+            }
+            assert_eq!(counted(), 64 * (shard::SLOT + 1) + 16);
+            for n in 30..80 {
+                assert!(churn(&cache, &host(n), 1, now));
+            }
+            assert_eq!(cache.len(), 60);
+            assert_eq!(counted(), 128 * (shard::SLOT + 1) + 16);
+        }
+
+        /// A name's type map is counted at every slot it held, after its types expire and a
+        /// write sweeps them out, and the sweep leaves no tombstone to grow the map. The count
+        /// read the capacity of the map, which a tombstone lowers while the allocation stays.
+        #[test]
+        fn a_name_counts_its_type_map_at_every_slot_it_held() {
+            let cache = one_shard(Cache::DEFAULT_BYTES);
+            let now = Instant::now();
+            // Whether a removal leaves a tombstone depends on where the seed of each map puts the
+            // types, so ten names, each with a map of its own seed.
+            for name in 0..10 {
+                let wire = host(name);
+                let mut floor = 0;
+                let read = |floor: &mut usize| {
+                    let shard = reading(&cache.shards[0]);
+                    let entry = shard.entry(&key(&wire)).expect("the name is held");
+                    *floor = (*floor).max(entry.types.capacity());
+                    let values: usize = entry
+                        .types
+                        .values()
+                        .chain(entry.denial.as_ref())
+                        .map(Cached::heap_size)
+                        .sum();
+                    let slot = size_of::<(RecordType, Cached)>();
+                    assert!(
+                        entry.heap_size() >= values + *floor * slot,
+                        "the name counts {} bytes, its values {values}, and its map held {} slots",
+                        entry.heap_size(),
+                        *floor
+                    );
+                };
+                for n in 0..28 {
+                    assert!(deny_type(
+                        &cache,
+                        &wire,
+                        RecordType::new(65_280 + n),
+                        1,
+                        now
+                    ));
+                    read(&mut floor);
+                }
+                assert_eq!(floor, 28);
+                let later = now + Duration::from_secs(2);
+                assert!(cache.insert(
+                    Generation::INITIAL,
+                    addresses(&wire, 300, 1),
+                    Kept::UNCHECKED,
+                    later
+                ));
+                read(&mut floor);
+                // The address and 27 new types fill the 28 slots again. The sweep moved the types
+                // into a map with no tombstone, so they fit without a resize.
+                for n in 0..27 {
+                    assert!(deny_type(
+                        &cache,
+                        &wire,
+                        RecordType::new(65_000 + n),
+                        1,
+                        later
+                    ));
+                    read(&mut floor);
+                }
+                assert_eq!(floor, 28, "the map grew for its tombstones");
+            }
+        }
+
+        /// std's table holds seven of each eight buckets, and one less than the count under
+        /// eight. The count of the map reads its buckets from that.
+        #[test]
+        fn the_std_table_holds_seven_of_eight_buckets() {
+            for (asked, slots) in [(1, 3), (4, 7), (8, 14), (29, 56), (57, 112)] {
+                let map: HashMap<u64, u64> = HashMap::with_capacity(asked);
+                assert_eq!(map.capacity(), slots, "a map for {asked}");
+            }
+        }
+
+        /// Where the bytes allow more names than the map has slots, and the doubled map does not
+        /// fit, the map is full: it keeps its size and the names it has, and a newcomer needs the
+        /// place of a name it was asked for more often than. Where the doubled map fits, the
+        /// same fill grows the map and keeps more names.
+        #[test]
+        fn a_map_too_dear_to_grow_is_full() {
+            let now = Instant::now();
+            let fill = |cache: &Cache| {
+                for n in 0..200 {
+                    churn(cache, &short(n), 3, now);
+                }
+            };
+
+            let roomy = one_shard(96 * 1024);
+            fill(&roomy);
+            assert!(roomy.len() > 49, "the roomy shard holds {}", roomy.len());
+
+            let cache = one_shard(56 * 1024);
+            fill(&cache);
+            // A map of 64 buckets holds 56 names, and the shard leaves an eighth of them free.
+            assert_eq!(cache.len(), 49);
+            assert!(reading(&cache.shards[0]).map_capacity() <= 56);
+            let residents: Vec<Vec<u8>> = (0..200)
+                .map(short)
+                .filter(|wire| cache.get(&key(wire), RecordType::A, now).is_some())
+                .collect();
+            for wire in &residents {
+                for _ in 0..10 {
+                    cache.record(&key(wire));
+                }
+            }
+
+            // The bytes fit, so what refuses a name asked for once is the map.
+            let once = (200..400)
+                .map(short)
+                .find(|wire| cache.times_asked(&key(wire)) == 0)
+                .expect("a name with no count yet");
+            cache.record(&key(&once));
+            let pricing = cache.pricing(Generation::INITIAL, &addresses(&once, 3_600, 1));
+            assert!(
+                pricing.accounted + pricing.cost <= pricing.budget,
+                "{pricing:?}"
+            );
+            assert!(pricing.asks_the_rule(), "{pricing:?}");
+            assert!(
+                !churn(&cache, &once, 0, now),
+                "a name asked for once took a place"
+            );
+            assert_eq!(cache.len(), 49);
+
+            let wanted = short(401);
+            let warmest = || {
+                residents
+                    .iter()
+                    .map(|wire| cache.times_asked(&key(wire)))
+                    .max()
+                    .unwrap_or(0)
+            };
+            while cache.times_asked(&key(&wanted)) <= warmest() {
+                cache.record(&key(&wanted));
+            }
+            assert!(
+                churn(&cache, &wanted, 0, now),
+                "the wanted name found no place"
+            );
+            assert_eq!(cache.len(), 49);
+            assert!(reading(&cache.shards[0]).map_capacity() <= 56);
         }
     }
 }
