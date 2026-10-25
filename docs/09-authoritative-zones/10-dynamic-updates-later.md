@@ -138,7 +138,7 @@ the design of each stays in `05-dynamic-updates.md`.
       lock, and the frames of the last append under it. After the rename it checks that
       `updates.jnl` is that file, with its length and its header, and only then moves the head
       (ADR-151 point 4 step 6).
-- [ ] The decoded size, 1 of 5: the reader checks the form of a frame record by record (ADR-171).
+- [x] The decoded size, 1 of 5: the reader checks the form of a frame record by record (ADR-171).
       It reads each record from its own octets and writes it again into a small buffer of its own.
       Then it compares the two, so no reader writes a whole frame again. Every frame reads, or is
       damage of the same kind, as before. Tests of each kind of damage behind two faults, and of a
