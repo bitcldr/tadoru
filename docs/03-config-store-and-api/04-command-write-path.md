@@ -264,8 +264,8 @@ empty file:
 - A `Set` starts from empty text. The file joins the generation with the scope of its name.
 - A `ReplaceFile` adds the file.
 - An `Unset` is no change. Every setting is at its default already, and no file joins. It gets the
-  refusals of the present file: a key that `blocking.toml` does not take is refused. An unknown key
-  of `clients.toml` passes on both, until that file has its rules.
+  refusals of the present file: a key that `blocking.toml` or `clients.toml` does not take is
+  refused.
 - `CreateFile` and `DeleteFile` keep their rules.
 
 Every other path that the generation does not hold is still refused. A zone file still needs

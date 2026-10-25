@@ -165,6 +165,16 @@ does not copy its number:
   description says the rest. Task 2 of `05-blocking-and-clients.md` gave every other property of
   `raw::Blocking` its rule: `mode` reads the const `MODES`, which the check reads too, and
   `source`, `block`, `allow` and `regex` are arrays of tables whose entries have their own rules.
+- `clients::RULES` for `clients.toml`, the work of task 3 of `05-blocking-and-clients.md`:
+  `client` with `Limit::Tables(MAX_CLIENTS)` and `group` with `Limit::Tables(MAX_GROUPS)`, and
+  `raw::Client::RULES` and `raw::Group::RULES` for one entry of each. A name of a client and of a
+  group has the length of `ClientName::MAX` and `Pattern(ID_PATTERN)`, and `mode` and
+  `private_relay` of a group read `MODES` and `RELAY` of `blocking.rs`. The count of groups holds
+  `default` whether the file writes it, so `group` takes the 64 that a file can write, and a file
+  that leaves `default` out holds 63 others: the description says so. A rule of 63 refuses a file
+  of 64 with `default` among them, which loads. The 64 selectors of a client are counted across
+  `addresses`, `subnets` and `arrived_on`, so each list has `MostItems(MAX_SELECTORS)` alone and
+  the description says the rest.
 
 A `Pattern` is written only where the check is a pattern, such as `name`. An address or a URL keeps
 its rule in its check and its description. A pattern for an IPv6 address with a port is a second
@@ -181,32 +191,35 @@ of their own. So there is one list of ranges, not two.
 Every setting has a rule, with no limit where no keyword applies. A test compares the keys of each
 table with the properties of the schema of its raw type, both ways. It covers `Server::RULES`,
 `zone_defaults::RULES`, `Forward::RULES`, `NegativeTrustAnchor::RULES`, `Node::RULES`,
-`Blocking::RULES` and the rules of one source, one block or allow entry and one regex. So a new
-setting without a rule fails the
+`Blocking::RULES`, the rules of one source, one block or allow entry and one regex,
+`clients::RULES`, and the rules of one client and one group. So a new setting without a rule fails
+the
 build, and a rule of a removed setting fails it too. The property `zones` of `raw::Server` has no
 rule in `Server::RULES`: it is a table, and its keys have their rules in `zone_defaults::RULES`,
 under their dotted names.
 
 The closed choices of today:
 
-| Setting                      | File            | Choices                                   |
-| ---------------------------- | --------------- | ----------------------------------------- |
-| `resolution`                 | `server.toml`   | `forward`, `recurse`                      |
-| `ipv6`                       | `server.toml`   | `enabled`, `disabled`, `preferred`        |
-| `qname_minimization`         | `server.toml`   | `relaxed`, `strict`, `off`                |
-| `ecs_accept`                 | `server.toml`   | `off`, `trusted`                          |
-| `dnssec_sha1`                | `server.toml`   | `insecure`, `validate`                    |
-| `zones.serial`               | `server.toml`   | `increment`, `unixtime`, `date`           |
-| `dnssec` of `[[forward]]`    | `server.toml`   | `validate`, `insecure`                    |
-| `acme_challenge`             | `node.toml`     | `http-01`, `tls-alpn-01`, `dns-01`        |
-| `log_level`                  | `node.toml`     | `error`, `warn`, `info`, `debug`, `trace` |
-| `log_format`                 | `node.toml`     | `text`, `json`                            |
-| `mode`                       | `blocking.toml` | `zero`, `nodata`, `nxdomain`, `address`   |
-| `private_relay`              | `blocking.toml` | `allow`, `block`                          |
-| `exceptions` of `[[source]]` | `blocking.toml` | `source`, `global`                        |
-| `format` of `[[source]]`     | `blocking.toml` | `auto`, `abp`                             |
-| `action` of `[[regex]]`      | `blocking.toml` | `block`, `allow`                          |
-| `mode` of `[[regex]]`        | `blocking.toml` | `zero`, `nodata`, `nxdomain`, `address`   |
+| Setting                        | File            | Choices                                   |
+| ------------------------------ | --------------- | ----------------------------------------- |
+| `resolution`                   | `server.toml`   | `forward`, `recurse`                      |
+| `ipv6`                         | `server.toml`   | `enabled`, `disabled`, `preferred`        |
+| `qname_minimization`           | `server.toml`   | `relaxed`, `strict`, `off`                |
+| `ecs_accept`                   | `server.toml`   | `off`, `trusted`                          |
+| `dnssec_sha1`                  | `server.toml`   | `insecure`, `validate`                    |
+| `zones.serial`                 | `server.toml`   | `increment`, `unixtime`, `date`           |
+| `dnssec` of `[[forward]]`      | `server.toml`   | `validate`, `insecure`                    |
+| `acme_challenge`               | `node.toml`     | `http-01`, `tls-alpn-01`, `dns-01`        |
+| `log_level`                    | `node.toml`     | `error`, `warn`, `info`, `debug`, `trace` |
+| `log_format`                   | `node.toml`     | `text`, `json`                            |
+| `mode`                         | `blocking.toml` | `zero`, `nodata`, `nxdomain`, `address`   |
+| `private_relay`                | `blocking.toml` | `allow`, `block`                          |
+| `exceptions` of `[[source]]`   | `blocking.toml` | `source`, `global`                        |
+| `format` of `[[source]]`       | `blocking.toml` | `auto`, `abp`                             |
+| `action` of `[[regex]]`        | `blocking.toml` | `block`, `allow`                          |
+| `mode` of `[[regex]]`          | `blocking.toml` | `zero`, `nodata`, `nxdomain`, `address`   |
+| `mode` of `[[group]]`          | `clients.toml`  | `zero`, `nodata`, `nxdomain`, `address`   |
+| `private_relay` of `[[group]]` | `clients.toml`  | `allow`, `block`                          |
 
 `ecs_send` takes `off` or a pair of prefix lengths, and `acme_directory` takes a name or a URL. Both
 are open text, so they have no `Choices`.
