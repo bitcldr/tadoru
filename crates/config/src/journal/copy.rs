@@ -166,7 +166,7 @@ mod tests {
     use crate::journal::new_id;
     use dns_proto::{Class, Name, RData, Record, Ttl};
     use zone::ZoneId;
-    use zone::journal::{Added, Addition, JournalError, Kind, Transaction};
+    use zone::journal::{Added, Addition, JournalError, JournalId, Kind, Transaction};
 
     /// The frames of a journal with their checksums, as its applier wrote them.
     type Written = Vec<(Transaction, [u8; 32])>;
@@ -277,5 +277,231 @@ mod tests {
         assert_eq!(reading.header, header);
         assert_eq!(reading.transactions, frames[..2]);
         assert_eq!(reading.end, zone::journal::End::Whole);
+    }
+
+    /// A header that does not keep the journal that the cut copies, a source of another zone, and
+    /// a frame that stops before the point make nothing: no `.new`, and for another zone no
+    /// directory of it. Each is its error, with its words or its offset (plan pass CBP-005).
+    #[test]
+    fn a_cut_that_its_journal_does_not_hold_makes_nothing() {
+        let other = ZoneId::new("lab").unwrap();
+        for case in [
+            "another base checksum",
+            "another base",
+            "no replacement",
+            "a remake",
+            "a cut of another journal",
+            "a point below the base",
+            "a point past the frames",
+            "a damaged frame before the point",
+            "a short frame before the point",
+            "another zone",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let zones = dir.path().join("zones");
+            let (old, _, ends) = journal_of(&zones, 5, &[1, 2, 1]);
+            let mut source = std::fs::read(zones.join(zone().as_str()).join(FILE)).unwrap();
+            let mut header = cut_of(&old, 8);
+            match case {
+                "another base checksum" => header.base_checksum = [4; 32],
+                "another base" => header.base = 6,
+                "no replacement" => header.replacement = None,
+                "a remake" => header.replacement = Some(Replacement::Remake { from: Some(old.id) }),
+                "a cut of another journal" => {
+                    header.replacement = Some(Replacement::Cut {
+                        at: 8,
+                        from: JournalId::new([8; 16]),
+                    });
+                }
+                "a point below the base" => header = cut_of(&old, 4),
+                "a point past the frames" => header = cut_of(&old, 9),
+                "a damaged frame before the point" => source[ends[0] + 20] ^= 1,
+                "a short frame before the point" => source.truncate(ends[2] - 1),
+                _ => header.zone = other.clone(),
+            }
+            let error = Journal::copy_new(&zones, &header, &source).expect_err(case);
+            let what = match &error {
+                JournalFileError::CutHeader { what, .. } => *what,
+                JournalFileError::CutShort { at, offset, .. } => {
+                    assert_eq!(*at, header_point(&header), "{case}");
+                    let stopped = match case {
+                        "a damaged frame before the point" => ends[0],
+                        "a short frame before the point" => ends[1],
+                        _ => ends[2],
+                    };
+                    assert_eq!(*offset, u64::try_from(stopped).unwrap(), "{case}");
+                    "stops before the point"
+                }
+                JournalFileError::OtherZone {
+                    expected, found, ..
+                } => {
+                    assert_eq!((expected, found), (&other, &zone()), "{case}");
+                    "another zone"
+                }
+                _ => panic!("{case}: {error}"),
+            };
+            let words = match case {
+                "another base checksum" | "another base" => "it keeps another base",
+                "no replacement" | "a remake" => "it is no cut",
+                "a cut of another journal" => "it cuts another journal",
+                "a point below the base" => "its point is below its base",
+                "another zone" => "another zone",
+                _ => "stops before the point",
+            };
+            assert_eq!(what, words, "{case}");
+            assert!(!new_file(&zones).exists(), "{case}");
+            assert!(!zones.join("lab").exists(), "{case}");
+        }
+    }
+
+    /// The point of the cut that `header` names.
+    fn header_point(header: &Header) -> u64 {
+        match header.replacement {
+            Some(Replacement::Cut { at, .. }) => at,
+            _ => panic!("no cut"),
+        }
+    }
+
+    /// A copy that reads back other octets than it wrote makes nothing: one octet of a frame
+    /// flipped, or one octet more, after the sync and before the read-back. The control, with the
+    /// file left alone, is the copy of the test above.
+    #[test]
+    fn a_copy_that_reads_back_otherwise_makes_nothing() {
+        for case in ["an octet flipped", "an octet more"] {
+            let dir = tempfile::tempdir().unwrap();
+            let zones = dir.path().join("zones");
+            let (old, _, _) = journal_of(&zones, 0, &[1, 1]);
+            let source = std::fs::read(zones.join(zone().as_str()).join(FILE)).unwrap();
+            let flip = case == "an octet flipped";
+            AFTER_COPY.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move |path: &Path| {
+                    let mut bytes = std::fs::read(path).unwrap();
+                    match flip {
+                        true => *bytes.last_mut().unwrap() ^= 1,
+                        false => bytes.push(0),
+                    }
+                    std::fs::write(path, bytes).unwrap();
+                }));
+            });
+            let error = Journal::copy_new(&zones, &cut_of(&old, 2), &source).expect_err(case);
+            assert!(
+                matches!(
+                    &error,
+                    JournalFileError::Io {
+                        doing: "read the new journal again",
+                        ..
+                    }
+                ),
+                "{case}: {error}"
+            );
+            assert!(!new_file(&zones).exists(), "{case}");
+        }
+    }
+
+    /// A draw of numbers for the test over drawn journals, seeded, so a failure runs again the
+    /// same.
+    struct Draw(u64);
+
+    impl Draw {
+        fn below(&mut self, bound: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            usize::try_from(self.0 >> 33).unwrap() % bound.max(1)
+        }
+    }
+
+    /// The copy of a cut over drawn journals holds the header of the cut and the octets of the
+    /// journal up to its point, or makes nothing. A journal has a header base of 0 or of a drawn
+    /// sequence, 0 to 12 frames of 0 to 6 records, and one fault of four: none, an octet of a frame
+    /// flipped, the file cut inside a frame, or junk after the last frame. Half the copies run
+    /// under a bound of the writer below the largest frame. The point goes from below the base to
+    /// two past the last frame. The outcome comes from the octet where each frame ends, read from
+    /// the length of the file after each append, and from the fault: the copy works where the
+    /// point is at or past the base, and each frame up to it comes before the fault. Otherwise it
+    /// is refused below the base, and stops at the start of the first frame that is not whole.
+    #[test]
+    fn a_copy_holds_the_octets_of_its_journal_up_to_its_point() {
+        let mut draw = Draw(0x9e37_79b9_7f4a_7c15);
+        let (mut copied, mut refused) = (0, 0);
+        for case in 0..300 {
+            let dir = tempfile::tempdir().unwrap();
+            let zones = dir.path().join("zones");
+            let base = match draw.below(2) {
+                0 => 0,
+                _ => u64::try_from(draw.below(1_000) + 1).unwrap(),
+            };
+            let counts: Vec<u8> = (0..draw.below(13))
+                .map(|_| u8::try_from(draw.below(7)).unwrap())
+                .collect();
+            let (old, _, ends) = journal_of(&zones, base, &counts);
+            let mut source = std::fs::read(zones.join(zone().as_str()).join(FILE)).unwrap();
+            let start = |frame: usize| match frame {
+                0 => Header::OCTETS,
+                _ => ends[frame - 1],
+            };
+            let frames = counts.len();
+            let fault = draw.below(4);
+            let whole = match fault {
+                1 | 2 if frames > 0 => {
+                    let frame = draw.below(frames);
+                    let at = start(frame) + draw.below(ends[frame] - start(frame));
+                    match fault {
+                        1 => source[at] ^= 1,
+                        _ => source.truncate(at),
+                    }
+                    frame
+                }
+                3 => {
+                    let junk = draw.below(20) + 1;
+                    source.extend((0..junk).map(|_| u8::try_from(draw.below(256)).unwrap()));
+                    frames
+                }
+                _ => frames,
+            };
+            let at = (base + u64::try_from(draw.below(frames + 3)).unwrap()).saturating_sub(1);
+            let header = cut_of(&old, at);
+            let largest = (0..frames).map(|frame| ends[frame] - start(frame)).max();
+            let bound = largest
+                .filter(|_| draw.below(2) == 0)
+                .map(|largest| largest - 1);
+            let copy = || Journal::copy_new(&zones, &header, &source);
+            let outcome = match bound {
+                Some(bound) => zone::journal::with_writer_bound(bound, copy),
+                None => copy(),
+            };
+            let kept = usize::try_from(at.saturating_sub(base)).unwrap();
+            match outcome {
+                Ok(()) => {
+                    assert!(at >= base && kept <= whole, "{case}: copied");
+                    let mut expected = Vec::new();
+                    header.write(&mut expected);
+                    expected.extend_from_slice(&source[Header::OCTETS..start(kept)]);
+                    let new = std::fs::read(new_file(&zones)).unwrap();
+                    assert_eq!(new, expected, "{case}");
+                    let reading = zone::journal::read(&new).unwrap();
+                    assert_eq!(reading.transactions.len(), kept, "{case}");
+                    assert_eq!(reading.end, zone::journal::End::Whole, "{case}");
+                    copied += 1;
+                }
+                Err(JournalFileError::CutHeader { what, .. }) => {
+                    assert!(at < base, "{case}: {what}");
+                    assert_eq!(what, "its point is below its base", "{case}");
+                    assert!(!new_file(&zones).exists(), "{case}");
+                    refused += 1;
+                }
+                Err(JournalFileError::CutShort { offset, .. }) => {
+                    assert!(at >= base && kept > whole, "{case}: stopped at {offset}");
+                    assert_eq!(offset, u64::try_from(start(whole)).unwrap(), "{case}");
+                    assert!(!new_file(&zones).exists(), "{case}");
+                    refused += 1;
+                }
+                Err(error) => panic!("{case}: {error}"),
+            }
+        }
+        assert!(
+            copied > 50 && refused > 50,
+            "{copied} copied, {refused} refused"
+        );
     }
 }
