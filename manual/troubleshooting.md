@@ -1654,10 +1654,10 @@ keeps every octet, and the zone keeps serving and taking updates. A disk that do
 what it took is the usual cause, so check the disk and its log.
 
 After the prune renames its copy over the journal, it checks that the journal is that copy. Where it
-is another file, or holds another length or header, the log holds the warning `the pruned journal is
-not the copy that the prune read again, so the zone takes no update until the next start`. The zone
-serves what it served, and every update of it answers SERVFAIL. Start the server again. The start
-reads the journal that the disk holds, and stops the zone where it is damaged, as above.
+is another file, or holds another length or header, the server stops the zone, and the health report
+names it `stopped` with the reason
+`the journal differs from what this process wrote: the pruned journal is not the copy that the prune read again`.
+The zone answers SERVFAIL until the server stops. Start the server again, as below.
 
 Do not let another program write `zones/` in the state root while the server runs. The server
 cannot see each such write, and an update that it answered can be lost to one. The server finds a

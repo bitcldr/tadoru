@@ -197,7 +197,7 @@ the design of each stays in `05-dynamic-updates.md`.
       the stop by a generation, or by the first generation that changes the zone, each edit of
       `records.zone` is refused with true words, the zone stays stopped, and a start with the
       journal kept serves the file. A zone made again after a deletion is another zone.
-- [ ] The check of a pruned journal, 3 of 4: a check after the rename that fails stops the zone in
+- [x] The check of a pruned journal, 3 of 4: a check after the rename that fails stops the zone in
       this process under the same hold, with its head unsettled, where a head left unsettled alone
       let the next generation serve the file (ADR-172 point 1, review RJGA-001). Tests: a renamed
       journal that is another file of the same octets or with frame 6 written again, cut to its

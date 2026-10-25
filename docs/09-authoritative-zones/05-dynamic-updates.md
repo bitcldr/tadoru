@@ -2030,9 +2030,11 @@ hold the header, the end and the history that it wrote, and nothing after them. 
 gives the copy up, and a later tick tries again. After the rename and the record of the new base,
 the prune checks that `updates.jnl` is the file that it read, by its device, its inode and its
 length, and that it holds the header of the copy (`check_renamed`). Only then does the head move.
-Otherwise the head becomes unsettled at its place, and the cached bound stays. Review found the head
-moved on what the copy kept alone, then a read of the whole new journal under the lock, and then a
-tail of any length parsed under it. The check after the rename
+Otherwise the prune stops the zone in this process under the same hold, as a journal that differs
+from what this process wrote (ADR-172), with its head unsettled at its place and the cached bound
+where it stays. A head left unsettled alone let the next generation replay the file and serve it
+(RJGA-001). Review found the head moved on what the copy kept alone, then a read of the whole new
+journal under the lock, and then a tail of any length parsed under it. The check after the rename
 reads no frame, so it does not catch a write of the same length to the same file after the check of
 the copy (review JFG-002). A read of the whole journal under the lock can catch it later, where the
 change is in the file when it reads (ADR-172). Each update reads the journal whole through `bound`
