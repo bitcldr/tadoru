@@ -2260,6 +2260,182 @@ mod landing {
         }
     }
 
+    /// The record `h0.example.test. IN A 192.0.2.9` that `adds(1)` adds, in the list `list`.
+    fn h0_in(list: zone::EditList) -> zone::Lists {
+        let text = "h0.example.test. IN A 192.0.2.9";
+        let item = || {
+            zone::Item::new(
+                dns_proto::Name::from_text("h0.example.test.").unwrap(),
+                dns_proto::RData::A(std::net::Ipv4Addr::new(192, 0, 2, 9)),
+            )
+        };
+        let sent = |item| zone::Sent {
+            item,
+            text: text.to_owned(),
+        };
+        match list {
+            zone::EditList::Add => super::super::tests::adds(1),
+            zone::EditList::TurnOff => zone::Lists {
+                turn_off: vec![sent(item())],
+                ..zone::Lists::default()
+            },
+            zone::EditList::Remove => zone::Lists {
+                remove: vec![sent(item())],
+                ..zone::Lists::default()
+            },
+            zone::EditList::TurnOn => zone::Lists {
+                turn_on: vec![sent(item())],
+                ..zone::Lists::default()
+            },
+            zone::EditList::SetTtl => panic!("no line of set_ttl here"),
+        }
+    }
+
+    /// A record added, turned off, turned on, turned off again and removed moves the serial by the scheme at each
+    /// change, as the add does: the serial of the answer, the SOA served, the serials of the frame
+    /// and the serial after a start agree. `date` moves to the next number of the day for a second
+    /// change on the day, and to the new day for one on the next; `unixtime` moves past a serial
+    /// that the clock does not pass (`SerialScheme::next`).
+    #[test]
+    fn a_turning_off_and_on_lands_under_each_scheme_of_the_serial() {
+        // 2027-01-15 in UTC, and the same hour the next day.
+        let day = 1_800_000_000;
+        let next_day = day + 86_400;
+        // For each scheme: the line, then for each change the clock and the serial it gives.
+        type Step = (zone::EditList, i64, u32);
+        let schemes: [(&str, [Step; 5]); 3] = [
+            (
+                "",
+                [
+                    (zone::EditList::Add, day, 2),
+                    (zone::EditList::TurnOff, day, 3),
+                    (zone::EditList::TurnOn, next_day, 4),
+                    (zone::EditList::TurnOff, next_day, 5),
+                    // A remove of the record that is turned off, at the clock of the serial.
+                    (zone::EditList::Remove, next_day, 6),
+                ],
+            ),
+            (
+                "serial = \"unixtime\"\n",
+                [
+                    (zone::EditList::Add, day, 1_800_000_000),
+                    (zone::EditList::TurnOff, day + 3, 1_800_000_003),
+                    (zone::EditList::TurnOn, day + 10, 1_800_000_010),
+                    // The clock stands where the serial is, so the serial moves past it.
+                    (zone::EditList::TurnOff, day + 10, 1_800_000_011),
+                    (zone::EditList::Remove, day + 20, 1_800_000_020),
+                ],
+            ),
+            (
+                "serial = \"date\"\n",
+                [
+                    (zone::EditList::Add, day, 2_027_011_500),
+                    (zone::EditList::TurnOff, next_day, 2_027_011_600),
+                    (zone::EditList::TurnOn, 2 * 86_400 + day, 2_027_011_700),
+                    // A second change on the day takes the next number of the day.
+                    (zone::EditList::TurnOff, 2 * 86_400 + day, 2_027_011_701),
+                    (zone::EditList::Remove, 3 * 86_400 + day, 2_027_011_800),
+                ],
+            ),
+        ];
+        for (extra, steps) in schemes {
+            let (dir, manager, live) = serving();
+            if !extra.is_empty() {
+                crate::command::updates::tests::generation(
+                    &manager,
+                    "scheme",
+                    super::super::tests::meta(extra),
+                    100,
+                );
+            }
+            let served = |live: &crate::live::Live| {
+                let snapshot = live.snapshot();
+                snapshot
+                    .zones
+                    .iter()
+                    .find(|zone| zone.id() == &id())
+                    .unwrap()
+                    .soa()
+                    .serial
+            };
+            let held_off = |live: &crate::live::Live| {
+                let snapshot = live.snapshot();
+                let name = dns_proto::Name::from_text("h0.example.test.").unwrap();
+                snapshot
+                    .zones
+                    .iter()
+                    .find(|zone| zone.id() == &id())
+                    .unwrap()
+                    .turned_off()
+                    .iter()
+                    .any(|record| record.name == name)
+            };
+            let mut before = 1;
+            let mut last = zone::EditList::Add;
+            for (at, (list, clock, serial)) in steps.into_iter().enumerate() {
+                let key = format!("k{at}");
+                let sent = super::super::tests::submission_of(
+                    "example-test",
+                    &key,
+                    None,
+                    "op",
+                    h0_in(list),
+                );
+                let first = match manager.submit_record_change(&sent, &|| 200, &|| true, &|| clock)
+                {
+                    RecordChangeOutcome::Answered(answer) => answer,
+                    RecordChangeOutcome::Abandoned => panic!("abandoned"),
+                };
+                assert!(landed(&first), "{extra} {list:?}: {first:?}");
+                let first = stored(first);
+                let body: serde_json::Value = serde_json::from_slice(&first.body).unwrap();
+                assert_eq!(body["serial"], serial, "{extra} {list:?}");
+                assert_eq!(served(&live), serial, "{extra} {list:?}");
+                assert_eq!(
+                    serves(&live, "h0.example.test."),
+                    matches!(list, zone::EditList::Add | zone::EditList::TurnOn),
+                    "{extra} {list:?}: served"
+                );
+                assert_eq!(
+                    held_off(&live),
+                    list == zone::EditList::TurnOff,
+                    "{extra} {list:?}: held off"
+                );
+                let bytes = std::fs::read(crate::command::updates::tests::journal(&dir)).unwrap();
+                let reading = zone::journal::read(&bytes).unwrap();
+                let (frame, _) = reading.transactions.last().unwrap();
+                assert_eq!(
+                    (frame.serial_before, frame.serial_after),
+                    (before, serial),
+                    "{extra} {list:?}"
+                );
+                assert_eq!(
+                    stored(answer(&manager, &sent, 210)),
+                    first,
+                    "{extra} {list:?}: a repeat"
+                );
+                before = serial;
+                last = list;
+            }
+            let version = manager.zone_view().unwrap().records_version(&id());
+            drop(manager);
+            let (manager, live, _) = restarted(&dir);
+            assert_eq!(served(&live), before, "{extra}: after a start");
+            assert_eq!(
+                serves(&live, "h0.example.test."),
+                matches!(last, zone::EditList::Add | zone::EditList::TurnOn),
+                "{extra}: served after a start"
+            );
+            assert_eq!(
+                held_off(&live),
+                last == zone::EditList::TurnOff,
+                "{extra}: held off after a start"
+            );
+            assert!(version.is_some(), "{extra}");
+            assert_eq!(manager.zone_view().unwrap().records_version(&id()), version);
+        }
+    }
+
     /// A zone with no update policy is noted quiet at the place of a change that lands, so the
     /// tick checkpoints it once it is quiet; a zone with a policy is not (Decision 1, point 5).
     #[test]
