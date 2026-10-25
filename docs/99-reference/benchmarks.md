@@ -1388,8 +1388,8 @@ Before:
 | `frames/short`   | 17.41 ms | 17.49 ms | 17.59 ms | 17.49 ms |
 | `read/large`     | 1.873 ms | 1.864 ms | 1.883 ms | 1.873 ms |
 | `frames/large`   | 1.886 ms | 1.917 ms | 2.005 ms | 1.917 ms |
-| `read/updates`   | 837 Âĩs   | 832 Âĩs   | 838 Âĩs   | 837 Âĩs   |
-| `frames/updates` | 827 Âĩs   | 827 Âĩs   | 834 Âĩs   | 827 Âĩs   |
+| `read/updates`   | 837 µs   | 832 µs   | 838 µs   | 837 µs   |
+| `frames/updates` | 827 µs   | 827 µs   | 834 µs   | 827 µs   |
 
 After:
 
@@ -1399,8 +1399,8 @@ After:
 | `frames/short`   | 11.96 ms | 11.89 ms | 11.87 ms | 11.89 ms | -32%   |
 | `read/large`     | 1.156 ms | 1.138 ms | 1.132 ms | 1.138 ms | -39%   |
 | `frames/large`   | 1.056 ms | 1.073 ms | 1.075 ms | 1.073 ms | -44%   |
-| `read/updates`   | 663 Âĩs   | 617 Âĩs   | 636 Âĩs   | 636 Âĩs   | -24%   |
-| `frames/updates` | 461 Âĩs   | 462 Âĩs   | 461 Âĩs   | 461 Âĩs   | -44%   |
+| `read/updates`   | 663 µs   | 617 µs   | 636 µs   | 636 µs   | -24%   |
+| `frames/updates` | 461 µs   | 462 µs   | 461 µs   | 461 µs   | -44%   |
 
 `read/short` ran twice more, back to back with the build before. It took 15.57 ms and 15.56 ms
 before, and 16.89 ms and 17.01 ms after. So the reading that keeps every record of short records
