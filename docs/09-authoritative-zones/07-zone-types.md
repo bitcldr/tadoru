@@ -2257,14 +2257,19 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       `GET /api/zones/{id}/records` then gives, a repeat with the same octets, `key-reused`, the
       kernel's word on the socket with `uid:998` in the audit, and on a TCP door a `401`; and
       `still_wanted`, which is false once the handler ends and at the deadline.
-- [ ] The record change of ADR-095, task 10h: `api`: tests of the handler: a settled repeat takes
-      no place among the writers; with every place taken a settled key answers and a new one is
-      `503` `too-many-changes`; a row that does not read, with places free (`500` `row-unread`,
-      every zone held) and with every place taken (`503`, nothing held); a stale `If-Match` and an
-      empty list each stored as `409` and kept for a repeat with another `If-Match`; `*`; a pending
-      row of the key that another writer started (`503` `unsettled` with its command); and a change
-      held past its deadline that answers `still-writing`, writes no row, and lands at a retry with
-      its key.
+- [x] The record change of ADR-095, task 10h: `api`: tests of the handler: a bound of eight readings
+      of its own, whose ninth is `503` `too-many-changes` with the detail of the readings, and whose
+      places all come back after a reading that answers, one past its deadline and one that panics
+      (review of task 10, R10C-001, R10C-002); a reading that panics on its blocking thread (`500`
+      `internal`, nothing lands); a settled repeat takes no place among the writers; with every
+      place taken a settled key answers and a new one is `503` `too-many-changes`; a row that does
+      not read, with places free (`500` `row-unread`, every zone held) and with every place taken
+      (`503`, nothing held); a stale `If-Match` and an empty list each stored as `409` and kept for
+      a repeat with another `If-Match`; `*`; a pending row of the key that another writer started
+      (`503` `unsettled` with its command), and other lines under its key (`422` `key-reused` and
+      the zone held, or `503` with every place taken); a lookup that takes the whole deadline (`503`
+      `out-of-time`, no place, nothing lands); and a change held past its deadline that answers
+      `still-writing`, writes no row, and lands at a retry with its key.
 - [ ] The record change of ADR-095, task 10i1 (needs the checkpoint route
       `/api/zones/{id}/checkpoint` on main, which the way out of `zone-listed` names): `api`: the
       route. Its row in `ROUTES` (operator, the socket, 1 MiB), the router, the schema and
