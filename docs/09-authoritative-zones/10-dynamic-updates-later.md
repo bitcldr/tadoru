@@ -189,7 +189,7 @@ the design of each stays in `05-dynamic-updates.md`.
       frame past the bound of the writer below the floor, at it and past it, then a start and an
       update, with the refusal of the writer as the control. The copy of such a frame holds its
       octets, where the writer refuses it.
-- [ ] A cut that keeps a frame past `MAX_FRAME`, 4 of 7: `Journal::write_new` writes a new journal
+- [x] A cut that keeps a frame past `MAX_FRAME`, 4 of 7: `Journal::write_new` writes a new journal
       with no frame, and `JournalFileError::Copied` goes, so no caller writes the frames of a file
       again through the writer (plan pass CBP-004). A test that wrote frames to a new journal
       copies them with `Journal::copy_new`.

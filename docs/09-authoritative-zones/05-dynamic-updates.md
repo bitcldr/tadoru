@@ -1539,7 +1539,10 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   link in their place, and syncs the one above each. It writes the header in a file of mode 0640,
   and syncs the file, the directory of the zone and `zones` before it returns. An existing journal
   is an error. The applier, the cut and the remake write a new journal to `updates.jnl.new` and
-  move it into place (ADR-079). A create that fails removes its file where it can. `open`
+  move it into place (ADR-079). The applier and the remake write it with `Journal::write_new`,
+  which writes no frame. The cut writes it with `Journal::copy_new`, which copies its frames as
+  the file holds them, so no caller writes the frames of a file again (plan pass CBP-004). A
+  create that fails removes its file where it can. `open`
   syncs the two directories and the state root, reads the file, refuses a journal of another zone,
   and stands after the last whole transaction with what follows it: no tail, a short frame, a
   damaged one, or an append that failed. `cut` cuts a short frame alone, because the design never
@@ -2877,7 +2880,8 @@ they run one after another in the first lane.
 - [x] The cut goes through the order of ADR-079 (`make_cut`). Its header keeps the header base
       of the journal it cuts, and names the point and that journal. The frames up to the point
       follow, each with its sequence and checksum. The ledger records the link and the audit row.
-      `Journal::write_new` takes the frames that follow the header. The decision keeps the digest
+      `Journal::write_new` writes a header alone, and the cut copies the frames that follow it with
+      `Journal::copy_new`, as the file holds them (review RCB-003). The decision keeps the digest
       of the octets of the file that it read. The cut reads the file again first, and makes
       nothing where the file is missing or its digest differs. Tests: a crash after each step,
       then the cut again or a start. A cut journal starts and takes updates. That holds for a
