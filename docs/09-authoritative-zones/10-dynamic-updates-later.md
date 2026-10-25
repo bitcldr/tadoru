@@ -214,7 +214,7 @@ the design of each stays in `05-dynamic-updates.md`.
       command that waits, and after the record in place landed. Each says its words. A run again
       finishes the work or decides afresh, with one audit row, and after the record in place it is
       refused and changes nothing.
-- [ ] A cut that keeps a frame past `MAX_FRAME`, 7 of 7: tests of a copy that makes nothing: each
+- [x] A cut that keeps a frame past `MAX_FRAME`, 7 of 7: tests of a copy that makes nothing: each
       header that is not the cut, a source of another zone, a point past the whole frames, a
       damaged or short frame before it, and a read that differs (plan pass CBP-005). Tests over
       drawn journals, with a raised base, a damaged or short frame, junk after the frames, and a
