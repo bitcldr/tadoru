@@ -235,7 +235,7 @@ the design of each stays in `05-dynamic-updates.md`.
       again, and over frames past the bound of the writer. The fuzz target `journal_read` holds
       them to the reading. The bounds of each frame come from the journal, not from the writer
       (review RAU-001). A memory test of the outline of a frame of short records, with its control.
-- [ ] The outline, 3 of 7: the readers that write nothing read no record: the frozen journals of
+- [x] The outline, 3 of 7: the readers that write nothing read no record: the frozen journals of
       a restore, the chain and the marks of a generation, the header and the freeze of a journal
       command, the export, the serial of a rollback, and the gauge. A memory test of the frozen
       journals, with its control.

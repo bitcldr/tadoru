@@ -101,9 +101,11 @@ pub fn zone_at_head(
             ),
         )));
     }
+    // The extent keeps nothing of the frames. Its sequence differs from the base exactly where a
+    // frame was read, because a frame reads only after the sequence before it.
     let reading = std::fs::read(&path)
         .ok()
-        .and_then(|bytes| zone::journal::read(&bytes).ok());
+        .and_then(|bytes| zone::journal::extent(&bytes).ok());
     let zone = snapshot
         .zones
         .iter()
@@ -116,8 +118,8 @@ pub fn zone_at_head(
         .then(|| {
             reading
                 .as_ref()
-                .and_then(|reading| reading.transactions.last())
-                .map(|(transaction, _)| transaction.sequence)
+                .filter(|reading| reading.sequence != reading.header.base)
+                .map(|reading| reading.sequence)
         })
         .flatten();
     Ok(Some(ZoneAtHead {

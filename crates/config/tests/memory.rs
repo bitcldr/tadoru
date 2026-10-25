@@ -296,3 +296,99 @@ fn a_read_of_one_file_holds_that_file() {
         "the read of one file held {peak} bytes at once, for a generation of {SET_BYTES}"
     );
 }
+
+/// A journal of zone `home-arpa` after a header of base 41: a change at 42 that removes 500,000
+/// short records, about 9 MB, written as octets so that no record is decoded to make it, and a
+/// freeze at 43.
+fn frozen_journal() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    zone::journal::Header {
+        zone: zone::ZoneId::new("home-arpa").unwrap(),
+        id: zone::journal::JournalId::new([7; 16]),
+        base: 41,
+        base_checksum: [9; 32],
+        replacement: None,
+    }
+    .write(&mut bytes);
+    let start = bytes.len();
+    // An address of `a.` in wire form, 17 octets, and its flag of a deletion.
+    let record = [1, b'a', 0, 0, 1, 0, 1, 0, 0, 1, 44, 0, 4, 192, 0, 2, 1, 0];
+    let removed = 500_000;
+    // The kind, the sequence, the two serials, the time, the command, two counts and the checksum.
+    let length =
+        u32::try_from(1 + 8 + 4 + 4 + 8 + 16 + 4 + record.len() * removed + 4 + 32).unwrap();
+    bytes.extend_from_slice(&length.to_be_bytes());
+    bytes.extend_from_slice(&blake3::hash(&length.to_be_bytes()).as_bytes()[..4]);
+    bytes.push(0);
+    bytes.extend_from_slice(&42u64.to_be_bytes());
+    bytes.extend_from_slice(&7u32.to_be_bytes());
+    bytes.extend_from_slice(&8u32.to_be_bytes());
+    bytes.extend_from_slice(&1_791_374_400u64.to_be_bytes());
+    bytes.extend_from_slice(&[5; 16]);
+    bytes.extend_from_slice(&u32::try_from(removed).unwrap().to_be_bytes());
+    for _ in 0..removed {
+        bytes.extend_from_slice(&record);
+    }
+    bytes.extend_from_slice(&0u32.to_be_bytes());
+    let checksum = *blake3::hash(&bytes[start..]).as_bytes();
+    bytes.extend_from_slice(&checksum);
+    zone::journal::Transaction::freeze(43, 8, 1_791_374_500, [6; 16])
+        .write(&mut bytes)
+        .unwrap();
+    bytes
+}
+
+/// The frozen journals of a restore read no record (review JFFP-007). Over a journal of a change of
+/// 500,000 short records and a freeze after it, the reading holds the file and no more: below twice
+/// the file and 4 MiB, where it held every record, about ten times the file. The control, the
+/// reading of the whole journal, keeps the records and reaches four times the file. Linux with
+/// glibc only, because the threshold of `malloc` that the harness sets is that of glibc.
+#[cfg(target_env = "gnu")]
+#[test]
+fn the_frozen_journals_hold_no_record() {
+    const TEST: &str = "the_frozen_journals_hold_no_record";
+    if let Some((step, directory)) = child_step() {
+        let state = directory.join("state");
+        let path = state.join("zones/home-arpa").join(config::journal::FILE);
+        match step.as_str() {
+            "read" => report(peak_of(|| {
+                let reading = zone::journal::read(&std::fs::read(&path).unwrap()).unwrap();
+                assert_eq!(reading.transactions.len(), 2);
+            })),
+            "frozen" => report(peak_of(|| {
+                let frozen = config::journal::frozen_zones(&state);
+                let [(zone, config::journal::FrozenJournal::Whole(freeze))] = &frozen[..] else {
+                    panic!("one frozen journal, whole: {frozen:?}");
+                };
+                assert_eq!((zone.as_str(), freeze.sequence), ("home-arpa", 43));
+            })),
+            other => panic!("no step {other}"),
+        }
+        return;
+    }
+    if !can_measure() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let zone = dir.path().join("state/zones/home-arpa");
+    std::fs::create_dir_all(&zone).unwrap();
+    let journal = frozen_journal();
+    let file = u64::try_from(journal.len()).unwrap();
+    std::fs::write(zone.join(config::journal::FILE), &journal).unwrap();
+    drop(journal);
+    let Some(control) = in_a_child(TEST, "read", dir.path()) else {
+        return;
+    };
+    assert!(
+        control >= 4 * file,
+        "the reading of a journal of {file} octets raised the peak by {control}, so the measure \
+         does not see the records it keeps"
+    );
+    let Some(peak) = in_a_child(TEST, "frozen", dir.path()) else {
+        return;
+    };
+    assert!(
+        peak <= 2 * file + 4 * 1024 * 1024,
+        "the frozen journals held {peak} octets for a journal of {file}"
+    );
+}
