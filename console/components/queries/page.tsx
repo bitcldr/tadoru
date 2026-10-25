@@ -2,6 +2,7 @@
 
 import { useSearchParams } from "next/navigation"
 import { Suspense, useCallback, useEffect, useRef, useState } from "react"
+import { createPortal } from "react-dom"
 import { useTranslation } from "react-i18next"
 
 import { Empty, Failure, Loading } from "@/components/feedback/states"
@@ -20,8 +21,9 @@ import { type LogFilters, parseFilters } from "@/lib/queries/filters"
 import { applyOlder, applyPoll, firstLog, type LogState, olderQuery, pollPlan } from "@/lib/queries/log"
 import { firstPage, showPending } from "@/lib/queries/paging"
 
-// The query log: the title with Clear, the filters, the poll bar, the line of
-// dropped rows and the rows. The design is in docs/02-monitor/03-query-log.md.
+// The query log: the title with Clear, the time range, one row with the
+// device filter and the poll bar, the line of dropped rows and the rows. The
+// design is in docs/02-monitor/03-query-log.md.
 export function QueryLog() {
   const { t } = useTranslation()
   // Each clear counts up, so the rows of the page are read again.
@@ -44,18 +46,25 @@ export function QueryLog() {
 // gets no read: the device field names the error. New filters mount a new
 // poll, so the read of the old filters stops, and its answer never fills the
 // new ones. A clear mounts a new poll too, so the page reads the cleared rows.
+// The poll bar belongs to the poll, but it sits at the end of the row of the
+// device filter. The filters keep an empty place there, and the poll fills it
+// through a portal. So a new poll does not mount the device field again, and
+// the text in the field stays.
 function FilteredLog({ clears }: { clears: number }) {
   const filters = parseFilters(useSearchParams())
   const valid = filters.device === null || isAddress(filters.device)
+  const [pollPlace, setPollPlace] = useState<HTMLDivElement | null>(null)
   return (
     <>
-      <Filters filters={filters} invalid={!valid} />
-      {valid ? <LogPanel key={`${filters.range} ${filters.device ?? ""} ${clears}`} filters={filters} /> : null}
+      <Filters filters={filters} invalid={!valid} pollPlace={setPollPlace} />
+      {valid ? (
+        <LogPanel key={`${filters.range} ${filters.device ?? ""} ${clears}`} filters={filters} pollPlace={pollPlace} />
+      ) : null}
     </>
   )
 }
 
-function LogPanel({ filters }: { filters: LogFilters }) {
+function LogPanel({ filters, pollPlace }: { filters: LogFilters; pollPlace: HTMLDivElement | null }) {
   const { t } = useTranslation()
   const [log, setLog] = useState<Panel<LogState>>(EMPTY_PANEL)
   const [olderBusy, setOlderBusy] = useState(false)
@@ -190,7 +199,7 @@ function LogPanel({ filters }: { filters: LogFilters }) {
 
   return (
     <>
-      <PollBar polling={polling} failure={pollFailure([log])} />
+      {pollPlace === null ? null : createPortal(<PollBar polling={polling} failure={pollFailure([log])} />, pollPlace)}
       {body}
     </>
   )

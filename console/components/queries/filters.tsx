@@ -32,12 +32,17 @@ type FiltersProps = {
   // The device of the query string is not an address, so the page reads
   // nothing until the user fixes it.
   invalid: boolean
+  // Gets the place at the end of the row of the device, where the page puts
+  // its poll bar.
+  pollPlace: (node: HTMLDivElement | null) => void
 }
 
 // The filter bar: the time range and the device, which the server filters
 // today, and the name, type and result filters, which wait for the server
-// (ADR-015). The filters live in the query string.
-export function Filters({ filters, invalid }: FiltersProps) {
+// (ADR-015). The filters live in the query string. The device and the chips
+// share one row with the poll bar, at the end of the row, as the range and
+// the poll bar of the overview do. On a narrow screen, the row wraps.
+export function Filters({ filters, invalid, pollPlace }: FiltersProps) {
   const { t } = useTranslation()
   const errorId = useId()
   return (
@@ -50,11 +55,17 @@ export function Filters({ filters, invalid }: FiltersProps) {
         text={(range) => t(`queries.range.${range}`)}
       />
       <div className="flex flex-col gap-2">
-        <div className="flex flex-wrap items-end gap-3">
-          <DeviceFilter key={filters.device ?? ""} filters={filters} errorId={invalid ? errorId : null} />
-          <WaitingChip filter="name" label={t("queries.name")} />
-          <WaitingChip filter="type" label={t("queries.type")} />
-          <WaitingChip filter="result" label={t("queries.resultLabel")} />
+        <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
+          <div className="flex flex-wrap items-end gap-3">
+            <DeviceFilter key={filters.device ?? ""} filters={filters} errorId={invalid ? errorId : null} />
+            <WaitingChip filter="name" label={t("queries.name")} />
+            <WaitingChip filter="type" label={t("queries.type")} />
+            <WaitingChip filter="result" label={t("queries.resultLabel")} />
+          </div>
+          {/* The poll bar, in the height of the field, so its buttons line
+              up with the field. It stays empty while the device is not an
+              address, because the page then reads nothing. */}
+          <div ref={pollPlace} className="flex min-h-8 items-center empty:hidden" />
         </div>
         {/* The error sits under the whole row, so the chips stay in line
             with the field. */}
