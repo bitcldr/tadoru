@@ -113,6 +113,7 @@ impl ConfigManager {
     ///   a cut
     /// - a file that does not hold the floor, a bad frame at or below the floor, and a point below
     ///   the floor, which the files hold already
+    /// - a point past `i64::MAX`, which the ledger cannot record
     ///
     /// It refuses a point past the last good frame, and names the frame that ends the good ones. A
     /// journal that the ledger records with no zone takes the zone of the header of its file. Where
@@ -382,6 +383,18 @@ impl ConfigManager {
                 "the point {at} is below the floor of zone {id}, transaction {}, which its files \
                  hold already",
                 floor.sequence
+            ));
+        }
+        // The ledger holds a sequence as an `i64`, so it records no cut at a point past it, as
+        // `Journal::append` writes no frame past it. A cut at such a point would fail at the ledger
+        // at each run, so it is refused here, before anything is said or made (plan pass
+        // CBP-002). The base needs no check: the file holds the floor, and the ledger or the record
+        // of a revision holds the floor as an `i64`.
+        if i64::try_from(at).is_err() {
+            return refused(format!(
+                "the point {at} of zone {id} is past {}, the highest sequence that the ledger \
+                 records. A point at or below it, given with `--at`, keeps the frames up to it",
+                i64::MAX
             ));
         }
         // The pairs that the lost rule reads, and the last whole frame, which the cut drops too
