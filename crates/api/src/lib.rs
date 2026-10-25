@@ -24,6 +24,7 @@ pub mod auth;
 pub mod cache;
 #[cfg(any(feature = "console", test))]
 pub mod console;
+pub mod difference;
 pub mod dry_run;
 mod entity_tag;
 pub mod guard;
@@ -78,6 +79,9 @@ pub struct ApiState {
     /// Without a limit, a caller who can start any number of logins at once takes
     /// the machine's memory rather than guessing a password. Found by review.
     pub hashing: Arc<tokio::sync::Semaphore>,
+    /// How many comparisons of two revisions may read at once, `difference::COMPARING_AT_ONCE`
+    /// (`10-web-console/04-revision-history.md`). Each holds the texts of one file at a time.
+    pub comparing: Arc<tokio::sync::Semaphore>,
     /// The two budgets of request bodies in flight (`guard::Budgets`).
     pub bodies: Arc<guard::Budgets>,
     /// The query log's reader, when there is one. `None` means the log is off or
@@ -889,6 +893,7 @@ pub(crate) mod testing {
             attempts: Arc::new(auth::Attempts::default()),
             writing: Arc::new(tokio::sync::Semaphore::new(WRITING_AT_ONCE)),
             hashing: Arc::new(tokio::sync::Semaphore::new(HASHING_AT_ONCE)),
+            comparing: Arc::new(tokio::sync::Semaphore::new(difference::COMPARING_AT_ONCE)),
             bodies: Arc::default(),
             queries: None,
             query_log: None,
@@ -1112,6 +1117,7 @@ pub(crate) mod testing {
             attempts: Arc::new(auth::Attempts::default()),
             writing: Arc::new(tokio::sync::Semaphore::new(WRITING_AT_ONCE)),
             hashing: Arc::new(tokio::sync::Semaphore::new(HASHING_AT_ONCE)),
+            comparing: Arc::new(tokio::sync::Semaphore::new(difference::COMPARING_AT_ONCE)),
             bodies: Arc::default(),
             query_log: Some(telemetry.log.clone()),
             blocking: None,

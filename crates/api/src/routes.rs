@@ -44,6 +44,10 @@ pub fn router() -> Router<ApiState> {
         .route("/node/check", post(crate::dry_run::check_node))
         .route("/revisions", get(revisions))
         .route("/revisions/{revision}/rollback", post(rollback))
+        .route(
+            "/revisions/{revision}/difference",
+            get(crate::difference::difference),
+        )
         .route("/accounts", get(read_accounts).post(create_account))
         .route(
             "/accounts/{account}",
@@ -126,6 +130,7 @@ pub const PATHS: &[&str] = &[
     "/api/accounts/history",
     "/api/revisions",
     "/api/revisions/{revision}/rollback",
+    "/api/revisions/{revision}/difference",
     "/api/setup",
     "/api/session",
     "/api/tokens",
@@ -5090,7 +5095,7 @@ fn changed_of(row: &state::Recorded) -> Option<config::changes::Changes> {
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused, a key that names a change of the records of a zone, or a rollback that changes the files of a frozen zone (`zone-frozen`). A request with a key that was refused goes again with a new key, or with none"),
-        (status = 422, body = Problem, content_type = "application/problem+json", description = "The revision is not one to go back to (`invalid-configuration`), and the `detail` says why: `revision N failed, so a rollback cannot reach it` for a row that says `failed`, `revision N is already running`, `there is no revision N in the command log` for a revision with no record, or a directory of its configuration that is gone or does not match its record. The `file` names the directory of the revision, or the configuration root for one that runs, and for the first three the `setting` is `payload`. The refused rollback is a revision of its own, which says `failed`", example = json!({"type": "/problems/invalid-configuration", "title": "The configuration would not be valid", "status": 422, "detail": "revision 4 failed, so a rollback cannot reach it", "file": "/var/lib/tadoru/generations/4", "setting": "payload"})),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "The revision is not one to go back to (`invalid-configuration`), and the `detail` says why: `revision N failed, so a rollback cannot reach it` for a row that says `failed`, `revision N is already running`, `there is no revision N in the command log` for a revision with no record, or a directory of its configuration that is gone or does not match its record. The `file` names the directory of the revision, relative to the state root (`generations/N`) for a row that says `failed`, or the configuration root for one that runs, and for the first three the `setting` is `payload`. The refused rollback is a revision of its own, which says `failed`", example = json!({"type": "/problems/invalid-configuration", "title": "The configuration would not be valid", "status": 422, "detail": "revision 4 failed, so a rollback cannot reach it", "file": "generations/4", "setting": "payload"})),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
@@ -5975,6 +5980,7 @@ pub(crate) fn now_seconds() -> i64 {
         account_history,
         revisions,
         rollback,
+        crate::difference::difference,
         setup_state,
         setup,
         log_in,
@@ -6027,6 +6033,9 @@ pub(crate) fn now_seconds() -> i64 {
         ClientRow,
         ClientGroup,
         Revision,
+        crate::difference::Difference,
+        crate::difference::FileDifference,
+        crate::difference::SettingDifference,
         Applied,
         crate::dry_run::CheckedChange,
         Problem,
@@ -8353,8 +8362,7 @@ mod tests {
                 format!("revision {revision} failed, so a rollback cannot reach it")
             );
             assert_eq!(problem["setting"], "payload", "{body}");
-            let file = problem["file"].as_str().unwrap();
-            assert!(file.ends_with(&format!("generations/{revision}")), "{body}");
+            assert_eq!(problem["file"], format!("generations/{revision}"), "{body}");
         }
 
         // Control: the same row at `received` reads true, and the rollback to it applies. A

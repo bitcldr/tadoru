@@ -261,8 +261,9 @@ fn change_of(
 }
 
 /// Whether `config` reads this file as settings: one of the files at the top of the config root,
-/// or the `zone.toml` of a zone. A master file holds records, not settings.
-fn reads_settings(path: &Path) -> bool {
+/// or the `zone.toml` of a zone. A master file holds records, not settings, and the difference of a
+/// rollback reads none.
+pub fn reads_settings(path: &Path) -> bool {
     let top = ConfigFile::ALL
         .iter()
         .any(|file| path == Path::new(file.name()));
@@ -272,23 +273,75 @@ fn reads_settings(path: &Path) -> bool {
     )
 }
 
+/// One setting that differs between two texts of a file, with the value of each side as JSON.
+/// `None` is a side that does not hold the setting, where its default applies.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SettingValues {
+    /// The dotted name, as [`FileChange::settings`] gives it.
+    pub setting: String,
+    pub before: Option<serde_json::Value>,
+    pub after: Option<serde_json::Value>,
+}
+
+/// The settings that differ in one file of settings, with their values, from the same walk as
+/// [`file_change`], so the two name the same settings. No bound applies. `None` for a file that
+/// is not settings ([`reads_settings`]) and where a text that a side holds does not read as TOML.
+///
+/// A value goes as JSON goes: a table as an object, so an array of tables as its whole array, and
+/// an empty table that one side alone holds as `{}`. A date and time goes as its TOML text, as the
+/// reads of the settings give it, and so does a float that JSON cannot hold, such as `nan`.
+pub fn setting_values(
+    path: &Path,
+    before: Option<&[u8]>,
+    after: Option<&[u8]>,
+) -> Option<Vec<SettingValues>> {
+    if !reads_settings(path) {
+        return None;
+    }
+    differing(before.map(Some), after.map(Some), |found| {
+        found
+            .into_iter()
+            .map(|(setting, before, after)| SettingValues {
+                setting,
+                before: before.map(json_of),
+                after: after.map(json_of),
+            })
+            .collect()
+    })
+}
+
 /// The settings that differ between two texts, where a present side holds a text that reads as a
 /// TOML table. An absent side is an empty table.
 fn settings_between(
     before: Option<Option<&[u8]>>,
     after: Option<Option<&[u8]>>,
 ) -> Option<Vec<String>> {
+    differing(before, after, |found| {
+        found.into_iter().map(|(name, _, _)| name).collect()
+    })
+}
+
+/// A setting that differs: its name, and its value on each side that holds it.
+type Differing<'t> = (String, Option<&'t Value>, Option<&'t Value>);
+
+/// `then` of the settings that differ between two texts, where a present side holds a text that
+/// reads as a TOML table, and `None` where one does not. An absent side is an empty table.
+fn differing<R>(
+    before: Option<Option<&[u8]>>,
+    after: Option<Option<&[u8]>>,
+    then: impl FnOnce(Vec<Differing<'_>>) -> R,
+) -> Option<R> {
     let empty = Table::new();
     let old = table_of(before)?;
     let new = table_of(after)?;
-    let mut names = Vec::new();
+    let mut found = Vec::new();
     walk(
         "",
         Some(old.as_ref().unwrap_or(&empty)),
         Some(new.as_ref().unwrap_or(&empty)),
-        &mut names,
+        &mut found,
     );
-    Some(names)
+    Some(then(found))
 }
 
 /// `Some(None)` for an absent side, `Some(Some(table))` for a text that reads, and `None` for a
@@ -303,11 +356,16 @@ fn table_of(side: Option<Option<&[u8]>>) -> Option<Option<Table>> {
     }
 }
 
-/// The names under `prefix` whose values differ: a table goes into its keys, and every other value
-/// by equality. So an array of tables goes by its name alone. A table that one side alone holds
-/// names its leaves, or its own name where it has none. A table against a value of another kind
-/// goes by its name.
-fn walk(prefix: &str, before: Option<&Table>, after: Option<&Table>, names: &mut Vec<String>) {
+/// The settings under `prefix` whose values differ: a table goes into its keys, and every other
+/// value by equality. So an array of tables goes by its name alone. A table that one side alone
+/// holds names its leaves, or its own name where it has none. A table against a value of another
+/// kind goes by its name.
+fn walk<'t>(
+    prefix: &str,
+    before: Option<&'t Table>,
+    after: Option<&'t Table>,
+    found: &mut Vec<Differing<'t>>,
+) {
     let keys: BTreeSet<&String> = before
         .into_iter()
         .chain(after)
@@ -319,26 +377,57 @@ fn walk(prefix: &str, before: Option<&Table>, after: Option<&Table>, names: &mut
         let new = after.and_then(|table| table.get(key));
         match (old, new) {
             (Some(Value::Table(old)), Some(Value::Table(new))) => {
-                walk(&name, Some(old), Some(new), names);
+                walk(&name, Some(old), Some(new), found);
             }
             // A table on one side only names its leaves, and its own name where it holds none:
             // the presence of an empty table means something, as an empty `[update.aging]`
             // turns aging on.
-            (Some(Value::Table(old)), None) => alone(name, Some(old), None, names),
-            (None, Some(Value::Table(new))) => alone(name, None, Some(new), names),
+            (Some(Value::Table(_)), None) | (None, Some(Value::Table(_))) => {
+                alone(name, old, new, found);
+            }
             (Some(old), Some(new)) if same(old, new) => {}
-            _ => names.push(name),
+            _ => found.push((name, old, new)),
         }
     }
 }
 
 /// The walk into a table that one side alone holds, which names the table itself where it adds no
 /// leaf.
-fn alone(name: String, before: Option<&Table>, after: Option<&Table>, names: &mut Vec<String>) {
-    let named = names.len();
-    walk(&name, before, after, names);
-    if names.len() == named {
-        names.push(name);
+fn alone<'t>(
+    name: String,
+    before: Option<&'t Value>,
+    after: Option<&'t Value>,
+    found: &mut Vec<Differing<'t>>,
+) {
+    let named = found.len();
+    walk(
+        &name,
+        before.and_then(Value::as_table),
+        after.and_then(Value::as_table),
+        found,
+    );
+    if found.len() == named {
+        found.push((name, before, after));
+    }
+}
+
+/// A TOML value as JSON. A date and time, and a float that JSON cannot hold, go as their TOML text.
+fn json_of(value: &Value) -> serde_json::Value {
+    use serde_json::Value as Json;
+    match value {
+        Value::String(text) => Json::String(text.clone()),
+        Value::Integer(number) => Json::from(*number),
+        Value::Float(number) => serde_json::Number::from_f64(*number)
+            .map_or_else(|| Json::String(value.to_string()), Json::Number),
+        Value::Boolean(flag) => Json::Bool(*flag),
+        Value::Datetime(moment) => Json::String(moment.to_string()),
+        Value::Array(items) => Json::Array(items.iter().map(json_of).collect()),
+        Value::Table(table) => Json::Object(
+            table
+                .iter()
+                .map(|(key, value)| (key.clone(), json_of(value)))
+                .collect(),
+        ),
     }
 }
 
@@ -882,6 +971,114 @@ mod tests {
             error.problem.starts_with("could not be read back"),
             "{}",
             error.problem
+        );
+    }
+
+    /// The values of `setting_values` for one file, as `(name, before, after)` in JSON.
+    fn values(
+        path: &str,
+        before: &str,
+        after: &str,
+    ) -> Vec<(String, Option<serde_json::Value>, Option<serde_json::Value>)> {
+        setting_values(
+            Path::new(path),
+            Some(before.as_bytes()),
+            Some(after.as_bytes()),
+        )
+        .expect("settings")
+        .into_iter()
+        .map(|one| (one.setting, one.before, one.after))
+        .collect()
+    }
+
+    /// Each setting gives the value of each side as JSON: a key of a table by its dotted name, an
+    /// array of tables whole, an empty table that one side alone holds as `{}`, and a date and
+    /// time and a float that JSON cannot hold as their TOML text. A side that does not hold a
+    /// setting gives no value.
+    #[test]
+    fn setting_values_gives_each_value_of_each_side() {
+        use serde_json::json;
+        let before = "max_retries = 2\n[zones]\nretry = 1\n[[forward]]\nzone = \"a.test\"\n";
+        let after = "max_retries = 4\nrebind_allow = [\"nas.example.com\"]\n[zones]\nretry = 3\n";
+        assert_eq!(
+            values("server.toml", before, after),
+            [
+                ("forward".into(), Some(json!([{"zone": "a.test"}])), None),
+                ("max_retries".into(), Some(json!(2)), Some(json!(4))),
+                (
+                    "rebind_allow".into(),
+                    None,
+                    Some(json!(["nas.example.com"]))
+                ),
+                ("zones.retry".into(), Some(json!(1)), Some(json!(3))),
+            ]
+        );
+        let meta = "name = \"a.test\"\n";
+        assert_eq!(
+            values(
+                "zones/a/zone.toml",
+                meta,
+                &format!("{meta}[update.aging]\n")
+            ),
+            [("update.aging".into(), None, Some(json!({})))]
+        );
+        assert_eq!(
+            values("server.toml", "at = 2026-10-01T18:00:00Z\n", "at = nan\n"),
+            [(
+                "at".into(),
+                Some(json!("2026-10-01T18:00:00Z")),
+                Some(json!("nan"))
+            )]
+        );
+    }
+
+    /// `setting_values` names the settings that `file_change` names, for each case of the table
+    /// of the tests. It gives none for a master file and for a text that does not read.
+    #[test]
+    fn setting_values_names_what_file_change_names() {
+        let cases: [(&str, Option<&str>, Option<&str>); 5] = [
+            (
+                "server.toml",
+                Some("max_retries = 2\n"),
+                Some("max_retries = 4\n# c\n"),
+            ),
+            (
+                "server.toml",
+                Some("[zones]\nretry = 1\n"),
+                Some("zones.retry = 2\nx = 1\n"),
+            ),
+            (
+                "clients.toml",
+                None,
+                Some("[[client]]\nname = \"a\"\n[[group]]\nname = \"g\"\n"),
+            ),
+            ("blocking.toml", Some("refresh_hours = 3\n"), None),
+            (
+                "zones/a/zone.toml",
+                Some("a = 1\n"),
+                Some("a = 1\n# moved\n"),
+            ),
+        ];
+        for (path, before, after) in cases {
+            let path = Path::new(path);
+            let before = before.map(str::as_bytes);
+            let after = after.map(str::as_bytes);
+            let named: Vec<String> = setting_values(path, before, after)
+                .unwrap()
+                .into_iter()
+                .map(|one| one.setting)
+                .collect();
+            assert_eq!(
+                Some(named),
+                file_change(path, before, after).unwrap().settings,
+                "{path:?}"
+            );
+        }
+        let zone = Path::new("zones/a/records.zone");
+        assert_eq!(setting_values(zone, Some(b"a"), Some(b"b")), None);
+        assert_eq!(
+            setting_values(Path::new("server.toml"), Some(b"x = ["), Some(b"x = 1")),
+            None
         );
     }
 }
