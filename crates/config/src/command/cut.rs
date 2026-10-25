@@ -9,7 +9,7 @@ use super::{CommandError, ConfigManager};
 use crate::generation::ZoneMarks;
 use crate::journal::chain::Chain;
 use crate::journal::{FILE, Journal};
-use zone::journal::{Header, JournalId, Replacement, Transaction};
+use zone::journal::{Header, JournalId, Replacement};
 
 /// A cut of the current journal of a zone, decided before any of its steps (ADR-079).
 ///
@@ -452,9 +452,11 @@ impl ConfigManager {
     /// and the cut must be decided again. A file that cannot be read answers
     /// [`JournalCommandError::Unreadable`]. Then come the steps:
     ///
-    /// 1. The new journal goes to `updates.jnl.new`. Its header keeps the header base of the
-    ///    journal it cuts, and names the point and that journal. The frames up to the point
-    ///    follow, each with its sequence and checksum.
+    /// 1. The new journal goes to `updates.jnl.new` ([`Journal::copy_new`]). Its header keeps the
+    ///    header base of the journal it cuts, and names the point and that journal. The frames up
+    ///    to the point follow as the file holds them, each read and checked again, and none
+    ///    written again by the writer, so a frame past `zone::journal::MAX_FRAME` is kept too
+    ///    (review JFFP-008).
     /// 2. The ledger records the journal, its link and the audit row in one transaction.
     /// 3. The old file goes to `updates.jnl.replaced`.
     /// 4. The new journal goes into place.
@@ -502,12 +504,6 @@ impl ConfigManager {
         if *blake3::hash(&bytes).as_bytes() != cut.digest {
             return Err(changed());
         }
-        let reading = zone::journal::read(&bytes).map_err(|_| changed())?;
-        let kept: Vec<(Transaction, [u8; 32])> = reading
-            .transactions
-            .into_iter()
-            .take_while(|(transaction, _)| transaction.sequence <= cut.at)
-            .collect();
         let header = Header {
             zone: zone.clone(),
             id: crate::journal::new_id(),
@@ -519,7 +515,7 @@ impl ConfigManager {
             }),
         };
         let journal = header.id.octets();
-        Journal::write_new(&zones_dir, &header, &kept)
+        Journal::copy_new(&zones_dir, &header, &bytes)
             .map_err(|error| Work::Cut.unfinished(zone, "write its new journal", &error))?;
         if last < 2 {
             return Ok(journal);
