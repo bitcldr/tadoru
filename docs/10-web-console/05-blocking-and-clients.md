@@ -28,9 +28,10 @@ refused while the server runs, because no route takes that file (`route_of` in
 
 A route that writes the file is not enough by itself. `blocking.toml` and `clients.toml` can be
 absent from a generation. `validate` in `crates/config/src/command.rs` requires `node.toml` and
-`server.toml` alone. `ReplaceFile` and `Set` refuse a file that the generation does not hold, and
-only `CreateFile` adds one (gap C11). So a first write from the console fails on a server whose
-operator deleted `clients.toml`.
+`server.toml` alone. Before task 1 of this file, `ReplaceFile` and `Set` refused a file that the
+generation did not hold, and only `CreateFile` added one (gap C11). So a first write from the
+console failed on a server whose operator deleted `clients.toml`. Task 1 moved the rule into the
+applier, as "A file that the generation does not hold" says.
 
 "Refresh all" on the console sends one refresh after the other (console ADR-021). The timer of the
 server can start a pass between two of them, and the next refresh then gets 409. A route that holds
@@ -178,6 +179,11 @@ file as present and empty:
 - `Set` of such a file starts from empty text. `set_in_text` writes the line, and the file joins the
   generation with the scope that its name gives (`scope_of`).
 - `ReplaceFile` of such a file adds it.
+- `Unset` of such a file is no change: every setting is at its default already, and no file joins
+  the generation. It gets the refusals of the present file: a key that `blocking.toml` does not
+  take is refused, and an unknown key of `clients.toml` passes on both until task 2 gives that
+  file its rules. The plan pass of task 1 chose this, because an `Unset` that adds an empty file
+  spends a revision on nothing.
 - `CreateFile` and `DeleteFile` keep their rules. Every other path keeps the refusal of today: a
   zone file still needs `CreateFile`, and a typing mistake in a path is still refused.
 
@@ -403,7 +409,7 @@ Each task that adds a route or a field writes `manual/api.md` again, in the same
 `TADORU_WRITE_API_REFERENCE=1 cargo test -p api reference`. It changes the manual page that names
 the route too. Each task compiles and passes the full checks on its own.
 
-- [ ] `apply_payload` treats an absent `blocking.toml` or `clients.toml` as empty: `Set` starts from
+- [x] `apply_payload` treats an absent `blocking.toml` or `clients.toml` as empty: `Set` starts from
       empty text and `ReplaceFile` adds the file. Tests of each payload on each kind of file, a zone
       path still refused, and a race of two writers. The paragraph in
       `03-config-store-and-api/04-command-write-path.md`.

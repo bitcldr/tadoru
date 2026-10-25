@@ -199,6 +199,11 @@ worse than no check at all.
 
 `apply` from standard input needs `--as-file`, because there is no name to read.
 
+With the server stopped, `apply` of `blocking.toml` or `clients.toml` adds the file where the
+configuration does not hold it. With a server running, `apply` of either file is still refused,
+because the server takes only `server.toml` and `node.toml` over its socket. Stop the server to
+apply them.
+
 `rollback` writes the old content as a new revision rather than moving a pointer
 backwards. The history keeps going forwards, so it loses nothing about which revision ran.
 It is also the way out of a damaged generation, which
