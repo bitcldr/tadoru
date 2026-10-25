@@ -23,6 +23,14 @@ toml.workspace = true
 # (`docs/09-authoritative-zones/05-dynamic-updates.md`).
 criterion.workspace = true
 
+[features]
+# `journal::with_writer_bound`, which lets a test of another crate hold the writer of a journal
+# to a smaller bound, so it makes a frame past the bound with a few records: the cut of `config`
+# (review JFFP-008). A crate turns it on in its `[dev-dependencies]` alone, and no manifest of a
+# build of the server does. A build with `--all-targets` turns it on, because it builds those
+# tests too.
+test-support = []
+
 [lints]
 workspace = true
 
