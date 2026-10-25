@@ -1,9 +1,10 @@
 //! The cost of the readers of a journal: `zone::journal::read`, which keeps every record of every
-//! frame, and `zone::journal::Frames`, which keeps none (ADR-171,
+//! frame, `zone::journal::Frames`, which keeps none, and `zone::journal::outline`, which keeps a
+//! summary of each frame and no record (ADR-171, review JFFP-007,
 //! `docs/09-authoritative-zones/05-dynamic-updates.md`).
 //!
-//! Both check the form of each record of a frame: the record is read from its octets, written again
-//! and compared. `read` also takes each record owned. Three journals, each built once before
+//! Each checks the form of each record of a frame: the record is read from its octets, written
+//! again and compared. `read` also takes each record owned. Three journals, each built once before
 //! anything is timed:
 //!
 //! - `short`: one change that removes 100,000 addresses, `zone::MAX_RECORDS`, as a rollback of a
@@ -11,9 +12,9 @@
 //! - `large`: one change that removes 64 records of 65,535 octets of data each, about 4 MiB.
 //! - `updates`: 1,000 changes that each move one host to a new address, as a server of DHCP sends.
 //!
-//! The cases are `read/<journal>` and `frames/<journal>`. `read` returns its reading, which is
-//! dropped outside the time (`iter_with_large_drop`). The file uses no field of a frame, so the same
-//! file times a build before ADR-171 too.
+//! The cases are `read/<journal>`, `frames/<journal>` and `outline/<journal>`. `read` and `outline`
+//! return their reading, which is dropped outside the time (`iter_with_large_drop`). A build before
+//! the outline times the first two with this file less its `outline` cases.
 //!
 //! ```bash
 //! cargo bench -p zone --bench journal
@@ -32,7 +33,7 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use dns_proto::{Class, Name, RData, Record, RecordType, Ttl, UnknownRdata};
 use zone::ZoneId;
 use zone::journal::{Added, Addition, Frames, Header, JournalId, Kind, Removal, Removed};
-use zone::journal::{Transaction, read};
+use zone::journal::{Transaction, outline, read};
 
 /// The octets of the header of a journal.
 const HEADER: usize = 162;
@@ -146,6 +147,8 @@ fn readers(c: &mut Criterion) {
         let reading = read(journal).expect("a journal");
         assert_eq!(reading.transactions.len(), *count, "{name}");
         assert_eq!(frames(journal), *count, "{name}");
+        let outlined = outline(journal).expect("a journal");
+        assert_eq!(outlined.frames.len(), *count, "{name}");
     }
     let mut group = c.benchmark_group("journal");
     group.sample_size(20);
@@ -155,6 +158,9 @@ fn readers(c: &mut Criterion) {
         });
         group.bench_function(format!("frames/{name}"), |b| {
             b.iter(|| frames(black_box(journal)));
+        });
+        group.bench_function(format!("outline/{name}"), |b| {
+            b.iter_with_large_drop(|| outline(black_box(journal)).expect("a journal"));
         });
     }
     group.finish();

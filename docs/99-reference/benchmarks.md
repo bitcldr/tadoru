@@ -1425,3 +1425,64 @@ holds the data of large records once, where it held them twice. It still keeps e
 record. A short record of 18 octets takes about 176. Records of SVCB and APL of the worst shape
 take about 18 times their octets. A task of `10-dynamic-updates-later.md` audits the callers of
 `read` that take no record.
+
+## The readers of a journal: the outline
+
+Measured 2026-10-25 in release mode, on the machine of the sections above, at a load average of
+about 1 to 4. "After" is the code of the commit that records it, on top of `5d43eaad`. "Before" is
+`5d43eaad` with the test module of that commit added,
+`crates/config/src/command/updates/tests/outline.rs`, and its `mod` line. The readers are the ones
+of `09-authoritative-zones/05-dynamic-updates.md`: a reader that takes no record reads the outline
+of the journal, and the replay reads every record with the outline in one pass (review JFFP-007).
+
+The start and the update come from `measure_a_start_and_an_update`:
+`cargo test --release -p config --lib -- --ignored measure_a_start_and_an_update --nocapture`. The
+peak is the rise of `VmHWM` in a fresh child process over the whole start, in MB. The time of a
+start is the median of three starts in the parent, each timed from the open of the manager to the
+publish of the replay, before the manager drops. The time of an update is the median of three. Each
+sample of an update makes its own journal of 999 frames first, checks that the zone is not due for
+a checkpoint, and times the update alone. Each line is the median of three runs of the measure.
+The journals:
+
+- `past`: 50 updates of 1,000 addresses each, past the base of the zone, about 2.2 MB. The start
+  replays the 50 frames.
+- `below`: the same journal after a checkpoint, so that its base is its head. The start replays
+  no frame.
+- `update`: 999 updates of one address past the base, below the trigger of 1,000.
+
+| Case                          | Before            | After             | Change           |
+| ----------------------------- | ----------------- | ----------------- | ---------------- |
+| start, `past`                 | 299 ms, 161.8 MB  | 294 ms, 150.0 MB  | -2%, -11.7 MB    |
+| start, `below`                | 198 ms, 83.7 MB   | 188 ms, 72.0 MB   | -5%, -11.8 MB    |
+| an update after 999 frames    | 14.7 ms           | 11.4 ms           | -22%             |
+
+The start held two decoded readings of the journal at once: one for the lost rule of ADR-079, and
+one for the replay. It holds one now. It also held two copies of the file, and drops the first now.
+The 11.7 MB that it no longer holds are one decoded reading of 50,000 short records, about 9.5 MB,
+and one copy of the file, 2.2 MB. The replay still decodes every record of the journal, those below
+its floor too, which the start of `below` shows: it replays nothing and holds the same decoded
+reading. The zone of 50,000 records takes the rest of the peak. An update decoded its whole
+journal, and wrote each frame past the base again to learn its length. It reads the outline now.
+The times of the start vary by a few percent from run to run, so its change is small next to that.
+
+The memory test `an_update_holds_no_record_of_its_journal` holds the update to it. Over a journal
+whose last frame removes 500,000 short records, 9.0 MB, the update held 96.4 MB before and 9.0 MB
+after: the octets of the file once. The test fails on the build before.
+
+The readers of one journal, from `cargo bench -p zone --bench journal`, the median estimate of
+criterion, the median of three runs. The journals are those of the section above.
+
+| Case               | Before   | After    |
+| ------------------ | -------- | -------- |
+| `read/short`       | 17.04 ms | 16.96 ms |
+| `frames/short`     | 11.85 ms | 11.86 ms |
+| `outline/short`    |          | 11.65 ms |
+| `read/large`       | 1.144 ms | 1.153 ms |
+| `frames/large`     | 1.039 ms | 1.080 ms |
+| `outline/large`    |          | 843.5 µs |
+| `read/updates`     | 650.0 µs | 630.2 µs |
+| `frames/updates`   | 459.6 µs | 460.6 µs |
+| `outline/updates`  |          | 449.1 µs |
+
+`read` costs the same: it runs the one loop of the outline now. The outline costs 27% to 31% less
+than `read`. It checks every record as `read` does, and keeps none.
