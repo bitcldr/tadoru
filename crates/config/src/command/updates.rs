@@ -5507,7 +5507,7 @@ pub(super) mod tests {
 
         let zones = dir.path().join("state").join(crate::zones::DIR);
         let (_, reading) =
-            Journal::open(&zones, &zone::ZoneId::new("example-test").unwrap()).unwrap();
+            Journal::open_reading(&zones, &zone::ZoneId::new("example-test").unwrap()).unwrap();
         assert_eq!(reading.transactions.len(), 1);
         let (transaction, _) = &reading.transactions[0];
         assert_eq!((transaction.kind, transaction.sequence), (Kind::Change, 1));
@@ -5569,7 +5569,7 @@ pub(super) mod tests {
         );
         let zones = dir.path().join("state").join(crate::zones::DIR);
         let (_, reading) =
-            Journal::open(&zones, &zone::ZoneId::new("example-test").unwrap()).unwrap();
+            Journal::open_reading(&zones, &zone::ZoneId::new("example-test").unwrap()).unwrap();
         assert_eq!(reading.transactions.len(), 1);
         let row = manager.control.get(&id("u2")).unwrap().unwrap();
         assert_eq!(row.state, CommandState::Activated);
@@ -5701,7 +5701,7 @@ pub(super) mod tests {
     fn transactions(dir: &tempfile::TempDir) -> Vec<(u64, u32, u32)> {
         let zones = dir.path().join("state").join(crate::zones::DIR);
         let (_, reading) =
-            Journal::open(&zones, &zone::ZoneId::new("example-test").unwrap()).unwrap();
+            Journal::open_reading(&zones, &zone::ZoneId::new("example-test").unwrap()).unwrap();
         reading
             .transactions
             .iter()
@@ -16658,7 +16658,7 @@ pub(super) mod tests {
         assert_eq!(parent.head.sequence, 3);
         let revision = manager.generations.current().unwrap().unwrap();
         let zones = dir.path().join("state").join(crate::zones::DIR);
-        let (_, reading) = Journal::open(&zones, &example_test()).unwrap();
+        let (_, reading) = Journal::open_reading(&zones, &example_test()).unwrap();
         let first = reading.header.id;
         let cut = Header {
             zone: example_test(),
@@ -16761,7 +16761,7 @@ pub(super) mod tests {
             .unwrap();
         let revision = manager.generations.current().unwrap().unwrap();
         let zones = dir.path().join("state").join(crate::zones::DIR);
-        let (_, reading) = Journal::open(&zones, &example_test()).unwrap();
+        let (_, reading) = Journal::open_reading(&zones, &example_test()).unwrap();
         let first = reading.header.id;
         let cut = Header {
             zone: example_test(),
@@ -16896,7 +16896,7 @@ pub(super) mod tests {
         }
         let revision = manager.generations.current().unwrap().unwrap();
         let zones = dir.path().join("state").join(crate::zones::DIR);
-        let (_, reading) = Journal::open(&zones, &example_test()).unwrap();
+        let (_, reading) = Journal::open_reading(&zones, &example_test()).unwrap();
         let first = reading.header.id;
         let cut = Header {
             zone: example_test(),
@@ -17204,7 +17204,7 @@ pub(super) mod tests {
             assert_eq!(running_record(&manager).1, ["example-test"]);
             let revision = manager.generations.current().unwrap().unwrap();
             let zones = dir.path().join("state").join(crate::zones::DIR);
-            let (_, reading) = Journal::open(&zones, &example_test()).unwrap();
+            let (_, reading) = Journal::open_reading(&zones, &example_test()).unwrap();
             let first = reading.header.id;
             let remake = Header {
                 zone: example_test(),
@@ -18288,7 +18288,7 @@ pub(super) mod tests {
             .unwrap();
         let revision = manager.generations.current().unwrap().unwrap();
         let zones = dir.path().join("state").join(crate::zones::DIR);
-        let (_, reading) = Journal::open(&zones, &example_test()).unwrap();
+        let (_, reading) = Journal::open_reading(&zones, &example_test()).unwrap();
         let cut = Header {
             zone: example_test(),
             id: new_id(),
@@ -18537,7 +18537,7 @@ pub(super) mod tests {
             .unwrap();
         let revision = manager.generations.current().unwrap().unwrap();
         let zones = dir.path().join("state").join(crate::zones::DIR);
-        let (_, reading) = Journal::open(&zones, &example_test()).unwrap();
+        let (_, reading) = Journal::open_reading(&zones, &example_test()).unwrap();
         let first = reading.header.id;
         let cut = Header {
             zone: example_test(),
@@ -19337,7 +19337,7 @@ pub(super) mod tests {
         for (case, bad) in [("does not replay", 4), ("differs from a mark", 3)] {
             let (dir, first) = three("whole");
             let zones = dir.path().join("state").join(crate::zones::DIR);
-            let (_, reading) = Journal::open(&zones, &example_test()).unwrap();
+            let (_, reading) = Journal::open_reading(&zones, &example_test()).unwrap();
             let frames: Vec<Transaction> = reading
                 .transactions
                 .iter()
@@ -19391,7 +19391,7 @@ pub(super) mod tests {
     fn a_cut_names_the_first_bad_frame_in_the_order_of_the_journal() {
         let (dir, first) = three("whole");
         let zones = dir.path().join("state").join(crate::zones::DIR);
-        let (_, reading) = Journal::open(&zones, &example_test()).unwrap();
+        let (_, reading) = Journal::open_reading(&zones, &example_test()).unwrap();
         let mut frames: Vec<Transaction> = reading
             .transactions
             .iter()
@@ -19439,7 +19439,7 @@ pub(super) mod tests {
         let first = manager.control.places_of(&id("u1")).unwrap()[0].journal;
         drop(manager);
         let zones = dir.path().join("state").join(crate::zones::DIR);
-        let (_, reading) = Journal::open(&zones, &example_test()).unwrap();
+        let (_, reading) = Journal::open_reading(&zones, &example_test()).unwrap();
         let mut frames: Vec<Transaction> = reading
             .transactions
             .iter()
@@ -19906,7 +19906,7 @@ pub(super) mod tests {
             let (dir, first) = marked();
             let manager = stopped(&dir);
             let zones = dir.path().join("state").join(crate::zones::DIR);
-            let (_, reading) = Journal::open(&zones, &example_test()).unwrap();
+            let (_, reading) = Journal::open_reading(&zones, &example_test()).unwrap();
             let at = match left {
                 "new" => 0,
                 _ => 1,
@@ -24146,7 +24146,7 @@ pub(super) mod tests {
             .unwrap();
         drop(manager);
         let zones_dir = dir.path().join("state").join(crate::zones::DIR);
-        let (mut open, reading) = Journal::open(&zones_dir, &example_test()).unwrap();
+        let (mut open, reading) = Journal::open_reading(&zones_dir, &example_test()).unwrap();
         let mut second = reading.transactions[0].0.clone();
         second.sequence = 2;
         open.append(&second).unwrap();
@@ -24294,7 +24294,7 @@ pub(super) mod tests {
             .unwrap();
         drop(manager);
         let zones_dir = dir.path().join("state").join(crate::zones::DIR);
-        let (mut open, reading) = Journal::open(&zones_dir, &example_test()).unwrap();
+        let (mut open, reading) = Journal::open_reading(&zones_dir, &example_test()).unwrap();
         let first = &reading.transactions[0].0;
         let mut wrong = first.clone();
         wrong.sequence = 2;
@@ -27452,7 +27452,8 @@ pub(super) mod tests {
         /// label names.
         fn journal_holds(&self, total: usize, after_base: usize) {
             let zones = self.manager.roots.state.path.join(crate::zones::DIR);
-            let (_, reading) = Journal::open(&zones, &Self::id()).expect("the journal of zone0");
+            let (_, reading) =
+                Journal::open_reading(&zones, &Self::id()).expect("the journal of zone0");
             let record = self
                 .manager
                 .recorded_generation(self.live.revision())
