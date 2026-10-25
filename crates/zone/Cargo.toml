@@ -19,7 +19,8 @@ blake3.workspace = true
 toml.workspace = true
 # The zone lookup against a map from an apex to its zone, which
 # `docs/04-blocking-and-first-deploy/11-first-deploy-safety.md` left open pending a number, and the
-# cost of an update and of a replay (`docs/09-authoritative-zones/05-dynamic-updates.md`).
+# cost of an update, of a replay and of the readers of a journal
+# (`docs/09-authoritative-zones/05-dynamic-updates.md`).
 criterion.workspace = true
 
 [lints]
@@ -40,4 +41,8 @@ harness = false
 
 [[bench]]
 name = "replay"
+harness = false
+
+[[bench]]
+name = "journal"
 harness = false
