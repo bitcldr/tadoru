@@ -1084,9 +1084,12 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   accepts ends it too, because the zone then takes updates. A finish of a `.new` that fails names
   it too. A zone is at
   its files too where it holds a head of an earlier revision than the one served, from an update
-  or from the replay. A zone is unsettled where an append or its publish did not
-  finish. It stays unsettled after a later generation, because the head of an append that did not
-  finish holds no revision, and the zone takes no update in the process either way. A zone that
+  or from the replay. A checkpoint or a thaw is the exception. Its revision marks the zone at the
+  place of that head as both base and head, and does not list it. Then the files hold every
+  transaction, `bound` accepts the next update, and the zone is not at its files. A zone is
+  unsettled where an append or its publish did not finish. It stays unsettled after a later
+  generation, because the head of an append that did not finish holds no revision, and the zone
+  takes no update in the process either way. A zone that
   `bound` accepts leaves what the replay decided, and a later task that binds a journal to its files
   again ends the listing. `/api/health` names each in `zones`, `tadoru health` counts them, and the
   discovery report names a stopped zone of `tls_server_name`. No head is set by the replay. The
