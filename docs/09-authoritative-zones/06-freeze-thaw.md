@@ -168,20 +168,21 @@ edited file. A freeze replays as the same zone, at the serial of the zone and no
 base, so no replay crosses it: the files of its generation hold the zone at its mark, and a replay
 starts after it.
 
-`journal::state` reads the frozen state from the marks. A freeze stands until the thaw that follows
-it at once, from the same serial, because nothing else appends to a frozen zone. A thaw that is the
+`Outline::state` reads the frozen state from the marks of the outline of the journal. A freeze
+stands until the thaw that follows it at once, from the same serial, because nothing else appends to
+a frozen zone. A thaw that is the
 first transaction of a journal whose header base is past 0 follows a freeze that a prune dropped, and
 it is in order. A cut keeps the base of the journal that it cuts, and the first journal and a remake
 start at 0, so a first thaw at base 0 has no freeze, and it is refused.
 A change or a base while a freeze stands, a second freeze, a thaw after anything but a freeze, and
 a thaw from another serial are orders that no writer makes, and the start stops the zone. The fuzz
-target `journal_read` holds the reader to the rule of the marks and `state` to a second reading of
-the order.
+target `journal_read` holds the reader to the rule of the marks and `Outline::state` to a second
+reading of the order.
 
 ### The frozen state
 
 The journal holds the state, so the state survives a restart. Every replay of a journal, at the
-start and in the check of a generation alike, reads the order of its marks with `journal::state`, and
+start and in the check of a generation alike, reads the order of its marks with `Outline::state`, and
 an order that no writer makes stops the zone with the reason `the marks of the journal are out of
 order`. Where the journal ends in a freeze that stands, the zone is published frozen (`Zone::frozen`,
 set by `Zones::with_frozen`), with the serial and the time of the freeze: by the start, and by each

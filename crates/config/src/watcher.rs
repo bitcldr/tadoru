@@ -1541,9 +1541,9 @@ mod tests {
         assert!(!home.join("records.zone").exists());
         assert!(!home.join("zone.toml").exists());
         assert_eq!(rescued(&dir), 1);
-        let reading = zone::journal::read(&std::fs::read(&journal).unwrap()).unwrap();
+        let reading = zone::journal::outline(&std::fs::read(&journal).unwrap()).unwrap();
         assert!(
-            zone::journal::state(&reading).unwrap().frozen().is_some(),
+            reading.state().unwrap().frozen().is_some(),
             "the old journal ends in its freeze"
         );
 

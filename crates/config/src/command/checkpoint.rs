@@ -459,8 +459,8 @@ impl ConfigManager {
         // A frozen zone takes no checkpoint, by hand or by a trigger: its files wait for the edit
         // and the thaw. The journal says whether a freeze stands, read after the finish, so a
         // journal that a writer left in place of the current one is read too (`06-freeze-thaw.md`).
-        if let Ok(reading) = self.journal_decoded(zone)
-            && let Ok(zone::journal::Freezing::Frozen(frozen)) = reading.outline().state()
+        if let Ok(reading) = self.journal_outline(zone)
+            && let Ok(zone::journal::Freezing::Frozen(frozen)) = reading.state()
         {
             return Err(frozen_refusal(
                 self,
@@ -618,19 +618,44 @@ impl ConfigManager {
 
     /// The last whole transaction of the journal of `zone`, or its header base where it holds none.
     /// A journal that is missing, does not read, is of another zone or does not end whole has no
-    /// head to checkpoint.
+    /// head to checkpoint. It reads the outline, with the refusals of the checkpoint (review
+    /// RAVA-005).
     pub(super) fn journal_head(&self, zone: &zone::ZoneId) -> Result<JournalMark, CommandError> {
-        self.journal_decoded(zone)
-            .map(|reading| mark_of(reading.outline()))
+        self.journal_outline(zone).map(|reading| mark_of(&reading))
     }
 
-    /// The journal of `zone` as [`ConfigManager::journal_head`] reads it, with every record: the
-    /// checkpoint keeps its full reading (plan pass AUP-002), and its helpers take the outline of
-    /// the same pass.
+    /// The journal of `zone` as [`ConfigManager::journal_outline`] reads it and refuses it, with
+    /// every record: the build of the files of a checkpoint keeps its full reading (plan pass
+    /// AUP-002), and its helpers take the outline of the same pass.
     pub(super) fn journal_decoded(
         &self,
         zone: &zone::ZoneId,
     ) -> Result<zone::journal::Decoded, CommandError> {
+        self.journal_whole(zone, zone::journal::decode, zone::journal::Decoded::outline)
+    }
+
+    /// The journal of `zone`, with no record kept, where it is a journal of the zone that ends
+    /// whole, or the refusal that says why not. The head of a checkpoint and its check of a freeze
+    /// read it, and so do the check of a thaw, the freeze and the mark of a thaw: none takes a
+    /// record.
+    pub(super) fn journal_outline(
+        &self,
+        zone: &zone::ZoneId,
+    ) -> Result<zone::journal::Outline, CommandError> {
+        fn itself(outline: &zone::journal::Outline) -> &zone::journal::Outline {
+            outline
+        }
+        self.journal_whole(zone, zone::journal::outline, itself)
+    }
+
+    /// The journal of `zone`, read by `read`, where it is a journal of the zone that ends whole,
+    /// or the refusal that says why not. `outline` gives the outline of what `read` read.
+    fn journal_whole<T>(
+        &self,
+        zone: &zone::ZoneId,
+        read: impl FnOnce(&[u8]) -> Result<T, zone::journal::HeaderError>,
+        outline: impl Fn(&T) -> &zone::journal::Outline,
+    ) -> Result<T, CommandError> {
         let path = self
             .roots
             .state
@@ -646,14 +671,14 @@ impl ConfigManager {
             ),
             _ => refused(self, zone, &format!("its journal cannot be read: {error}")),
         })?;
-        let decoded = zone::journal::decode(&bytes).map_err(|error| {
+        let journal = read(&bytes).map_err(|error| {
             refused(
                 self,
                 zone,
                 &format!("the header of its journal does not read: {error}"),
             )
         })?;
-        let reading = decoded.outline();
+        let reading = outline(&journal);
         if reading.header.zone != *zone {
             return Err(refused(
                 self,
@@ -666,7 +691,7 @@ impl ConfigManager {
             ));
         }
         match reading.end {
-            zone::journal::End::Whole => Ok(decoded),
+            zone::journal::End::Whole => Ok(journal),
             zone::journal::End::Short { .. } => Err(refused(
                 self,
                 zone,

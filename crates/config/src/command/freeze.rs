@@ -4,7 +4,7 @@
 //!
 //! The command applier freezes under its lock, so no update, generation or checkpoint comes
 //! between the steps. The journal holds the state, so a start reads it again
-//! (`zone::journal::state`).
+//! (`zone::journal::Outline::state`).
 
 use state::Outcome;
 use tadoru_core::{ChangeOrigin, CommandState};
@@ -581,11 +581,11 @@ impl ConfigManager {
         if std::fs::symlink_metadata(self.journal_path(zone)).is_err() {
             return Ok(false);
         }
-        let reading = self.journal_decoded(zone)?;
+        let reading = self.journal_outline(zone)?;
         let record = self
             .recorded_generation(revision)?
             .ok_or_else(|| refused(self, zone, "the running revision has no record"))?;
-        self.changes_in(zone, &record, reading.outline())
+        self.changes_in(zone, &record, &reading)
     }
 
     /// Whether `reading`, the journal of `zone`, holds a change transaction past the point that

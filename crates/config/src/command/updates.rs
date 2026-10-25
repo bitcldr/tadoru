@@ -4757,7 +4757,7 @@ impl std::fmt::Display for Stop {
 }
 
 /// The freeze that stands in `reading`, or why the order of its marks is one that no writer makes
-/// (`zone::journal::state`), as the reason of a stop.
+/// (`zone::journal::Outline::state`), as the reason of a stop.
 fn frozen_of(reading: &zone::journal::Outline) -> Result<Option<zone::journal::Frozen>, String> {
     reading
         .state()

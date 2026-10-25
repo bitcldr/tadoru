@@ -254,9 +254,11 @@ the design of each stays in `05-dynamic-updates.md`.
       generation and of a checkpoint reads every record with its outline in one pass. So does
       the checkpoint, which keeps its full reading. The helpers take the outline. These readers
       share them, so they move in one commit.
-- [ ] The outline, 6 of 7: the check of a thaw, the freeze and the mark of a thaw read the outline
-      of the journal, where they read the full reading of the checkpoint. The free
-      `journal::state` goes, and its tests move to `Outline::state`.
+- [x] The outline, 6 of 7: the check of a thaw, the freeze and the mark of a thaw read the outline
+      of the journal, where they read the full reading of the checkpoint. So do the head of a
+      checkpoint and its check of a freeze, with the same refusals (review RAVA-005). The build of
+      the files of a checkpoint keeps the full reading. The free `journal::state` goes, and its
+      tests move to `Outline::state`.
 - [ ] The outline, 7 of 7: a memory test of an update over a journal with a frame of many short
       records, with its control. The peak and the time of a start, and the time of an update
       over a long journal, before and after, in `docs/99-reference/benchmarks.md`.
