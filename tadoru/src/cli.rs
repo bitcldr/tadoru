@@ -19,6 +19,8 @@ use std::path::{Path, PathBuf};
 use clap::Subcommand;
 use config::{ConfigManager, Owner, Payload, Roots};
 
+mod zone_change;
+
 /// What `tadoru config` can do.
 #[derive(Debug, Clone, Subcommand)]
 pub enum ConfigCommand {
@@ -315,6 +317,36 @@ pub enum ZoneCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Change the records of a zone of the running server in one step.
+    ///
+    /// You can add, remove, turn off and turn on records, and set the lifetime of a set. Give each
+    /// option as often as you need. A record is a master file line with every name absolute, such
+    /// as `"www.lab.test. 300 IN A 192.0.2.9"`.
+    ///
+    /// The command reads the version of the records first, and sends the change against it. If
+    /// the zone changed in between, the server refuses the change. A line that the zone follows
+    /// already changes nothing, so you can run the command again. It needs the server running,
+    /// and goes over the socket to the management API.
+    Change {
+        /// The zone, by the name of its directory under `zones/`.
+        #[arg(value_name = "ZONE")]
+        zone: String,
+        /// A record to add. A line with no lifetime takes the lifetime of its set.
+        #[arg(long, value_name = "RECORD")]
+        add: Vec<String>,
+        /// A record to remove, with or without its lifetime.
+        #[arg(long, value_name = "RECORD")]
+        remove: Vec<String>,
+        /// A record to turn off: the zone keeps it as an `;off` line and serves nothing of it.
+        #[arg(long, value_name = "RECORD")]
+        off: Vec<String>,
+        /// A record turned off to serve again.
+        #[arg(long, value_name = "RECORD")]
+        on: Vec<String>,
+        /// Set the lifetime of a whole set, such as `--ttl www.lab.test. A 600`.
+        #[arg(long, num_args = 3, value_names = ["OWNER", "TYPE", "SECONDS"])]
+        ttl: Vec<String>,
+    },
     /// Make a primary zone in the running server, with a `records.zone` of the defaults: the SOA
     /// record, and the NS record of one name server with its addresses where it is inside the zone.
     ///
@@ -472,6 +504,20 @@ pub fn zone(
         ZoneCommand::Records { zone, json } => (
             "records",
             roots().and_then(|roots| zone_records(&roots, &zone, json)),
+        ),
+        ZoneCommand::Change {
+            zone,
+            add,
+            remove,
+            off,
+            on,
+            ttl,
+        } => (
+            "change",
+            roots().and_then(|roots| {
+                let edits = zone_change::Edits::from_options(add, remove, off, on, &ttl)?;
+                zone_change::zone_change(&roots, &zone, &edits)
+            }),
         ),
         ZoneCommand::Create {
             zone,
@@ -978,13 +1024,19 @@ fn import_online(
 /// The `Idempotency-Key` of one run of `zone import`: 16 random bytes as hex digits, so no other
 /// run, and no other caller, shares it.
 fn import_key() -> Result<String, String> {
+    random_key("zone-import")
+}
+
+/// A key for one run of a command: `prefix`, then 16 random bytes as hex digits. It names no
+/// change, and no message carries it.
+fn random_key(prefix: &str) -> Result<String, String> {
     use ring::rand::SecureRandom as _;
     let mut bytes = [0u8; 16];
     ring::rand::SystemRandom::new()
         .fill(&mut bytes)
-        .map_err(|_| String::from("this system gave no random bytes for the key of the import"))?;
+        .map_err(|_| String::from("this system gave no random bytes for the key of this run"))?;
     Ok(format!(
-        "zone-import-{}",
+        "{prefix}-{}",
         bytes
             .iter()
             .map(|byte| format!("{byte:02x}"))
@@ -7239,6 +7291,7 @@ mod tests {
         let answer = |revision: u64| crate::socket::Answer {
             status: 200,
             tag: None,
+            retry_after: None,
             body: format!(r#"{{"revision": {revision}, "command": "api:x"}}"#),
         };
         assert_eq!(
@@ -7252,6 +7305,7 @@ mod tests {
         let unclear = crate::socket::Answer {
             status: 200,
             tag: None,
+            retry_after: None,
             body: String::from("{}"),
         };
         let said = super::turned(&id, true, "5", &unclear).expect_err("no revision");
@@ -7655,6 +7709,7 @@ mod tests {
         let frozen = crate::socket::Answer {
             status: 409,
             tag: None,
+            retry_after: None,
             body: serde_json::json!({"type": "/problems/zone-frozen", "title": "t", "detail": "zone lab is frozen"}).to_string(),
         };
         let id = zone::ZoneId::new("lab").unwrap();
@@ -7667,6 +7722,7 @@ mod tests {
         let updates = crate::socket::Answer {
             status: 422,
             tag: None,
+            retry_after: None,
             body: serde_json::json!({"type": "/problems/invalid-configuration", "title": "t", "detail": "zone lab takes updates: freeze the zone first"}).to_string(),
         };
         let said = super::import_refused(&updates, &id, from);
@@ -7803,6 +7859,7 @@ mod tests {
         let moving = crate::socket::Answer {
             status: 503,
             tag: None,
+            retry_after: None,
             body: serde_json::json!({"type": "/problems/configuration-moving", "detail": "d"})
                 .to_string(),
         };

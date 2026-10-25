@@ -1316,6 +1316,31 @@ record turned off as its `;off` line, and `--json` the pages joined into one ans
 reads the zone. A row of the kind `stub` names the stub and where its servers are, and any other
 404 gives the words of the server and says that the id can name a stub.
 
+As built, `tadoru zone change <id>` reads `GET /api/zones/{id}/records?limit=1` and takes the `ETag`
+of the answer as the version. It sends `POST /api/zones/{id}/records` with that tag as `If-Match`.
+The key has 16 random bytes from `ring`, as the key of `zone import` has, and the prefix
+`zone-change-`. No message shows the key. `--add`, `--remove`, `--off` and `--on` each take one
+record. `--ttl` takes the owner, the type and the seconds. All five can repeat, and they fill `add`,
+`remove`, `turn_off`, `turn_on` and `set_ttl`. A list with no line stays out of the body. The command
+refuses a run with no option, and a lifetime outside 0 to 2147483647, before it sends anything.
+
+A run tries four times at most, with the same key, body and `If-Match`. A 503, a 500 that no row
+keeps (`internal`, `row-unread`, `start-refused`) and a lost answer ask for another try. A stored
+500 (`unknown`, `append-refused` and the others) ends the run. The route asks for a new try after a
+429 too. The command does not send a 429 again, because its wait is usually long, and it prints the
+wait. `socket::Answer` carries `Retry-After` as seconds. A try waits that long, one second at least.
+If the server asks for more than ten, the run stops and prints the wait. The read of the version
+follows the same rule.
+
+The command never says that nothing landed after a 500, or after a try that lost its answer. The
+change can have landed then. A 503 that names the change of this run (`still-writing`,
+`recovery-owed`) means the same. The error names `tadoru zone records <id>`, and says that a run
+again is safe. A 409 `version-moved` says that the records moved since the read. A refusal of a rule
+names the option and the number of the line. On success the command prints what acted, the serial,
+and the lines that were in effect already. It reads a 200 in full: a result other than `applied` or
+`unchanged`, and a list with fewer outcomes than lines, are errors. Any refusal exits with code 1,
+as for the other `zone` commands.
+
 ## Tasks
 
 - [x] `kind`, `enabled` and the stub keys in `zone.toml`, read and checked by `config`. `secondary`
@@ -2340,8 +2365,16 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
 - [x] `tadoru zone list`, `create`, `delete`, `enable` and `disable` against the running server, with
       `manual/cli.md`.
 - [x] `tadoru zone records`, with `manual/cli.md`.
-- [ ] `tadoru zone change` with the record route, a random key for each run and the version as
-      `If-Match` (ADR-095 Decision 11), with `manual/cli.md` (needs task 10 of the record change).
+- [x] The record change of ADR-095, task 11a: `tadoru`: `tadoru zone change` with the record route,
+      a random key for each run and the version as `If-Match` (ADR-095 Decision 11), with
+      `manual/cli.md`.
+- [ ] The record change of ADR-095, task 11b (needs 11a): `tadoru`: tests of `tadoru zone change`
+      against a fake server: the body of the options, one key and one `If-Match` for the tries of a
+      run, a new key for each run, which answers go again, the wait of `Retry-After`, and the words
+      after a 500 or a lost try.
+- [ ] The record change of ADR-095, task 11c (needs 11a): `tadoru`: the test of `tadoru zone change`
+      against a running server: a change lands, a stale version gets a 409, and a second run makes
+      a key of its own.
 - [x] `docs/00-project/05-storage-layout.md`: the row of `stub.zone`.
 - [x] `manual/zones.md`: the kinds, turning a zone or a record off, and stub zones.
       `manual/configuration.md`: the encrypted destinations of `[[forward]]`. `manual/api.md` is
