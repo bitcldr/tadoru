@@ -207,6 +207,14 @@ impl ConfigManager {
                 )));
             }
             Err(super::updates::Stop::Journal(_)) => {}
+            // Only a reading of a running server, which holds heads, gives it. The start has no
+            // head, and reads such a journal by its own rules, so the cut does not take it.
+            Err(super::updates::Stop::Differs(reason)) => {
+                return Err(JournalCommandError::Refused(format!(
+                    "zone {id} has an anchor, and the start does not stop it for its journal. \
+                     This process stops it: {reason}"
+                )));
+            }
         }
         let path = read.zones_dir.join(id.as_str()).join(FILE);
         let bytes = match std::fs::read(&path) {

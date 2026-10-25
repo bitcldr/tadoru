@@ -1942,7 +1942,9 @@ impl ConfigManager {
                          submitted again"
                     )));
                 }
-                Err(Stop::Journal(reason)) => out.stops.push((id, Arc::from(reason.as_str()))),
+                Err(Stop::Journal(reason) | Stop::Differs(reason)) => {
+                    out.stops.push((id, Arc::from(reason.as_str())));
+                }
             }
         }
         Ok(out)
@@ -2266,6 +2268,7 @@ impl ConfigManager {
                 continue;
             }
             let marked = marks.zones.iter().find(|marks| marks.zone == id.as_str());
+            let refuses = marked.is_some() && changed(id);
             let reading = self.replay_one(
                 &zones_dir,
                 served,
@@ -2273,7 +2276,6 @@ impl ConfigManager {
                 unserved.revision,
                 ReadFor::Generation,
             );
-            let refuses = marked.is_some() && changed(id);
             match reading {
                 Ok(one) => {
                     if let Some(frozen) = one.frozen {
@@ -2304,8 +2306,24 @@ impl ConfigManager {
                          {reason}"
                     )));
                 }
-                Err(Stop::Journal(reason)) => {
-                    let reason: Arc<str> = Arc::from(reason.as_str());
+                // The first generation that finds the difference and changes the zone stops it
+                // too, under the lock, so the zone does not serve on while its journal holds
+                // octets that this process did not write (ADR-172, RJGA-003). A dry run gives the
+                // same refusal and stops nothing.
+                Err(stop @ Stop::Differs(_)) if refuses => {
+                    if matches!(run, super::Run::Save) {
+                        self.stop_for_difference(id, &stop.to_string());
+                    }
+                    return Err(refused(format!(
+                        "zone {id} changes, and {}",
+                        stop.refusal()
+                    )));
+                }
+                Err(stop @ (Stop::Journal(_) | Stop::Differs(_))) => {
+                    let reason: Arc<str> = Arc::from(stop.to_string().as_str());
+                    if matches!(stop, Stop::Differs(_)) {
+                        out.differing.push((id.clone(), Arc::clone(&reason)));
+                    }
                     // A dry run stops nothing, so it says what the next start does.
                     if !held_stopped.contains(id) {
                         match run {
@@ -2376,6 +2394,10 @@ impl ConfigManager {
         for (id, reason) in &replay.stopped {
             stopped.insert(id.clone(), Arc::clone(reason));
         }
+        self.differing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(replay.differing.iter().cloned());
         // The freezes as the journals of this generation say, which every operator's zone of it
         // was read for, and no zone that this process holds stopped. The map is a cache of them
         // for the triggers.
@@ -3308,6 +3330,17 @@ impl ConfigManager {
             .map(|(transaction, _)| transaction)
             .filter(|transaction| transaction.sequence > base);
         let count = past.clone().count();
+        // A generation takes a new head only where the file holds what the head of this process
+        // says: the journal, its end and its history (ADR-172). Otherwise it would serve octets that
+        // this process never wrote under a head that names them, and nothing would tell them apart
+        // after it. Review found a frame written again with a valid checksum served so after a
+        // prune (JFG-002).
+        if reader == ReadFor::Generation
+            && count > 0
+            && let Some(reason) = self.differs_from_head(id, &reading, last)
+        {
+            return Err(Stop::Differs(reason));
+        }
         let zone = served
             .replay_all(past)
             .map_err(|error| Stop::of_replay(&error, chain_unread))?;
@@ -3443,6 +3476,66 @@ impl ConfigManager {
             }
         }
         Ok(false)
+    }
+
+    /// Why the journal that `reading` holds, whose last whole transaction is `last`, is not what
+    /// the head `At` of zone `id` in this process names, or `None` where it is, or where the zone
+    /// has no head `At` of that journal (ADR-172). Each writer of this process moves the head to
+    /// what it appended, so the file ends at the place of the head and holds its history. The
+    /// history starts with the whole header and steps over the checksum of each frame, so a frame
+    /// written again, with a valid checksum of its own, gives another history.
+    ///
+    /// A head of another journal is left to the chain and its lost reading: the finish of a
+    /// replacement of ADR-079 puts in place the journal that the ledger records as current, under
+    /// a head of the journal that it replaces, and a file of a journal that the chain does not name
+    /// stops the zone before this.
+    fn differs_from_head(
+        &self,
+        id: &zone::ZoneId,
+        reading: &zone::journal::Reading,
+        last: u64,
+    ) -> Option<String> {
+        let Some(Head::At { place, history, .. }) = self.head(id) else {
+            return None;
+        };
+        if place.journal != reading.header.id.octets() {
+            return None;
+        }
+        let what = if place.sequence != last {
+            format!(
+                "the file ends at transaction {last}, and this process wrote it up to transaction {}",
+                place.sequence
+            )
+        } else if history_of(reading) != history {
+            format!("the file holds another history up to transaction {last}")
+        } else {
+            return None;
+        };
+        Some(format!(
+            "the journal differs from what this process wrote: {what}"
+        ))
+    }
+
+    /// Stop zone `id` in this process for `reason`, because its journal differs from what this
+    /// process wrote, and keep the cause beside the stop (ADR-172). So each later generation that
+    /// changes and marks the zone is refused with that reason, though the head of the zone no
+    /// longer says what the file holds. Under the lock of the applier.
+    pub(super) fn stop_for_difference(&self, id: &zone::ZoneId, reason: &str) {
+        self.differing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(id.clone(), Arc::from(reason));
+        self.stop_zone(id, reason);
+    }
+
+    /// Stop zone `id` where `stop`, a reading of a writer under the lock of the applier, found its
+    /// journal unlike what this process wrote. A checkpoint, a freeze and a thaw call it as they
+    /// refuse, so the first of them that finds the difference stops the zone, as a generation
+    /// does (ADR-172).
+    pub(super) fn stop_where_it_differs(&self, id: &zone::ZoneId, stop: &Stop) {
+        if let Stop::Differs(reason) = stop {
+            self.stop_for_difference(id, reason);
+        }
     }
 
     /// Whether the ledger, or a head of this process, knows a sequence of `journal` past `last`:
@@ -4386,6 +4479,9 @@ pub(super) struct GenerationReplay {
     heads: Vec<(zone::ZoneId, Head)>,
     /// The zones that the start would stop for their journal, published stopped with the reason.
     stopped: Vec<(zone::ZoneId, Arc<str>)>,
+    /// The zones of `stopped` whose journal differs from what this process wrote, with the reason
+    /// (ADR-172), which stay held for that cause once the generation is published.
+    differing: Vec<(zone::ZoneId, Arc<str>)>,
     /// The zones whose journal ends in a freeze that stands, with the freeze, published frozen.
     frozen: Vec<(zone::ZoneId, zone::journal::Frozen)>,
     /// The zones that the generation serves at their files: the reading replayed no journal of
@@ -4507,6 +4603,28 @@ pub(super) enum Stop {
     /// the journal is whole. The start stops the zone, which is the safe side, and a remake must
     /// not read it as a journal to replace.
     Failed(String),
+    /// The journal differs from what this process wrote: the file does not end at the head `At`
+    /// of the zone, or holds another history up to it (ADR-172). This process stops the zone. A
+    /// start has no head, and reads the journal again by its own rules, so no reason of this kind
+    /// says what the next start does.
+    Differs(String),
+}
+
+impl Stop {
+    /// The words of a refusal of a checkpoint, a freeze or a thaw that this stop is in the way of,
+    /// true for its cause: the next start stops the zone for a stop of the journal, and for a
+    /// journal that differs from what this process wrote, a start reads it again.
+    pub(super) fn refusal(&self) -> String {
+        match self {
+            Self::Journal(reason) | Self::Failed(reason) => {
+                format!("the next start stops it for its journal: {reason}")
+            }
+            Self::Differs(reason) => format!(
+                "this process stops it for its journal until a start of the server reads the \
+                 journal again: {reason}"
+            ),
+        }
+    }
 }
 
 impl Stop {
@@ -4549,7 +4667,9 @@ impl Stop {
 impl std::fmt::Display for Stop {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Journal(reason) | Self::Failed(reason) => f.write_str(reason),
+            Self::Journal(reason) | Self::Failed(reason) | Self::Differs(reason) => {
+                f.write_str(reason)
+            }
         }
     }
 }
@@ -10019,11 +10139,16 @@ pub(super) mod tests {
         assert!(files_serve(&dir, &["h0", "h1"]));
     }
 
-    /// A head whose digest is not the digest of the journal proves nothing: the checkpoint replays
-    /// the journal.
+    /// A head whose digest is not the digest of the journal proves nothing: the checkpoint does not
+    /// take the zone served, and replays the journal. Its reading then finds the journal unlike
+    /// what this process wrote, so the checkpoint is refused, stops the zone, and no file takes the
+    /// octets of that journal (ADR-172). The first build wrote them into `records.zone`. The words
+    /// say that this process stops the zone until a start reads the journal again, and never what
+    /// the next start does (RJG-002, RJGA-002). With the journal kept, a start reads it by its own
+    /// rules, and serves both updates.
     #[test]
     fn a_head_whose_history_differs_is_not_taken() {
-        let (dir, manager, _live) = serving();
+        let (dir, manager, live) = serving();
         update_n(&manager, 0, 200);
         update_n(&manager, 1, 200);
         let Some(Head::At {
@@ -10045,13 +10170,113 @@ pub(super) mod tests {
             },
         );
         checkpoint_counts_from_zero();
-        assert!(matches!(
-            manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 250),
-            Ok(super::super::Checkpointed::Made(_))
-        ));
+        let refused = manager
+            .checkpoint(&example_test(), crate::command::tests::by_hand(), 250)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains(
+                "zone example-test takes no checkpoint: this process stops it for its journal \
+                 until a start of the server reads the journal again: the journal differs from \
+                 what this process wrote: the file holds another history up to transaction 2"
+            ),
+            "{refused}"
+        );
+        assert!(!refused.contains("next start"), "{refused}");
         assert_eq!(checkpoint_replays(), 1);
+        assert!(matches!(stop_of(&live), Some(Some(_))));
         drop(manager);
-        assert!(files_serve(&dir, &["h0", "h1"]));
+        let (_manager, live, replayed) = restarted(&dir);
+        assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+        assert!(serves(&live, "h0") && serves(&live, "h1"));
+    }
+
+    /// Give the head `At` of `example-test` another history than its journal holds, at the same
+    /// place, as a journal that another process wrote again leaves it.
+    fn with_another_history(manager: &ConfigManager) {
+        let Some(Head::At {
+            place,
+            revision,
+            header_base,
+            ..
+        }) = manager.head(&example_test())
+        else {
+            panic!("a head");
+        };
+        manager.set_head(
+            &example_test(),
+            Head::At {
+                place,
+                history: [9; 32],
+                revision,
+                header_base,
+            },
+        );
+    }
+
+    /// The words that a refusal of a checkpoint, a freeze or a thaw gives where its reading finds
+    /// the journal unlike what this process wrote, up to transaction `last`.
+    fn differs_words(last: u64) -> String {
+        format!(
+            "this process stops it for its journal until a start of the server reads the journal \
+             again: the journal differs from what this process wrote: the file holds another \
+             history up to transaction {last}"
+        )
+    }
+
+    /// A freeze reads the journal of its zone before it appends. Where that reading finds the
+    /// journal unlike what this process wrote, the freeze is refused with true words, and it stops
+    /// the zone (ADR-172). Review found no test of the freeze (RJGC-001).
+    #[test]
+    fn a_freeze_of_a_zone_whose_journal_differs_stops_it() {
+        let (_dir, manager, live) = serving();
+        update_n(&manager, 0, 200);
+        update_n(&manager, 1, 200);
+        with_another_history(&manager);
+        let refused = manager
+            .freeze(
+                &example_test(),
+                tadoru_core::CommandId::new("f1").unwrap(),
+                crate::command::tests::by_hand(),
+                250,
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains(&differs_words(2)), "{refused}");
+        assert!(!refused.contains("next start"), "{refused}");
+        assert!(matches!(stop_of(&live), Some(Some(_))));
+    }
+
+    /// A thaw reads the journal of its frozen zone before it appends. Where that reading finds the
+    /// journal unlike what this process wrote, the thaw is refused with true words, and it stops
+    /// the zone (ADR-172). Review found no test of the thaw (RJGC-001).
+    #[test]
+    fn a_thaw_of_a_zone_whose_journal_differs_stops_it() {
+        let (_dir, manager, live) = serving();
+        update_n(&manager, 0, 200);
+        assert!(matches!(
+            manager.freeze(
+                &example_test(),
+                tadoru_core::CommandId::new("f1").unwrap(),
+                crate::command::tests::by_hand(),
+                210,
+            ),
+            Ok(super::super::freeze::Freeze::Made(_))
+        ));
+        with_another_history(&manager);
+        let refused = manager
+            .thaw(
+                &example_test(),
+                tadoru_core::CommandId::new("t1").unwrap(),
+                crate::command::tests::by_hand(),
+                250,
+                super::super::thaw::ThawSerial::AsWritten,
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains(&differs_words(2)), "{refused}");
+        assert!(!refused.contains("next start"), "{refused}");
+        assert!(matches!(stop_of(&live), Some(Some(_))));
     }
 
     /// A checkpoint builds its files once: the staging of its command takes the build that it
@@ -10185,6 +10410,29 @@ pub(super) mod tests {
                 [reading.header.id.octets().as_slice()],
             )
             .unwrap();
+    }
+
+    /// Move the head `At` of `example-test` to the end of its journal as the file holds it, as a
+    /// writer of this process does after its append, for a test whose frames [`append_marks`]
+    /// wrote. A head left behind them reads as a journal that another process changed (ADR-172).
+    fn head_to_the_file(dir: &tempfile::TempDir, manager: &ConfigManager) {
+        let reading = zone::journal::read(&std::fs::read(journal(dir)).unwrap()).unwrap();
+        let Some(Head::At { revision, .. }) = manager.head(&example_test()) else {
+            panic!("a head");
+        };
+        let (last, _) = reading.transactions.last().unwrap();
+        manager.set_head(
+            &example_test(),
+            Head::At {
+                place: JournalPlace {
+                    journal: reading.header.id.octets(),
+                    sequence: last.sequence,
+                },
+                history: history_of(&reading),
+                revision,
+                header_base: reading.header.base,
+            },
+        );
     }
 
     /// The freeze at sequence 2 of `example-test`, after one update at `serial`.
@@ -10516,6 +10764,7 @@ pub(super) mod tests {
             .unwrap()
         };
         append_marks(&dir, &manager, &[turn(&served, 2, true)]);
+        head_to_the_file(&dir, &manager);
         generation(&manager, "note", note(), 210);
         let off = example_served(&live);
         assert!(!serves(&live, "h0"));
@@ -10532,6 +10781,7 @@ pub(super) mod tests {
         assert!(text.contains(";off h0 "), "{text}");
 
         append_marks(&dir, &manager, &[turn(&example_served(&live), 3, false)]);
+        head_to_the_file(&dir, &manager);
         generation(
             &manager,
             "note-again",
@@ -28641,6 +28891,66 @@ pub(super) mod tests {
         assert_eq!(manager.control.journal(journal).unwrap().unwrap().base, 5);
     }
 
+    /// 192.0.2.7, which frame 6 of [`due_for_a_prune`] adds once [`rewritten_journal`] wrote it
+    /// again.
+    fn seven() -> dns_proto::RData<'static> {
+        dns_proto::RData::A(std::net::Ipv4Addr::new(192, 0, 2, 7))
+    }
+
+    /// The octets of the journal at `path` with its last frame written again, whole and with its
+    /// own checksum, to add 192.0.2.7 in place of 192.0.2.6: the same length, another history.
+    fn rewritten_journal(path: &std::path::Path) -> Vec<u8> {
+        let bytes = std::fs::read(path).unwrap();
+        let reading = zone::journal::read(&bytes).unwrap();
+        let (last, _) = reading.transactions.last().unwrap();
+        let mut before = Vec::new();
+        last.write(&mut before).unwrap();
+        let mut changed = last.clone();
+        changed
+            .added
+            .iter_mut()
+            .find(|added| matches!(added.record.rdata, dns_proto::RData::A(_)))
+            .unwrap()
+            .record
+            .rdata = seven();
+        let mut after = Vec::new();
+        changed.write(&mut after).unwrap();
+        assert_eq!(after.len(), before.len());
+        assert_ne!(after, before);
+        let mut octets = bytes[..bytes.len() - before.len()].to_vec();
+        octets.extend_from_slice(&after);
+        octets
+    }
+
+    /// The octets of the journal at `path` with a whole frame more after its last one, which no
+    /// writer of this process wrote.
+    fn appended_journal(path: &std::path::Path) -> Vec<u8> {
+        let mut bytes = std::fs::read(path).unwrap();
+        let reading = zone::journal::read(&bytes).unwrap();
+        let (last, _) = reading.transactions.last().unwrap();
+        let mut next = last.clone();
+        next.sequence += 1;
+        next.write(&mut bytes).unwrap();
+        bytes
+    }
+
+    /// Another file with `octets` under the name of `path`, as a process that restores or syncs
+    /// files puts one there.
+    fn swap_in(path: &std::path::Path, octets: &[u8]) {
+        let next = path.with_extension("swap");
+        std::fs::write(&next, octets).unwrap();
+        std::fs::rename(&next, path).unwrap();
+    }
+
+    /// Whether `live` serves `f.example.test` at 192.0.2.7. A stopped zone holds no record.
+    fn holds_seven(live: &Live) -> bool {
+        let name = dns_proto::Name::from_text("f.example.test").unwrap();
+        live.load().zones.iter().any(|zone| {
+            zone.holds()
+                .any(|record| record.name == name && record.rdata == seven())
+        })
+    }
+
     /// After the rename, the prune checks that the journal is the copy that it read again before
     /// the head moves (ADR-151 point 4 step 6). A journal that is another file with the same
     /// octets, the same file cut to its header, or the same file with another header leaves the
@@ -28696,6 +29006,110 @@ pub(super) mod tests {
             "{refused}"
         );
         assert!(!copy_of(&dir).exists());
+    }
+
+    /// A generation takes the head of a zone only where the journal holds what this process wrote
+    /// (ADR-172). After a prune, frame 6 written again with a valid checksum and the same length,
+    /// so that it adds `f.example.test` at 192.0.2.7, passes the check after the rename, written
+    /// in place or swapped in under the name, and so does a whole frame 7 appended. The next
+    /// update reads the journal whole and refuses it as lost. The next generation stops the zone,
+    /// rather than serve the file under a new head, and the head goes unsettled. A file with the
+    /// same octets swapped in, and no change at all, let the generation take its head. Review
+    /// found the octets of another writer served so (JFG-002), and no test of a longer file
+    /// (RJGA-005).
+    #[test]
+    fn a_generation_stops_a_zone_whose_journal_differs_from_its_head() {
+        let history = "the journal differs from what this process wrote: the file holds another \
+                       history up to transaction 6";
+        let longer = "the journal differs from what this process wrote: the file ends at \
+                      transaction 7, and this process wrote it up to transaction 6";
+        for case in ["nothing", "same octets", "in place", "swapped", "appended"] {
+            let (dir, manager, live, _journal) = due_for_a_prune();
+            assert!(
+                matches!(
+                    prune_now(&manager),
+                    Some(super::super::Pruned::Done { base: 5, .. })
+                ),
+                "{case}"
+            );
+            let Some(Head::At {
+                place, revision, ..
+            }) = manager.head(&example_test())
+            else {
+                panic!("{case}: a head");
+            };
+            let path = journal(&dir);
+            let differs = match case {
+                "nothing" => None,
+                "same octets" => {
+                    swap_in(&path, &std::fs::read(&path).unwrap());
+                    None
+                }
+                "in place" => {
+                    std::fs::write(&path, rewritten_journal(&path)).unwrap();
+                    Some(history)
+                }
+                "swapped" => {
+                    swap_in(&path, &rewritten_journal(&path));
+                    Some(history)
+                }
+                _ => {
+                    std::fs::write(&path, appended_journal(&path)).unwrap();
+                    Some(longer)
+                }
+            };
+            if differs.is_some() {
+                let refused = manager
+                    .submit_update(command("u7", add("g", 7)), 500)
+                    .unwrap_err();
+                assert!(
+                    refused
+                        .to_string()
+                        .contains("is lost or differs from what is known of it"),
+                    "{case}: {refused}"
+                );
+            }
+            generation(
+                &manager,
+                "after",
+                super::super::tests::replace("notes/a.md", "after\n"),
+                510,
+            );
+            assert!(!holds_seven(&live), "{case}");
+            let Some(expected) = differs else {
+                assert_eq!(stop_of(&live), Some(None), "{case}");
+                assert!(serves(&live, "f"), "{case}");
+                let Some(Head::At {
+                    place: now,
+                    revision: later,
+                    ..
+                }) = manager.head(&example_test())
+                else {
+                    panic!("{case}: a head");
+                };
+                assert_eq!(now, place, "{case}");
+                assert!(later > revision, "{case}");
+                continue;
+            };
+            let Some(Some(reason)) = stop_of(&live) else {
+                panic!("{case}: a stop");
+            };
+            assert_eq!(reason, expected, "{case}");
+            assert_eq!(
+                manager.head(&example_test()),
+                Some(Head::Unsettled { known: place }),
+                "{case}"
+            );
+            let refused = manager
+                .submit_update(command("u8", add("h", 8)), 520)
+                .unwrap_err();
+            assert!(
+                refused
+                    .to_string()
+                    .contains("is stopped, and takes no update in this process"),
+                "{case}: {refused}"
+            );
+        }
     }
 
     /// A copy that does not read back as the copy wrote it gives the prune up before the rename:
