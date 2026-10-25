@@ -789,11 +789,13 @@ in the router, with its row in the table of the guard: the role `operator`, the 
 socket, and a body of 1 MiB at most. So the guard proves the caller and its role before any byte of
 the body, and answers a body past 1 MiB with `413` `body-too-large` before the handler. After the
 review of task 10, task 10i was over the size of one commit, so the fixes of the reference of the
-route are task 10i2, and the code and its tests name task 10i where they mean 10i1. The deviations
-from RFC 9110 and from the draft of the IETF for `Idempotency-Key`: a stale `If-Match` is `409` and
-not `412` (ADR-099 point 7); the key is the field value as sent, not a Structured Field string, as
-the other routes take it; and a request again while the first runs waits for it, or answers `503`
-`unsettled`, where the draft answers `409`.
+route are task 10i2, and the code and its tests name task 10i where they mean 10i1. Since task 10i2
+the reference names the problem of the route for each of its answers, and the guard adds its shared
+problem only where a handler declares no problem document. The deviations from RFC 9110 and from the
+draft of the IETF for `Idempotency-Key`: a stale `If-Match` is `409` and not `412` (ADR-099 point
+7); the key is the field value as sent, not a Structured Field string, as the other routes take it;
+and a request again while the first runs waits for it, or answers `503` `unsettled`, where the draft
+answers `409`.
 
 The working sets of an update give a record change four things more: the record that a set holds
 as the zone wrote it, whether an add would replace a record of its set, the lifetime of a whole
@@ -2292,12 +2294,14 @@ reads the zone. A row of the kind `stub` names the stub and where its servers ar
       `401`; a session without its forgery token is `403`; each before any byte of the body, with
       nothing written and the version as it was; and the kernel's word on the socket through the
       guard.
-- [ ] The record change of ADR-095, task 10i2: `api`: the reference of the route. The guard keeps
-      a problem document that a handler declares, so `manual/api.md` names the problem of the route
-      for each of its answers, and a schema with `first` for its `422`. Each call of the page sends
-      the headers that its route requires, and the call of this route sends a body. Tests: the
-      schema of each answer of the route, the members of a real `key-reused` and `400`, and the
-      headers of each call.
+- [x] The record change of ADR-095, task 10i2: `api`: the reference of the route (review of task
+      10, R10B-2, R10B-3, R10B-7). The guard keeps a problem document that a handler declares, so
+      `manual/api.md` names `RecordProblem` for the answers of the route and `RecordRefusal`, with
+      `first`, for its `422`. `first` is one of an object and the string `pending`, which the page
+      shows as `object or string` (R10C-003). Each call of the page sends the headers that its route
+      requires, and the call of this route sends its key and a body. Tests: the schema of each
+      answer of the route and of `first`, the members of a real `key-reused` and `400`, a `oneOf` on
+      the page, and the headers of each call.
 - [ ] The record change of ADR-095, task 10j: `api`: tests of the route through the guard: a body
       past 1 MiB, declared or sent, is `413` before the handler and writes nothing, and the text of
       the key is in no answer, no header and no line of the log of a change that lands, repeats, is

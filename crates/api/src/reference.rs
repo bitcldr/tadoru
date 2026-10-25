@@ -350,6 +350,11 @@ fn example(method: &str, path: &str, operation: &Value) -> String {
             method.to_uppercase()
         );
     }
+    // A header that the route requires goes into the call, with its example where it has one, so
+    // the call runs as it is shown (review of task 10, R10B-7). The credential above sends its own.
+    for (name, value) in required_headers(operation) {
+        curl.push_str(&format!("  -H '{name}: {value}' \\\n"));
+    }
     if let Some((media, example)) = &request {
         curl.push_str(&format!("  -H 'content-type: {media}' \\\n"));
         let body = if media.starts_with("text/") {
@@ -408,6 +413,33 @@ fn example(method: &str, path: &str, operation: &Value) -> String {
         out.push_str(&format!("\n```json\n{shown}\n```\n"));
     }
     out
+}
+
+/// The headers that the credential of a call sends: `$A`, or the cookie and its forgery token.
+const CREDENTIAL_HEADERS: [&str; 3] = ["authorization", "cookie", "x-csrf-token"];
+
+/// Each header parameter that `operation` requires, with its example, or `<name>` where it has
+/// none. The headers of a credential are left out, because the call sends them as its
+/// credential.
+fn required_headers(operation: &Value) -> Vec<(String, String)> {
+    let Some(list) = operation.get("parameters").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    list.iter()
+        .filter(|parameter| parameter.get("in").and_then(Value::as_str) == Some("header"))
+        .filter(|parameter| parameter.get("required").and_then(Value::as_bool) == Some(true))
+        .filter_map(|parameter| {
+            let name = parameter.get("name").and_then(Value::as_str)?;
+            if CREDENTIAL_HEADERS.contains(&name.to_ascii_lowercase().as_str()) {
+                return None;
+            }
+            let value = parameter
+                .get("example")
+                .and_then(Value::as_str)
+                .map_or_else(|| format!("<{name}>"), String::from);
+            Some((name.to_owned(), value))
+        })
+        .collect()
 }
 
 /// The query string an example uses, from the examples the parameters carry.
@@ -537,13 +569,17 @@ fn kind_of(schema: Option<&Value>) -> String {
         return format!("array of {}", kind_of(Some(items)));
     }
     // `Option<T>` becomes `oneOf [null, T]`. What a reader wants is T, and the required
-    // column already says whether it can be left out. Found by review.
-    if let Some(one_of) = schema.get("oneOf").and_then(Value::as_array)
-        && let Some(real) = one_of
+    // column already says whether it can be left out. Found by review. A `oneOf` of more than one
+    // real branch is each of them, as `anyOf` is (review of task 10, R10C-003).
+    if let Some(one_of) = schema.get("oneOf").and_then(Value::as_array) {
+        let real: Vec<String> = one_of
             .iter()
-            .find(|branch| branch.get("type").and_then(Value::as_str) != Some("null"))
-    {
-        return kind_of(Some(real));
+            .filter(|branch| branch.get("type").and_then(Value::as_str) != Some("null"))
+            .map(|branch| kind_of(Some(branch)))
+            .collect();
+        if !real.is_empty() {
+            return real.join(" or ");
+        }
     }
     // `anyOf` is one answer of several shapes, such as the whole report of `/api/health` or
     // `Liveness` alone, so the reader gets each of them.
@@ -1057,6 +1093,60 @@ mod tests {
         assert!(!feature_file("9-http-api.md"));
         assert!(decision("ADR-013"));
         assert!(!decision("ADR-13"));
+    }
+
+    /// The call of each route holds each header that the route requires, so a call runs as the
+    /// page shows it (review of task 10, R10B-7).
+    #[test]
+    fn the_call_of_a_route_sends_the_headers_it_requires() {
+        use utoipa::OpenApi as _;
+
+        let document = serde_json::to_value(crate::routes::ApiDoc::openapi()).unwrap();
+        let mut counted = 0;
+        for (path, methods) in document["paths"].as_object().unwrap() {
+            for (method, operation) in methods.as_object().unwrap() {
+                let call = example(method, path, operation);
+                for (name, value) in required_headers(operation) {
+                    let sent = format!("-H '{name}: {value}'");
+                    assert!(call.contains(&sent), "{method} {path}: {sent} in {call}");
+                    counted += 1;
+                }
+            }
+        }
+        assert!(counted > 0, "a route requires a header");
+        let call = example(
+            "post",
+            "/api/zones/{id}/records",
+            &document["paths"]["/api/zones/{id}/records"]["post"],
+        );
+        assert!(call.contains("-H 'idempotency-key: add-www-1'"), "{call}");
+        assert!(call.contains("-d '{\"add\":"), "{call}");
+    }
+
+    /// A required header with no example is shown by its name in angle brackets, a header that
+    /// is not required is not sent, and a header of the credential is not sent twice.
+    #[test]
+    fn a_required_header_without_an_example_is_named() {
+        let operation = serde_json::json!({"parameters": [
+            {"name": "x-wanted", "in": "header", "required": true},
+            {"name": "Cookie", "in": "header", "required": true},
+            {"name": "x-maybe", "in": "header", "required": false, "example": "no"},
+            {"name": "id", "in": "path", "required": true, "example": "z"},
+        ]});
+        assert_eq!(
+            required_headers(&operation),
+            vec![(String::from("x-wanted"), String::from("<x-wanted>"))]
+        );
+    }
+
+    /// A `oneOf` is each of its real branches, and an `Option<T>`, a `oneOf` of null and T, is T
+    /// alone (review of task 10, R10C-003).
+    #[test]
+    fn a_one_of_is_each_of_its_kinds() {
+        let two = serde_json::json!({"oneOf": [{"type": "object"}, {"type": "string", "enum": ["pending"]}]});
+        assert_eq!(kind_of(Some(&two)), "object or string");
+        let optional = serde_json::json!({"oneOf": [{"type": "null"}, {"type": "string"}]});
+        assert_eq!(kind_of(Some(&optional)), "string");
     }
 
     /// Every route in the schema has a section, and every section names a real route.

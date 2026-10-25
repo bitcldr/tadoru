@@ -68,6 +68,69 @@ pub struct RecordsChanged {
     pub outcomes: RecordOutcomes,
 }
 
+/// The `422` of this route. A rule refuses the change, and `rule` names it. Or the key names a
+/// request with other lines (`key-reused`), and `first` holds the first answer of the key.
+// A schema for the reference alone: config writes the stored answers, and `RecordProblem` the
+// rest. It names `first`, which a `key-reused` body holds (review of task 10, R10B-3).
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct RecordRefusal {
+    /// A stable identifier for the kind of failure, as a relative reference.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// The same sentence for every failure of this kind.
+    pub title: String,
+    /// The HTTP status, 422.
+    pub status: u16,
+    /// What went wrong with this request.
+    pub detail: String,
+    /// The rule that refuses the change. Absent for `key-reused`, where the key, and not the
+    /// request, is at fault.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
+    /// The command of a refusal that the key keeps, and of the first request under the key for
+    /// `key-reused`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// The list of the line that caused the refusal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub list: Option<String>,
+    /// The index of that line in its list, in the order sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub index: Option<usize>,
+    /// The line, cut at the last character boundary at or before octet 200.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub excerpt: Option<String>,
+    /// For `key-reused`: the first answer of the key, as `{"status": <status>, "body": <its
+    /// body>}`, or the string `pending` where it has not settled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(schema_with = first_answer)]
+    pub first: Option<serde_json::Value>,
+}
+
+/// The schema of `first`: the first answer as an object, or the string `pending` (review of task
+/// 10, R10C-003). A schema of its own carries no doc comment, so it holds the description.
+fn first_answer() -> utoipa::openapi::schema::OneOfBuilder {
+    use utoipa::openapi::schema::{ObjectBuilder, OneOfBuilder, Type};
+    OneOfBuilder::new()
+        .description(Some(
+            "For `key-reused`: the first answer of the key, as `{\"status\": <status>, \"body\": \
+             <its body>}`, or the string `pending` where it has not settled.",
+        ))
+        .item(
+            ObjectBuilder::new()
+                .schema_type(Type::Object)
+                .property("status", ObjectBuilder::new().schema_type(Type::Integer))
+                .property("body", ObjectBuilder::new())
+                .required("status")
+                .required("body"),
+        )
+        .item(
+            ObjectBuilder::new()
+                .schema_type(Type::String)
+                .enum_values(Some(["pending"])),
+        )
+}
+
 /// The result of a change of records.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -235,11 +298,15 @@ async fn read_on_a_place<T: Send + 'static>(
     tag = "zones",
     params(
         ("id" = String, Path, description = "The id of the zone, the name of its directory under `zones/`"),
-        ("idempotency-key" = String, Header, description = "Names this change: 1 to 255 octets of visible ASCII, sent the same way each time. A request again with it gets the first answer"),
+        ("idempotency-key" = String, Header, example = "add-www-1", description = "Names this change: 1 to 255 octets of visible ASCII, sent the same way each time. A request again with it gets the first answer"),
         ("if-match" = Option<String>, Header, description = "The ETag of `GET /api/zones/{id}/records`, or a list of such tags. The change goes on only where one of them is the version of the records now"),
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
     ),
-    request_body(content = request::RecordChange, content_type = "application/json"),
+    request_body(
+        content = request::RecordChange,
+        content_type = "application/json",
+        example = json!({"add": ["www.example.com. IN A 192.0.2.10"], "remove": ["old.example.com. 300 IN A 192.0.2.9"]}),
+    ),
     responses(
         (status = 200, body = RecordsChanged, description = "The change landed, or every line was in effect already. The ETag is the version of the records after it", headers(("etag" = String, description = "The version of the records after the change, as `GET /api/zones/{id}/records` gives it")), example = json!({"command": "records:5f0c6a8d21e94b7a8c3f1d2e4b6a9c0d:0b1c2d3e4f5061728394a5b6c7d8e9f0", "result": "applied", "version": "9a1b2c3d4e5f60718293a4b5c6d7e8f9", "serial": 2026102001, "outcomes": {"add": ["applied", "in_effect"], "remove": ["applied"], "turn_off": ["applied"], "turn_on": [], "set_ttl": ["applied"]}})),
         (status = 400, body = RecordProblem, content_type = "application/problem+json", description = "The id is not the id of a zone, or the key or `If-Match` does not read (`bad-request`). Or the body is not one this route can use (`unreadable-body`): JSON that does not read, an unknown field, no line, or a line that is not one record with every name absolute, which `list`, `index` and `excerpt` name"),
@@ -247,7 +314,7 @@ async fn read_on_a_place<T: Send + 'static>(
         (status = 409, body = RecordProblem, content_type = "application/problem+json", description = "The records moved since the version of `If-Match` (`version-moved`), or the zone is off (`zone-off`), frozen (`zone-frozen`), at its files with nothing that marks its updates (`zone-listed`), or without its journal (`journal-lost`). Each is kept under the key"),
         (status = 413, body = RecordProblem, content_type = "application/problem+json", description = "More than 1,000 lines and `set_ttl` items (`too-many-lines`)"),
         (status = 415, body = RecordProblem, content_type = "application/problem+json", description = "The body is not sent as `application/json` (`wrong-content-type`)"),
-        (status = 422, body = RecordProblem, content_type = "application/problem+json", description = "A rule refuses the change, which `rule` names, with the line where one caused it: of the request alone (`named-twice`, `two-lifetimes`, `soa`, `aname`, `signer-type`, `replaces-itself`), kept nowhere, or of the zone (`kind`, `outside-zone`, `turned-off`, `absent`, `two-lifetimes`, `lifetime-differs`, `replaces-record`, `cname-beside-data`, `data-at-cname`, `last-apex-ns`, `broken`, `change-too-large`, `too-large`, `cross-file`), kept under the key. Or the key names other lines (`key-reused`), with the first answer in `first`"),
+        (status = 422, body = RecordRefusal, content_type = "application/problem+json", description = "A rule refuses the change, which `rule` names, with the line where one caused it: of the request alone (`named-twice`, `two-lifetimes`, `soa`, `aname`, `signer-type`, `replaces-itself`), kept nowhere, or of the zone (`kind`, `outside-zone`, `turned-off`, `absent`, `two-lifetimes`, `lifetime-differs`, `replaces-record`, `cname-beside-data`, `data-at-cname`, `last-apex-ns`, `broken`, `change-too-large`, `too-large`, `cross-file`), kept under the key. Or the key names other lines (`key-reused`), with the first answer in `first`"),
         (status = 429, body = RecordProblem, content_type = "application/problem+json", description = "A quota of changes in 24 hours is full (`over-quota`). `Retry-After` says when its oldest change leaves the window", headers(("retry-after" = u64, description = "The seconds until the quota has room"))),
         (status = 500, body = RecordProblem, content_type = "application/problem+json", description = "The change did not land, or its outcome is not known: `not-in-journal`, `unknown`, `append-refused` and `unreplayable`, kept under the key. Or a defect of this server, kept nowhere: `row-unread`, `key-collision`, `start-refused` or `internal`"),
         (status = 503, body = RecordProblem, content_type = "application/problem+json", description = "The change cannot go in now, and nothing is kept: an earlier change has not settled (`unsettled`, with its `command`), a change under this key waits for a start (`recovery-owed`), the audit is full (`audit-full`), too many changes wait or are being read (`too-many-changes`), the change did not settle in the write timeout (`still-writing`), no command id was free (`ids-taken`), the server is stopping (`stopping`), or the zone or the server cannot take it now (`unavailable`). Send it again with the same key", headers(("retry-after" = u64, description = "The seconds to wait, where the server knows them"))),
