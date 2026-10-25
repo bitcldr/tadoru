@@ -286,10 +286,9 @@ async fn read_on_a_place<T: Send + 'static>(
 /// records of the zone, which only a change of that zone moves. A console sends it, because a
 /// removal with a typo in its data reads as `in_effect`, and only the version says that the
 /// console read the zone that it changes. A version that moved is a `409` `version-moved`, and so
-/// is an `If-Match` that is an empty list, which matches no version; the routes of the
-/// configuration answer an empty list with `400`. `*` means whatever is current. The quiet
-/// checkpoint of a zone moves its version too, so a console that edits again after it gets one
-/// `409` and reads again.
+/// is an `If-Match` that is an empty list, which matches no version. `*` means whatever is current.
+/// The quiet checkpoint of a zone moves its version too, so a console that edits again after it
+/// gets one `409` and reads again.
 ///
 /// Role: `operator` or `admin`, or the server's own uid or root on the socket.
 #[utoipa::path(

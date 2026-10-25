@@ -87,8 +87,11 @@ writes it, read as bytes. The applier compares the tags strongly, byte for byte,
 the running revision, under its lock. So a keyed repeat gets its first answer, and a change that
 reaches the applier keeps its refusal in the ledger (`04-command-write-path.md`). A stale tag is
 a 409 with the current revision. A bare revision, as a server before ADR-099 gave it, a weak tag,
-a revision with a leading zero and `"*"` in quotes never match. A running revision whose record
-is missing is a failure of the store, a 500, and not a stale tag.
+a revision with a leading zero and `"*"` in quotes never match. An empty list, such as an empty
+field line or `,`, holds no tag. It matches no revision, so it gets the 409 of a stale tag. The
+route of the records of a zone answers it the same way (`09-authoritative-zones/07-zone-types.md`).
+A bare `*` beside an empty element is a 400. A running revision whose record is missing is a
+failure of the store, a 500, and not a stale tag.
 
 Only a read whose body is the configuration answers with that tag in an `ETag` header:
 `/api/server` and `/api/node`, as JSON and as text, `/api/clients` and `/api/zones/{id}`. A read

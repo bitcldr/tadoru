@@ -75,7 +75,7 @@ pub struct ImportQuery {
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "With no `name`: the running revision holds no zone of an operator with this id, or the id is that of a stub zone, which an import does not change"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "With `name`: a zone or a stub zone of this id exists (`zone-exists`). The zone is frozen (`zone-frozen`): its records are then edited in the configuration root, and `tadoru zone thaw` reads them. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, or a weak tag), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "With `name`: a zone or a stub zone of this id exists (`zone-exists`). The zone is frozen (`zone-frozen`): its records are then edited in the configuration root, and `tadoru zone thaw` reads them. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The text is no zone of this apex (`invalid-import`), such as a line that does not read or an `$INCLUDE` line, the name is not a domain name (`invalid-zone`), or the configuration with the zone would not be valid, such as a hand edit of a zone that takes updates, which no state of the zone lets an import make"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, reading the credential failed, or the record of the running revision does not say which files the zone holds, in which case nothing was submitted"),
@@ -303,14 +303,17 @@ fn hex(bytes: &[u8]) -> String {
 
 /// The 409 of an `If-Match` that does not name the tag of `base`, the revision of the view, so the
 /// route parses no master file for it. The applier decides it under its lock: as a stale tag where `base`
-/// still runs, and as a revision that moved where it does not. `None` where the request names no
-/// tag, or names the tag of `base`, or where the tag of `base` does not read, which the applier
-/// then checks.
+/// still runs, and as a revision that moved where it does not. `None` where the request sends no
+/// `If-Match` or names the tag of `base`. `None` too where the tag of `base` does not read, and the
+/// applier then checks it. A list with no tag that names a record matches no revision. An empty
+/// list, a weak tag and a bare revision are such lists, so the route reads no tag for them.
 async fn stale(state: &ApiState, against: Option<&config::Against>, base: u64) -> Option<Problem> {
     let against = against?;
-    let tag = crate::entity_tag::tag_of(state, base).await?;
-    if against.tags.contains(&tag) {
-        return None;
+    if !against.tags.is_empty() {
+        let tag = crate::entity_tag::tag_of(state, base).await?;
+        if against.tags.contains(&tag) {
+            return None;
+        }
     }
     Some(Problem::from(&config::CommandError::Stale {
         submitted: against.said.clone(),
@@ -1112,7 +1115,8 @@ mod tests {
 
     /// A malformed `If-Match` is a 400, and a tag of an older revision a 409, before the text is
     /// read: a text that does not read meets neither check of its own. A stale tag with the same
-    /// text again is a 409 too, not the answer of no change. A tag that runs reads the text once.
+    /// text again is a 409 too, not the answer of no change. An empty list is the same 409, and
+    /// the route reads no text for it. A tag that runs reads the text once.
     #[tokio::test]
     async fn an_if_match_is_checked_before_the_text() {
         // A zone of its own, so no other test reads a text of it.
@@ -1144,7 +1148,7 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-        for sent in [broken, same.clone()] {
+        for sent in [broken.clone(), same.clone()] {
             let (status, _, body) = call(
                 &router,
                 put("checked-zone", "", &[("if-match", &old)], sent),
@@ -1152,6 +1156,13 @@ mod tests {
             .await;
             assert_eq!(status, StatusCode::CONFLICT, "{body}");
             assert_eq!(problem_type(&body), "/problems/stale-revision");
+        }
+        for lines in [vec![""], vec![","], vec!["", ", ,"]] {
+            let headers: Vec<(&str, &str)> = lines.iter().map(|line| ("if-match", *line)).collect();
+            let (status, _, body) =
+                call(&router, put("checked-zone", "", &headers, broken.clone())).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{lines:?}: {body}");
+            assert_eq!(problem_type(&body), "/problems/stale-revision", "{lines:?}");
         }
         assert_eq!(checks_of("checked-zone"), read, "no text was read");
         assert_eq!(manager.generations().current().unwrap(), before);
@@ -1165,6 +1176,42 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(checks_of("checked-zone"), read + 1);
         assert_eq!(manager.generations().current().unwrap(), before);
+    }
+
+    /// A list with no tag that names a record is the 409 of a stale tag, and the route reads no
+    /// tag of the view for it. So the answer comes before the text also where that tag does not
+    /// read. Here no record names the revision. A tag that names a record waits for that read.
+    /// With no tag read, it goes on to the applier, as a request with no `If-Match` does.
+    #[tokio::test]
+    async fn a_list_of_no_tag_needs_no_tag_of_the_view() {
+        let (_dir, state, _manager) = crate::zones::tests::four_zones_state(Role::Operator);
+        let missing = 999_999;
+        let against_of = |line: &str| {
+            let mut headers = axum::http::HeaderMap::new();
+            headers.insert("if-match", line.parse().unwrap());
+            crate::entity_tag::against(&headers).unwrap()
+        };
+        for line in [
+            "",
+            ",",
+            "W/\"1.0123456789abcdef0123456789abcdef\"",
+            "\"12\"",
+        ] {
+            let against = against_of(line);
+            let problem = super::stale(&state, against.as_ref(), missing)
+                .await
+                .expect("the 409 of a stale tag");
+            assert_eq!(problem.status, 409, "{line}");
+            assert_eq!(problem.kind, "/problems/stale-revision", "{line}");
+            assert_eq!(problem.current_revision, Some(missing), "{line}");
+        }
+        let tagged = against_of(&format!("\"{missing}.0123456789abcdef0123456789abcdef\""));
+        assert!(
+            super::stale(&state, tagged.as_ref(), missing)
+                .await
+                .is_none()
+        );
+        assert!(super::stale(&state, None, missing).await.is_none());
     }
 
     /// The files of a revision come from its record, so an import whose revision stopped running,
