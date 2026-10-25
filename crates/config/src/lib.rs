@@ -41,11 +41,11 @@ use std::path::Path;
 #[cfg(feature = "test-support")]
 pub use command::fail_next_thaw_append_for_tests;
 pub use command::{
-    Against, Applied, Checkpointed, Command, CommandError, CommandOutcome, ConfigManager, Cut,
-    CutDecision, Freeze, Gone, HandCheckpoint, JournalCommandError, JournalCount, Overwrite,
-    Payload, Projected, RecordTag, Remake, RemakeDecision, Replayed, StoppedCheckpoint, Thaw,
-    ThawSerial, UpdateDone, UpdateFailed, UpdatesWaiting, ZoneState, command_id,
-    command_id_against, command_id_for_key, edit_text, holds_record, record_tag_of,
+    Against, Applied, CheckedChange, Checkpointed, Command, CommandError, CommandOutcome,
+    ConfigManager, Cut, CutDecision, Freeze, Gone, HandCheckpoint, JournalCommandError,
+    JournalCount, Overwrite, Payload, Projected, RecordTag, Remake, RemakeDecision, Replayed,
+    StoppedCheckpoint, Thaw, ThawSerial, UpdateDone, UpdateFailed, UpdatesWaiting, ZoneState,
+    command_id, command_id_against, command_id_for_key, edit_text, holds_record, record_tag_of,
 };
 // Re-exported so a caller that builds a command does not need `tadoru-core`
 // for one enum. There stays one definition of it.

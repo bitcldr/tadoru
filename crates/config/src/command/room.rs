@@ -159,10 +159,14 @@ pub(super) type Running<'a> = (
 );
 
 /// Who asks for the count of the room of a generation: the write path with the payload of the
-/// command, or the recovery of a staged revision, whose payload no row keeps.
+/// command, the recovery of a staged revision, whose payload no row keeps, or a dry run.
 pub(super) enum Check<'a> {
     Write(&'a super::Payload),
     Recovery,
+    /// A dry run of a hand edit (`10-web-console/03-settings-forms.md`): refused as `Write` is, and
+    /// it notes no zone due for room and keeps no bound of a text, so the next save finds the
+    /// state that it would have found with no dry run.
+    Dry,
 }
 
 /// The room of the set of a generation, as [`ConfigManager::generation_set`] counts it.
@@ -245,13 +249,21 @@ impl ConfigManager {
     }
 
     /// [`zone::Zone::text_bound`] of `served`, the zone `id` as the snapshot serves it, which the
-    /// files and the place of `key` give. Counted record by record once, and kept for that key.
-    fn text_bound_of(&self, id: &zone::ZoneId, served: &zone::Zone, key: BoundKey) -> u64 {
+    /// files and the place of `key` give. Counted record by record once, and kept for that key where `keep` says so.
+    fn text_bound_of(
+        &self,
+        id: &zone::ZoneId,
+        served: &zone::Zone,
+        key: BoundKey,
+        keep: bool,
+    ) -> u64 {
         if let Some(kept) = self.noted_text_bound(id, key) {
             return kept;
         }
         let octets = counted(served);
-        self.note_text_bound(id, key, octets);
+        if keep {
+            self.note_text_bound(id, key, octets);
+        }
         octets
     }
 
@@ -386,12 +398,14 @@ impl ConfigManager {
     /// serve can lack part of its journal in the zone served, so it counts one whole master file.
     /// With it, the zones by how their room comes back, as [`room_problem`] names them: the zones
     /// that a checkpoint of the tick frees, the frozen ones, which wait for their thaw, and the
-    /// ones held back or with a head that did not settle, for which no checkpoint comes.
+    /// ones held back or with a head that did not settle, for which no checkpoint comes. A bound
+    /// counted here is kept for the next count only with `keep`.
     fn others_room(
         &self,
         id: Option<&zone::ZoneId>,
         index: &Index<'_>,
         caps: Caps,
+        keep: bool,
     ) -> Result<GenerationCount, UpdateFailed> {
         let own = id.map_or(0, |id| index.file(id));
         let mut others = index.total.checked_sub(own).ok_or_else(|| {
@@ -457,7 +471,7 @@ impl ConfigManager {
                     {
                         Some(served) => {
                             let key = index.key(zone, Some((place, history)));
-                            past_file(self.text_bound_of(zone, served, key), file)
+                            past_file(self.text_bound_of(zone, served, key, keep), file)
                         }
                         None => past_file(caps.file, file),
                     }
@@ -502,7 +516,7 @@ impl ConfigManager {
             Some(Head::At { place, history, .. }) => Some((place, history)),
             _ => None,
         };
-        let bound_before = self.text_bound_of(id, before, index.key(id, place));
+        let bound_before = self.text_bound_of(id, before, index.key(id, place), true);
         let Some(bound_after) = change.text_bound_after(before, bound_before) else {
             self.checkpoints
                 .lock()
@@ -515,7 +529,7 @@ impl ConfigManager {
             )));
         };
         let caps = self.room_caps();
-        let count = self.others_room(Some(id), &index, caps)?;
+        let count = self.others_room(Some(id), &index, caps, true)?;
         let others = count.total;
         let set = others.saturating_add(bound_after.max(index.file(id)));
         let no_room = if bound_after > caps.file {
@@ -583,7 +597,7 @@ impl ConfigManager {
         let record = self.record_of(published.revision)?;
         let index = Index::of(&record, published);
         let caps = self.room_caps();
-        let others = self.others_room(Some(id), &index, caps)?.total;
+        let others = self.others_room(Some(id), &index, caps, true)?.total;
         // Where the others take the whole set already, the kept text has no room, and the
         // checkpoint writes the export, which their count leaves space for.
         Ok(match caps.set.checked_sub(others) {
@@ -602,9 +616,11 @@ impl ConfigManager {
     /// this process holds stopped or at its files, and one whose head did not settle count one
     /// whole master file. The bound of a zone that `unchanged` says the generation leaves as the
     /// running revision `parent` holds it takes the digests of its files from `parent`, so the
-    /// bound that the writers carry needs no count. Any other zone hashes its two files.
+    /// bound that the writers carry needs no count. Any other zone hashes its two files. A bound
+    /// counted here is kept for the next count only with `keep`, which a dry run does not give.
     fn generation_set(
         &self,
+        keep: bool,
         (files, marks): (&FileSet, &crate::generation::Marks),
         (snapshot, replay): (&crate::live::Snapshot, &super::updates::GenerationReplay),
         (parent, unchanged): Running<'_>,
@@ -783,7 +799,7 @@ impl ConfigManager {
                                 records: digest(&zone, crate::zones::RECORDS),
                                 meta: digest(&zone, crate::zones::META),
                             };
-                            self.text_bound_of(&zone, zone_served, key)
+                            self.text_bound_of(&zone, zone_served, key, keep)
                         }
                         None => counted(zone_served),
                     };
@@ -817,14 +833,14 @@ impl ConfigManager {
     }
 
     /// The room of the whole set of the running revision `parent`, as the writers count it, where
-    /// the live snapshot serves that revision.
-    pub(super) fn running_set(&self, parent: &ConfigGeneration) -> Option<u64> {
+    /// the live snapshot serves that revision. A bound counted here is kept only with `keep`.
+    pub(super) fn running_set(&self, parent: &ConfigGeneration, keep: bool) -> Option<u64> {
         let live = self.live.as_ref()?.snapshot();
         if live.revision != parent.revision {
             return None;
         }
         let index = Index::of(parent, &live);
-        self.others_room(None, &index, self.room_caps())
+        self.others_room(None, &index, self.room_caps(), keep)
             .ok()
             .map(|count| count.total)
     }
@@ -854,10 +870,11 @@ impl ConfigManager {
             Check::Write(super::Payload::Checkpoint { .. }) => return Ok(()),
             Check::Write(super::Payload::Rollback { .. } | super::Payload::Adopt)
             | Check::Recovery => true,
-            Check::Write(_) => false,
+            Check::Write(_) | Check::Dry => false,
         };
+        let dry = matches!(check, Check::Dry);
         let caps = self.room_caps();
-        let count = self.generation_set(set, served, running);
+        let count = self.generation_set(!dry, set, served, running);
         let total = count.total;
         if total <= caps.set {
             return Ok(());
@@ -867,7 +884,7 @@ impl ConfigManager {
         // count. The larger of the two is still no more than the true count.
         let before = running
             .0
-            .and_then(|parent| self.running_set(parent))
+            .and_then(|parent| self.running_set(parent, !dry))
             .max(count.parent_floor);
         // The escape keeps an operator able to make the configuration smaller. A way out of a bad
         // revision is never refused, so it warns whenever the count passes the whole.
@@ -875,7 +892,7 @@ impl ConfigManager {
             return Ok(());
         }
         let now = std::time::Instant::now();
-        for (zone, place) in &count.due {
+        for (zone, place) in count.due.iter().filter(|_| !dry) {
             self.note_room(zone, *place, now);
         }
         if warn_only {

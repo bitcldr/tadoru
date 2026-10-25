@@ -2208,6 +2208,7 @@ impl ConfigManager {
         unserved: crate::Unserved,
         marks: &crate::generation::Marks,
         changed: &dyn Fn(&zone::ZoneId) -> bool,
+        run: super::Run,
     ) -> Result<(crate::live::Snapshot, GenerationReplay), super::CommandError> {
         let mut out = GenerationReplay::default();
         #[cfg(test)]
@@ -2287,8 +2288,18 @@ impl ConfigManager {
                 }
                 Err(Stop::Journal(reason)) => {
                     let reason: Arc<str> = Arc::from(reason.as_str());
+                    // A dry run stops nothing, so it says what the next start does.
                     if !held_stopped.contains(id) {
-                        tracing::error!(zone = %id, %reason, "the zone is stopped");
+                        match run {
+                            super::Run::Save => {
+                                tracing::error!(zone = %id, %reason, "the zone is stopped");
+                            }
+                            super::Run::Dry => tracing::info!(
+                                zone = %id,
+                                %reason,
+                                "the next start would stop the zone for its journal"
+                            ),
+                        }
                         out.stopped.push((id.clone(), Arc::clone(&reason)));
                     }
                     journal_stops.push((id.clone(), reason));
@@ -7099,7 +7110,7 @@ pub(super) mod tests {
             .recorded_generation(live.load().revision)
             .unwrap()
             .unwrap();
-        manager.running_set(&record).unwrap()
+        manager.running_set(&record, true).unwrap()
     }
 
     /// A note file of `bytes` octets, for a generation of a known size.
@@ -7167,6 +7178,272 @@ pub(super) mod tests {
         );
         assert!(due(&manager), "the zone with updates is due");
         generation(&manager, "small", sized_note("small", 10), 220);
+    }
+
+    /// The text of a refusal that is a refusal of the configuration.
+    fn invalid(refused: Result<impl std::fmt::Debug, CommandError>) -> String {
+        match refused {
+            Err(CommandError::Invalid(error)) => error.to_string(),
+            other => panic!("not a refusal of the configuration: {other:?}"),
+        }
+    }
+
+    /// The dry run says what the save says (`10-web-console/03-settings-forms.md`). Each change is
+    /// checked, then saved, and both answer the same, written here by hand: a value out of its
+    /// range, a refusal of the hook that binds nothing, a stale `If-Match`, a `[[forward]]` at a
+    /// cut that an update removed, a good change and the same change again. The hooks stand for
+    /// those of the binary: the preflight runs the check, then binds. A change that is not a hand
+    /// edit is refused by the dry run alone.
+    #[test]
+    fn a_dry_run_says_what_the_save_says() {
+        crate::command::hand_edit::uncheck_hand_edits();
+        let refuses = |snapshot: &crate::live::Snapshot| match snapshot.server.max_retries() {
+            7 => Err("the certificate does not read".to_string()),
+            _ => Ok(()),
+        };
+        // The revision of each snapshot that the hook of the dry run sees.
+        let judged: Arc<std::sync::Mutex<Vec<u64>>> = Arc::default();
+        let seen = Arc::clone(&judged);
+        let (_dir, manager, _live) = serving_with(|manager| {
+            manager
+                .with_preflight(Box::new(refuses))
+                .with_check(Box::new(move |snapshot| {
+                    seen.lock().unwrap().push(snapshot.revision);
+                    refuses(snapshot)
+                }))
+        });
+        let set = |name: &str, value: &str| {
+            super::super::tests::command(
+                name,
+                Payload::Set {
+                    path: std::path::PathBuf::from("server.toml"),
+                    setting: "max_retries".into(),
+                    value: value.into(),
+                },
+            )
+        };
+        for (value, says) in [
+            ("11", "max_retries"),
+            ("7", "the certificate does not read"),
+        ] {
+            let checked = invalid(manager.check(&set("dry", value), 200));
+            assert!(checked.contains(says), "{checked}");
+            assert_eq!(invalid(manager.submit(set(value, value), 200)), checked);
+        }
+
+        // The tag of the running revision with another record, as from before a restore.
+        let current = manager.generations.current().unwrap().expect("a revision");
+        let mut stale = set("stale", "4");
+        let mut other = super::super::tests::against(&manager, current);
+        other.tags[0].record[0] ^= 1;
+        stale.revision = Some(other);
+        for answer in [
+            manager.check(&stale, 210).map(drop),
+            manager.submit(stale, 210).map(drop),
+        ] {
+            let said = format!("revision {current}");
+            assert!(
+                matches!(&answer, Err(CommandError::Stale { submitted, .. }) if *submitted == said),
+                "{answer:?}"
+            );
+        }
+
+        let checked = manager.check(&set("dry", "4"), 220).unwrap();
+        let crate::CheckedChange::Passed { revision, .. } = checked else {
+            panic!("the good change did not pass: {checked:?}");
+        };
+        assert_eq!(revision, Some(current));
+        let workers = Payload::Set {
+            path: std::path::PathBuf::from("node.toml"),
+            setting: "udp_workers".into(),
+            value: "3".into(),
+        };
+        let checked = manager.check(&super::super::tests::command("dry", workers), 220);
+        let Ok(crate::CheckedChange::Passed { node, .. }) = checked else {
+            panic!("the change of node.toml did not pass: {checked:?}");
+        };
+        let three = std::num::NonZeroUsize::new(3).map(crate::node::Workers::Fixed);
+        assert_eq!(Some(node.udp_workers()), three, "the node of the change");
+        let applied = manager.submit_if_changed(set("good", "4"), 220).unwrap();
+        // The three refused saves above spent numbers, so the save is not the revision after the
+        // running one. The dry runs of the refusal of the hook and of the good change judged the
+        // number that their saves got.
+        assert_eq!(applied.revision, current + 4);
+        let judged = judged.lock().unwrap().clone();
+        assert_eq!(judged, [current + 2, current + 4, current + 4]);
+        assert_eq!(
+            manager.generations.current().unwrap(),
+            Some(applied.revision)
+        );
+        let again = manager.check(&set("dry", "4"), 230).unwrap();
+        assert!(
+            matches!(again, crate::CheckedChange::Unchanged { revision } if revision == applied.revision),
+            "{again:?}"
+        );
+        let repeated = manager.submit_if_changed(set("again", "4"), 230);
+        assert!(
+            matches!(&repeated, Err(CommandError::AlreadyApplied(done)) if done.revision == applied.revision),
+            "{repeated:?}"
+        );
+
+        // A `[[forward]]` at a cut that an update removed, which the replay of the journal refuses.
+        let delegated =
+            format!("{ZONE_RECORDS}iot IN NS ns.iot.example.test.\nns.iot IN A 192.0.2.53\n");
+        let cut = super::super::tests::replace("zones/example-test/records.zone", &delegated);
+        generation(&manager, "cut", cut, 240);
+        let delete = update(&[0, 2, 0, 255, 0, 0, 0, 0, 0, 0], b"\x03iot");
+        manager.submit_update(command("u1", delete), 250).unwrap();
+        let forward = super::super::tests::replace(
+            "server.toml",
+            "[[forward]]\nsuffix = \"iot.example.test\"\nto = [\"192.0.2.53\"]\n",
+        );
+        let checked =
+            invalid(manager.check(&super::super::tests::command("dry", forward.clone()), 260));
+        assert!(checked.contains("forward"), "{checked}");
+        let saved = manager.submit(super::super::tests::command("forward", forward), 260);
+        assert_eq!(invalid(saved), checked);
+
+        let head = manager.journal_head(&example_test()).unwrap();
+        for payload in [
+            Payload::Rollback { to: 1 },
+            Payload::Checkpoint {
+                zone: example_test(),
+                head,
+            },
+        ] {
+            let refused =
+                invalid(manager.check(&super::super::tests::command("dry", payload), 270));
+            assert!(
+                refused.contains("a dry run checks a change of the files"),
+                "{refused}"
+            );
+        }
+        // A payload that makes no revision meets the words of its save.
+        let checked = invalid(manager.check(&command("u2", add("b", 2)), 280));
+        assert!(
+            checked.contains("an update of a zone changes no file"),
+            "{checked}"
+        );
+        assert_eq!(
+            invalid(manager.submit(command("u2", add("b", 2)), 280)),
+            checked
+        );
+
+        // A manager that is stopping refuses both.
+        manager.close();
+        for answer in [
+            manager.check(&set("dry", "5"), 290).map(drop),
+            manager.submit(set("closed", "5"), 290).map(drop),
+        ] {
+            assert!(matches!(answer, Err(CommandError::Stopping)), "{answer:?}");
+        }
+
+        // A thaw whose append failed waits for the start, and holds back both.
+        let (dir, manager, _live, frozen) = frozen_serving();
+        std::fs::write(
+            root_records(&dir),
+            records_at(frozen.serial + 1, "new IN A 192.0.2.9\n"),
+        )
+        .unwrap();
+        super::super::thaw::FAIL_THAW_APPEND.with(|fail| fail.set(true));
+        manager
+            .thaw(
+                &example_test(),
+                id("thaw-1"),
+                operator(),
+                400,
+                crate::ThawSerial::AsWritten,
+            )
+            .unwrap();
+        let checked = invalid(manager.check(&set("dry", "5"), 410));
+        assert!(
+            checked.contains("a thaw of zone example-test waits for the start to append it"),
+            "{checked}"
+        );
+        assert_eq!(invalid(manager.submit(set("waiting", "5"), 410)), checked);
+    }
+
+    /// A dry run over a journal that the next start stops logs no error that the zone is stopped,
+    /// because it stops nothing, and it passes. The save of the same change is the control: it
+    /// logs the stop.
+    #[test]
+    fn a_dry_run_over_a_damaged_journal_says_no_zone_is_stopped() {
+        let (dir, manager, _live) = serving();
+        add_other(&manager);
+        for (name, last) in [("o1", 26), ("o2", 27)] {
+            let address = [0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, last];
+            let more = update_in(OTHER, &address, b"\x04more");
+            manager
+                .submit_update(command_other(name, more), 200)
+                .unwrap();
+        }
+        damage_other(&dir);
+        let note = || super::super::tests::command("note", sized_note("note", 10));
+        let mut checked = None;
+        let logged = warnings("the zone is stopped", || {
+            checked = Some(manager.check(&note(), 210));
+        });
+        assert_eq!(logged, 0, "the dry run logged a stop");
+        assert!(
+            matches!(checked, Some(Ok(crate::CheckedChange::Passed { .. }))),
+            "{checked:?}"
+        );
+        let logged = warnings("the zone is stopped", || {
+            manager.submit(note(), 220).unwrap();
+        });
+        assert_eq!(logged, 1, "the save logged no stop");
+    }
+
+    /// A dry run keeps nothing: no file of either root, no row, no revision, no zone noted due for
+    /// room and no bound of a text, whether it passes or is refused. The save of the same change is
+    /// the control: it notes the zone due, and it keeps a bound.
+    #[test]
+    fn a_dry_run_keeps_nothing() {
+        let (dir, manager, live) = serving();
+        let set = real_bytes(&manager, &live) + 1500;
+        manager.set_room_for_tests(u64::MAX, set);
+        manager
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        manager.checkpoints.lock().unwrap().texts.clear();
+        let before = (
+            tree(dir.path()),
+            ledger(&dir),
+            manager.generations.current().unwrap(),
+        );
+        let big = || super::super::tests::command("big", sized_note("big", 1000));
+        let small = || super::super::tests::command("small", sized_note("small", 10));
+        let refused = invalid(manager.check(&big(), 210));
+        assert!(
+            refused.contains("once each zone with updates is checkpointed"),
+            "{refused}"
+        );
+        let passed = manager.check(&small(), 210).unwrap();
+        assert!(
+            matches!(passed, crate::CheckedChange::Passed { .. }),
+            "{passed:?}"
+        );
+        let after = (
+            tree(dir.path()),
+            ledger(&dir),
+            manager.generations.current().unwrap(),
+        );
+        assert!(before == after, "the dry run wrote something");
+        assert!(!due(&manager), "the dry run noted the zone due for room");
+        assert!(
+            manager.checkpoints.lock().unwrap().texts.is_empty(),
+            "the dry run kept the bound of a text"
+        );
+
+        assert_eq!(invalid(manager.submit(big(), 220)), refused);
+        assert!(due(&manager), "the save noted the zone due for room");
+        manager.checkpoints.lock().unwrap().due.clear();
+        manager.checkpoints.lock().unwrap().texts.clear();
+        manager.submit(small(), 230).unwrap();
+        assert!(
+            !manager.checkpoints.lock().unwrap().texts.is_empty(),
+            "the save kept no bound"
+        );
     }
 
     /// A generation that does not raise the room of the set passes, even past the whole, so an
@@ -9756,7 +10033,12 @@ pub(super) mod tests {
         // The check of the generation serves it thawed, and keeps no freeze of it.
         let revision = manager.generations.current().unwrap().unwrap();
         let (snapshot, out) = manager
-            .replay_for_generation(manager.snapshot_of(revision).unwrap(), &marks, &|_| true)
+            .replay_for_generation(
+                manager.snapshot_of(revision).unwrap(),
+                &marks,
+                &|_| true,
+                super::super::Run::Save,
+            )
             .unwrap();
         assert!(out.frozen.is_empty() && out.stopped.is_empty());
         let served = snapshot

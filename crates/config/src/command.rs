@@ -225,6 +225,19 @@ pub struct Applied {
     pub revision: u64,
 }
 
+/// What a dry run of a change found ([`ConfigManager::check`]).
+#[derive(Debug, Clone)]
+pub enum CheckedChange {
+    /// What the change writes already runs as `revision`, so a save without a key changes nothing.
+    Unchanged { revision: u64 },
+    /// The change passed every check of a save that binds nothing, against the running revision
+    /// `revision`, which is `None` where none runs. `node` is the `node.toml` that it would run.
+    Passed {
+        revision: Option<u64>,
+        node: Box<crate::Node>,
+    },
+}
+
 /// Why a command did not happen, or why it did not happen again.
 #[derive(Debug, thiserror::Error)]
 pub enum CommandError {
@@ -1386,6 +1399,56 @@ impl ConfigManager {
         self.apply_locked(tried.generation(), command, now)
     }
 
+    /// Check `command` as a save of it checks it, and keep nothing: the dry run of
+    /// `10-web-console/03-settings-forms.md`.
+    ///
+    /// Under the lock of the applier, it runs the steps of a save up to the preflight: the test of
+    /// [`ConfigManager::submit_if_changed`], the refusal of a thaw that waits, [`Self::next_set`],
+    /// [`Self::judge`] for the number that the save gets, and the hook of [`Self::with_check`] in
+    /// place of the preflight. It records no row, takes no revision number, stages nothing, writes
+    /// no file and binds nothing. It notes no zone due for room and keeps no bound of a text. So
+    /// the refusals of a save that it cannot give are a bind of a listener and those that follow
+    /// the try of an owed result.
+    ///
+    /// It checks a hand edit alone, as `PATCH` and `PUT` make it. Any other payload is refused:
+    /// the build of a checkpoint notes what it counts, and a rollback or a thaw has routes of its
+    /// own. It does not try the results of zone updates that this process owes, which a save tries
+    /// first, because a try settles them in the ledger. So it answers for the state that it found,
+    /// and the try of the save can change the answer both ways. A ledger that disagrees stops a
+    /// zone that is still there, so the save can refuse what the dry run passed. A ledger that
+    /// holds the settlement puts the head of the zone back, so the zone no longer counts a whole
+    /// file in the room of the set, and the save can pass what the dry run refused. `If-Match` on
+    /// the save refuses a change that lands in between.
+    pub fn check(&self, command: &Command, now: i64) -> Result<CheckedChange, CommandError> {
+        // A payload that makes no revision meets the words that its save meets.
+        refuse_no_revision(&command.payload, &self.roots)?;
+        if !is_hand_edit(&command.payload) {
+            return Err(CommandError::Invalid(ConfigError::invalid(
+                &self.roots.config.path,
+                "payload",
+                "a dry run checks a change of the files, and this change is not one",
+            )));
+        }
+        let _applying = self.hold_applying()?;
+        if let Some(applied) = self.already_running(command)? {
+            return Ok(CheckedChange::Unchanged {
+                revision: applied.revision,
+            });
+        }
+        self.no_waiting_thaw()?;
+        let current = self.generations.current().map_err(CommandError::Invalid)?;
+        let next = self.next_set(command, current, now)?;
+        // The number that the save of this change gets, which a refusal before it moved past the
+        // number after the running revision.
+        let revision = self.control.next_revision()?;
+        let judged = self.judge(command, revision, current, &next, now, Run::Dry)?;
+        self.check_judged(&judged)?;
+        Ok(CheckedChange::Passed {
+            revision: current,
+            node: Box::new(judged.snapshot.node),
+        })
+    }
+
     /// The revision already holding what this command would write, when there is one.
     ///
     /// `None` means this is a change: the content differs, there is nothing running yet,
@@ -1648,7 +1711,7 @@ impl ConfigManager {
             replay,
             marks,
             unmoved,
-        } = self.judge(command, revision, current, &next, now)?;
+        } = self.judge(command, revision, current, &next, now, Run::Save)?;
         let NextSet {
             files,
             deletions,
@@ -1705,10 +1768,6 @@ impl ConfigManager {
     /// Run the hook of [`ConfigManager::with_check`] on the snapshot of a set that
     /// [`ConfigManager::judge`] passed, for a dry run. A refusal reads as a refusal of the
     /// preflight.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the dry run of `03-settings-forms.md` calls it")
-    )]
     fn check_judged(&self, judged: &Judged) -> Result<(), CommandError> {
         match &self.check {
             Some(check) => check(&judged.snapshot).map_err(|problem| self.hook_refusal(problem)),
@@ -1804,8 +1863,9 @@ impl ConfigManager {
     /// trust anchor, the rule of a hand edit, the replay of the journals and the room of the set.
     /// It writes nothing, and reads the journals as the next start does.
     ///
-    /// It keeps what the save keeps in memory: the room check notes each zone due for room where
-    /// it refuses or warns. The preflight is the save's, after this. A dry run runs
+    /// For a save it keeps what the save keeps in memory: the room check notes each zone due for
+    /// room where it refuses or warns, and keeps the bound of each text that it counts. A dry run
+    /// keeps neither. The preflight is the save's, after this. A dry run runs
     /// [`ConfigManager::check_judged`] in its place.
     fn judge(
         &self,
@@ -1814,6 +1874,7 @@ impl ConfigManager {
         current: Option<u64>,
         next: &NextSet,
         now: i64,
+        run: Run,
     ) -> Result<Judged, CommandError> {
         let NextSet {
             files, checkpoint, ..
@@ -2029,11 +2090,15 @@ impl ConfigManager {
         // The rules of a set run here alone, on the set that this generation serves: a rule that
         // the files break and a journal mends refuses nothing.
         let (snapshot, replay) =
-            self.replay_for_generation(checked, &marks, &|zone| !unchanged(zone))?;
+            self.replay_for_generation(checked, &marks, &|zone| !unchanged(zone), run)?;
         // The room of the set once each zone with updates is checkpointed, on the files and the
         // zones that this generation serves (ADR-096).
+        let room = match run {
+            Run::Save => room::Check::Write(&command.payload),
+            Run::Dry => room::Check::Dry,
+        };
         self.check_generation_room(
-            room::Check::Write(&command.payload),
+            room,
             (files, &marks),
             (&snapshot, &replay),
             (parent.as_ref(), &unchanged),
@@ -2791,6 +2856,14 @@ struct NextSet {
     checkpoint: Option<(zone::ZoneId, crate::generation::JournalMark)>,
     /// What a rollback logs of the serials that it moved or kept, once its generation is active.
     serial_notes: Vec<rollback::SerialNote>,
+}
+
+/// Whether [`ConfigManager::judge`] judges for a save or for a dry run, which keeps nothing in
+/// memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Run {
+    Save,
+    Dry,
 }
 
 /// A set that [`ConfigManager::judge`] passed, and what the server would run on it.
@@ -5465,7 +5538,8 @@ impl ConfigManager {
             unmarked: generation.unmarked.clone(),
             thaws: generation.thaws.clone(),
         };
-        let (snapshot, replay) = self.replay_for_generation(checked, &marks, &changed)?;
+        let (snapshot, replay) =
+            self.replay_for_generation(checked, &marks, &changed, Run::Save)?;
         // The room of the set, which a build before this check never counted for a staged
         // revision. The recovery only warns, so a start never fails on it (ADR-096).
         let unchanged = |zone: &zone::ZoneId| !changed(zone);
@@ -6221,7 +6295,9 @@ mod tests {
             let current = manager.generations.current().unwrap();
             assert_eq!(current, Some(1));
             let next = manager.next_set(&dry, current, 200).unwrap();
-            let judged = manager.judge(&dry, 2, current, &next, 200).unwrap();
+            let judged = manager
+                .judge(&dry, 2, current, &next, 200, Run::Dry)
+                .unwrap();
             manager.check_judged(&judged).unwrap();
             judged
         };
