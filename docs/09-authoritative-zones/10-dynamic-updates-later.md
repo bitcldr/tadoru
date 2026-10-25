@@ -239,7 +239,7 @@ the design of each stays in `05-dynamic-updates.md`.
       a restore, the chain and the marks of a generation, the header and the freeze of a journal
       command, the export, the serial of a rollback, and the gauge. A memory test of the frozen
       journals, with its control.
-- [ ] The outline, 4 of 7: the tests that take the records of a journal read them with the
+- [x] The outline, 4 of 7: the tests that take the records of a journal read them with the
       full reading. They read it through `Journal::open_reading`, a helper of the tests, or
       through `journal::read`. So the move of the next task leaves those tests as they are. The
       tests of the triggers write their journal and read it, in place of a reading built by hand.

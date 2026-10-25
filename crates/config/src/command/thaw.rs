@@ -1081,3 +1081,60 @@ fn refused(manager: &ConfigManager, zone: &zone::ZoneId, problem: &str) -> Comma
         format!("zone {zone} takes no thaw: {problem}"),
     ))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    /// A journal holds a thaw where it holds the frame of the thaw with the checksum of its mark,
+    /// or where a prune moved its base past it. A frame at the sequence of the thaw with another
+    /// checksum, a thaw at another time, holds none.
+    #[test]
+    fn a_journal_holds_a_thaw_only_with_its_checksum() {
+        let thaw = ThawRecord {
+            zone: "example-test".into(),
+            sequence: 2,
+            serial_before: 1,
+            serial_after: 2,
+            time: 1_000,
+            command: [3; 16],
+            bumped_from: None,
+        };
+        let id = zone::journal::JournalId::new([1; 16]);
+        let journal = |thawed: zone::journal::Transaction, base: u64| {
+            let mut bytes = Vec::new();
+            zone::journal::Header {
+                zone: zone::ZoneId::new("example-test").unwrap(),
+                id,
+                base,
+                base_checksum: [0; 32],
+                replacement: None,
+            }
+            .write(&mut bytes);
+            if base == 0 {
+                let freeze = zone::journal::Transaction::freeze(1, 1, 900, [2; 16]);
+                freeze.write(&mut bytes).unwrap();
+                thawed.write(&mut bytes).unwrap();
+            }
+            zone::journal::read(&bytes).unwrap()
+        };
+        let mark = thaw.mark(id.octets()).unwrap();
+        let marks = crate::generation::ZoneMarks {
+            zone: "example-test".into(),
+            base: mark,
+            head: mark,
+        };
+        assert!(holds_thaw(&journal(thaw.transaction(), 0), &marks, &thaw));
+        let mut later = thaw.transaction();
+        later.time = 1_001;
+        assert!(
+            !holds_thaw(&journal(later.clone(), 0), &marks, &thaw),
+            "another thaw"
+        );
+        assert!(
+            holds_thaw(&journal(later, 2), &marks, &thaw),
+            "a base past the thaw"
+        );
+    }
+}
