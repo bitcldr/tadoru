@@ -2323,16 +2323,7 @@ impl ConfigManager {
                     format!("revision {to} is already running"),
                 )));
             }
-            let generation = self.recorded_generation(to)?.ok_or_else(|| {
-                CommandError::Invalid(ConfigError::invalid(
-                    &self.generations.directory(to),
-                    "payload",
-                    format!(
-                        "there is no revision {to} in the command log, so there is \
-                         nothing to roll back to"
-                    ),
-                ))
-            })?;
+            let generation = self.rollback_target(to)?;
             let files = self.files_of(to)?;
             verify_against(&generation, &files, &self.generations.directory(to))?;
             // The serial of each zone goes forward from the serials that it served, so a secondary
@@ -5334,9 +5325,53 @@ impl ConfigManager {
         &self,
         revision: u64,
     ) -> Result<Option<(ConfigGeneration, Vec<u8>)>, CommandError> {
-        let Some(row) = self.control.by_revision(revision)? else {
-            return Ok(None);
+        match self.control.by_revision(revision)? {
+            Some(row) => Self::record_in(revision, row),
+            None => Ok(None),
+        }
+    }
+
+    /// The record of `to` for a rollback to it, read from its row, or the refusal of a revision
+    /// that is not one to go back to. A row that says `failed` is refused before its record is
+    /// read. Its change was refused, often after the check of it passed and a later step, such as
+    /// the write of the pointer, failed. Or, rarely, recovery found that a later change overtook it,
+    /// which can be a revision that ran once and whose `activated` was not written. The row cannot
+    /// tell the two apart, so the words claim neither (`10-web-console/04-revision-history.md`). It is the
+    /// rule 4 of `restorable` in `GET /api/revisions`, so the field and the rollback agree. A row at
+    /// `staged` or `received` is a change that a crash interrupted, and recovery finishes or
+    /// supersedes it, so it is read as before.
+    fn rollback_target(&self, to: u64) -> Result<ConfigGeneration, CommandError> {
+        let directory = self.generations.directory(to);
+        let refused = |problem: String| {
+            CommandError::Invalid(ConfigError::invalid(&directory, "payload", problem))
         };
+        let row = self.control.by_revision(to)?;
+        if row
+            .as_ref()
+            .is_some_and(|row| row.state == CommandState::Failed)
+        {
+            return Err(refused(format!(
+                "revision {to} failed, so a rollback cannot reach it"
+            )));
+        }
+        let record = match row {
+            Some(row) => Self::record_in(to, row)?,
+            None => None,
+        };
+        record.map(|(generation, _)| generation).ok_or_else(|| {
+            refused(format!(
+                "there is no revision {to} in the command log, so there is nothing to roll \
+                 back to"
+            ))
+        })
+    }
+
+    /// The record that `row` holds, where it reads and names `revision`, with its bytes
+    /// ([`ConfigManager::recorded_generation`]).
+    fn record_in(
+        revision: u64,
+        row: Recorded,
+    ) -> Result<Option<(ConfigGeneration, Vec<u8>)>, CommandError> {
         let Some(bytes) = row.generation else {
             return Ok(None);
         };
@@ -6642,6 +6677,139 @@ mod tests {
         assert_eq!(applied.revision, 3);
         assert_eq!(running(&manager, "server.toml"), "# the first\n");
         assert_eq!(manager.verified_current().unwrap(), Some(3));
+    }
+
+    /// The problem of a refused rollback, where it is the refusal of a target.
+    fn refused_target(error: CommandError) -> ConfigError {
+        match error {
+            CommandError::Invalid(invalid) => invalid,
+            other => panic!("not the refusal of a target: {other:?}"),
+        }
+    }
+
+    /// A command that fails after its stage, with a pointer that cannot be written, leaves a row
+    /// that says `failed` beside a record and a directory. A rollback to it is refused, and nothing
+    /// moves. Control: an applied revision of the same content rolls
+    /// back, and so does the same row once it says `received`, so the state alone decides.
+    #[test]
+    fn a_rollback_to_a_revision_that_failed_is_refused() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (dir, manager) = manager();
+        manager
+            .submit(command("c1", replace("server.toml", "# first\n")), 100)
+            .unwrap();
+        let store = manager
+            .generations
+            .directory(1)
+            .parent()
+            .unwrap()
+            .to_owned();
+        drop(manager);
+        // The preflight runs before the stage. Armed, it puts a directory where the pointer is,
+        // so the stage goes through and the write of the pointer fails.
+        let armed = Arc::new(AtomicBool::new(false));
+        let arm = Arc::clone(&armed);
+        let pointer = store.join("current");
+        let manager = ConfigManager::open(&roots_of(&dir))
+            .unwrap()
+            .with_preflight(Box::new(move |_snapshot| {
+                if arm.swap(false, Ordering::SeqCst) {
+                    std::fs::remove_file(&pointer).unwrap();
+                    std::fs::create_dir_all(pointer.join("in-the-way")).unwrap();
+                }
+                Ok(())
+            }));
+        armed.store(true, Ordering::SeqCst);
+        manager
+            .submit(command("c2", replace("server.toml", "# second\n")), 200)
+            .expect_err("the pointer cannot be written");
+        std::fs::remove_dir_all(store.join("current")).unwrap();
+        std::fs::write(store.join("current"), "1\n").unwrap();
+        let row = manager.control.by_revision(2).unwrap().unwrap();
+        assert_eq!(row.state, CommandState::Failed);
+        assert!(row.generation.is_some(), "the stage recorded it");
+        assert!(
+            manager.generations.directory(2).is_dir(),
+            "the stage kept it"
+        );
+
+        let error = manager
+            .submit(command("back", Payload::Rollback { to: 2 }), 300)
+            .expect_err("revision 2 failed");
+        let refused = refused_target(error);
+        assert_eq!(
+            refused.problem,
+            "revision 2 failed, so a rollback cannot reach it"
+        );
+        assert_eq!(refused.file, manager.generations.directory(2));
+        assert_eq!(refused.setting.as_deref(), Some("payload"));
+        assert_eq!(manager.generations.current().unwrap(), Some(1));
+        assert_eq!(running(&manager, "server.toml"), "# first\n");
+
+        // Control: the same content, applied, rolls back.
+        let applied = manager
+            .submit(command("c4", replace("server.toml", "# second\n")), 400)
+            .unwrap();
+        manager
+            .submit(command("c5", replace("server.toml", "# third\n")), 500)
+            .unwrap();
+        manager
+            .submit(
+                command(
+                    "back-4",
+                    Payload::Rollback {
+                        to: applied.revision,
+                    },
+                ),
+                600,
+            )
+            .expect("an applied revision rolls back");
+        assert_eq!(running(&manager, "server.toml"), "# second\n");
+
+        // Control: the row of revision 2 at `received`, with its record, rolls back.
+        manager
+            .control
+            .set_state(&id("c2"), CommandState::Received, None, 700)
+            .unwrap();
+        manager
+            .submit(command("c8", replace("server.toml", "# fourth\n")), 700)
+            .unwrap();
+        manager
+            .submit(command("back-2", Payload::Rollback { to: 2 }), 800)
+            .expect("a row that does not say failed is read as before");
+        assert_eq!(running(&manager, "server.toml"), "# second\n");
+    }
+
+    /// A change refused before its stage has a row and no record. A rollback to it says that it
+    /// failed, not that the log holds no such revision: its row is there.
+    #[test]
+    fn a_rollback_to_a_change_refused_before_its_stage_says_it_failed() {
+        let (_dir, manager) = manager();
+        manager
+            .submit(command("c1", replace("server.toml", "# first\n")), 100)
+            .unwrap();
+        manager
+            .submit(command("c2", replace("nothing.toml", "x")), 200)
+            .expect_err("there is no such file");
+        let row = manager.control.by_revision(2).unwrap().unwrap();
+        assert_eq!((row.state, row.generation), (CommandState::Failed, None));
+        let error = manager
+            .submit(command("back", Payload::Rollback { to: 2 }), 300)
+            .expect_err("revision 2 failed");
+        assert_eq!(
+            refused_target(error).problem,
+            "revision 2 failed, so a rollback cannot reach it"
+        );
+        // Control: a revision with no row at all keeps its own words.
+        let error = manager
+            .submit(command("back-9", Payload::Rollback { to: 9 }), 400)
+            .expect_err("there is no revision 9");
+        assert!(
+            refused_target(error)
+                .problem
+                .contains("no revision 9 in the command log"),
+            "control"
+        );
     }
 
     /// A change that took a number, staged, and was refused.
@@ -9946,6 +10114,11 @@ mod tests {
             .submit(command("c3", Payload::Rollback { to: 1 }), 300)
             .expect_err("that generation is not what it was");
         assert!(error.to_string().contains("recorded as holding"), "{error}");
+        // The words that `manual/troubleshooting.md` quotes for a rollback to such a directory.
+        assert_eq!(
+            refused_target(error).problem,
+            "is not what this revision was recorded as holding"
+        );
         assert_eq!(running(&manager, "server.toml"), "# the second\n");
     }
 
