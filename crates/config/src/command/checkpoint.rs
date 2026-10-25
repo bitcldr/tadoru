@@ -1062,7 +1062,7 @@ impl AfterBase {
         for frame in reading.frames.iter().rev() {
             if frame.sequence > base {
                 after.count = after.count.saturating_add(1);
-                after.bytes = after.bytes.saturating_add(counted_length(frame));
+                after.bytes = after.bytes.saturating_add(frame.length);
                 after.work = after.work.saturating_add(at);
                 at = at
                     .saturating_sub(added_by(frame.counts))
@@ -1115,19 +1115,6 @@ fn frame_length(transaction: &zone::journal::Transaction) -> u64 {
     let mut frame = Vec::new();
     let length = transaction.write(&mut frame).map_or(0, |_| frame.len());
     u64::try_from(length).unwrap_or(u64::MAX)
-}
-
-/// The length of a frame that the triggers count: its octets, or none for a frame past
-/// [`zone::journal::MAX_FRAME`]. The triggers learned the length by writing the transaction again,
-/// and the writer refuses such a frame, so it counted none. That stays so (plan pass AUP-003,
-/// option B); a task of `10-dynamic-updates-later.md` asks the maintainer whether it counts.
-fn counted_length(frame: &zone::journal::Summary) -> u64 {
-    let largest = u64::try_from(zone::journal::MAX_FRAME).unwrap_or(u64::MAX);
-    if frame.length > largest {
-        0
-    } else {
-        frame.length
-    }
 }
 
 /// The records that a frame of `counts` added to the zone, the records turned off counted with
@@ -2542,21 +2529,29 @@ mod tests {
         outline
     }
 
-    /// A frame past `MAX_FRAME` counts no octet in the triggers, as it did when they wrote each
-    /// frame again and the writer refused it. A frame of `MAX_FRAME` octets counts them all. The
-    /// summaries are built here, so no frame of 512 MiB is written (plan pass AUP-003, option B).
+    /// A frame past `MAX_FRAME` counts all its octets in the triggers, as the file holds them, and
+    /// so does a frame of `MAX_FRAME` octets. A zone with such a frame is due past 4 MiB, as
+    /// ADR-070 and ADR-081 say. The summaries are built here, so no frame of 512 MiB is written.
     #[test]
-    fn a_frame_past_the_largest_counts_no_octet_in_the_triggers() {
+    fn a_frame_past_the_largest_counts_its_real_octets_in_the_triggers() {
         let largest = u64::try_from(zone::journal::MAX_FRAME).unwrap();
         let mut reading = journal_of(&[transaction(1), transaction(2), transaction(3)]);
         reading.frames[1].length = largest + 1;
         reading.frames[2].length = largest;
         let after = AfterBase::of(&reading, 1, 10);
         assert_eq!(
-            after.bytes, largest,
-            "the frame past the largest counts none"
+            after.bytes,
+            2 * largest + 1,
+            "the frame past the largest counts"
         );
         assert_eq!((after.count, after.work), (2, 10 + 9));
+        // The one frame past the base is the one past the largest, so it alone makes the zone
+        // due. The same frame at a small length does not.
+        let mut alone = journal_of(&[transaction(1), transaction(2)]);
+        alone.frames[1].length = largest + 1;
+        assert!(AfterBase::of(&alone, 1, 10).due(Limits::default()));
+        alone.frames[1].length = 100;
+        assert!(!AfterBase::of(&alone, 1, 10).due(Limits::default()));
     }
 
     /// The triggers count each transaction past the base, by the bytes of its frame and by the
