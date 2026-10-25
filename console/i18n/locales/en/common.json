@@ -860,6 +860,20 @@
       "filesCount_one": "{{count, number}} file changed",
       "showAll": "Show all changes",
       "showFewer": "Show fewer changes"
+    },
+    "preview": {
+      "title": "What the rollback changes",
+      "compared": "Compared with revision {{running}}, which runs now.",
+      "now": "Now",
+      "after": "After",
+      "default": "Default",
+      "same": "No settings file changes.",
+      "unknown": "The server did not show what this rollback changes.",
+      "more": "Show more files",
+      "note": "This list does not show a change of a zone serial. The server can still refuse the rollback, for example for a frozen zone.",
+      "staleList": "Revision {{running}} runs now. The list shows revision {{listed}}. Read the list again to see the changes in between.",
+      "readList": "Read the list again",
+      "outOfDate": "The list is out of date. Read the list again before you roll back."
     }
   },
   "emptyPage": {

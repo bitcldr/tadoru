@@ -64,7 +64,8 @@ function Lines({ id, lines }: { id: string; lines: ChangeLines }) {
 // The text of the line with the names cut out of it, so that a name is
 // never read as markup. A file name and setting names take the mono face,
 // one step smaller, so that a line keeps the size of the text around it.
-function Line({ line }: { line: FileLine }) {
+// The preview of a rollback shows its files with it too.
+export function Line({ line }: { line: FileLine }) {
   const { t } = useTranslation()
   const marked = t(line.text.key, { ...line.text.values, ...MARKS })
   return lineParts(marked, line.text.values).map((part, index) =>

@@ -9,6 +9,7 @@ import { test } from "node:test"
 import type { Changes, Revision } from "../../../lib/api/revisions.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
 import { type ChangeLines, whatOf } from "../../../lib/revisions/changes.ts"
+import { comparedPhrase, previewFiles, previewOf, staleList } from "../../../lib/revisions/preview.ts"
 import {
   headerPhrase,
   notInListPhrase,
@@ -42,7 +43,12 @@ test("the empty page of the history is gone", () => {
 
 // The keys that the page and its table name in their source.
 test("the page and the table use the keys of the table", () => {
-  const source = ["components/revisions/page.tsx", "components/revisions/table.tsx", "components/revisions/what.tsx"]
+  const source = [
+    "components/revisions/page.tsx",
+    "components/revisions/table.tsx",
+    "components/revisions/what.tsx",
+    "components/revisions/roll-back.tsx",
+  ]
     .map((path) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8"))
     .join("\n")
   const used = [
@@ -60,6 +66,14 @@ test("the page and the table use the keys of the table", () => {
     "revisions.oldest",
     "revisions.change.showAll",
     "revisions.change.showFewer",
+    "revisions.preview.title",
+    "revisions.preview.now",
+    "revisions.preview.after",
+    "revisions.preview.same",
+    "revisions.preview.unknown",
+    "revisions.preview.more",
+    "revisions.preview.readList",
+    "revisions.preview.note",
   ]
   for (const key of used) {
     assert.ok(source.includes(`"${key}"`), `the page does not use ${key}`)
@@ -152,6 +166,34 @@ test("each key of the files that a revision changed has a text", () => {
         ]
   const phrases = [...of(what.short), ...of(what.all), ...of(alone.short)]
   assert.equal(new Set(phrases.map((phrase) => phrase.key)).size, 13)
+  for (const phrase of phrases) {
+    assert.equal(typeof english(phrase.key), "string", phrase.key)
+  }
+})
+
+// Each line of the preview of a rollback: the files, a value that is absent,
+// and the running revision.
+test("each key of the preview of a rollback has a text", () => {
+  const moved = "moved" as Changes["files"][number]["change"]
+  const preview = previewOf({ ok: true, data: { revision: 38, running: 43, tag: '"43.a"', files: [] } })
+  assert.equal(preview.kind, "ready")
+  if (preview.kind !== "ready") return
+  const files = previewFiles([
+    { file: "a.toml", change: "added", settings: [{ setting: "x", restored: 1 }] },
+    { file: "b.toml", change: "replaced", settings: [] },
+    { file: "c.toml", change: "removed" },
+    { file: "d.toml", change: moved },
+  ])
+  const phrases: Phrase[] = [
+    comparedPhrase(preview),
+    ...[
+      staleList(preview, { revision: 42, tag: '"42.b"' }),
+      staleList(preview, { revision: 43, tag: '"43.b"' }),
+    ].filter((phrase) => phrase !== null),
+    ...files.map((file) => file.line.text),
+    ...files.flatMap((file) => (file.settings ?? []).flatMap((line) => [line.now, line.after])),
+  ].filter((text): text is Phrase => typeof text !== "string")
+  assert.equal(new Set(phrases.map((phrase) => phrase.key)).size, 8)
   for (const phrase of phrases) {
     assert.equal(typeof english(phrase.key), "string", phrase.key)
   }

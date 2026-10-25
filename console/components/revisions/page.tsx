@@ -4,9 +4,9 @@ import { useSearchParams } from "next/navigation"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import { Ask } from "@/components/feedback/ask"
 import { type Paging, useOlderPages } from "@/components/feedback/older-pages"
 import { Empty, Failure, Loading, StaleProblem } from "@/components/feedback/states"
+import { RollBack } from "@/components/revisions/roll-back"
 import { rowId, RevisionTable } from "@/components/revisions/table"
 import { Button } from "@/components/ui/button"
 import { useSession } from "@/contexts/session"
@@ -15,6 +15,7 @@ import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import { readRevisions, type Revision, type RevisionsPage, rollBack } from "@/lib/api/revisions"
 import { notify } from "@/lib/feedback/toast"
 import { afterOlder, FIRST_PAGE, loaded, olderPage } from "@/lib/revisions/paging"
+import { listedRunning } from "@/lib/revisions/preview"
 import {
   afterRollBack,
   canRollBack,
@@ -22,8 +23,6 @@ import {
   notInListPhrase,
   type PendingRollBack,
   revisionRows,
-  rollBackQuestion,
-  rollBackTag,
 } from "@/lib/revisions/view"
 import { keyFor } from "@/lib/settings/key"
 import { sendGuarded } from "@/lib/settings/save"
@@ -63,9 +62,10 @@ export function History() {
   const rows = useMemo(() => (revisions ? revisionRows(revisions) : null), [revisions])
 
   // The revision that the question asks about, and the one whose rollback
-  // runs.
+  // runs. Each question counts up, so it reads its own preview.
   const [asked, setAsked] = useState<number | null>(null)
   const [asking, setAsking] = useState(false)
+  const [questions, setQuestions] = useState(0)
   const [rolling, setRolling] = useState<number | null>(null)
   // The rollback that waits for its outcome. A second "Roll back" of the
   // same revision sends its key again (ADR-026).
@@ -82,13 +82,13 @@ export function History() {
   }, [marked, rows])
 
   // The rollback sends the tag of the running row of the list in If-Match,
-  // so the user rolls back from the list that they see (ADR-029). It uses
+  // so the user rolls back from the list that they see. The question gives
+  // that tag only where the preview compared with the same tag (ADR-039,
+  // ADR-029.5). It uses
   // the resend rule and the outcomes of a save of a form (ADR-023). Leaving
   // the page stops it, and the key stays for nothing then, because the page
   // has gone.
-  const run = async (target: number) => {
-    const tag = revisions ? rollBackTag(revisions) : null
-    if (tag === null) return
+  const run = async (target: number, tag: string) => {
     const sent = { key: keyFor(pending.current, target), body: target }
     pending.current = sent
     setRolling(target)
@@ -141,6 +141,7 @@ export function History() {
                 disabled={reading || rolling !== null}
                 onClick={() => {
                   setAsked(row.revision)
+                  setQuestions((count) => count + 1)
                   setAsking(true)
                 }}
               >
@@ -154,7 +155,6 @@ export function History() {
     )
   }
 
-  const question = asked === null ? null : rollBackQuestion(asked)
   return (
     <div className="flex flex-col gap-6 px-4 py-8 md:px-8">
       <header className="flex flex-wrap items-start justify-between gap-3">
@@ -167,14 +167,15 @@ export function History() {
         </Button>
       </header>
       {body}
-      {question !== null && asked !== null ? (
-        <Ask
+      {asked !== null ? (
+        <RollBack
+          key={questions}
+          revision={asked}
           open={asking}
           onOpenChange={setAsking}
-          question={t(question.title.key, question.title.values)}
-          description={t(question.description.key, question.description.values)}
-          action={t(question.action.key, question.action.values)}
-          onConfirm={() => void run(asked)}
+          listed={revisions ? listedRunning(revisions) : null}
+          onConfirm={(tag) => void run(asked, tag)}
+          onReadList={readAgain}
         />
       ) : null}
     </div>

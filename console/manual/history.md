@@ -126,7 +126,9 @@ To roll back:
 2. Click "Roll back to this" under its row.
 3. Read the question, such as "Roll back to revision 38?". The text under it says what the
    rollback does.
-4. Click "Roll back" to roll back, or "Cancel" to stop.
+4. Read "What the rollback changes". See [What the rollback changes](#what-the-rollback-changes).
+5. Click "Roll back" to roll back, or "Cancel" to stop. "Roll back" works only after the list of
+   changes loads.
 
 When the rollback works, a message says "Rolled back to revision 38 as revision 44". The page then
 reads the list again, and the new revision is "Running". After their next read, the settings forms
@@ -139,10 +141,54 @@ query log removes them.
 If the rollback changes a setting of This node that waits for a restart, such as "UDP workers",
 another message says "1 saved setting of This node waits for a restart of the server.".
 
+## What the rollback changes
+
+The question shows what the rollback changes now, compared with the revision that runs. The
+line "Compared with revision 43, which runs now." names that revision. Under it, each settings
+file that the rollback changes has a line in the words of the "What" column, such as "Changed
+server.toml". Under the file, each setting shows its name and two values:
+
+- "Now": the value that the server uses now.
+- "After": the value that comes back with the rollback.
+
+A value shows as the server writes it, so a text keeps its quotes, such as `"nas.example.com"`.
+"Default" means that the file does not hold the setting, so the default value applies. A file of
+records, such as `records.zone`, shows its line only, with no settings. "No settings file
+changes." means that the files of the revision are the same as the files that run now.
+
+A rollback that changes many files shows the first 200. Click "Show more files" to see the next 200. If somebody saves a change while you read, the list loads again from the start.
+
+The list of changes does not show a change of the serial of a zone. The server can also still
+refuse the rollback, for example where it changes a frozen zone.
+
+The rollback puts back every settings file of the revision. This includes the files after the
+first 200 that you did not open with "Show more files", and the serials of zones. If somebody
+saves a change after the list of changes loaded, the server refuses the rollback with "Another
+change came first". Then open the question again to see the new list of changes.
+
+If somebody saved a change after the page read the History list, the question says, for example,
+"Revision 45 runs now. The list shows revision 43. Read the list again to see the changes in
+between." Then "Roll back" waits, because the rollback would also undo changes that the page does
+not show. Click "Read the list again". The question closes, and the page reads the list. Then
+click "Roll back to this" again.
+
+After a restore of a backup, the question can say "The list is out of date. Read the list again
+before you roll back." Do the same: click "Read the list again", then roll back again.
+
+If the list of changes does not load, the question shows the words of the server and "Try
+again". For example, the server refuses to list a revision that it refused before. When the
+server is busy, wait a moment, then click "Try again". "Roll back" waits until the list of
+changes loads.
+
+If the server does not show the list of changes, the question says "The server did not show what
+this rollback changes.", with the words of the server under it where they come. An older Tadoru
+server does this, and so does a server that no longer keeps the revision. "Roll back" works as
+before. If the server no longer keeps the revision, it refuses the rollback with its own words.
+
 ## When the rollback fails
 
 - "Another change came first. Look at the list again before you roll back.": somebody saved a
-  change after the page read the list. The page reads the list again. The list shows your
+  change after the question showed what the rollback changes. The page reads the list again. The list shows your
   rollback as a "Refused" row. Look at the new rows. If you still want the rollback, roll back
   again.
 - A message with the words of the server, for example that the server no longer keeps that
