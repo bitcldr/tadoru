@@ -211,12 +211,13 @@ revisions route. ADR-025 point 1 admits the kernel's word on the revisions route
 does for `GET /api/revisions` today. It reads and changes nothing.
 
 ```json
-{"revision": 38, "running": 43,
+{"revision": 38, "running": 43, "tag": "\"43.4f1c09a2be57d3e8106fa9c4d2b0e771\"",
  "files": [
   {"file": "server.toml", "change": "replaced",
    "settings": [{"setting": "max_retries", "running": 4, "restored": 2},
-                {"setting": "rebind_allow", "running": ["nas.example.com"]}]}],
- "next": "zones/home-arpa/zone.toml"}
+                {"setting": "rebind_allow", "running": ["nas.example.com"]}]},
+  {"file": "zones/home-arpa/records.zone", "change": "replaced"}],
+ "next": "zones/home-arpa/records.zone"}
 ```
 
 - `files` uses the fields of `changed`, with the running revision as `before` and the revision of
@@ -241,8 +242,8 @@ The reads are bounded, for one request and for all of them:
   calls `file_change`, keeps the result, and drops both texts before the next file. So one
   request holds the texts of one file, at most 8 MiB, and the parsed tables of that file.
 - A page stops at `limit` files, or after the file that takes the text it read past 16 MiB, so a
-  page always holds one file at least. `next` then names the file after it. The answer of a page
-  holds names and values of settings, which the 16 MiB of text it read bounds.
+  page always holds one file at least. `next` then names that file, the last of the page. The
+  answer of a page holds names and values of settings, with a bound of 16 MiB of its own.
 - A permit bounds the requests: `ApiState::comparing`, a semaphore of 2. A request that finds none
   in 5 seconds answers 503 `busy-comparing`. So all the comparisons at once hold the texts of two
   files, and a zone of 64 MiB is never read.
@@ -253,19 +254,58 @@ The answers:
 - 400 for a revision in the path that does not read as a number, and for a bad `after` or `limit`.
 - 404 where the revision has no record, or where `generations/<revision>/` is not on disk. The
   problem says that the revision is not kept.
+- 422 where the row of the revision says `failed`: the refusal that a rollback to it answers,
+  "revision N failed, so a rollback cannot reach it", with the same type and fields, from one
+  function (`ConfigManager::failed_refusal`). So the two give one answer for such a row. It is
+  checked first, as the rollback checks it. The maintainer chose it on 2026-10-25. Its `file` is
+  `generations/N`, relative to the state root, for the route and the rollback alike, so a reader
+  of any role never learns where the state root is. The maintainer chose that on 2026-10-25 too.
 - 500 `storage` for a file that does not match its record, as `GET /api/server` with `text/plain`
   gives.
 - 503 `busy-comparing`, and 401, 403 and 429 as every read.
 
-The answer names the running revision in `running`. The console sends it in `If-Match` on the
-rollback. A change that lands after the preview is then a 409, not a rollback of another
-difference.
+The answer names the running revision in `running`, and its entity tag in `tag`, quotes and all.
+The console sends `tag` in `If-Match` on the rollback. A change that lands after the preview is then
+a 409, not a rollback of another difference. This file first said that the console sends `running`
+there, which ADR-099 refuses as a bare revision. The maintainer chose the field `tag` on
+2026-10-25.
 The same `changes_between` makes the rows and this answer, so a row and a preview never disagree
 about which settings a file holds.
 
 The OpenAPI entry: `get` on `/api/revisions/{revision}/difference`, with the tag `revisions`, the
 path parameter and the two query parameters. Its answers are the 200 with `Difference` and its
-example, and the 400, 401, 403, 404, 429, 500 and 503. `PATHS` gains the path.
+example, and the 400, 401, 403, 404, 422, 429, 500 and 503. `PATHS` gains the path.
+
+What was built, in `crates/api/src/difference.rs`, after the plan pass with Codex:
+
+- `next` is the last file of the page, which the next request sends as `after`: the page holds
+  the files past `after`. The example above shows it so.
+- The values of a page can take more room than its text: a `blocking.toml` of 4 MiB with small
+  entries is many more MiB of values. So each file is written as JSON straight into the body
+  once it is compared, its texts, tables and values are dropped, and a page stops after the file
+  that takes the text it read, or the answer it holds, past 16 MiB. So a page holds 16 MiB of
+  answer plus the answer of the file that crosses it, and one file's texts, tables and values at
+  a time.
+- The answer is a fact of the moment of the read, as `restorable` is. A row can turn `failed`
+  during one apply after the read, as a change that a later step refuses does. Then the
+  rollback's own check refuses it, and the `tag` of the preview answers 409 to a rollback after
+  any change. The route reads the row once and not again at the end, since a second read closes
+  no window.
+- A value goes as JSON. A date and time goes as its text, as `GET /api/server` gives it. No
+  setting is a float, so a float that JSON cannot hold cannot be in a kept revision; it goes as its
+  TOML text.
+- A read of a file that fails reads the listing again. A revision that a prune deleted meanwhile
+  answers 404, and a running revision that stopped running and was deleted answers 503
+  (`unavailable`), to read again. Anything else is the 500 `storage`.
+- A rollback can move the serial of a zone that it puts back, even where its `records.zone` has the
+  same digest on both sides (`rollback_serials`). The difference does not show that, and its
+  OpenAPI description says so: it reads no journal and no live zone. Nor does it check the two
+  refusals of the write path that do not depend on the files compared: a rollback that changes
+  the files of a frozen zone answers 409 `zone-frozen`, and a thaw that waits for the start
+  (`no_waiting_thaw`) refuses every change with 422.
+- A damaged file that the difference does not read, one with the same digest or a master file,
+  gives a 200 here and a 422 on the rollback, which checks every file. That is the rule of
+  `restorable`: a fact of the moment of the read.
 
 ### Paging of the revisions
 
@@ -347,7 +387,7 @@ the build. It also updates the manual page that names the route.
       three steps of the save), and `changed` in `Revision`. `docs/00-project/05-storage-layout.md` says that
       the row of a command holds what it changed, by file and setting. `manual/api.md` written
       again.
-- [ ] `GET /api/revisions/{revision}/difference` with `Difference`, its pages, the reads by digest,
+- [x] `GET /api/revisions/{revision}/difference` with `Difference`, its pages, the reads by digest,
       `ApiState::comparing`, `PATHS`, and `manual/api.md` written again. (#335)
 - [x] Paging of `GET /api/accounts/history`: `seq` from the `rowid`, the order of the `rowid`,
       `before` and `limit`, and the doc comment of `AuthStore` on `VACUUM`. No migration.

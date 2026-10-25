@@ -1696,6 +1696,72 @@ curl -s --unix-socket $S -H "$A" \
 ]
 ```
 
+### GET /api/revisions/{revision}/difference
+
+What a rollback to an older revision changes now: each file, each setting, and the value that
+runs beside the value that comes back.
+
+The same comparison as the `changed` of a row, with the running revision before and the
+revision of the path after, with no bound of files or settings and with the values. A
+revision whose row says `failed` answers the 422 that a rollback to it answers.
+
+Role: any role.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `revision` | integer | yes | The revision that a rollback would bring back |
+| query | `after` | string | no | List the files after this path, which is the `next` of the page before. Absent, the page starts at the first path. |
+| query | `limit` | integer | no | The most files the page holds, from 1 to 1000, and 200 by default. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`Difference`](#schema-difference) as `application/json` | One page of the files that a rollback changes, in the order of their paths. The running revision gives no files. Send `tag` in `If-Match` with the rollback, so a change that lands after the preview answers 409. This is what the files hold. A rollback can also move the serial of a zone, which this does not show, and it is refused where it changes the files of a frozen zone (409 `zone-frozen`) or while a thaw waits for the start (422), which this does not check |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The revision is not a number, `after` is not a path in the config root, or `limit` is not a number from 1 to 1000. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A credential that may not read |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The revision is not kept: no record of it, or its configuration is gone. The server keeps the 10 configurations before the one that runs |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | The row of the revision says `failed`: the refusal of a rollback to it, `revision N failed, so a rollback cannot reach it`, with the same type and fields |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | A file does not match its record, the record of the running revision does not read, or the kept configurations could not be listed (`storage`) |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Two comparisons run already and none ended within 5 seconds (`busy-comparing`), or the running revision changed and went while this one read it (`unavailable`). Try again |
+
+```bash
+curl -s --unix-socket $S -H "$A" \
+  "http://localhost/api/revisions/38/difference?limit=2"
+```
+
+```json
+{
+  "files": [
+    {
+      "change": "replaced",
+      "file": "server.toml",
+      "settings": [
+        {
+          "restored": 2,
+          "running": 4,
+          "setting": "max_retries"
+        },
+        {
+          "running": [
+            "nas.example.com"
+          ],
+          "setting": "rebind_allow"
+        }
+      ]
+    },
+    {
+      "change": "replaced",
+      "file": "zones/home-arpa/records.zone"
+    }
+  ],
+  "next": "zones/home-arpa/records.zone",
+  "revision": 38,
+  "running": 43,
+  "tag": "\"43.4f1c09a2be57d3e8106fa9c4d2b0e771\""
+}
+```
+
 ### POST /api/revisions/{revision}/rollback
 
 Put an older revision's content back, as a new revision.
@@ -1722,7 +1788,7 @@ Role: `operator` or `admin`.
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused, a key that names a change of the records of a zone, or a rollback that changes the files of a frozen zone (`zone-frozen`). A request with a key that was refused goes again with a new key, or with none |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
-| 422 | [`Problem`](#schema-problem) as `application/problem+json` | The revision is not one to go back to (`invalid-configuration`), and the `detail` says why: `revision N failed, so a rollback cannot reach it` for a row that says `failed`, `revision N is already running`, `there is no revision N in the command log` for a revision with no record, or a directory of its configuration that is gone or does not match its record. The `file` names the directory of the revision, or the configuration root for one that runs, and for the first three the `setting` is `payload`. The refused rollback is a revision of its own, which says `failed` |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | The revision is not one to go back to (`invalid-configuration`), and the `detail` says why: `revision N failed, so a rollback cannot reach it` for a row that says `failed`, `revision N is already running`, `there is no revision N in the command log` for a revision with no record, or a directory of its configuration that is gone or does not match its record. The `file` names the directory of the revision, relative to the state root (`generations/N`) for a row that says `failed`, or the configuration root for one that runs, and for the first three the `setting` is `payload`. The refused rollback is a revision of its own, which says `failed` |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
@@ -2970,6 +3036,20 @@ of each stub zone.
 | `bytes` | integer | yes |  |
 | `cuts` | integer | yes | The names of the cuts, each once, though several stores hold it. |
 
+<a id="schema-difference"></a>
+
+### Difference
+
+What a rollback to `revision` changes now, one page of files in the order of their paths.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `files` | array of [`FileDifference`](#schema-filedifference) | yes | The files whose digests differ, each with every setting that differs and its two values. Empty for the running revision. |
+| `next` | string | no | The `after` of the next page: the last file of this page. Absent on the last page. |
+| `revision` | integer | yes | The revision of the path, whose content a rollback brings back. |
+| `running` | integer | yes | The revision that runs, which the files are compared with. A later page can name another one where a change landed in between, and then the reader starts again. |
+| `tag` | string | yes | The entity tag of the running revision, quotes and all, as `If-Match` takes it. A rollback sent with it after this preview answers 409 where anything changed in between. |
+
 <a id="schema-discoveryanswered"></a>
 
 ### DiscoveryAnswered
@@ -3083,6 +3163,18 @@ What changed in one file.
 | `file` | string | yes | The path in the config root. |
 | `more_settings` | integer | no | How many settings past the first 32 differ, with each name longer than 256 bytes. Absent at 0. |
 | `settings` | array of string | no | The settings that differ, by dotted name, for a file of settings whose texts both read as TOML. A table that one side alone holds gives its keys, or its own name where it is empty, because an empty table can mean something, as an empty `[update.aging]` turns aging on. An empty list means that only comments or the layout changed. Absent for a master file, for a file whose text did not read, and where the names did not fit in the row. |
+
+<a id="schema-filedifference"></a>
+
+### FileDifference
+
+What a rollback changes in one file.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `change` | [`Change`](#schema-change) | yes | `added` for a file that the rollback brings back, `removed` for one that it deletes, and `replaced` for one whose content it changes. |
+| `file` | string | yes | The path in the config root. |
+| `settings` | array of [`SettingDifference`](#schema-settingdifference) | no | Each setting that differs, for a file of settings whose two texts read as TOML. An empty list means that only comments or the layout differ. Absent for a master file, which holds records: a rollback can also move the serial of a zone whose `records.zone` is the same, and this does not show it. |
 
 <a id="schema-flushcache"></a>
 
@@ -3876,6 +3968,18 @@ The lifetime of the set of `owner` and `type`.
 | `owner` | string | yes | The owner of the set, an absolute name. |
 | `ttl` | integer | yes | The lifetime in seconds, at most 2,147,483,647 (RFC 2181 section 8). |
 | `type` | string | yes | The type of the set, such as `A`, or `TYPE65280`. |
+
+<a id="schema-settingdifference"></a>
+
+### SettingDifference
+
+One setting that a rollback changes, with the value that runs and the value that comes back.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `restored` | object | no | The value that the rollback brings back, as JSON as `running` is. Absent where that file does not hold it: the default applies after the rollback. |
+| `running` | object | no | The value that runs, as JSON of the type of the setting: a number, a string, a list, a table as an object. Absent where the running file does not hold it: the default applies. |
+| `setting` | string | yes | The dotted name, as `changed` of a revision gives it. |
 
 <a id="schema-setup"></a>
 
