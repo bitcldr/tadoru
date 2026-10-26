@@ -465,6 +465,9 @@ the route too. Each task compiles and passes the full checks on its own.
 - [x] `POST /api/clients/check`. `manual/clients.md`. (#337)
 - [x] `tadoru config apply`, `config edit` and `config show` for the two files on a running
       server, after the six routes of the two files, with `manual/cli.md`.
+- [x] A refresh pass runs in a task of its own that holds the refresh permit, so a caller that goes
+      away or a pass that panics frees it, and the timer takes the permit before it reads the
+      revision. A refresh of one source keeps its behavior.
 - [ ] `Refresher::all`, with the timer held off for the whole run and each of the three outcomes.
 - [ ] `POST /api/blocking/refresh`, `RefreshAll` and `SourceRun`. `manual/blocking.md`. (#338)
 - [ ] `judged` in place of `hit_of`, with no change of behavior: every test of the blocking test
