@@ -59,6 +59,8 @@ struct Seed {
 const SERVER: u8 = 0;
 const NODE: u8 = 1;
 const ZONE: u8 = 2;
+const BLOCKING: u8 = settings_body::OWN_LISTS;
+const CLIENTS: u8 = settings_body::OWN_LISTS | 1;
 /// The bits of the first byte for `text/plain`, slot 3 of `TYPES`.
 const TEXT_PLAIN: u8 = 3 << 2;
 /// The bits for no content type, slot 2.
@@ -76,7 +78,7 @@ const fn seed(name: &'static str, choice: u8, body: &'static str, refused: Optio
 }
 
 /// A small body for each branch of `settings_payload`.
-const SEEDS: [Seed; 19] = [
+const SEEDS: [Seed; 26] = [
     seed("value", SERVER, r#"{"max_retries": 4}"#, None),
     seed("null", SERVER, r#"{"max_retries": null}"#, None),
     seed("list", NODE, r#"{"listen": ["127.0.0.1:53"]}"#, None),
@@ -153,6 +155,33 @@ const SEEDS: [Seed; 19] = [
         r#"{"max_retries": 4}"#,
         Some(415),
     ),
+    seed("blocking-value", BLOCKING, r#"{"refresh_hours": 6}"#, None),
+    seed(
+        "blocking-tables",
+        BLOCKING,
+        r#"{"block": [{"name": "ads.example.com", "note": null}], "source": [{"id": "ours", "url": "https://lists.example/ours.txt"}]}"#,
+        None,
+    ),
+    seed("blocking-empty-list", BLOCKING, r#"{"block": []}"#, None),
+    seed("blocking-null-list", BLOCKING, r#"{"block": null}"#, None),
+    seed(
+        "blocking-object",
+        BLOCKING,
+        r#"{"source": {"id": "ours"}}"#,
+        Some(400),
+    ),
+    seed(
+        "blocking-tables-elsewhere",
+        BLOCKING,
+        r#"{"bypass": [{"at": 1}]}"#,
+        Some(400),
+    ),
+    seed(
+        "clients-tables",
+        CLIENTS,
+        r#"{"client": [{"name": "tv", "addresses": ["192.168.1.20"]}]}"#,
+        None,
+    ),
 ];
 
 /// The bytes of a seed, as `settings_body::decode` reads them.
@@ -183,6 +212,100 @@ fn seeds_are_written_and_hold() {
             Some(bytes),
             "{} is stale: TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p api seeds",
             seed.name
+        );
+    }
+}
+
+/// Every first byte without `OWN_LISTS` reads the file and the content type that it read before
+/// `blocking.toml` and `clients.toml` joined. No seed and no regression set that bit before, so
+/// none of them moves.
+#[test]
+fn a_first_byte_without_own_lists_picks_the_file_and_type_it_picked_before() {
+    for choice in (0..=u8::MAX).filter(|choice| choice & settings_body::OWN_LISTS == 0) {
+        let input = settings_body::decode(&[choice]).expect("an input");
+        let file =
+            ["server.toml", "node.toml", "zones/home/zone.toml"][usize::from(choice & 0b11).min(2)];
+        assert_eq!(input.file, file, "{choice:#04x}");
+        let (kind, json) = settings_body::TYPES[usize::from((choice >> 2) & 0b11)];
+        let sent = input
+            .headers
+            .get("content-type")
+            .map(|value| value.to_str().expect("text"));
+        assert_eq!((sent, input.json), (kind, json), "{choice:#04x}");
+    }
+    for (choice, file) in [(BLOCKING, "blocking.toml"), (CLIENTS, "clients.toml")] {
+        let input = settings_body::decode(&[choice]).expect("an input");
+        assert_eq!(input.file, file);
+    }
+}
+
+/// The seeds `blocking-empty-list` and `blocking-null-list` take every `[[block]]` out of a file,
+/// alike, and the comment above the first block stays (ADR-092 points 4 and 5). The model of the
+/// target says nothing of the blocks, so this says it.
+#[test]
+fn an_empty_list_and_null_take_every_block_out() {
+    let text = "mode = \"nxdomain\"\n\n# what this house blocks\n[[block]]\nname = \"ads.example.com\"\n\n[[block]]\nname = \"b.example\"\nnote = \"the banner\"\n";
+    let mut results = Vec::new();
+    for name in ["blocking-empty-list", "blocking-null-list"] {
+        let seed = SEEDS
+            .iter()
+            .find(|seed| seed.name == name)
+            .expect("the seed");
+        let input = settings_body::decode(&bytes(seed)).expect("an input");
+        let payload = settings_body::check(&input).expect("a payload");
+        let written = config::edit_text(std::path::Path::new("blocking.toml"), text, &payload)
+            .expect("the blocks go");
+        assert!(!written.contains("[[block]]"), "{name}: {written}");
+        assert!(!written.contains("example"), "{name}: {written}");
+        assert!(
+            written.contains("# what this house blocks"),
+            "{name}: {written}"
+        );
+        assert!(
+            written.starts_with("mode = \"nxdomain\"\n"),
+            "{name}: {written}"
+        );
+        results.push(written);
+    }
+    assert_eq!(results[0], results[1]);
+}
+
+/// A refusal of a body of `blocking.toml` or `clients.toml` names the lists of that file, and not
+/// `forward` or `[zones]`, which it does not hold.
+#[test]
+fn a_refusal_of_the_two_files_names_their_own_lists() {
+    for (choice, body, lists) in [
+        (
+            BLOCKING,
+            r#"{"source": {"id": "ours"}}"#,
+            "source, block, allow or regex",
+        ),
+        (
+            BLOCKING,
+            r#"{"bypass": [{"at": 1}]}"#,
+            "source, block, allow or regex",
+        ),
+        (CLIENTS, r#"{"client": {"name": "tv"}}"#, "client or group"),
+        (CLIENTS, r#"{"nosuch": [{"at": 1}]}"#, "client or group"),
+    ] {
+        let input = settings_body::decode(&[&[choice], body.as_bytes()].concat()).expect("input");
+        let problem = settings_body::check(&input).expect_err("refused");
+        assert_eq!(problem.status, 400, "{body}");
+        assert!(problem.detail.contains(lists), "{body}: {}", problem.detail);
+        assert!(
+            problem.detail.contains(input.file),
+            "{body}: {}",
+            problem.detail
+        );
+        assert!(
+            !problem.detail.contains("forward"),
+            "{body}: {}",
+            problem.detail
+        );
+        assert!(
+            !problem.detail.contains("zones"),
+            "{body}: {}",
+            problem.detail
         );
     }
 }
