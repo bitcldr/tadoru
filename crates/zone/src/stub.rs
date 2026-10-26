@@ -80,6 +80,40 @@ pub enum StubWarning {
         file: String,
         line: usize,
     },
+    /// The file of the stub has a backslash right before a CRLF line end on `lines` lines, the
+    /// first of them `line` (ADR-174): `records.zone` of a static stub, or `stub.zone` of a stub
+    /// that learns its servers. The backslash escapes the CR, and the word keeps it, as in every
+    /// build, so the stub keeps loading. A refresh writes `stub.zone` again with `\013` for the CR.
+    #[error(
+        "the stub {apex} has a backslash right before a CRLF line end on line {line}{} of its \
+         {file}, so the server keeps the CR in the word. {}",
+        crlf_more(.lines),
+        crlf_fix_of(.file)
+    )]
+    EscapedCrlf {
+        apex: Name<'static>,
+        file: String,
+        line: usize,
+        lines: usize,
+    },
+}
+
+/// The words of a [`StubWarning::EscapedCrlf`] about the lines after its first: ", and on 2 more
+/// lines," before the name of the file, and nothing for one line.
+fn crlf_more(lines: &usize) -> String {
+    match crate::more_lines(lines) {
+        more if more.is_empty() => more,
+        more => format!("{more},"),
+    }
+}
+
+/// What a [`StubWarning::EscapedCrlf`] asks of its file, as [`fix_of`] does for a backslash at the
+/// end.
+fn crlf_fix_of(file: &str) -> &'static str {
+    match file {
+        Files::START => "Remove the backslash if it was not meant, or write \\013 for a CR",
+        _ => "A refresh of the stub writes the file again without it",
+    }
 }
 
 /// What a [`StubWarning::DanglingEscape`] asks of its file. The `records.zone` of a static stub is
@@ -429,6 +463,15 @@ impl StubServers {
         if servers.iter().all(unreachable) {
             return Err(StubError::Unreachable { apex });
         }
+        let crlf = file
+            .crlf_escapes
+            .iter()
+            .map(|escapes| StubWarning::EscapedCrlf {
+                apex: apex.clone(),
+                file: named.to_owned(),
+                line: escapes.line,
+                lines: escapes.lines,
+            });
         let dangling = file
             .dangling
             .iter()
@@ -444,6 +487,7 @@ impl StubServers {
                 apex: apex.clone(),
                 server: server.name.clone(),
             })
+            .chain(crlf)
             .chain(dangling)
             .collect();
         Ok(Self {
@@ -537,6 +581,51 @@ mod tests {
             "{refused}"
         );
         assert_eq!(refused.line(), None, "about the file as a whole");
+    }
+
+    /// The `records.zone` of a static stub with a backslash right before a CRLF line end reads as
+    /// before, with the CR in the name of the server, and a warning that names the line and the
+    /// file (ADR-174). The same text with `\013` for the CR gives no warning and the same server.
+    #[test]
+    fn a_backslash_before_a_crlf_line_end_of_a_static_stub_is_a_warning() {
+        let text = "$TTL 300\r\n@ IN NS ns\\\r\nns\\013 IN A 10.0.0.53\r\n";
+        let read = StubServers::read(&name("corp.example"), text).expect("it loads");
+        assert_eq!(
+            read.warnings(),
+            [StubWarning::EscapedCrlf {
+                apex: name("corp.example"),
+                file: String::from("records.zone"),
+                line: 2,
+                lines: 1,
+            }]
+        );
+        assert_eq!(
+            read.warnings()[0].to_string(),
+            "the stub corp.example. has a backslash right before a CRLF line end on line 2 of its \
+             records.zone, so the server keeps the CR in the word. Remove the backslash if it was \
+             not meant, or write \\013 for a CR"
+        );
+        let mended = StubServers::read(
+            &name("corp.example"),
+            "$TTL 300\r\n@ IN NS ns\\013\r\nns\\013 IN A 10.0.0.53\r\n",
+        )
+        .expect("it loads");
+        assert!(mended.warnings().is_empty(), "{:?}", mended.warnings());
+        assert_eq!(read.servers(), mended.servers());
+        assert_eq!(read.servers()[0].addresses(), [address("10.0.0.53")]);
+        // Two such lines are one warning, with the first line and the count (review REC-004).
+        let two = "$TTL 300\r\n@ IN NS ns\\\r\n@ IN NS ns2\\\r\nns\\013 IN A 10.0.0.53\r\n\
+                   ns2\\013 IN A 10.0.0.54\r\n";
+        let read = StubServers::read(&name("corp.example"), two).expect("it loads");
+        assert_eq!(
+            read.warnings(),
+            [StubWarning::EscapedCrlf {
+                apex: name("corp.example"),
+                file: String::from("records.zone"),
+                line: 2,
+                lines: 2,
+            }]
+        );
     }
 
     /// The `records.zone` of a static stub that ends in a backslash that escapes nothing reads as

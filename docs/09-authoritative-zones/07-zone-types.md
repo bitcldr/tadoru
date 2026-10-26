@@ -2388,7 +2388,7 @@ as for the other `zone` commands.
       the module `escapes` of the command applier, `refuse_escapes` and `escapes_before`, and
       `uncheck_escapes` for the tests. No behavior changes (review ECP-005 of the plan of
       ADR-174).
-- [ ] The reader of a zone file marks a backslash right before a CRLF line end, which escapes the
+- [x] The reader of a zone file marks a backslash right before a CRLF line end, which escapes the
       CR: on any line, in an included file and in the record of an `;off` line too. It reads the
       file as before, with the CR in the word, so `x IN TXT a\` with a CRLF line end still reads the
       string `a` and a CR. The zone and a stub warn once for each file, with the first line and the

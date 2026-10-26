@@ -554,6 +554,23 @@ pub struct File {
     /// backslash, once for each file, in the order that the reader met them (ADR-173). The reader
     /// drops the backslash, as every build did.
     pub dangling: Vec<(String, usize)>,
+    /// Each file with a backslash right before a CRLF line end, which escapes the CR, once for each
+    /// file, in the order that the reader met them (ADR-174). The word keeps the CR, as in every
+    /// build.
+    pub crlf_escapes: Vec<CrlfEscapes>,
+}
+
+/// The lines of one master file that end in a backslash right before a CRLF line end (ADR-174).
+/// The backslash escapes the CR, so the word before it holds byte 13. The first line and a count,
+/// and no list, so a file of a million such lines costs the reader no more than one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrlfEscapes {
+    /// The name of the file.
+    pub file: String,
+    /// The first line that ends so.
+    pub line: usize,
+    /// How many lines of the file end so, the first one included.
+    pub lines: usize,
 }
 
 /// The master files of one zone, by file name. The reader starts from [`Files::START`], and an
@@ -839,6 +856,19 @@ impl<'a> Reader<'_, 'a, '_> {
             && !self.file.dangling.iter().any(|(file, _)| file == name)
         {
             self.file.dangling.push((name.to_owned(), line));
+        }
+        if let Some(line) = cut.crlf_first
+            && !self
+                .file
+                .crlf_escapes
+                .iter()
+                .any(|escapes| escapes.file == name)
+        {
+            self.file.crlf_escapes.push(CrlfEscapes {
+                file: name.to_owned(),
+                line,
+                lines: cut.crlf_count,
+            });
         }
         if let Some(document) = self.document.as_mut().filter(|_| in_start) {
             document.end(origin);
@@ -1336,6 +1366,11 @@ struct Cut<'a> {
     /// drops. The mark of the end of a text that the reader takes with a warning, and that a new
     /// text is refused for (ADR-173).
     dangling: Option<usize>,
+    /// The first line that ends in a backslash right before a CRLF line end, which escapes the CR
+    /// (ADR-174), and how many lines end so. A count and no list, so the cut stays bounded on any
+    /// text.
+    crlf_first: Option<usize>,
+    crlf_count: usize,
 }
 
 impl<'a> Cut<'a> {
@@ -1353,6 +1388,8 @@ impl<'a> Cut<'a> {
             nested: false,
             after_words: 0,
             dangling: None,
+            crlf_first: None,
+            crlf_count: 0,
         }
     }
 
@@ -1372,6 +1409,8 @@ impl<'a> Cut<'a> {
             nested: true,
             after_words: 0,
             dangling: None,
+            crlf_first: None,
+            crlf_count: 0,
         }
     }
 
@@ -1409,6 +1448,11 @@ impl<'a> Cut<'a> {
         // that ends the body there ends the file.
         if cut.dangling.is_some() {
             self.dangling = Some(line);
+        }
+        // The body holds the line end, so the nested cut sees a CRLF after a backslash too.
+        if cut.crlf_count > 0 {
+            self.crlf_first.get_or_insert(line);
+            self.crlf_count += cut.crlf_count;
         }
         entry.off = true;
         entry.span = self.line_start..end;
@@ -1578,9 +1622,14 @@ impl<'a> Cut<'a> {
                         mut bytes,
                         mut next,
                         dangling,
+                        escaped_crlf,
                     } = bare(self.raw, self.pos, self.line)?;
                     if dangling {
                         self.dangling = Some(self.line);
+                    }
+                    if escaped_crlf {
+                        self.crlf_first.get_or_insert(self.line);
+                        self.crlf_count += 1;
                     }
                     // A bare `key=` and a quoted value right after it are one word, the way RFC
                     // 9460 Appendix A writes a parameter of SVCB and HTTPS: `alpn="h3,h2"`.
@@ -1827,11 +1876,15 @@ struct BareWord {
     /// Whether the text ends right after a backslash of the word that escapes nothing, which the
     /// word leaves out, as every build did (ADR-173).
     dangling: bool,
+    /// Whether the word ends in a backslash right before a CRLF line end, which escapes the CR. The
+    /// word keeps the CR, as every build did (ADR-174).
+    escaped_crlf: bool,
 }
 
 /// One unquoted word, with its escapes left as they are written.
 fn bare(raw: &[u8], mut pos: usize, line: usize) -> Result<BareWord, Refused> {
     let mut out = Vec::new();
+    let mut escaped_crlf = false;
     while let Some(&byte) = raw.get(pos) {
         match byte {
             b' ' | b'\t' | b'\r' | b'\n' | b';' | b'(' | b')' | b'"' => break,
@@ -1842,6 +1895,7 @@ fn bare(raw: &[u8], mut pos: usize, line: usize) -> Result<BareWord, Refused> {
                         bytes: out,
                         next: pos,
                         dangling: true,
+                        escaped_crlf: false,
                     });
                 };
                 // A word does not carry the line end, escaped or not. Review found this arm
@@ -1853,6 +1907,10 @@ fn bare(raw: &[u8], mut pos: usize, line: usize) -> Result<BareWord, Refused> {
                         problem: Problem::EscapedLineEnd,
                     });
                 }
+                // A CR with an LF right after it is the CR of a CRLF line end, and the LF ends the
+                // word. The word keeps the CR, as every build read it, and the cut marks it
+                // (ADR-174). A CR before any other byte is a blank that the backslash escapes.
+                escaped_crlf = escaped == b'\r' && raw.get(pos + 1) == Some(&b'\n');
                 out.push(b'\\');
                 out.push(escaped);
                 pos += 1;
@@ -1867,6 +1925,7 @@ fn bare(raw: &[u8], mut pos: usize, line: usize) -> Result<BareWord, Refused> {
         bytes: out,
         next: pos,
         dangling: false,
+        escaped_crlf,
     })
 }
 
@@ -3812,6 +3871,99 @@ mod tests {
             .filter(|record| record.record_type() == RecordType::TXT)
             .count();
         assert_eq!(notes, 2, "both includes read the record");
+    }
+
+    /// The marks of a backslash right before a CRLF line end of `file`: each file, its first line
+    /// and its count.
+    fn crlf(file: &File) -> Vec<(String, usize, usize)> {
+        file.crlf_escapes
+            .iter()
+            .map(|escapes| (escapes.file.clone(), escapes.line, escapes.lines))
+            .collect()
+    }
+
+    /// A backslash right before a CRLF line end escapes the CR, and the word keeps it, as every
+    /// build read it (ADR-174). The cut marks the first such line of a file and counts them, on any
+    /// line, inside parentheses and in the record of an `;off` line. A backslash before a CR with no
+    /// LF right after it escapes a blank and gives no mark: mid-word, before a second CR and at the
+    /// very end. An escaped backslash, a comment and a quoted string give none either.
+    #[test]
+    fn a_backslash_before_a_crlf_line_end_keeps_the_cr_and_is_marked() {
+        let apex = name("home.arpa");
+        let start = || String::from(Files::START);
+        let cr = |text: &str| text.replace('\n', "\r\n");
+        for (text, strings, mark) in [
+            ("note IN TXT a\\\n", vec![&b"a\r"[..]], Some((2, 1))),
+            ("note IN TXT a\\\\\\\n", vec![&b"a\\\r"[..]], Some((2, 1))),
+            (
+                "note IN TXT ( a ) \\\n",
+                vec![&b"a"[..], &b"\r"[..]],
+                Some((2, 1)),
+            ),
+            (
+                "note IN TXT ( a\\\n b\\\n )\n",
+                vec![&b"a\r"[..], &b"b\r"[..]],
+                Some((2, 2)),
+            ),
+            ("note IN TXT a\\\\\n", vec![&b"a\\"[..]], None),
+            ("note IN TXT a ; c\\\n", vec![&b"a"[..]], None),
+        ] {
+            let text = cr(&format!("$TTL 300\n{text}"));
+            let file = read(&text, &apex).unwrap_or_else(|refused| panic!("{text:?}: {refused}"));
+            let mark = mark.map(|(line, lines)| (start(), line, lines));
+            assert_eq!(crlf(&file), Vec::from_iter(mark), "{text:?}");
+            let strings: Vec<Vec<u8>> = strings.into_iter().map(<[u8]>::to_vec).collect();
+            assert_eq!(strings_at(&file, "note.home.arpa"), strings, "{text:?}");
+        }
+        // A CR with no LF right after it: before a second CR, mid-word, at the very end, and in a
+        // quoted string. Each word keeps the CR, and no line is marked.
+        for text in [
+            "note IN TXT a\\\r\r\n",
+            "note IN TXT a\\\rb\n",
+            "note IN TXT a\\\r",
+            "note IN TXT \"a\\\r\"\n",
+        ] {
+            let text = format!("$TTL 300\n{text}");
+            let file = read(&text, &apex).unwrap_or_else(|refused| panic!("{text:?}: {refused}"));
+            assert_eq!(crlf(&file), [], "{text:?}");
+            assert!(file.dangling.is_empty(), "{text:?}");
+            assert!(
+                strings_at(&file, "note.home.arpa")[0].contains(&b'\r'),
+                "{text:?}"
+            );
+        }
+        // Lines of other records count, and the first stays first.
+        let text = "$TTL 300\nnas IN TXT a\\\r\nwww IN A 192.0.2.1\nnote IN TXT b\\\r\n";
+        let file = read(text, &apex).expect("a mixed file");
+        assert_eq!(crlf(&file), [(start(), 2, 2)]);
+        // The record of an `;off` line is marked at its line. Inside parentheses the line is a
+        // comment, and gives no mark.
+        let text = cr("$TTL 300\nnas IN A 192.0.2.1\n;off note IN TXT a\\\n");
+        let file = read(&text, &apex).expect("a record turned off");
+        assert_eq!(crlf(&file), [(start(), 3, 1)]);
+        assert_eq!(strings_at(&file, "note.home.arpa"), [b"a\r".to_vec()]);
+        let text = cr("$TTL 300\nnote IN TXT ( a\n;off x IN TXT b\\\n)\n");
+        let file = read(&text, &apex).expect("a comment in parentheses");
+        assert_eq!(crlf(&file), []);
+        // Before an LF alone, the backslash is refused as before, and so is a quoted string that
+        // the escaped CR leaves open.
+        let escaped = read("$TTL 300\nnote IN TXT a\\\n", &apex).expect_err("an LF");
+        assert_eq!(escaped.problem, Problem::EscapedLineEnd);
+        let quoted = read("$TTL 300\r\nnote IN TXT \"a\\\r\n", &apex).expect_err("a quote");
+        assert_eq!(quoted.problem, Problem::UnterminatedString);
+    }
+
+    /// An included file has its own mark, with its own line, and a file that two `$INCLUDE` lines
+    /// read has one (ADR-174).
+    #[test]
+    fn a_backslash_before_a_crlf_line_end_of_an_include_is_marked_once() {
+        let apex = name("home.arpa");
+        let start = "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\n\
+                     $INCLUDE a.zone one\n$INCLUDE a.zone two\n";
+        let mut files = Files::one(start);
+        files.insert("a.zone", "ns IN A 192.0.2.1\r\nnote IN TXT a\\\r\n");
+        let file = read_files(&files, &apex).expect("a template read twice");
+        assert_eq!(crlf(&file), [(String::from("a.zone"), 2, 1)]);
     }
 
     /// The check of a new text reads the last line by the rules of `bare`: a comment, a quoted

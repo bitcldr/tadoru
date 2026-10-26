@@ -311,8 +311,9 @@ impl LearnedStub {
     /// The text of the `stub.zone` of the stub: the line of the refresh, and then the NS records of
     /// the apex and the addresses of each server, every name whole, which [`Self::read`] reads back
     /// equal. The lifetimes are 0, because a stub keeps none. A stub read from a text that ends in a
-    /// backslash that escapes nothing is the one exception (ADR-173): this text holds no such
-    /// backslash, so it reads back with the same servers, timers and primaries, and without the
+    /// backslash that escapes nothing, or with a backslash right before a CRLF line end, is the
+    /// exception (ADR-173, ADR-174): this text holds no such backslash, and writes a CR in a name as
+    /// `\013`. So it reads back with the same servers, timers and primaries, and without the
     /// warning of the backslash.
     pub fn to_text(&self) -> String {
         let since = self
@@ -503,6 +504,55 @@ mod tests {
         let again = LearnedStub::read(&name("corp.example"), &stub.to_text()).expect("its text");
         assert!(again.servers().warnings().is_empty());
         assert_eq!(again, learned());
+    }
+
+    /// A `stub.zone` with a backslash right before a CRLF line end reads as before, with the CR in
+    /// the name of a server, and the warning names `stub.zone` (ADR-174). Its own text writes the CR
+    /// as `\013`, so it reads back with the same servers and no warning.
+    #[test]
+    fn a_learned_stub_with_a_backslash_before_a_crlf_line_end_warns_of_its_file() {
+        let base = learned().to_text();
+        let line = base.lines().count() + 1;
+        let text = format!("{base}corp.example. IN NS ns\\\r\nns\\013 IN A 10.0.0.9\r\n");
+        let stub = LearnedStub::read(&name("corp.example"), &text).expect("it loads");
+        let warned: Vec<String> = stub
+            .servers()
+            .warnings()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(
+            warned,
+            [format!(
+                "the stub corp.example. has a backslash right before a CRLF line end on line \
+                 {line} of its stub.zone, so the server keeps the CR in the word. A refresh of \
+                 the stub writes the file again without it"
+            )]
+        );
+        let servers = stub.servers().servers();
+        assert_eq!(servers.len(), learned().servers().servers().len() + 1);
+        assert_eq!(
+            servers[servers.len() - 1].name().labels().next(),
+            Some(&b"ns\r"[..])
+        );
+        let again = LearnedStub::read(&name("corp.example"), &stub.to_text()).expect("its text");
+        assert!(again.servers().warnings().is_empty());
+        assert_eq!(again.servers().servers(), servers);
+        // Two such lines are one warning, with the first line and the count (review REC-004).
+        let two = format!(
+            "{base}corp.example. IN NS ns\\\r\ncorp.example. IN NS ns2\\\r\n\
+             ns\\013.corp.example. IN A 10.0.0.9\r\nns2\\013.corp.example. IN A 10.0.0.10\r\n"
+        );
+        let stub = LearnedStub::read(&name("corp.example"), &two).expect("it loads");
+        assert_eq!(
+            stub.servers().warnings(),
+            [crate::StubWarning::EscapedCrlf {
+                apex: name("corp.example"),
+                file: String::from("stub.zone"),
+                line,
+                lines: 2,
+            }]
+        );
     }
 
     /// The text reads back into the same stub: the servers in order with their addresses, the time
