@@ -2384,11 +2384,50 @@ as for the other `zone` commands.
       alone (ADR-173 points 4 and 5). Tests, three of them of the command line: `config apply` and
       `zone import --replace` of the text that runs, and a restore. `manual/troubleshooting.md` and
       `manual/cli.md` say each.
-- [ ] The reader of a zone file reads a backslash right before a CRLF line end as an escaped CR, so
-      `x IN TXT a\` with a CRLF line end reads the string `a` and a CR. The same line with an LF
-      line end is refused (`EscapedLineEnd`). A file that loads today would be refused, so the
-      change takes the rule of ADR-173: a warning where the file runs, and a refusal in a new text.
-      Found by the plan of ADR-173 (its Q8).
+- [ ] The check of a new text of a zone file for its escapes takes names that fit both of its cases:
+      the module `escapes` of the command applier, `refuse_escapes` and `escapes_before`, and
+      `uncheck_escapes` for the tests. No behavior changes (review ECP-005 of the plan of
+      ADR-174).
+- [ ] The reader of a zone file marks a backslash right before a CRLF line end, which escapes the
+      CR: on any line, in an included file and in the record of an `;off` line too. It reads the
+      file as before, with the CR in the word, so `x IN TXT a\` with a CRLF line end still reads the
+      string `a` and a CR. The zone and a stub warn once for each file, with the first line and the
+      count (`ZoneWarning::EscapedCrlf`, `StubWarning::EscapedCrlf`), and an update keeps the
+      warning (ADR-174 points 1 and 2). No text is refused for it yet, and the words do not say so.
+      Tests, two lines of a stub among them. `manual/zones.md` and `manual/troubleshooting.md` name
+      the warning. Found by the plan of ADR-173 (its Q8).
+- [ ] `Document::apply` writes the backslash of each such escape as `\013`, in place, in the text
+      that it builds, so a checkpoint, a freeze that checkpoints the zone and the serial move of a
+      rollback keep the comments and the layout and the bytes of the records, and the warning goes
+      (ADR-174 point 5, review ECP-001). A freeze with no update past the base of its journal
+      writes nothing, and the warning stays (review RECA-004). The lexical pass of every line that
+      finds them is `master::crlf_escapes`. The target `zone_rewrite` holds the exact text of a
+      change of nothing, with three seeds from the writer, and takes no new `Canonical` (ECP-002).
+      Tests, of `apply`, of a checkpoint, of a freeze, of a rollback, and of the replay of the
+      regressions on a seed. `manual/zones.md` and `manual/cli.md` say it.
+- [ ] `Zone::check_new_text` refuses the first line of a new text that ends in a backslash right
+      before its line end, an LF or a CRLF, in the order of the lines, with `EscapedLineEnd`, and
+      only then the end of ADR-173 (reviews REC-001 and RECA-002). The check of a file that an edit
+      makes the zone read takes the new warning, and a thaw with `--serial-bump` checks the files of
+      the operator before it moves the serial (ADR-174 points 3 and 4, reviews ECP-003 and
+      ECR-007). The warnings now say that a new text is refused. The rules of a stub that the fuzz
+      targets share, and the check of the target `zone_read`, take the new refusal. Tests of the
+      refusal, of a file that an edit makes the zone read, of a file kept beside an edit of
+      another, and of the thaw with the bump and without it. `manual/troubleshooting.md` and
+      `manual/cli.md` say each.
+- [ ] The tests of ADR-173 run on a text with a backslash right before a CRLF line end too: a
+      written file, a file that no `$INCLUDE` reads, an earlier error, a file with both line ends,
+      the same text again by each shortcut, a staged generation of an older build, a rollback, a
+      restore, `check_file`, the import, `config validate` and `tadoru config apply` (ADR-174 point
+      4).
+- [ ] The target `zone_read` holds the reader to the mark of a backslash before a CRLF line end: an
+      independent lexical oracle of quotes, comments and escapes names the same places as the
+      lexical pass, and the same refusal as the check of a new text (review REC-002); the first
+      line and the count of each warning are those of the pass (review ECP-004); `\013` in place of
+      each such backslash reads as the same zone; a refusal of the reader names a line that ends in
+      an odd run of backslashes before its LF (review REC-003); and the export never holds one. The
+      rules of a stub compare the count of the warning (review REC-004), and `zone_rewrite` holds
+      its places to the same oracle. Eleven seeds of `zone_read`, written by hand.
 - [x] `ZoneView::records_version` gives no version to a zone that the snapshot stops. A zone that
       `zone.toml` turns off and the start stops for its journal is named `Off` in its state, which
       hides the stop, and gets the version of its files while the snapshot holds an empty zone in

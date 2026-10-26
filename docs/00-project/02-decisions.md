@@ -6233,3 +6233,78 @@ BSP-006) and of the review (RBS-001 to RBS-004, RBSA-001 to RBSA-004).
     same way.
   - A backslash right before a CRLF line end escapes the CR. That is an open task of its own, under
     the same rule.
+
+## ADR-174: A backslash right before a CRLF line end is refused in a new text, and a file that runs keeps its CR with a warning (extends ADR-173, amends ADR-173 point 2)
+
+Decided 2026-10-26. ADR-173 left this case open under its own rule, and the maintainer chose that
+rule for it: a warning where a file runs, and a refusal in a new text. The maintainer kept the CR in
+the word (Q1 A of the plan pass) and chose the rewrite in place of review ECP-001 for what the
+server writes. The main agent folded in the findings of the plan pass (ECP-001 to ECP-006, and
+ECR-007 of the lane) and of the review (REC-001 to REC-006, RECA-001 to RECA-008).
+
+- **Context:**
+  - The reader takes an LF as the line end and a CR as a blank, so a file with CRLF line ends reads
+    as a file with LF line ends. A backslash right before an LF is refused (`EscapedLineEnd`),
+    because a word does not carry the line end.
+  - Right before a CRLF line end, the backslash escapes the CR. So `x IN TXT a\` with a CRLF line
+    end reads the string `a` and a CR, and a name that ends so ends in byte 13. Every build read it
+    so, and a file that runs can hold one.
+  - RFC 1035 section 5.1 lets `\X` quote any character X that is not a digit, "so that its special
+    meaning does not apply", and lets "text literals ... contain CRLF within the text". It does not
+    say what a backslash before a line end means. This rule is the stricter reading of this server
+    for an edge that the RFC does not settle, and the RFC does not ask for it.
+- **Decision:**
+  1. **What counts.** A backslash that escapes a CR with an LF right after it: an odd run of
+     backslashes, outside a quoted string and a comment, on any line, inside parentheses too, and in
+     the record of an `;off` line. A backslash before a CR with no LF right after it escapes a
+     blank, as `\ ` does, and stays as it is: mid-word, before another CR, and at the very end of a
+     file. In a quoted string, the LF after it ends the line inside the string, which the reader
+     refuses already.
+  2. **The reader** reads such a file as every build did: the word keeps the CR. The cut marks the
+     first such line of each file and counts them, with no list of lines. The zone carries
+     `ZoneWarning::EscapedCrlf`, and a stub `StubWarning::EscapedCrlf`, once for each file, with
+     the file, the first line and the count. An update keeps the warning, because it is about the
+     files. `config` logs it where it reads the zones for the server.
+  3. **The check of a new text.** `Zone::check_new_text` reads every line of the text in a lexical
+     pass of its own, by the rules of a bare word. It refuses the first line that ends in a
+     backslash right before its line end, an LF or a CRLF, with `Problem::EscapedLineEnd`: the
+     refusal of the reader for a backslash before an LF line end. The lines come in order, so a file
+     with both line ends names its first such line, whatever the line end (reviews REC-001 and
+     RECA-002). A file that no `$INCLUDE` reads is held to a backslash before an LF too, which the
+     reader refuses wherever it reads the file. Each such line comes before the last line, so this
+     refusal comes before the one of ADR-173 point 2. This amends ADR-173 point 2, whose pass reads
+     the last line alone.
+  4. **The paths.** ADR-173 points 3, 4 and 6 hold for this case as written: what a new text is,
+     the check before every answer of no change, and ADR-150 point 2. ADR-173 point 5 holds for an
+     old text, which every path that is not a new text accepts, and point 5 below replaces its whole
+     write of `records.zone` for this case (review RECA-005). A thaw with `--serial-bump` checks the
+     files that the operator wrote before it moves the serial, because the move rewrites
+     `records.zone` (point 5), and a new text must meet the refusal that a thaw without the flag
+     gives (ECR-007).
+  5. **What the server writes.** `Document::apply` runs the pass of point 3 over the text that it
+     builds, and writes the backslash of each such escape as `\013`, in place. The CR stays as the
+     blank of the line end, the word keeps byte 13, and every other byte stays. So a checkpoint, a
+     freeze that checkpoints the zone, the serial move of a rollback and the bump of a thaw keep the
+     comments and the layout of the file, and the warning goes. A freeze with no update past the
+     base of its journal writes no file, so the backslash and its warning stay (review RECA-004).
+     It is a check of the output, so it covers a rewrite that makes the shape too: a mark taken
+     away after a word that ends in an escaped CR, and a line added after a text that ends in one.
+     The export writes byte 13 as `\013` as well.
+- **Why not drop the CR at the read:** the records of a zone change at the upgrade, with no edit and
+  no new serial. Two records that differ by the CR become one, which the reader refuses, and the
+  zone goes dark.
+- **Why not a refusal at every read:** as ADR-173.
+- **Why the refusal of an LF line end:** it is the same mistake. One refusal for both line ends is one
+  rule to learn, and the line that it names shows the backslash.
+- **Why not the export where the text holds such a line (plan 1, Q3 A):** a checkpoint and a rollback
+  then drop every comment of the file, and a thaw with `--serial-bump` is refused (ECP-001).
+- **Why a check of the text that `apply` builds:** a rewrite can make the shape where its input has
+  none. A text that the server wrote with such a line would make the next edit of the file refused
+  for a line that the server wrote.
+- **Consequences:**
+  - The first new text of such a file needs the fix of each such line. The warning gives the first
+    line and the count. The refusal names one line at a time.
+  - A rewrite by the server grows the text by three bytes for each such backslash. Where the text
+    then passes its room, a checkpoint writes the export, as before (ADR-094), and the serial move
+    of a rollback keeps the old serial with its `Unwritten` warning (review RECA-005).
+  - The last consequence of ADR-173 is done.
