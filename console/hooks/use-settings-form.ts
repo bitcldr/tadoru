@@ -12,12 +12,15 @@ import type { Result } from "@/lib/api/client"
 import { readRevisions, type Revision } from "@/lib/api/revisions"
 import {
   type Applied,
+  changeBlocking,
   changeNodeSettings,
   changeServerSettings,
   type CheckedChange,
+  checkBlocking,
   checkNodeSettings,
   checkServerSettings,
   type Guard,
+  readBlocking,
   readNodeSettings,
   readServerSettings,
   type Settings,
@@ -59,16 +62,19 @@ type Read = (signal: AbortSignal) => Promise<Result<Settings<Answer>>>
 const READS: Record<SettingsFile, Read> = {
   server: readServerSettings,
   node: readNodeSettings,
+  blocking: readBlocking,
 }
 
 const CHANGES: Record<SettingsFile, (body: SettingsBody, guard: Guard) => Promise<Result<Applied>>> = {
   server: changeServerSettings,
   node: changeNodeSettings,
+  blocking: changeBlocking,
 }
 
 const CHECKS: Record<SettingsFile, (body: SettingsBody, guard: Guard) => Promise<Result<CheckedChange>>> = {
   server: checkServerSettings,
   node: checkNodeSettings,
+  blocking: checkBlocking,
 }
 
 export type SettingsForm = {
@@ -128,8 +134,10 @@ const NO_CHANGES: Changes = { changes: [], errors: {} }
 // count of changes. Each read runs afterRead, so "Read again" keeps the
 // edits on top of the new read and shows the toast of the merge when the
 // revision changed. The form tells useUnsaved the count, so the shell asks
-// before it leaves a page with changes.
-export function useSettingsForm(file: SettingsFile): SettingsForm {
+// before it leaves a page with changes. A scope keeps the fields of its keys
+// alone, for a page that shows a part of a file, such as the sources of
+// blocking.toml (ADR-040). With no scope, the form shows the whole file.
+export function useSettingsForm(file: SettingsFile, scope?: readonly string[]): SettingsForm {
   const { t } = useTranslation()
   const [draft, setDraft] = useState<Draft | null>(null)
   const [conflicts, setConflicts] = useState<readonly Conflict[]>([])
@@ -230,7 +238,13 @@ export function useSettingsForm(file: SettingsFile): SettingsForm {
 
   const api = useApi()
   const rules = useMemo(() => (api.kind === "ready" ? rulesOf(api.spec, file) : NO_RULES), [api, file])
-  const fields = useMemo(() => fieldsOf(file).map((field) => withRules(field, rules)), [file, rules])
+  // The scope as JSON text, so a new array with the same keys keeps the
+  // fields.
+  const scoped = scope === undefined ? undefined : JSON.stringify(scope)
+  const fields = useMemo(() => {
+    const keys = scoped === undefined ? undefined : (JSON.parse(scoped) as string[])
+    return fieldsOf(file, keys).map((field) => withRules(field, rules))
+  }, [file, scoped, rules])
   const changes = useMemo(() => (draft ? changesOf(draft, rules) : NO_CHANGES), [draft, rules])
   const count = draft ? changeCount(draft) : 0
   const revision = draft?.revision ?? null

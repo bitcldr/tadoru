@@ -225,6 +225,10 @@
       "title": "DNS",
       "file": "server.toml, shared by every node"
     },
+    "blocking": {
+      "title": "Blocking",
+      "file": "blocking.toml, shared by every node"
+    },
     "node": {
       "title": "This node",
       "file": "node.toml of this node"

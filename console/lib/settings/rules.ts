@@ -33,6 +33,7 @@ export const NO_RULES: RuleBook = new Map()
 const SCHEMAS: Record<SettingsFile, { body: string; read: string }> = {
   server: { body: "ServerPatch", read: "Server" },
   node: { body: "NodePatch", read: "Node" },
+  blocking: { body: "BlockingPatch", read: "Blocking" },
 }
 
 type Property = Record<string, unknown>

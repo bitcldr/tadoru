@@ -9,7 +9,9 @@
 
 import type { Phrase } from "../phrase.ts"
 
-export type SettingsFile = "server" | "node"
+// blocking.toml has no field yet. Its single settings come with the
+// Blocking page (docs/03-filter/05-blocking-settings.md).
+export type SettingsFile = "server" | "node" | "blocking"
 
 // `whole` is a whole number. `list` is a list of text, one entry on each
 // line. `ports` is exclude_ports: a number for one port, or text such as
@@ -67,12 +69,14 @@ export const TABS: Record<SettingsFile, readonly TabGroup[]> = {
     tab("node", "loggingAndClock", ["logging", "clock"]),
     tab("node", "diskAndApi", ["diskAndApi"]),
   ],
+  blocking: [],
 }
 
 // The ids of the sections, in the order of the page, from the tabs.
 export const SECTIONS: Record<SettingsFile, readonly string[]> = {
   server: TABS.server.flatMap((group) => group.sections),
   node: TABS.node.flatMap((group) => group.sections),
+  blocking: TABS.blocking.flatMap((group) => group.sections),
 }
 
 function section(file: SettingsFile, id: string, entries: readonly Entry[]): Field[] {
@@ -236,9 +240,10 @@ export const FIELDS: readonly Field[] = [
   ]),
 ]
 
-// The entries of one file, in the order of the page.
-export function fieldsOf(file: SettingsFile): Field[] {
-  return FIELDS.filter((field) => field.file === file)
+// The fields of one file, in the order of the page. A scope keeps only the
+// fields of its keys, for a page that shows a part of a file (ADR-040).
+export function fieldsOf(file: SettingsFile, scope?: readonly string[]): Field[] {
+  return FIELDS.filter((field) => field.file === file && (scope === undefined || scope.includes(field.key)))
 }
 
 // The line under the help of a field, as parts: the range or the one limit,

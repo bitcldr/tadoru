@@ -1,8 +1,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { FIELDS, type Field } from "../../../lib/settings/fields.ts"
-import { rulesOf, withRules } from "../../../lib/settings/rules.ts"
+import { FIELDS, type Field, type SettingsFile } from "../../../lib/settings/fields.ts"
+import { type RuleBook, rulesOf, withRules } from "../../../lib/settings/rules.ts"
 import { canReset, flatten, inputOf, sameValue, shownInput, valueOf, valueShape } from "../../../lib/settings/values.ts"
 import { readFixture } from "../../helpers.ts"
 
@@ -163,7 +163,11 @@ test("a value shows no value, an empty list and an empty text as not set", () =>
   assert.deepEqual(valueShape(0), { kind: "text", text: "0" })
 })
 
-const RULES = { server: rulesOf(readFixture(), "server"), node: rulesOf(readFixture(), "node") }
+const RULES: Record<SettingsFile, RuleBook> = {
+  server: rulesOf(readFixture(), "server"),
+  node: rulesOf(readFixture(), "node"),
+  blocking: rulesOf(readFixture(), "blocking"),
+}
 
 function ruled(key: string): Field {
   const field = FIELDS.find((entry) => entry.key === key)

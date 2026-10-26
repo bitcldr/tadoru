@@ -438,7 +438,7 @@ use `formatDayClock`. A count of 0 never shows in "Details", so no text needs a 
 - [x] Write "Refresh", "Refresh all" and "Accept this copy", with their toasts and errors.
 - [x] Fix the findings of the review of phase 03: accept from `last_attempt`, a safe `passAnswer`,
       no read during a pass, and the toast of a list that keeps its old copy.
-- [ ] Regenerate `lib/api/schema.d.ts` and `tests/fixtures/openapi.json` with `pnpm api:types`,
+- [x] Regenerate `lib/api/schema.d.ts` and `tests/fixtures/openapi.json` with `pnpm api:types`,
       about 1,700 generated lines, against the server release with task 7 of its feature 10.05.
       Write `readBlocking`, `changeBlocking` and `checkBlocking` in `lib/api/settings.ts`, with
       their tests. Add the file `blocking` to `SettingsFile`, and extend each record of it: `TABS`
