@@ -1364,6 +1364,29 @@ mod tests {
         }
     }
 
+    /// `scripts/pin-local-console.sh` marks the pin it writes with `# A LOCAL PIN` on the first
+    /// line. A pin that git tracks must not carry the mark. The test is skipped where git is not
+    /// there, or where the pin is not tracked.
+    #[test]
+    fn a_tracked_pin_is_not_a_local_pin() {
+        let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let tracked = std::process::Command::new("git")
+            .args(["ls-files", "--error-unmatch", "console.toml"])
+            .current_dir(directory)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        if !tracked.is_ok_and(|status| status.success()) {
+            return;
+        }
+        let text = std::fs::read_to_string(directory.join("console.toml")).expect("the pin");
+        assert!(
+            !text.starts_with("# A LOCAL PIN"),
+            "console.toml is tracked and holds a local pin. Put the real one back with \
+             `git checkout crates/console-files/console.toml`"
+        );
+    }
+
     #[test]
     fn only_a_missing_pin_is_no_pin() {
         let directory = tempfile::tempdir().expect("a temporary directory");
