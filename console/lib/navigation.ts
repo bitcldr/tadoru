@@ -41,6 +41,7 @@ export const navigation = [
     label: "nav.filter",
     items: [
       { label: "nav.blocklists", path: "/blocklists/" },
+      { label: "nav.rules", path: "/rules/" },
       { label: "nav.devices", path: "/devices/" },
     ],
   },
