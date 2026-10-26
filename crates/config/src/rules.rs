@@ -19,6 +19,9 @@ pub struct Rule {
     /// The default as TOML text, for a key of one entry of an array of tables alone. A setting of
     /// the file takes its default from the code, and a test refuses `Some` there.
     pub default: Option<&'static str>,
+    /// Whether the check refuses an entry of an array of tables that leaves the key out, such as
+    /// `id` of a `[[source]]`. A setting of the file is never required.
+    pub required: bool,
 }
 
 /// One bound of a setting that a keyword of JSON Schema can say.
@@ -62,6 +65,7 @@ impl Rule {
             limits,
             applies: Applies::AtOnce,
             default: None,
+            required: false,
         }
     }
 
@@ -75,6 +79,14 @@ impl Rule {
     pub const fn with_default(self, default: &'static str) -> Self {
         Self {
             default: Some(default),
+            ..self
+        }
+    }
+
+    /// The same rule, for a key that an entry of an array of tables cannot leave out.
+    pub const fn required(self) -> Self {
+        Self {
+            required: true,
             ..self
         }
     }

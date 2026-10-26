@@ -1520,8 +1520,8 @@ fn path_of(path: &str, file: &Path, id: &SourceId, root: &Path) -> Result<PathBu
 
 impl raw::Source {
     /// The rule of each key of one `[[source]]`, in the order that a `PATCH` writes them, with the
-    /// default that the check gives a key the entry leaves out. `id` is required, and `url` or
-    /// `path` is too. A number left out takes the number of the file, so it has no default here.
+    /// default that the check gives a key the entry leaves out. `id` is required, and exactly one of
+    /// `url` and `path`, which a rule cannot say: their descriptions do. A number left out takes the number of the file, so it has no default here.
     pub const RULES: &'static [Rule] = &[
         Rule::of(
             "id",
@@ -1532,7 +1532,8 @@ impl raw::Source {
                 },
                 Limit::Pattern(ID_PATTERN),
             ],
-        ),
+        )
+        .required(),
         Rule::of(
             "url",
             &[
@@ -1591,7 +1592,8 @@ impl raw::Entry {
                 least: 1,
                 most: blocklist::Name::MAX_TEXT,
             }],
-        ),
+        )
+        .required(),
         Rule::of("note", &[]),
     ];
 }
@@ -1609,7 +1611,8 @@ impl raw::Regex {
                 },
                 Limit::Bytes(blocklist::pattern::MAX_PATTERN_BYTES),
             ],
-        ),
+        )
+        .required(),
         Rule::of("action", &[Limit::Choices(ACTIONS)]).with_default("\"block\""),
         // The check counts distinct types, so a list longer than `MAX_TYPES` with a type twice
         // passes. A count of entries would refuse it, so the description says the bound.

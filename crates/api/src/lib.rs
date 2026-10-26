@@ -1614,6 +1614,43 @@ mod tests {
         task.abort();
     }
 
+    /// The accept loop admits the uid that owns the socket and nobody else: a read of
+    /// `/api/blocking` with no credential over a real connection answers 200 where this process
+    /// owns the socket, and 401 where another uid does. Root is the one uid that both admit, so a
+    /// test that runs as root reads 200 from both.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_accept_loop_admits_the_owner_alone_to_the_blocking_read() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let (dir, state, _manager, _token) = testing::served();
+        let me = owner_of(dir.path()).unwrap();
+        let mut answers = Vec::new();
+        for (at, owner) in [me, me.wrapping_add(1)].into_iter().enumerate() {
+            let path = dir.path().join(format!("owner-{at}.sock"));
+            let listener = tokio::net::UnixListener::bind(&path).unwrap();
+            let task = tokio::spawn(serve_on(listener, state.clone(), Some(owner)));
+            let mut stream = tokio::net::UnixStream::connect(&path).await.unwrap();
+            stream
+                .write_all(
+                    b"GET /api/blocking HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            let mut answer = String::new();
+            stream.read_to_string(&mut answer).await.unwrap();
+            task.abort();
+            answers.push(answer);
+        }
+        assert!(answers[0].starts_with("HTTP/1.1 200 OK"), "{}", answers[0]);
+        // Root is trusted whoever owns the socket, so a test that runs as root reads 200 twice.
+        let refused = if me == 0 {
+            "HTTP/1.1 200 OK"
+        } else {
+            "HTTP/1.1 401 Unauthorized"
+        };
+        assert!(answers[1].starts_with(refused), "{}", answers[1]);
+    }
+
     /// A second server on one socket is refused, because the first is answering
     /// on it. This is the check that the stale-socket cleanup cannot defeat.
     #[tokio::test]
