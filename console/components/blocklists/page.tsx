@@ -1,31 +1,50 @@
 "use client"
 
+import Link from "next/link"
+import { useRouter } from "next/navigation"
 import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { RefreshAll, RowActions } from "@/components/blocklists/actions"
+import { RemoveQuestion, SourceMenu, SourcesReview } from "@/components/blocklists/edit-parts"
+import { SourceDialog } from "@/components/blocklists/source-dialog"
 import { BlocklistTable } from "@/components/blocklists/table"
-import { Empty, Failure, Loading } from "@/components/feedback/states"
+import { Empty, Failure, Loading, ProblemLines } from "@/components/feedback/states"
+import { SaveBar } from "@/components/settings/save-bar"
 import { Button } from "@/components/ui/button"
-import { useRead } from "@/hooks/use-read"
+import { useLeaveGuard } from "@/contexts/unsaved"
 import { useSession } from "@/contexts/session"
+import { useRead } from "@/hooks/use-read"
+import { useSourcesEdit } from "@/hooks/use-sources-edit"
 import { type PassAnswer, readBlocklists, type SourceReport } from "@/lib/api/blocklists"
 import type { Result } from "@/lib/api/client"
+import type { Problem } from "@/lib/api/problem"
+import { aboutDevices, joinRows, type JoinedRow, rowsOf, sourceChanges, takenIds } from "@/lib/blocklists/edits"
 import { afterPass, isNotRunning, totalsOf } from "@/lib/blocklists/view"
 import { problemMessage } from "@/lib/feedback/problem-message"
 import { formatBytes } from "@/lib/format"
 import { canWrite } from "@/lib/session/store"
+import { historyHref } from "@/lib/settings/form"
 
 // The blocklists page: the header line with the totals, "Read again", and
-// the table of the sources. The design is a draft in
-// docs/03-filter/02-blocklists.md. The page does not poll (ADR-009). It
-// reads on open, on "Read again", and after each refresh or accept. Only an
-// operator and an admin see "Refresh", "Refresh all" and "Accept this copy".
+// the table of the sources of blocking.toml, each with its state. The design
+// is in docs/03-filter/02-blocklists.md. The page does not poll (ADR-009).
+// It reads the file and the state on open, on "Read again", and after each
+// save. It reads the state after each refresh or accept. Only an operator
+// and an admin see "Refresh", "Refresh all", "Accept this copy", "Add a
+// list", the menu of a row and the save bar (ADR-007, ADR-040).
 export function Blocklists() {
   const { t } = useTranslation()
+  const router = useRouter()
+  const { leave } = useLeaveGuard()
   const session = useSession()
   // A failed read keeps the sources that the page had, with its problem.
   const { panel, setPanel, reading, readAgain } = useRead(readBlocklists)
+  const edit = useSourcesEdit(readAgain)
+  // The dialog of a source: the key of the row, or "new".
+  const [dialog, setDialog] = useState<string | null>(null)
+  const [removing, setRemoving] = useState<string | null>(null)
+
   // The server runs one pass at a time, and answers a second one with a 409.
   // So while "Refresh all" or the pass of one row runs, the other actions
   // wait for it. Each holds the id of the source that its pass refreshes. A
@@ -48,50 +67,96 @@ export function Blocklists() {
     if (next) setPanel({ data: next, problem: null })
     else readAgain()
   }
+  const readBoth = () => {
+    readAgain()
+    edit.readAgain()
+  }
+  // The control of a row that takes the focus after the render of a change:
+  // the "Undo" of a removed row, or the menu button of a row.
+  const control = (key: string, kind: "undo" | "menu") =>
+    document.querySelector<HTMLElement>(`[data-row="${key}"] [data-focus="${kind}"]`)
+  const focusLater = (key: string, kind: "undo" | "menu") => requestAnimationFrame(() => control(key, kind)?.focus())
+  // The row whose control takes the focus when the review or the remove
+  // question closes: the menu button of a row that a refusal of the check
+  // names, and the "Undo" or the menu button of the row of the question.
+  const afterReview = useRef<string | null>(null)
+  const asked = useRef<string | null>(null)
 
   const writer = session !== null && canWrite(session.identity.role)
-  const { data: sources, problem } = panel
-  let body: React.ReactNode
-  if (sources === null) {
-    if (problem && !reading) {
-      // A server that keeps no blocklists answers 503. That is not an error
-      // of the page, so it gets the empty state with the words of the server.
-      if (isNotRunning(problem)) {
-        const message = problemMessage(problem, t)
-        body = <Empty title={t("blocklists.notRunning")} description={message.detail ?? message.title} />
-      } else {
-        body = <Failure problem={problem} onRetry={readAgain} />
-      }
-    } else {
-      body = <Loading rows={4} className="h-12" />
+  const { state } = edit
+  const rows = joinRows(rowsOf(state), panel.data)
+  const changes = sourceChanges(state)
+  const sources = panel.data
+  // The dialog: "new", the source that it edits, or null. A source that went
+  // away, such as by a pick of the other list, closes its dialog.
+  const editing = dialog === null || dialog === "new" ? null : (state.list.find((item) => item.key === dialog) ?? null)
+  const open = dialog === "new" ? "new" : editing
+  if (dialog !== null && dialog !== "new" && editing === null) setDialog(null)
+
+  const actions = (row: JoinedRow) => {
+    if (row.mark === "removed") {
+      return (
+        <div data-row={row.key}>
+          <Button
+            variant="outline"
+            size="sm"
+            data-focus="undo"
+            onClick={() => {
+              edit.undo(row.key)
+              focusLater(row.key, "menu")
+            }}
+          >
+            {t("blocklists.undo")}
+          </Button>
+        </div>
+      )
     }
-  } else if (sources.length === 0) {
-    body = <Empty title={t("blocklists.empty")} />
+    const place = state.list.findIndex((item) => item.key === row.key)
+    const report = row.mark === "new" ? null : row.report
+    return (
+      <div data-row={row.key} className="flex flex-wrap items-start gap-2 md:justify-end">
+        {report ? (
+          <RowActions
+            source={report}
+            waiting={reading || allRunning !== null || (rowRunning !== null && rowRunning !== report.id)}
+            onRunning={setRowRunning}
+            onPass={onPass}
+          />
+        ) : null}
+        <SourceMenu
+          id={String(row.entry.id)}
+          up={place > 0}
+          down={place < state.list.length - 1}
+          onEdit={() => setDialog(row.key)}
+          onMove={(step) => edit.move(row.key, step)}
+          onRemove={() => {
+            asked.current = row.key
+            setRemoving(row.key)
+          }}
+        />
+      </div>
+    )
+  }
+
+  let body: React.ReactNode
+  if (state.base === null) {
+    body =
+      edit.panel.problem && !edit.reading ? (
+        <Failure problem={edit.panel.problem} onRetry={edit.readAgain} />
+      ) : (
+        <Loading rows={4} className="h-12" />
+      )
+  } else if (rows.length === 0) {
+    body = <Empty title={t("blocklists.empty")} description={writer ? undefined : t("blocklists.emptyViewer")} />
   } else {
     body = (
-      <>
-        {problem ? (
-          <p role="alert" className="text-crimson text-sm font-medium">
-            {problemMessage(problem, t).title}
-          </p>
-        ) : null}
-        <BlocklistTable
-          sources={sources}
-          busy={rowRunning ?? allRunning}
-          actions={
-            writer
-              ? (source) => (
-                  <RowActions
-                    source={source}
-                    waiting={reading || allRunning !== null || (rowRunning !== null && rowRunning !== source.id)}
-                    onRunning={setRowRunning}
-                    onPass={onPass}
-                  />
-                )
-              : undefined
-          }
-        />
-      </>
+      <BlocklistTable
+        rows={rows}
+        stateKnown={sources !== null}
+        refusal={state.refusal}
+        busy={rowRunning ?? allRunning}
+        actions={writer ? actions : undefined}
+      />
     )
   }
 
@@ -103,7 +168,7 @@ export function Blocklists() {
           {sources && sources.length > 0 ? <Totals sources={sources} /> : null}
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" size="sm" disabled={reading || passing} onClick={readAgain}>
+          <Button variant="outline" size="sm" disabled={reading || edit.reading || passing} onClick={readBoth}>
             {t("blocklists.readAgain")}
           </Button>
           {writer && sources && sources.length > 0 ? (
@@ -114,10 +179,115 @@ export function Blocklists() {
               onDone={readAgain}
             />
           ) : null}
+          {writer && state.base !== null ? (
+            <Button size="sm" onClick={() => setDialog("new")}>
+              {t("blocklists.add")}
+            </Button>
+          ) : null}
         </div>
       </div>
+      {panel.problem && state.base !== null ? <StateProblem problem={panel.problem} /> : null}
+      {edit.panel.problem && state.base !== null ? <ProblemLines problem={edit.panel.problem} /> : null}
+      {state.theirs !== null ? (
+        <div role="status" className="flex flex-wrap items-center gap-3 text-sm">
+          <p className="text-ochre font-medium">
+            {t("blocklists.conflict", { revision: state.theirs.revision ?? "" })}
+          </p>
+          <Button variant="outline" size="sm" onClick={() => edit.pick("mine")}>
+            {t("blocklists.keepMine")}
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => edit.pick("theirs")}>
+            {t("blocklists.takeTheirs", { revision: state.theirs.revision ?? "" })}
+          </Button>
+        </div>
+      ) : null}
+      {state.refusal !== null && state.refusal.key === null ? (
+        <div className="flex flex-col gap-1">
+          <ProblemLines problem={state.refusal.problem} />
+          {aboutDevices(state.refusal) ? (
+            <Link href="/devices/" className="text-sm font-medium underline underline-offset-4">
+              {t("blocklists.toDevices")}
+            </Link>
+          ) : null}
+        </div>
+      ) : null}
       {body}
+      {writer && edit.count > 0 ? (
+        <SaveBar
+          count={edit.count}
+          waiting={0}
+          onDiscard={edit.discard}
+          line={state.theirs !== null ? { text: t("blocklists.pickFirst"), tone: "ochre" } : undefined}
+          review={
+            <SourcesReview
+              changes={changes}
+              ready={state.etag !== undefined}
+              conflict={state.theirs !== null}
+              stale={state.stale}
+              saving={edit.saving}
+              unknown={state.unknown}
+              refusal={state.refusal}
+              check={edit.check}
+              onOpen={() => void edit.runCheck()}
+              onClose={() => {
+                // A refusal of the check that names an entry goes to its row.
+                afterReview.current = edit.closeCheck()
+              }}
+              finalFocus={() => {
+                const key = afterReview.current
+                afterReview.current = null
+                return key === null ? true : (control(key, "menu") ?? true)
+              }}
+              onSave={() =>
+                edit.save((revision) => ({
+                  label: t("settings.showInHistory"),
+                  onClick: () => leave(() => router.push(historyHref(revision))),
+                }))
+              }
+            />
+          }
+        />
+      ) : null}
+      {open !== null ? (
+        <SourceDialog
+          entry={open === "new" ? undefined : open.entry}
+          added={open !== "new" && state.added.includes(open.key)}
+          taken={takenIds(state, open === "new" ? null : open.key)}
+          onClose={() => setDialog(null)}
+          onDone={(entry) => {
+            if (open === "new") edit.add(entry)
+            else edit.edit(open.key, entry)
+            setDialog(null)
+          }}
+        />
+      ) : null}
+      <RemoveQuestion
+        id={removing === null ? null : String(rows.find((row) => row.key === removing)?.entry.id ?? "")}
+        onClose={() => setRemoving(null)}
+        finalFocus={() => {
+          const key = asked.current
+          asked.current = null
+          return key === null ? true : (control(key, "undo") ?? control(key, "menu") ?? true)
+        }}
+        onRemove={() => {
+          if (removing === null) return
+          edit.remove(removing)
+        }}
+      />
     </div>
+  )
+}
+
+// The line above the table when the read of the state failed. A server that
+// keeps no blocklists answers 503, and the line says so first.
+function StateProblem({ problem }: { problem: Problem }) {
+  const { t } = useTranslation()
+  const message = problemMessage(problem, t)
+  return (
+    <p role="alert" className="text-crimson text-sm font-medium">
+      {isNotRunning(problem) ? `${t("blocklists.notRunning")} ` : ""}
+      {message.detail ?? message.title}
+    </p>
   )
 }
 
