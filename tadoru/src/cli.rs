@@ -4751,8 +4751,9 @@ const PASS_WAY_OUT: &str = "The pass belongs to whoever owns the state root. Ask
 
 /// What an import says when it holds neither the socket nor the lock.
 ///
-/// No API route serves `blocking.toml` yet, so the way out is not the one a `config` command
-/// offers. Sending somebody to a route that does not exist is worse than saying stop.
+/// The import does not go through the socket yet, so the way out is not the one a `config`
+/// command offers. Sending somebody to a path that the import does not take is worse than saying
+/// stop.
 const IMPORT_WAY_OUT: &str = "Stop the server, run this again, and start it afterwards";
 
 /// The most an import reads, which is what one configuration file holds.
@@ -5744,6 +5745,16 @@ fn apply_online(
     from: &str,
     as_file: Option<&str>,
 ) -> Result<(), String> {
+    println!("{}", applied_online(server, from, as_file)?);
+    Ok(())
+}
+
+/// Everything `apply_online` does, with the line that it prints as the result, so a test reads it.
+fn applied_online(
+    server: &crate::socket::Running,
+    from: &str,
+    as_file: Option<&str>,
+) -> Result<String, String> {
     let (name, text) = read_submission(from, as_file)?;
     config::check_file(Path::new(&name), &text).map_err(|error| error.to_string())?;
     let route = route_of(&name)?;
@@ -5753,10 +5764,16 @@ fn apply_online(
     // be a comparison of what was true a moment ago, and another writer landing in
     // between would make "unchanged" a lie about a configuration this never looked at.
     // The server decides that under its own lock. Found by review.
-    let before = asking(server.read(route))?.tag;
+    //
+    // A read that the server refuses, or that names no revision, does not stop the write either:
+    // `apply` makes the file current whatever runs (ADR-025 point 5). Its tag is then unknown, and
+    // the answer of the write is reported without the comparison. Review of 10.05 took back a stop
+    // there that the plan pass had asked for (CLI-C01).
+    let read = asking(server.read(route))?;
+    let before = if read.ok() { read.tag } else { None };
 
     let answer = asking(server.change("PUT", route, &text, None))?;
-    said(&name, before.as_deref(), &answer)
+    said_line(&name, before.as_deref(), &answer)
 }
 
 /// `edit`, against a server that is running.
@@ -5772,6 +5789,20 @@ fn edit_online(roots: &Roots, server: &crate::socket::Running, name: &str) -> Re
     let editor = std::env::var("EDITOR")
         .or_else(|_| std::env::var("VISUAL"))
         .map_err(|_| "set $EDITOR to the editor to open".to_string())?;
+    edit_online_with(roots, server, name, &editor)
+}
+
+/// Everything `edit_online` does, with the editor named, as [`edit_with`] is for `edit`.
+///
+/// A file of the two that a generation can lack, `blocking.toml` or `clients.toml`, reads as the
+/// empty text where the server does not hold it, so the edit starts from nothing and the save adds
+/// the file (`10-web-console/05-blocking-and-clients.md`).
+fn edit_online_with(
+    roots: &Roots,
+    server: &crate::socket::Running,
+    name: &str,
+    editor: &str,
+) -> Result<(), String> {
     let route = route_of(name)?;
 
     let current = asking(server.read(route))?;
@@ -5795,7 +5826,7 @@ fn edit_online(roots: &Roots, server: &crate::socket::Running, name: &str) -> Re
     let mut attempt = 0;
     let text = loop {
         attempt += 1;
-        open_editor(&editor, &scratch).map_err(|problem| {
+        open_editor(editor, &scratch).map_err(|problem| {
             format!(
                 "{problem}\nwhat is in the editor is at {}",
                 scratch.display()
@@ -5811,25 +5842,99 @@ fn edit_online(roots: &Roots, server: &crate::socket::Running, name: &str) -> Re
         match config::check_file(Path::new(name), &text) {
             Ok(()) => break text,
             Err(problem) if attempt < 2 => eprintln!("{problem}"),
-            Err(problem) => {
-                return Err(format!(
-                    "{problem}\nwhat you typed is at {}",
-                    scratch.display()
-                ));
-            }
+            Err(problem) => return Err(kept_at(&problem.to_string(), &scratch, name, roots)),
         }
     };
 
     // The typing is kept whatever happens next, and every way out names where it is. A
     // failure to reach the server at all used to lose the path. Found by review.
-    let kept = |problem: String| format!("{problem}\nwhat you typed is at {}", scratch.display());
+    let kept = |problem: String| kept_at(&problem, &scratch, name, roots);
     let answer = asking(server.change("PUT", route, &text, Some(&against))).map_err(kept)?;
+    // A change that landed while somebody typed is in the configuration now. An `apply` of the
+    // copy would replace it, so the way back is a new edit (CLI-A01).
+    if problem_type(&answer).as_deref() == Some("/problems/stale-revision") {
+        return Err(stale_at(&answer.problem(), &scratch, name, roots));
+    }
     if !answer.ok() {
         return Err(kept(answer.problem()));
     }
     said(name, Some(&against), &answer).map_err(kept)?;
     let _ = std::fs::remove_file(&scratch);
     Ok(())
+}
+
+/// What an edit says where its text did not land: the problem, the way back, and where the text
+/// is. A new `edit` opens the text that runs and not the copy, so the copy goes back with `apply`.
+/// The plan pass of 10.05 found the way back missing (PLAN-M01).
+///
+/// The path is the last word of the last line, so a reader of the message finds it at the end.
+fn kept_at(problem: &str, scratch: &Path, name: &str, roots: &Roots) -> String {
+    let flags = root_flags(roots);
+    let quoted = shell_quoted(&scratch.display().to_string());
+    format!(
+        "{problem}\nTo send it again, fix the copy and run: tadoru{flags} config apply {quoted} \
+         --as-file {name}\nA new `tadoru{flags} config edit {name}` opens the text that runs, and \
+         not this copy\nwhat you typed is at {}",
+        scratch.display()
+    )
+}
+
+/// What an edit says where a change landed while somebody typed. The copy is not a way back by
+/// itself: an `apply` of it replaces the change that landed. So the way back is a new edit, with
+/// the change carried over from the copy (CLI-A01).
+fn stale_at(problem: &str, scratch: &Path, name: &str, roots: &Roots) -> String {
+    format!(
+        "{problem}\nThe configuration changed while you typed. Run `tadoru{} config edit {name}` \
+         again, and carry your change over from the copy\nwhat you typed is at {}",
+        root_flags(roots),
+        scratch.display()
+    )
+}
+
+/// The flags that name each root that a command was given, each with a space in front, so a
+/// command that the message shows reaches the same roots. A root of its default or of
+/// `bootstrap.toml` needs none, because the command reads the same again.
+///
+/// Each flag as the command was given it: `--data-dir` where that named a root, as the parent of
+/// the root it named, and a flag of one root only where that flag itself was given (CLI-C101).
+fn root_flags(roots: &Roots) -> String {
+    let mut flags = String::new();
+    let data_dir = [&roots.config, &roots.state]
+        .into_iter()
+        .find(|root| root.source == config::Source::DataDir)
+        .and_then(|root| root.path.parent());
+    if let Some(data_dir) = data_dir {
+        flags.push_str(&format!(
+            " --data-dir {}",
+            shell_quoted(&data_dir.display().to_string())
+        ));
+    }
+    for (flag, root) in [
+        ("--config-dir", &roots.config),
+        ("--state-dir", &roots.state),
+        ("--runtime-dir", &roots.runtime),
+    ] {
+        if root.source == config::Source::Flag {
+            flags.push_str(&format!(
+                " {flag} {}",
+                shell_quoted(&root.path.display().to_string())
+            ));
+        }
+    }
+    flags
+}
+
+/// `text` as one word of a POSIX shell: as it is where every character is plain, and in single
+/// quotes otherwise, with each single quote written as `'\''`.
+fn shell_quoted(text: &str) -> String {
+    let plain = !text.is_empty()
+        && text
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "_./-=:,+@%".contains(character));
+    if plain {
+        return text.to_string();
+    }
+    format!("'{}'", text.replace('\'', "'\\''"))
 }
 
 /// `rollback`, against a server that is running.
@@ -5864,6 +5969,16 @@ fn rollback_online(server: &crate::socket::Running, revision: u64) -> Result<(),
 /// An answer with no revision in it is not a success this command can confirm, so it is
 /// a failure with the body in it. Found by review.
 fn said(name: &str, before: Option<&str>, answer: &crate::socket::Answer) -> Result<(), String> {
+    println!("{}", said_line(name, before, answer)?);
+    Ok(())
+}
+
+/// The line that [`said`] prints.
+fn said_line(
+    name: &str,
+    before: Option<&str>,
+    answer: &crate::socket::Answer,
+) -> Result<String, String> {
     if !answer.ok() {
         return Err(answer.problem());
     }
@@ -5879,12 +5994,11 @@ fn said(name: &str, before: Option<&str>, answer: &crate::socket::Answer) -> Res
     let made_nothing = before
         .and_then(revision_of_tag)
         .is_some_and(|before| revision <= before);
-    if made_nothing {
-        println!("{name} is unchanged");
+    Ok(if made_nothing {
+        format!("{name} is unchanged")
     } else {
-        println!("revision {revision}");
-    }
-    Ok(())
+        format!("revision {revision}")
+    })
 }
 
 /// The revision that the entity tag `tag` of a read names, without its quotes: the digits before
@@ -5911,13 +6025,23 @@ fn route_of(name: &str) -> Result<&'static str, String> {
     match name {
         config::server::FILE => Ok("/api/server"),
         config::node::FILE => Ok("/api/node"),
+        config::blocking::FILE => Ok("/api/blocking"),
+        config::clients::FILE => Ok("/api/clients"),
         other => Err(format!(
-            "a running server takes {} and {} over its socket, and not {other}. Stop the \
-             server to change a file it does not serve yet",
-            config::node::FILE,
-            config::server::FILE
+            "a running server takes {} over its socket, and not {other}. Stop the server to \
+             change a file it does not serve",
+            SERVED_FILES
         )),
     }
+}
+
+/// The four files that a running server takes and checks over its socket, for a message.
+const SERVED_FILES: &str = "node.toml, server.toml, blocking.toml and clients.toml";
+
+/// Whether a generation can lack the file of this name, which then means every default
+/// (`00-project/05-storage-layout.md`).
+fn may_be_absent(name: &str) -> bool {
+    name == config::blocking::FILE || name == config::clients::FILE
 }
 
 /// The name and the text a submission carries, from a path or from standard input.
@@ -6104,12 +6228,14 @@ fn validate(file: &Path, roots: &Roots, json: bool, alone: bool) -> Outcome {
 /// The dry run that checks a file of this name, where a running server serves one.
 fn check_route_of(file: &Path) -> Option<&'static str> {
     let name = file.file_name()?;
-    if name == config::server::FILE {
-        Some("/api/server/check")
-    } else if name == config::node::FILE {
-        Some("/api/node/check")
-    } else {
-        None
+    // A server from before `POST /api/blocking/check` answers it with the 404 `not-found` of its
+    // fallback, and `has_no_dry_run` reads that file alone, with the reason.
+    match name.to_str()? {
+        config::server::FILE => Some("/api/server/check"),
+        config::node::FILE => Some("/api/node/check"),
+        config::blocking::FILE => Some("/api/blocking/check"),
+        config::clients::FILE => Some("/api/clients/check"),
+        _ => None,
     }
 }
 
@@ -6133,11 +6259,9 @@ impl Alone {
     /// The reason, as words after "because".
     fn reason(&self) -> String {
         match self {
-            Self::NotServed(what) => format!(
-                "a running server checks {} and {} over its socket, and not {what}",
-                config::server::FILE,
-                config::node::FILE
-            ),
+            Self::NotServed(what) => {
+                format!("a running server checks {SERVED_FILES} over its socket, and not {what}")
+            }
             Self::NoServer(socket) => format!("no server answers on {}", socket.display()),
             Self::Asked => String::from("--alone asks for that"),
             Self::Unasked(problem) => format!("the running server could not be asked: {problem}"),
@@ -6324,7 +6448,13 @@ fn passed_lines(name: &str, checked: &serde_json::Value) -> Vec<String> {
     {
         lines.push(OWED.to_string());
     }
-    lines.push(UNBOUND.to_string());
+    // Only the two files that name listeners bind one when applied.
+    if Path::new(name)
+        .file_name()
+        .is_some_and(|held| held == config::server::FILE || held == config::node::FILE)
+    {
+        lines.push(UNBOUND.to_string());
+    }
     lines
 }
 
@@ -6638,11 +6768,18 @@ fn edit_with(roots: &Roots, name: &str, editor: &str) -> Result<(), String> {
         .current()
         .map_err(|error| error.to_string())?
         .ok_or("there is no configuration yet: nothing has been adopted")?;
-    // The one file, as `running_bytes` reads it.
-    let contents = manager
+    // The one file, as `running_bytes` reads it. A generation can lack `blocking.toml` and
+    // `clients.toml`, and an absent one means every default, so the edit starts from the empty
+    // text and the `ReplaceFile` that follows adds the file, as the edit with the server running
+    // does. Every other file that is not there is refused.
+    let contents = match manager
         .file_of(revision, Path::new(name))
         .map_err(|error| error.to_string())?
-        .ok_or_else(|| format!("there is no {name} in revision {revision}"))?;
+    {
+        Some(contents) => contents,
+        None if may_be_absent(name) => Vec::new(),
+        None => return Err(format!("there is no {name} in revision {revision}")),
+    };
 
     // Beside the runtime directory, and it keeps the file's name so that a `.toml`
     // opens with the right syntax highlighting.
@@ -6681,12 +6818,7 @@ fn edit_with(roots: &Roots, name: &str, editor: &str) -> Result<(), String> {
                 eprintln!("{problem}");
                 eprintln!("opening the editor again. Save it as it is to give up.");
             }
-            Err(problem) => {
-                return Err(format!(
-                    "{problem}\nwhat you wrote is kept at {}",
-                    scratch.display()
-                ));
-            }
+            Err(problem) => return Err(kept_at(&problem.to_string(), &scratch, name, roots)),
         }
     };
 
@@ -6703,10 +6835,7 @@ fn edit_with(roots: &Roots, name: &str, editor: &str) -> Result<(), String> {
         }
         // The submission failed after the editor closed, so the typing stays
         // somewhere and the message says where.
-        Err(problem) => Err(format!(
-            "{problem}\nwhat you wrote is kept at {}",
-            scratch.display()
-        )),
+        Err(problem) => Err(kept_at(&problem, &scratch, name, roots)),
     }
 }
 
@@ -8028,6 +8157,8 @@ mod tests {
     use config::{Decided, Source};
 
     mod change_run;
+    /// `config apply`, `edit` and `validate` of `blocking.toml` and `clients.toml` (10.05).
+    mod config_files;
     /// The era of record changes that a restore moves (ADR-095 Decision 10).
     mod restore_era;
     mod restore_ledger;
@@ -9982,8 +10113,8 @@ mod tests {
         assert_eq!(seen.lock().unwrap().len(), 1, "it did not ask");
     }
 
-    /// A file that a running server has no dry run of is read alone, and the server is not
-    /// asked.
+    /// What a running server has no dry run of, a zone, is read alone, and the server is not
+    /// asked. Since 10.05 every single file that `validate` reads has a dry run.
     #[test]
     fn validate_reads_a_file_the_server_does_not_check_alone() {
         let dir = tempfile::tempdir().unwrap();
@@ -9995,15 +10126,16 @@ mod tests {
                 r#"{"unchanged":false,"waits_for_restart":[],"results_owed":false}"#,
             )
         });
-        let file = dir.path().join("blocking.toml");
-        std::fs::write(&file, "this is not toml [[[\n").unwrap();
-        let problem = validate(&file, &roots, false, false)
+        let zone = dir.path().join("lab");
+        std::fs::create_dir_all(&zone).unwrap();
+        std::fs::write(zone.join("zone.toml"), "this is not toml [[[\n").unwrap();
+        let problem = validate(&zone, &roots, false, false)
             .problem()
             .unwrap_or_default();
         assert!(
             problem.contains(
-                "was read alone, because a running server checks server.toml and node.toml \
-                 over its socket, and not this file"
+                "was read alone, because a running server checks node.toml, server.toml, \
+                 blocking.toml and clients.toml over its socket, and not a zone"
             ),
             "{problem}"
         );

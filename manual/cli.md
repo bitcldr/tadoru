@@ -7,10 +7,10 @@ which work on the zones of the running server. A `config`
 command that changes something goes through the server's socket where a server answers, and
 takes the state root's lock where none does. The `accounts` commands let the database order
 the writers, and a backup copies a live state root. `config validate` asks a running server to
-check `server.toml` and `node.toml`, and reads a file on its own where no server answers.
-`config show` asks nothing and reads on its own. Two need the server stopped: `restore`, because it replaces
-the files the server is reading, and `blocklist import`, because nothing serves
-`blocking.toml` over the socket yet.
+check `server.toml`, `node.toml`, `blocking.toml` and `clients.toml`, and reads a file on its own
+where no server answers. `config show` asks nothing and reads on its own. Two need the server
+stopped: `restore`, because it replaces the files the server is reading, and `blocklist import`,
+because the import does not go through the socket yet.
 
 ```
 tadoru [--data-dir DIR] [--config-dir DIR] [--state-dir DIR] [--runtime-dir DIR]
@@ -45,7 +45,7 @@ one command's own.
 | `config rollback`   | Works. The same way                                             |
 | `accounts ...`      | Works. All five, reads and writes alike                         |
 | `blocklist export`  | Works. It reads a file and takes no lock                        |
-| `blocklist import`  | Refused. Nothing serves `blocking.toml` over the socket yet     |
+| `blocklist import`  | Refused. The import does not go through the socket yet          |
 | `blocklist status`  | Works. It reads what the server is serving                      |
 | `blocklist refresh` | Works. The server makes the pass                                |
 | `blocklist accept`  | Works. The same way                                             |
@@ -73,8 +73,8 @@ one command's own.
 | `restore`           | Refused. It replaces what the server is reading                 |
 
 Five commands need the server stopped. `restore` replaces the files the server is reading, so it
-takes the state root's lock. `blocklist import` writes `blocking.toml`, which no route of the socket
-takes yet, so it takes the lock as well. `acme rotate-account-key` writes the account key, which the
+takes the state root's lock. `blocklist import` writes `blocking.toml` without the socket, so it
+takes the lock as well. `acme rotate-account-key` writes the account key, which the
 running server writes too. `zone journal
 remake` and `zone journal cut` write the journal of a zone and `control.sqlite`, which the server
 holds. `zone checkpoint`, `zone freeze` and `zone thaw` write them too. While the server runs, they
@@ -144,8 +144,9 @@ A zone is two files, so `validate` takes the zone's directory and reads both:
 `tadoru config validate zones/home-arpa`. Either file alone is refused, because the records
 cannot be read without the name that `zone.toml` declares.
 
-With a server running, `validate` sends `server.toml` or `node.toml` to the server's dry run
-(`POST /api/server/check` or `POST /api/node/check` in [the API](api.md)). The server checks the
+With a server running, `validate` sends `server.toml`, `node.toml`, `blocking.toml` or
+`clients.toml` to the server's dry run (`POST /api/server/check`, `POST /api/node/check`,
+`POST /api/blocking/check` or `POST /api/clients/check` in [the API](api.md)). The server checks the
 file as it would check `config apply` of the same file, against the configuration that runs, and
 changes nothing. So it finds what the file alone cannot show, for example a forward that points at
 this node. The answer says that the server checked it, and against which revision:
@@ -161,6 +162,7 @@ The check binds no listener, so a port in use, or a port that the server may not
 - "This answer is provisional" means that a zone owes the result of a change of its records. The
   server settles that first when you apply, and that can change the answer either way.
 - The check never binds a listener, so a port in use passes here and `config apply` refuses it.
+  The answer says so for `server.toml` and `node.toml`, the two files that name listeners.
 - At most four checks wait for the server at once. Past that, the server answers that it is busy,
   and `validate` says that the running server did not check the file. A save keeps at least four
   places, so `config apply` still goes through. Run `validate` again in a moment.
@@ -177,7 +179,8 @@ server did not let this user check.
 The file is read alone, as with no server installed, when no server answers on the socket, when the
 socket cannot be reached, or when the server takes the request and closes it, or gives no answer in
 40 seconds. A server from before the dry run, an old process during an upgrade, has no dry run of
-the file, and then the file is read alone too. A file other than `server.toml` and `node.toml` is
+the file, and then the file is read alone too. A server without the dry run of `blocking.toml`
+reads that file alone in the same way. A file other than these four, such as `zone.toml`, is
 always read alone. So is every file with `--alone`. Use it for a file of another node, which the
 configuration of this server must not decide, and for a check of the file without the running
 server. The answer then says `valid. Read alone, because` and the reason. The exit code does not
@@ -200,12 +203,38 @@ The name decides how a file is read, so a copy has to keep it. `server.toml` wor
 rather than a pass, because a pipeline reading "valid" from a file nothing looked at is
 worse than no check at all.
 
-`apply` from standard input needs `--as-file`, because there is no name to read.
+`apply` from standard input needs `--as-file`, because there is no name to read. A file that you
+pass to `apply` or `validate` and that is not there is refused before anything goes to the server.
 
-With the server stopped, `apply` of `blocking.toml` or `clients.toml` adds the file where the
-configuration does not hold it. With a server running, `apply` of either file is still refused,
-because the server takes only `server.toml` and `node.toml` over its socket. Stop the server to
-apply them.
+`apply` and `edit` of `blocking.toml` or `clients.toml` work with the server running or stopped.
+With a server running, they go over its socket (`PUT /api/blocking` or `PUT /api/clients`). A
+configuration that does not hold one of the two files reads it as empty, because an absent file
+means every default. So `edit` opens empty text, and the first save that writes something adds
+the file. `apply` adds it too. A zone file is refused while the server runs. Stop the server to
+change it.
+
+`edit` keeps your text when the save fails: the server refused the file, or the server did not
+answer. The message gives the reason, then the way back, and then the copy on its last line. The
+way back names the root flags that you gave, such as `--runtime-dir`, and quotes a path that
+holds a space:
+
+```
+To send it again, fix the copy and run: tadoru config apply /run/tadoru/edit-4242-1761480000-0-clients.toml --as-file clients.toml
+A new `tadoru config edit clients.toml` opens the text that runs, and not this copy
+what you typed is at /run/tadoru/edit-4242-1761480000-0-clients.toml
+```
+
+Where a change landed while you typed, the server refuses the save, and `apply` of the copy is not
+the way back, because it replaces that change. The message says to run `tadoru config edit` again
+and to carry your change over from the copy:
+
+```
+The configuration changed while you typed. Run `tadoru config edit clients.toml` again, and carry your change over from the copy
+what you typed is at /run/tadoru/edit-4242-1761480000-0-clients.toml
+```
+
+The server remembers a refused change by its text. The same text, sent again while the same
+revision runs, gets the first refusal again. Fix the text before you send it again.
 
 `rollback` writes the old content as a new revision rather than moving a pointer
 backwards. The history keeps going forwards, so it loses nothing about which revision ran.

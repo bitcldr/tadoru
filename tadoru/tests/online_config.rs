@@ -1659,3 +1659,144 @@ fn zone_change_lands_while_the_server_runs() {
     assert!(!ok, "{said}");
     assert!(said.contains("line 1 of --off"), "{said}");
 }
+
+/// Run one `tadoru` command with `editor` as `$EDITOR`.
+fn run_editing(dir: &Path, runtime: &Path, editor: &Path, arguments: &[&str]) -> (bool, String) {
+    let output = Command::new(BINARY)
+        .args(arguments)
+        .arg("--data-dir")
+        .arg(dir)
+        .arg("--runtime-dir")
+        .arg(runtime)
+        .env("EDITOR", editor)
+        .output()
+        .expect("the command runs");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (output.status.success(), said)
+}
+
+/// `edit`, `apply`, `validate` and `show` of `blocking.toml` and `clients.toml` on a running server
+/// whose configuration holds neither file (`10-web-console/05-blocking-and-clients.md`). The edit
+/// starts from the empty text and adds the file, and the same apply twice is one revision.
+#[test]
+fn the_two_files_change_while_the_server_runs() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let (config, runtime) = roots(dir.path());
+    // A first start writes both files. A start without them takes their deletion.
+    drop(start(dir.path(), &runtime));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let _ = std::fs::remove_file(runtime.join("api.sock"));
+    for name in ["blocking.toml", "clients.toml"] {
+        std::fs::remove_file(config.join(name)).expect("the file of the first start");
+    }
+    let _server = start(dir.path(), &runtime);
+    let (ok, shown) = run(dir.path(), &runtime, &["config", "show"]);
+    assert!(ok, "{shown}");
+    assert!(!shown.contains("--- clients.toml ---"), "{shown}");
+    assert!(!shown.contains("--- blocking.toml ---"), "{shown}");
+
+    // An editor that records what it opened, then writes one client.
+    let opened = dir.path().join("opened");
+    let editor = dir.path().join("editor.sh");
+    std::fs::write(
+        &editor,
+        format!(
+            "#!/bin/sh\ncp \"$1\" '{}'\nprintf '[[client]]\\nname = \"tv\"\\naddresses = [\"192.168.1.20\"]\\n' > \"$1\"\n",
+            opened.display()
+        ),
+    )
+    .expect("the editor can be written");
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755))
+            .expect("the editor can be run");
+    }
+    let (ok, said) = run_editing(
+        dir.path(),
+        &runtime,
+        &editor,
+        &["config", "edit", "clients.toml"],
+    );
+    assert!(ok, "edit was refused: {said}");
+    assert!(said.contains("revision"), "edit said: {said}");
+    assert_eq!(std::fs::read_to_string(&opened).expect("opened"), "");
+    let (ok, shown) = run(dir.path(), &runtime, &["config", "show"]);
+    assert!(ok, "{shown}");
+    assert!(
+        shown.contains("--- clients.toml ---") && shown.contains("192.168.1.20"),
+        "{shown}"
+    );
+
+    // `apply` adds `blocking.toml`, and the same text again makes no revision.
+    let blocking = dir.path().join("blocking.toml");
+    std::fs::write(&blocking, "[[block]]\nname = \"ads.example.net\"\n").expect("blocking.toml");
+    let apply = ["config", "apply", blocking.to_str().expect("a path")];
+    let (ok, said) = run(dir.path(), &runtime, &apply);
+    assert!(ok, "apply was refused: {said}");
+    assert!(said.contains("revision"), "apply said: {said}");
+    let (ok, said) = run(dir.path(), &runtime, &apply);
+    assert!(ok, "the second apply was refused: {said}");
+    assert!(said.contains("blocking.toml is unchanged"), "{said}");
+
+    // The server checks `clients.toml`, and the answer names no listener.
+    let clients = dir.path().join("clients.toml");
+    std::fs::write(
+        &clients,
+        "[[client]]\nname = \"tv\"\naddresses = [\"192.168.1.21\"]\n",
+    )
+    .expect("clients.toml");
+    let (ok, said) = run(
+        dir.path(),
+        &runtime,
+        &["config", "validate", clients.to_str().expect("a path")],
+    );
+    assert!(ok, "{said}");
+    assert!(
+        said.contains("valid. The running server checked it against revision"),
+        "{said}"
+    );
+    assert!(!said.contains("binds no listener"), "{said}");
+}
+
+/// A `clients.toml` whose group names a source that `blocking.toml` does not define reads well
+/// alone, and the running server refuses it, in the check and in the apply, twice. The
+/// configuration does not move.
+#[test]
+fn the_running_server_refuses_a_clients_file_that_blocking_does_not_match() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let (_config, runtime) = roots(dir.path());
+    let _server = start(dir.path(), &runtime);
+    let (_, before) = run(dir.path(), &runtime, &["config", "show"]);
+
+    let clients = dir.path().join("clients.toml");
+    std::fs::write(
+        &clients,
+        "[[group]]\nname = \"kids\"\nsources = [\"nope\"]\n",
+    )
+    .expect("clients.toml");
+    let path = clients.to_str().expect("a path");
+    let (ok, said) = run(
+        dir.path(),
+        &runtime,
+        &["config", "validate", "--alone", path],
+    );
+    assert!(ok, "{said}");
+    let (ok, said) = run(dir.path(), &runtime, &["config", "validate", path]);
+    assert!(!ok, "{said}");
+    assert!(said.contains("The running server refused"), "{said}");
+    for attempt in 1..=2 {
+        let (ok, said) = run(dir.path(), &runtime, &["config", "apply", path]);
+        assert!(!ok, "attempt {attempt}: {said}");
+        assert!(said.contains("nope"), "attempt {attempt}: {said}");
+    }
+    let (_, after) = run(dir.path(), &runtime, &["config", "show"]);
+    assert_eq!(
+        before.lines().next(),
+        after.lines().next(),
+        "the revision moved"
+    );
+}
