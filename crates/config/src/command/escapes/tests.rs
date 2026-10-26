@@ -1,4 +1,5 @@
-//! Tests of the refusal of a backslash at the very end of a new text of a zone file (ADR-173).
+//! Tests of the check of the escapes of a new text of a zone file: a backslash at the very end
+//! that escapes nothing (ADR-173).
 
 use std::path::{Path, PathBuf};
 
@@ -6,7 +7,7 @@ use super::super::tests::{command, manager, replace, roots_of};
 use super::super::{
     CRASH_BEFORE, CheckedChange, CommandError, ConfigManager, CrashBefore, Payload,
 };
-use super::{PARENT_READS, check_dangling_again, uncheck_dangling};
+use super::{PARENT_READS, check_escapes_again, uncheck_escapes};
 
 /// The `zone.toml` of `static-test`, a zone with no update rule, so a hand edit of it is taken.
 const META: &str = "name = \"static.test\"\nkind = \"primary\"\n";
@@ -281,11 +282,11 @@ fn an_edit_reads_the_running_zone_once_and_logs_nothing_of_it() {
     };
     let warnings_of_a = |logged: &str| logged.matches("the file a.zone ends on line 1").count();
 
-    uncheck_dangling();
+    uncheck_escapes();
     let unchecked = crate::zones::tests::logged(|| {
         manager.submit(edit("edit-1", "www"), 200).expect("an edit");
     });
-    check_dangling_again();
+    check_escapes_again();
     let before = reads();
     let checked = crate::zones::tests::logged(|| {
         manager
@@ -349,14 +350,14 @@ fn a_new_text_of_a_static_stub_is_refused() {
 #[test]
 fn a_staged_generation_of_an_older_build_activates_with_the_warning() {
     let (dir, manager) = adopted(&[("records.zone", &records(""))]);
-    uncheck_dangling();
+    uncheck_escapes();
     CRASH_BEFORE.with(|crash| crash.set(Some(CrashBefore::Flip)));
     let ended = replace(&zone_file("records.zone"), &records("note IN TXT a\\"));
     let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         manager.submit(command("older", ended), 200)
     }));
     CRASH_BEFORE.with(|crash| crash.set(None));
-    check_dangling_again();
+    check_escapes_again();
     assert!(crashed.is_err(), "the crash came");
     assert_eq!(
         manager.generations.current().unwrap(),

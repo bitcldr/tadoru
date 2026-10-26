@@ -2384,7 +2384,7 @@ as for the other `zone` commands.
       alone (ADR-173 points 4 and 5). Tests, three of them of the command line: `config apply` and
       `zone import --replace` of the text that runs, and a restore. `manual/troubleshooting.md` and
       `manual/cli.md` say each.
-- [ ] The check of a new text of a zone file for its escapes takes names that fit both of its cases:
+- [x] The check of a new text of a zone file for its escapes takes names that fit both of its cases:
       the module `escapes` of the command applier, `refuse_escapes` and `escapes_before`, and
       `uncheck_escapes` for the tests. No behavior changes (review ECP-005 of the plan of
       ADR-174).

@@ -1,5 +1,7 @@
-//! The refusal of a backslash at the very end of a new text of a zone file (ADR-173,
-//! `09-authoritative-zones/04-zone-files.md`).
+//! The check of the escapes of a new text of a zone file: the refusal of a backslash at the very
+//! end that escapes nothing (ADR-173, `09-authoritative-zones/04-zone-files.md`). The names of this
+//! module say "escapes", not "dangling", so that a later rule of an escape fits them (review
+//! ECP-005 of the plan of ADR-174).
 //!
 //! Every build before this one dropped such a backslash with no word, so a file that runs can hold
 //! one. The reader of a zone takes it with a warning, and the start, a rollback, a restore and the
@@ -7,7 +9,7 @@
 //! meets the checks here instead:
 //!
 //! - each `.zone` file that it writes, read by its zone or not yet, by a lexical pass over its last
-//!   line that an earlier error does not stop ([`refuse_dangling_text`]);
+//!   line that an earlier error does not stop ([`refuse_escapes`]);
 //! - each `.zone` file that a written file makes its zone read for the first time
 //!   ([`ConfigManager::check_newly_read`]).
 //!
@@ -23,21 +25,21 @@ use crate::zones::{Part, Placement};
 
 #[cfg(test)]
 thread_local! {
-    /// Whether this thread skips the check ([`uncheck_dangling`]).
-    static DANGLING_UNCHECKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether this thread skips the check ([`uncheck_escapes`]).
+    static ESCAPES_UNCHECKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Skip the check on this thread until [`check_dangling_again`]. A test of what a build before
+/// Skip the check on this thread until [`check_escapes_again`]. A test of what a build before
 /// this check staged reaches that state through a command that the check refuses.
 #[cfg(test)]
-pub(crate) fn uncheck_dangling() {
-    DANGLING_UNCHECKED.with(|unchecked| unchecked.set(true));
+pub(crate) fn uncheck_escapes() {
+    ESCAPES_UNCHECKED.with(|unchecked| unchecked.set(true));
 }
 
-/// Check again on this thread, after [`uncheck_dangling`].
+/// Check again on this thread, after [`uncheck_escapes`].
 #[cfg(test)]
-pub(crate) fn check_dangling_again() {
-    DANGLING_UNCHECKED.with(|unchecked| unchecked.set(false));
+pub(crate) fn check_escapes_again() {
+    ESCAPES_UNCHECKED.with(|unchecked| unchecked.set(false));
 }
 
 #[cfg(test)]
@@ -89,9 +91,9 @@ fn written_zone_files<'a>(payload: &'a Payload, out: &mut Vec<(zone::ZoneId, Str
 /// Refuse `payload` where a `.zone` file that it writes ends in a backslash that escapes nothing
 /// (ADR-173 point 3). The file need not be read by its zone: a file that no `$INCLUDE` reads yet is
 /// a new text too. The refusal names the file and the line, under the config root `root`.
-pub(super) fn refuse_dangling_text(payload: &Payload, root: &Path) -> Result<(), CommandError> {
+pub(super) fn refuse_escapes(payload: &Payload, root: &Path) -> Result<(), CommandError> {
     #[cfg(test)]
-    if DANGLING_UNCHECKED.with(std::cell::Cell::get) {
+    if ESCAPES_UNCHECKED.with(std::cell::Cell::get) {
         return Ok(());
     }
     let mut written = Vec::new();
@@ -111,7 +113,7 @@ impl ConfigManager {
     /// set that the command makes, and `parent` the record of the running generation.
     ///
     /// Only a zone whose `.zone` files the payload writes can read a new file, and the files that
-    /// the payload writes passed [`refuse_dangling_text`]. A file that it does not write has the
+    /// the payload writes passed [`refuse_escapes`]. A file that it does not write has the
     /// bytes of the running generation, and the backslash at its end comes from those bytes alone.
     /// So the file is old where the reading of the zone in the running generation warns for it, and
     /// new otherwise: where that zone is not there, does not read, or no record of the running
@@ -125,7 +127,7 @@ impl ConfigManager {
         parent: Option<&ConfigGeneration>,
     ) -> Result<(), CommandError> {
         #[cfg(test)]
-        if DANGLING_UNCHECKED.with(std::cell::Cell::get) {
+        if ESCAPES_UNCHECKED.with(std::cell::Cell::get) {
             return Ok(());
         }
         let mut written = Vec::new();
@@ -150,7 +152,7 @@ impl ConfigManager {
                 if written.contains(&(id.clone(), file.clone())) {
                     continue;
                 }
-                let before = before.get_or_insert_with(|| self.dangling_before(parent, id));
+                let before = before.get_or_insert_with(|| self.escapes_before(parent, id));
                 if before.contains(file) {
                     continue;
                 }
@@ -170,7 +172,7 @@ impl ConfigManager {
     /// The files of zone `id` that the reading of the running generation `parent` warns of a
     /// backslash at their very end for, so that the generation read them. None where the zone is
     /// not there, does not read, or no record of the generation does.
-    fn dangling_before(
+    fn escapes_before(
         &self,
         parent: Option<&ConfigGeneration>,
         id: &zone::ZoneId,
