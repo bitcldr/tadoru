@@ -39,7 +39,8 @@ pub use blocked::Blocked;
 pub use cached::{Flushes, Seen};
 pub use certificate::{CertificateOrigin, CertificateReport, CertificateState, Validity};
 pub use client::{
-    ClientId, ClientName, Clients, GroupId, GroupName, NameProblem, NotAdded, WrittenTwice,
+    ClientId, ClientName, Clients, GroupId, GroupName, NameProblem, NotAdded, Selectors,
+    WrittenTwice,
 };
 pub use clock::{Clock, ClockGate, ClockReport};
 pub use command::{ChangeOrigin, CommandId, CommandState};

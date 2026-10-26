@@ -313,6 +313,38 @@ pub struct WrittenTwice {
     pub by_subnet: ClientId,
 }
 
+/// The selectors that pick one client, as one revision's table holds them.
+///
+/// In a stable order, so two reads of one revision answer the same lists: the exact
+/// addresses sorted, the subnets longest first and then by address, and the listening
+/// addresses sorted. The fields are private, so a value always holds that order.
+///
+/// Each list is empty for the `default` client, which is every query that no selector
+/// picks (`10-web-console/05-blocking-and-clients.md`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Selectors {
+    addresses: Vec<IpAddr>,
+    subnets: Vec<IpNet>,
+    arrived_on: Vec<IpAddr>,
+}
+
+impl Selectors {
+    /// The exact addresses, sorted.
+    pub fn addresses(&self) -> &[IpAddr] {
+        &self.addresses
+    }
+
+    /// The subnets, longest prefix first, and by address where two are as long.
+    pub fn subnets(&self) -> &[IpNet] {
+        &self.subnets
+    }
+
+    /// The listening addresses of this server that pick the client, sorted.
+    pub fn arrived_on(&self) -> &[IpAddr] {
+        &self.arrived_on
+    }
+}
+
 /// The clients of one revision, ready to answer "who is this".
 ///
 /// The fields are private, and the three `claim` methods refuse a key that is taken.
@@ -513,6 +545,52 @@ impl Clients {
     /// default group applies a policy nobody wrote.
     pub fn group_of(&self, id: ClientId) -> Option<GroupId> {
         self.groups.get(id.index()).copied()
+    }
+
+    /// The selectors that pick one client, in the order [`Selectors`] gives.
+    ///
+    /// Empty for [`ClientId::FALLBACK`], and for an id that no selector of this table
+    /// names. Not `Option` as [`name`](Self::name) is: an id from another table has no
+    /// selectors here, and an empty answer says that without a second case. A caller
+    /// that needs to know whether the id is in the table asks `name`.
+    ///
+    /// One walk of the two maps and the vector. A table holds a few hundred clients, so a
+    /// read of every client walks them a few hundred times, which is cheap beside the
+    /// answer it builds.
+    pub fn selectors(&self, id: ClientId) -> Selectors {
+        let mut addresses: Vec<IpAddr> = self
+            .exact
+            .iter()
+            .filter(|(_, held)| **held == id)
+            .map(|(address, _)| *address)
+            .collect();
+        addresses.sort_unstable();
+        // The vector is longest first already. The sort is stable, so it only orders two
+        // subnets of one length, by address rather than by the order of the file.
+        let mut subnets: Vec<IpNet> = self
+            .subnets
+            .iter()
+            .filter(|(_, held)| *held == id)
+            .map(|(net, _)| *net)
+            .collect();
+        subnets.sort_by(|left, right| {
+            right
+                .prefix()
+                .cmp(&left.prefix())
+                .then_with(|| left.address().cmp(&right.address()))
+        });
+        let mut arrived_on: Vec<IpAddr> = self
+            .arrived_on
+            .iter()
+            .filter(|(_, held)| **held == id)
+            .map(|(address, _)| *address)
+            .collect();
+        arrived_on.sort_unstable();
+        Selectors {
+            addresses,
+            subnets,
+            arrived_on,
+        }
     }
 
     /// Give one exact address to a client, or name the client that has it.
@@ -1020,5 +1098,288 @@ mod tests {
         let only = add(&mut table, "iot");
         assert_eq!(table.name(only).map(ClientName::as_str), Some("iot"));
         assert_eq!(table.name(ClientId::at(2).expect("in range")), None);
+    }
+
+    /// One client's selectors, in a fixed order, and none of another client's. The
+    /// `default` client and an id past the end have none.
+    #[test]
+    fn the_selectors_of_a_client_are_its_own_in_a_fixed_order() {
+        let mut table = Clients::default();
+        let laptop = add(&mut table, "laptop");
+        let other = add(&mut table, "other");
+        for text in ["fd00::5", "192.168.1.30", "192.168.1.20"] {
+            table.claim_address(address(text), laptop).unwrap();
+        }
+        table.claim_address(address("192.168.1.25"), other).unwrap();
+        for text in ["10.0.2.0/24", "10.0.0.0/16", "10.0.1.0/24", "fd00::/64"] {
+            table.claim_subnet(net(text), laptop).unwrap();
+        }
+        table.claim_subnet(net("10.0.1.128/25"), other).unwrap();
+        for text in ["10.9.9.53", "10.9.9.1"] {
+            table.claim_arrived_on(address(text), laptop).unwrap();
+        }
+        table.claim_arrived_on(address("10.9.9.2"), other).unwrap();
+
+        let selectors = table.selectors(laptop);
+        let shown = |list: Vec<String>| list.join(" ");
+        assert_eq!(
+            shown(
+                selectors
+                    .addresses()
+                    .iter()
+                    .map(|a| a.to_string())
+                    .collect()
+            ),
+            "192.168.1.20 192.168.1.30 fd00::5"
+        );
+        assert_eq!(
+            shown(selectors.subnets().iter().map(|n| n.to_string()).collect()),
+            "fd00::/64 10.0.1.0/24 10.0.2.0/24 10.0.0.0/16"
+        );
+        assert_eq!(
+            shown(
+                selectors
+                    .arrived_on()
+                    .iter()
+                    .map(|a| a.to_string())
+                    .collect()
+            ),
+            "10.9.9.1 10.9.9.53"
+        );
+        assert_eq!(table.selectors(ClientId::FALLBACK), Selectors::default());
+        assert_eq!(
+            table.selectors(ClientId::at(3).expect("in range")),
+            Selectors::default()
+        );
+    }
+
+    /// One client of a drawn table, with the addresses, the subnets and the listening
+    /// addresses that its claims took.
+    type Given = (ClientId, Vec<IpAddr>, Vec<IpNet>, Vec<IpAddr>);
+
+    /// A generator of the property test, xorshift, so each seed gives one run.
+    struct Draws(u64);
+
+    impl Draws {
+        fn below(&mut self, bound: u64) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0 % bound
+        }
+    }
+
+    /// An address of a small space, so the subnets and the addresses of a table overlap.
+    /// One in four is IPv6.
+    fn drawn_address(draws: &mut Draws) -> IpAddr {
+        let (high, low) = (draws.below(4), draws.below(256));
+        match draws.below(4) {
+            0 => IpAddr::from(std::net::Ipv6Addr::from(
+                (0xfd00_u128 << 112) | (u128::from(high) << 8) | u128::from(low),
+            )),
+            _ => IpAddr::from([10, 0, high as u8, low as u8]),
+        }
+    }
+
+    /// A subnet of that space, from a `/22` or a `/118` to one address, as `clients.toml`
+    /// takes them. Never a whole family, which the file refuses.
+    fn drawn_subnet(draws: &mut Draws) -> IpNet {
+        match drawn_address(draws) {
+            IpAddr::V4(four) => {
+                let prefix = 22 + draws.below(11) as u8;
+                let start = u32::from(four) & !u32::MAX.checked_shr(u32::from(prefix)).unwrap_or(0);
+                IpNet::new(IpAddr::from(start.to_be_bytes()), prefix).expect("a masked v4 range")
+            }
+            IpAddr::V6(six) => {
+                let prefix = 118 + draws.below(11) as u8;
+                let start =
+                    u128::from(six) & !u128::MAX.checked_shr(u32::from(prefix)).unwrap_or(0);
+                IpNet::new(IpAddr::from(std::net::Ipv6Addr::from(start)), prefix)
+                    .expect("a masked v6 range")
+            }
+        }
+    }
+
+    /// The first, the last and two drawn addresses of a subnet. For one address, that
+    /// address four times.
+    fn inside(draws: &mut Draws, subnet: IpNet) -> Vec<IpAddr> {
+        // The bits past the prefix. None for one address, where a shift by 128 overflows.
+        let host = |width: u32| {
+            let bits = width - u32::from(subnet.prefix());
+            u128::MAX.checked_shr(128 - bits).unwrap_or(0)
+        };
+        match subnet.address() {
+            IpAddr::V4(four) => {
+                let (start, host) = (u32::from(four), host(32) as u32);
+                [
+                    0,
+                    host,
+                    draws.below(1 << 32) as u32,
+                    draws.below(1 << 32) as u32,
+                ]
+                .map(|bits| IpAddr::from((start | (bits & host)).to_be_bytes()))
+                .to_vec()
+            }
+            IpAddr::V6(six) => {
+                let (start, host) = (u128::from(six), host(128));
+                [0, host, u128::from(draws.below(u64::MAX)), 7]
+                    .map(|bits| IpAddr::from(std::net::Ipv6Addr::from(start | (bits & host))))
+                    .to_vec()
+            }
+        }
+    }
+
+    /// For any table, `selectors` answers the selectors each client was given, and each
+    /// one picks its client the way `of` resolves a query. Each kind of shadowing comes
+    /// up, and the more specific client wins it, which is the control of the filters
+    /// below (`05-blocking-and-clients.md`, "The selectors are the ones that pick the
+    /// client").
+    #[test]
+    fn the_selectors_are_the_ones_that_pick_the_client() {
+        // Exact over a subnet, exact over arrived_on, a longer subnet over a shorter one,
+        // a subnet over arrived_on.
+        let mut shadowed = [0usize; 4];
+        let mut subnets_tested = 0usize;
+        let mut one_address_tested = 0usize;
+        for seed in 1..=64u64 {
+            let mut draws = Draws(0x9e37_79b9_7f4a_7c15 ^ seed);
+            let mut table = Clients::default();
+            let mut given: Vec<Given> = Vec::new();
+            for client in 0..1 + draws.below(10) {
+                let id = add(&mut table, &format!("client-{client}"));
+                let (mut addresses, mut subnets, mut listeners) = (vec![], vec![], vec![]);
+                for _ in 0..draws.below(4) {
+                    let drawn = drawn_address(&mut draws);
+                    if table.claim_address(drawn, id).is_ok() {
+                        addresses.push(drawn);
+                    }
+                }
+                for _ in 0..draws.below(4) {
+                    let drawn = drawn_subnet(&mut draws);
+                    if table.claim_subnet(drawn, id).is_ok() {
+                        subnets.push(drawn);
+                    }
+                }
+                for _ in 0..draws.below(3) {
+                    let drawn = IpAddr::from([10, 9, 9, draws.below(6) as u8]);
+                    if table.claim_arrived_on(drawn, id).is_ok() {
+                        listeners.push(drawn);
+                    }
+                }
+                given.push((id, addresses, subnets, listeners));
+            }
+            // `clients.toml` refuses one address written as an address and as a subnet.
+            if table.written_twice().is_some() {
+                continue;
+            }
+            let at = |what: &str| format!("seed {seed}: {what}");
+
+            // The round trip, as sets. The order is the hand-written test above.
+            for (id, addresses, subnets, listeners) in &given {
+                let selectors = table.selectors(*id);
+                let mut addresses = addresses.clone();
+                addresses.sort_unstable();
+                let mut answered = selectors.subnets().to_vec();
+                for subnet in subnets {
+                    let found = answered.iter().position(|held| held == subnet);
+                    answered.swap_remove(found.unwrap_or_else(|| panic!("{}", at("a subnet"))));
+                }
+                let mut listeners = listeners.clone();
+                listeners.sort_unstable();
+                assert_eq!(selectors.addresses(), addresses, "{}", at("addresses"));
+                assert!(answered.is_empty(), "{}", at("a subnet nobody gave"));
+                assert_eq!(selectors.arrived_on(), listeners, "{}", at("arrived_on"));
+            }
+            assert_eq!(table.selectors(ClientId::FALLBACK), Selectors::default());
+
+            let owners: Vec<(ClientId, Selectors)> = given
+                .iter()
+                .map(|(id, ..)| (*id, table.selectors(*id)))
+                .collect();
+            let listeners: Vec<(IpAddr, ClientId)> = owners
+                .iter()
+                .flat_map(|(id, held)| held.arrived_on().iter().map(|on| (*on, *id)))
+                .collect();
+            let exact = |address: IpAddr| {
+                owners
+                    .iter()
+                    .any(|(_, held)| held.addresses().contains(&address))
+            };
+            let ask = |source: IpAddr, on: IpAddr| Observed {
+                client: std::net::SocketAddr::new(source, 53535),
+                arrived_on: std::net::SocketAddr::new(on, 53),
+                transport: Transport::Udp,
+            };
+            let listener = |draws: &mut Draws| match listeners.len() {
+                0 => (IpAddr::from([10, 9, 9, 200]), None),
+                len => {
+                    let (on, by) = listeners[draws.below(len as u64) as usize];
+                    (on, Some(by))
+                }
+            };
+
+            for (id, held) in &owners {
+                for address in held.addresses() {
+                    let (on, by) = listener(&mut draws);
+                    assert_eq!(
+                        table.of(&ask(*address, on)),
+                        *id,
+                        "{}",
+                        at("an exact address")
+                    );
+                    let in_subnet = owners.iter().any(|(other, theirs)| {
+                        other != id && theirs.subnets().iter().any(|n| n.contains(*address))
+                    });
+                    shadowed[0] += usize::from(in_subnet);
+                    shadowed[1] += usize::from(by.is_some_and(|by| by != *id));
+                }
+                for subnet in held.subnets() {
+                    let longer = |address: IpAddr| {
+                        owners.iter().any(|(_, theirs)| {
+                            theirs
+                                .subnets()
+                                .iter()
+                                .any(|n| n.prefix() > subnet.prefix() && n.contains(address))
+                        })
+                    };
+                    let Some(address) = inside(&mut draws, *subnet)
+                        .into_iter()
+                        .find(|address| !exact(*address) && !longer(*address))
+                    else {
+                        continue;
+                    };
+                    let (on, by) = listener(&mut draws);
+                    assert_eq!(table.of(&ask(address, on)), *id, "{}", at("a subnet"));
+                    subnets_tested += 1;
+                    one_address_tested += usize::from(subnet.is_one_address());
+                    let in_shorter = owners.iter().any(|(other, theirs)| {
+                        other != id
+                            && theirs
+                                .subnets()
+                                .iter()
+                                .any(|n| n.prefix() < subnet.prefix() && n.contains(address))
+                    });
+                    shadowed[2] += usize::from(in_shorter);
+                    shadowed[3] += usize::from(by.is_some_and(|by| by != *id));
+                }
+                for on in held.arrived_on() {
+                    // No selector covers a documentation address.
+                    let source = IpAddr::from([192, 0, 2, 1]);
+                    assert_eq!(table.of(&ask(source, *on)), *id, "{}", at("arrived_on"));
+                }
+            }
+        }
+        assert!(
+            one_address_tested > 0,
+            "no subnet of one address was tested"
+        );
+        assert!(
+            subnets_tested > 64,
+            "the subnets were tested {subnets_tested} times"
+        );
+        assert!(
+            shadowed.iter().all(|count| *count > 0),
+            "each kind of shadowing came up: {shadowed:?}"
+        );
     }
 }
