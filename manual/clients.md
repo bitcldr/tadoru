@@ -298,6 +298,36 @@ text sent again answers 409 `already-refused` until something changes.
 On the machine this needs no token, as for the read. From anywhere else it needs an operator's or
 an administrator's credentials, and a viewer is refused with 403.
 
+To find out whether the server takes a change, without making it, send it to the check:
+
+```bash
+curl -s --unix-socket ./data/run/api.sock -X POST -H 'content-type: text/plain' \
+  -H "if-match: $TAG" --data-binary @clients.toml http://localhost/api/clients/check
+```
+
+The check reads the body by its content type. A JSON object is checked as `PATCH` applies it. Text
+sent as `text/plain` is checked as `PUT` applies the same text. Any other content type is refused
+with 415, so name the type: `PUT` takes text in any type, and the check does not. The body can be up
+to 4 MiB.
+
+The answer is the answer of the save, and nothing is written. A 200 says that the change passes
+every check of its save, with `"unchanged": true` where the save makes no new revision. A refusal
+is the refusal of the save, with the same `file`, `setting` and `line`. The checks that read
+`blocking.toml` run too. A group that names a source that `blocking.toml` does not define is named
+in `clients.toml`, such as `group.kids.sources`. A group gone that a `[[regex]]` rule names is named
+by the rule in `blocking.toml`, such as `regex[0].groups`. For a JSON change, `line` is a line of
+the file that the change makes, not a line of your body. `If-Match` and `Idempotency-Key` are read
+as the save reads them, and the check keeps no record, so the key stays free for the save. A change
+that lands between the check and the save is not covered: send the save with the same `$TAG`, and
+it answers 409 then.
+
+A check waits for the same lock as a save. At most four checks wait at once. Past that, a check
+answers 503 `too-many-changes` at once, so a save keeps at least four places. Send the check again
+in a moment.
+
+An operator or an administrator can check a change, and a viewer is refused with 403. On the
+machine, the server's own user and root check with no token.
+
 ## Reading the name back
 
 The name goes in the query log, in a column beside the address.
