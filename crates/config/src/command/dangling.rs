@@ -4,17 +4,48 @@
 //! Every build before this one dropped such a backslash with no word, so a file that runs can hold
 //! one. The reader of a zone takes it with a warning, and the start, a rollback, a restore and the
 //! recovery of a staged generation read through that reader. A command that brings a new text
-//! meets the check here instead: each `.zone` file that it writes, read by its zone or not yet, by
-//! a lexical pass over its last line that an earlier error does not stop
-//! ([`refuse_dangling_text`]).
+//! meets the checks here instead:
+//!
+//! - each `.zone` file that it writes, read by its zone or not yet, by a lexical pass over its last
+//!   line that an earlier error does not stop ([`refuse_dangling_text`]);
+//! - each `.zone` file that a written file makes its zone read for the first time
+//!   ([`ConfigManager::check_newly_read`]).
 //!
 //! A `.zone` file that the command does not write and that the running generation already reads
 //! keeps its warning, and blocks no edit of another file.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
-use super::{CommandError, Payload};
+use super::{CommandError, ConfigManager, Payload};
+use crate::generation::ConfigGeneration;
 use crate::zones::{Part, Placement};
+
+#[cfg(test)]
+thread_local! {
+    /// Whether this thread skips the check ([`uncheck_dangling`]).
+    static DANGLING_UNCHECKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Skip the check on this thread until [`check_dangling_again`]. A test of what a build before
+/// this check staged reaches that state through a command that the check refuses.
+#[cfg(test)]
+pub(crate) fn uncheck_dangling() {
+    DANGLING_UNCHECKED.with(|unchecked| unchecked.set(true));
+}
+
+/// Check again on this thread, after [`uncheck_dangling`].
+#[cfg(test)]
+pub(crate) fn check_dangling_again() {
+    DANGLING_UNCHECKED.with(|unchecked| unchecked.set(false));
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many zones of the running generation [`ConfigManager::check_newly_read`] read on this
+    /// thread, so a test holds it to one read for each zone.
+    pub(crate) static PARENT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// Each `.zone` file of a zone that `payload` writes, with the zone, the name of the file in the
 /// zone's directory, and its new text: a `ReplaceFile` or a `CreateFile`, alone, in a batch, or in
@@ -59,6 +90,10 @@ fn written_zone_files<'a>(payload: &'a Payload, out: &mut Vec<(zone::ZoneId, Str
 /// (ADR-173 point 3). The file need not be read by its zone: a file that no `$INCLUDE` reads yet is
 /// a new text too. The refusal names the file and the line, under the config root `root`.
 pub(super) fn refuse_dangling_text(payload: &Payload, root: &Path) -> Result<(), CommandError> {
+    #[cfg(test)]
+    if DANGLING_UNCHECKED.with(std::cell::Cell::get) {
+        return Ok(());
+    }
     let mut written = Vec::new();
     written_zone_files(payload, &mut written);
     for (id, file, text) in written {
@@ -68,6 +103,99 @@ pub(super) fn refuse_dangling_text(payload: &Payload, root: &Path) -> Result<(),
         })?;
     }
     Ok(())
+}
+
+impl ConfigManager {
+    /// Refuse a backslash at the very end of a `.zone` file that `payload` makes its zone read for
+    /// the first time, such as through a new `$INCLUDE` line (ADR-173 point 3). `checked` is the
+    /// set that the command makes, and `parent` the record of the running generation.
+    ///
+    /// Only a zone whose `.zone` files the payload writes can read a new file, and the files that
+    /// the payload writes passed [`refuse_dangling_text`]. A file that it does not write has the
+    /// bytes of the running generation, and the backslash at its end comes from those bytes alone.
+    /// So the file is old where the reading of the zone in the running generation warns for it, and
+    /// new otherwise: where that zone is not there, does not read, or no record of the running
+    /// generation does. That reading is made once for each zone, the first time a warning needs
+    /// it, and logs nothing: a zone of 64 files that end so would read and log 63 times otherwise
+    /// (review RBS-002).
+    pub(super) fn check_newly_read(
+        &self,
+        payload: &Payload,
+        checked: &crate::Unserved,
+        parent: Option<&ConfigGeneration>,
+    ) -> Result<(), CommandError> {
+        #[cfg(test)]
+        if DANGLING_UNCHECKED.with(std::cell::Cell::get) {
+            return Ok(());
+        }
+        let mut written = Vec::new();
+        written_zone_files(payload, &mut written);
+        let written: BTreeSet<(zone::ZoneId, String)> = written
+            .into_iter()
+            .map(|(id, file, _)| (id, file))
+            .collect();
+        let root = &self.roots.config.path;
+        for zone in checked.zones.iter() {
+            let id = zone.id();
+            if zone.origin() != zone::Origin::Operator
+                || !written.iter().any(|(written, _)| written == id)
+            {
+                continue;
+            }
+            let mut before: Option<BTreeSet<String>> = None;
+            for warning in zone.warnings() {
+                let zone::ZoneWarning::DanglingEscape { file, line, .. } = warning else {
+                    continue;
+                };
+                if written.contains(&(id.clone(), file.clone())) {
+                    continue;
+                }
+                let before = before.get_or_insert_with(|| self.dangling_before(parent, id));
+                if before.contains(file) {
+                    continue;
+                }
+                let error = zone::ZoneError::Line {
+                    id: id.clone(),
+                    file: file.clone(),
+                    line: *line,
+                    problem: zone::Problem::DanglingEscape,
+                };
+                let path = root.join(crate::zones::DIR).join(id.as_str()).join(file);
+                return Err(CommandError::Invalid(crate::zones::refused(&path, &error)));
+            }
+        }
+        Ok(())
+    }
+
+    /// The files of zone `id` that the reading of the running generation `parent` warns of a
+    /// backslash at their very end for, so that the generation read them. None where the zone is
+    /// not there, does not read, or no record of the generation does.
+    fn dangling_before(
+        &self,
+        parent: Option<&ConfigGeneration>,
+        id: &zone::ZoneId,
+    ) -> BTreeSet<String> {
+        #[cfg(test)]
+        PARENT_READS.with(|reads| reads.set(reads.get() + 1));
+        let root = &self.roots.config.path;
+        let Some(files) = parent.and_then(|parent| self.zone_files_in(parent, id).ok()) else {
+            return BTreeSet::new();
+        };
+        let Ok(parts) = crate::zones::parts_in_set(root, &files, id) else {
+            return BTreeSet::new();
+        };
+        let Ok(before) = crate::zones::one_quietly(root, id, &parts) else {
+            return BTreeSet::new();
+        };
+        before
+            .warnings()
+            .iter()
+            .filter_map(|warning| match warning {
+                zone::ZoneWarning::DanglingEscape { file, .. } => Some(file.clone()),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]

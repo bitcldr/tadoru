@@ -869,8 +869,9 @@ Write the records of that file in place of the line. For a zone from BIND,
 ## A backslash at the end of a zone file
 
 A backslash escapes the character after it. At the very end of a `.zone` file, with no line end
-after it, it escapes nothing. A new text of a `.zone` file that ends so is refused, in an edit and in
-a thaw. The refusal names the file and the line, and the last good configuration keeps serving:
+after it, it escapes nothing. A new text of a `.zone` file that ends so is refused. That is an edit,
+a thaw, and a file that a new `$INCLUDE` line reads for the first time. The refusal names the file
+and the line, and the last good configuration keeps serving:
 
 ```
 tadoru config: ./data/config/zones/home/records.zone, line 12: the file ends in a backslash that escapes nothing. Remove it if it was not meant, or write "" for an empty word or \\ for a backslash

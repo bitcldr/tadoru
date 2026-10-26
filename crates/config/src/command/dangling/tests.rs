@@ -1,9 +1,12 @@
 //! Tests of the refusal of a backslash at the very end of a new text of a zone file (ADR-173).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use super::super::tests::{command, manager, replace};
-use super::super::{CheckedChange, CommandError, ConfigManager, Payload};
+use super::super::tests::{command, manager, replace, roots_of};
+use super::super::{
+    CRASH_BEFORE, CheckedChange, CommandError, ConfigManager, CrashBefore, Payload,
+};
+use super::{PARENT_READS, check_dangling_again, uncheck_dangling};
 
 /// The `zone.toml` of `static-test`, a zone with no update rule, so a hand edit of it is taken.
 const META: &str = "name = \"static.test\"\nkind = \"primary\"\n";
@@ -181,6 +184,136 @@ fn the_same_text_again_is_refused_and_not_unchanged() {
     ));
 }
 
+/// A file that the command does not write and that the zone already reads keeps its warning, and
+/// blocks no edit of another file of the zone or of the set (BSP-003, BSP-004). A new text of that
+/// file that keeps the backslash is refused.
+#[test]
+fn an_edit_of_a_zone_keeps_the_warning_of_a_file_that_it_does_not_write() {
+    let ended = "plug IN A 192.0.2.7\nnote IN TXT a\\";
+    let (_dir, manager) = adopted(&[
+        ("records.zone", &records("$INCLUDE a.zone\n")),
+        ("a.zone", ended),
+    ]);
+    let edit = replace(
+        &zone_file("records.zone"),
+        &records("$INCLUDE a.zone\nwww IN A 192.0.2.9\n"),
+    );
+    let edited = manager
+        .submit(command("edit", edit), 200)
+        .expect("an edit of another file of the zone");
+    assert_eq!(
+        warned(&manager, edited.revision),
+        [(String::from("a.zone"), 2)]
+    );
+    let meta = format!("{META}# kept by hand\n");
+    let edited = manager
+        .submit(
+            command("meta", replace(&zone_file("zone.toml"), &meta)),
+            210,
+        )
+        .expect("an edit of zone.toml");
+    assert_eq!(
+        warned(&manager, edited.revision),
+        [(String::from("a.zone"), 2)]
+    );
+    let set = Payload::Set {
+        path: PathBuf::from("server.toml"),
+        setting: "max_retries".into(),
+        value: "5".into(),
+    };
+    let edited = manager
+        .submit(command("set", set), 220)
+        .expect("an edit of server.toml");
+    assert_eq!(
+        warned(&manager, edited.revision),
+        [(String::from("a.zone"), 2)]
+    );
+
+    let kept = format!("www2 IN A 192.0.2.10\n{ended}");
+    let refused = manager.submit(command("kept", replace(&zone_file("a.zone"), &kept)), 230);
+    refused_at(&manager, refused, "a.zone", 3);
+}
+
+/// A file that a written file makes the zone read for the first time is a new text, though the
+/// command does not write it: a new `$INCLUDE` line reads it (BSP-003). The same edit with the
+/// file mended in one batch passes.
+#[test]
+fn a_file_that_an_edit_makes_the_zone_read_is_refused() {
+    let (_dir, manager) = adopted(&[
+        ("records.zone", &records("")),
+        ("a.zone", "note IN TXT a\\"),
+    ]);
+    assert_eq!(warned(&manager, 1), [], "no line reads a.zone yet");
+    let included = || replace(&zone_file("records.zone"), &records("$INCLUDE a.zone\n"));
+    let refused = manager.submit(command("include", included()), 200);
+    refused_at(&manager, refused, "a.zone", 1);
+    let dry = manager
+        .check(&command("include-dry", included()), true, 200)
+        .outcome;
+    refused_at(&manager, dry, "a.zone", 1);
+    let mended = Payload::Batch(vec![
+        included(),
+        replace(&zone_file("a.zone"), "note IN TXT a\n"),
+    ]);
+    manager
+        .submit(command("mended", mended), 210)
+        .expect("the include with the file mended");
+}
+
+/// An edit of a zone reads the zone of the running generation once, though three files that it
+/// does not write end in such a backslash, and that reading logs nothing: the edit logs as much
+/// with the check as without it. An edit that writes no `.zone` file reads none (review RBS-002 and
+/// RBSA-002).
+#[test]
+fn an_edit_reads_the_running_zone_once_and_logs_nothing_of_it() {
+    let includes = "$INCLUDE a.zone\n$INCLUDE b.zone\n$INCLUDE c.zone\n";
+    let (_dir, manager) = adopted(&[
+        ("records.zone", &records(includes)),
+        ("a.zone", "a IN TXT a\\"),
+        ("b.zone", "b IN TXT b\\"),
+        ("c.zone", "c IN TXT c\\"),
+    ]);
+    assert_eq!(warned(&manager, 1).len(), 3);
+    let reads = || PARENT_READS.with(std::cell::Cell::get);
+    let edit = |name: &str, host: &str| {
+        let text = records(&format!("{includes}{host} IN A 192.0.2.9\n"));
+        command(name, replace(&zone_file("records.zone"), &text))
+    };
+    let warnings_of_a = |logged: &str| logged.matches("the file a.zone ends on line 1").count();
+
+    uncheck_dangling();
+    let unchecked = crate::zones::tests::logged(|| {
+        manager.submit(edit("edit-1", "www"), 200).expect("an edit");
+    });
+    check_dangling_again();
+    let before = reads();
+    let checked = crate::zones::tests::logged(|| {
+        manager
+            .submit(edit("edit-2", "www2"), 210)
+            .expect("an edit");
+    });
+    assert_eq!(reads() - before, 1, "one read of the running zone");
+    assert!(
+        warnings_of_a(&unchecked) > 0,
+        "the control logs: {unchecked}"
+    );
+    assert_eq!(
+        warnings_of_a(&checked),
+        warnings_of_a(&unchecked),
+        "{checked}"
+    );
+
+    let set = Payload::Set {
+        path: PathBuf::from("server.toml"),
+        setting: "max_retries".into(),
+        value: "5".into(),
+    };
+    manager
+        .submit(command("set", set), 220)
+        .expect("an edit of server.toml");
+    assert_eq!(reads() - before, 1, "no read for an edit of no .zone file");
+}
+
 /// The `records.zone` of a static stub is a `.zone` file, and a new text of it is refused too.
 #[test]
 fn a_new_text_of_a_static_stub_is_refused() {
@@ -208,6 +341,79 @@ fn a_new_text_of_a_static_stub_is_refused() {
     manager
         .submit(command("stub-2", stub(format!("{text}\n"))), 110)
         .expect("a stub with a line end");
+}
+
+/// A generation that a build before this check staged with such a file activates at the recovery
+/// of a start, with the warning: a start never refuses it (BSP-004). The check is off while it is
+/// staged, as no such check ran in that build.
+#[test]
+fn a_staged_generation_of_an_older_build_activates_with_the_warning() {
+    let (dir, manager) = adopted(&[("records.zone", &records(""))]);
+    uncheck_dangling();
+    CRASH_BEFORE.with(|crash| crash.set(Some(CrashBefore::Flip)));
+    let ended = replace(&zone_file("records.zone"), &records("note IN TXT a\\"));
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        manager.submit(command("older", ended), 200)
+    }));
+    CRASH_BEFORE.with(|crash| crash.set(None));
+    check_dangling_again();
+    assert!(crashed.is_err(), "the crash came");
+    assert_eq!(
+        manager.generations.current().unwrap(),
+        Some(1),
+        "staged, not active"
+    );
+    drop(manager);
+
+    let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
+    manager.recover(300).unwrap();
+    let active = manager.generations.current().unwrap().expect("a revision");
+    assert_ne!(active, 1, "the recovery activated the staged revision");
+    assert_eq!(
+        warned(&manager, active),
+        [(String::from("records.zone"), 5)]
+    );
+}
+
+/// The files of an archive with such a file pass the check of a restore, as the generation that
+/// the restore makes active and as a generation of its history (BSP-004).
+#[test]
+fn the_check_of_a_restore_takes_such_a_file() {
+    let ended = records("note IN TXT a\\");
+    let meta = zone_file("zone.toml");
+    let records_path = zone_file("records.zone");
+    let pairs = [
+        ("node.toml", crate::ConfigFile::Node.default_text()),
+        ("server.toml", crate::ConfigFile::Server.default_text()),
+        (meta.as_str(), META),
+        (records_path.as_str(), ended.as_str()),
+    ];
+    let root = Path::new("/restored");
+    crate::check_set(root, &pairs).expect("the active generation of an archive");
+    crate::check_set_of_history(root, &pairs).expect("a generation of its history");
+}
+
+/// A rollback to a generation that holds such a file is taken, and the zone keeps its warning
+/// (BSP-004, BSP-006). The edit before it mends the file, with the same records and serial, so
+/// the rollback writes the file back as it was.
+#[test]
+fn a_rollback_to_such_a_file_is_taken() {
+    let ended = records("note IN TXT a\\");
+    let (_dir, manager) = adopted(&[("records.zone", &ended)]);
+    let mend = replace(&zone_file("records.zone"), &records("note IN TXT a\n"));
+    manager
+        .submit(command("mend", mend), 200)
+        .expect("the mended file");
+    let back = manager
+        .submit(command("back", Payload::Rollback { to: 1 }), 210)
+        .expect("a rollback to the first revision");
+    assert_eq!(
+        warned(&manager, back.revision),
+        [(String::from("records.zone"), 5)]
+    );
+    let files = manager.files_of(back.revision).unwrap();
+    let path = PathBuf::from(zone_file("records.zone"));
+    assert_eq!(files[&path].0, ended.as_bytes());
 }
 
 /// A thaw takes the files of a frozen zone from the config root, and a new text of its
