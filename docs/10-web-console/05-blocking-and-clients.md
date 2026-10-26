@@ -272,21 +272,30 @@ can be `refresh`, and `/api/blocking/sources/refresh` then reads as a route abou
 
 1. It takes the pass guard with `try_hold`, once, for the whole run. A pass that runs already, of
    the timer or of a refresh of one source, answers `Busy`. The timer waits for the guard with
-   `hold`, so it cannot start a pass in the middle of the run.
+   `hold`, so it cannot start a pass in the middle of the run. It takes the guard before it reads
+   the revision and the sources, so after the wait it sweeps the revision that runs then. A waiter
+   in `hold` gets the guard before a later `try_hold`, so a run asked for as the last one ends
+   answers `Busy`, and the timer goes first.
 2. It reads the ids of the sources from one snapshot, in the order of `blocking.toml`.
-3. It runs `pass_once` for each id, one after the other, as the sweep does. Each `pass_once` takes
+3. It runs the pass of one source for each id, one after the other, as the sweep does. Each takes
    its own snapshot, as today. A source that fails does not stop the run, and its record says what
    happened. Each source gets one of these outcomes:
    - `ran`: the pass ran, with its record.
    - `superseded`: the id, the inputs, the origin or the limits of that source changed while its
      pass ran, so nothing was kept for it. The run goes on with the next source.
-   - `removed`: the running revision no longer names the id (`Refreshed::Unknown`). The run goes on.
+   - `removed`: the running revision no longer names the id (`Refreshed::Unknown`), before its
+     pass or during it. The run goes on.
+
+   So a source whose settings change before its turn runs under the new settings, and one whose
+   settings change during its pass is `superseded`. Two sources with the same body are named as
+   such in their records, as in a sweep, because every body of the run is fresh.
 4. A source that the revision gains during the run is not read. The timer reads it.
 5. It moves no due time, the same as `one`. A refresh that somebody asks for is extra.
 
 The run owns its permit inside a task of its own, as `one` does. So a caller that goes away does not
 stop a run in the middle of a publish. A panic inside the run ends that task, and the route answers
-`pass-failed`.
+`pass-failed`. The sources before the panic keep what their passes did, and
+`GET /api/blocking/sources` shows them.
 
 - **Request:** no body. `x-csrf-token` with a session cookie. No `If-Match`: the run reads the
   sources of the revision that runs.
@@ -468,7 +477,7 @@ the route too. Each task compiles and passes the full checks on its own.
 - [x] A refresh pass runs in a task of its own that holds the refresh permit, so a caller that goes
       away or a pass that panics frees it, and the timer takes the permit before it reads the
       revision. A refresh of one source keeps its behavior.
-- [ ] `Refresher::all`, with the timer held off for the whole run and each of the three outcomes.
+- [x] `Refresher::all`, with the timer held off for the whole run and each of the three outcomes.
 - [ ] `POST /api/blocking/refresh`, `RefreshAll` and `SourceRun`. `manual/blocking.md`. (#338)
 - [ ] `judged` in place of `hit_of`, with no change of behavior: every test of the blocking test
       passes unchanged.
