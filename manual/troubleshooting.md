@@ -914,7 +914,10 @@ zone home: the file records.zone has a backslash right before a CRLF line end on
 ```
 
 Delete the backslash where it is a typing mistake. Write `\013` where the word must keep the CR. A
-static stub gives the same warning about its `records.zone`.
+static stub gives the same warning about its `records.zone`. Where the server writes the file
+itself, as a checkpoint, a freeze that checkpoints the zone and a rollback that moves the serial
+do, it writes each such backslash as `\013` and keeps the rest of the file, so the warning goes. A
+freeze of a zone with no update since its last checkpoint writes no file, and the warning stays.
 
 ## A record type that a zone file refuses
 

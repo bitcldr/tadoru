@@ -654,21 +654,67 @@ fn as_the_rewrite_reads(input: &[u8]) -> Option<(String, Zone, zone::Document)> 
     Some((text, zone, document))
 }
 
-/// Mirrors the cheap check of `zone_rewrite`: a change of nothing gives the text back byte for
-/// byte, or `Canonical` for a text that ends in a backslash that escapes nothing.
+/// Mirrors the cheap check of `zone_rewrite` on the input `bytes`, named `name`: a change of nothing
+/// gives the text back byte for byte, or `Canonical` for a text that ends in a backslash that
+/// escapes nothing. A text with a backslash right before a CRLF line end comes back with each such
+/// backslash written as `\013`: three bytes longer for each, the same records, and no such warning
+/// (ADR-174). Gives the count of such lines, or `None` where the input reads as no zone.
+fn gives_its_text_back(name: &str, bytes: &[u8]) -> Option<usize> {
+    let (text, zone, document) = as_the_rewrite_reads(bytes)?;
+    let escapes = text.bytes().rev().take_while(|byte| *byte == b'\\').count() % 2 == 1;
+    let crlf = zone.warnings().iter().find_map(|warning| match warning {
+        zone::ZoneWarning::EscapedCrlf { lines, .. } => Some(*lines),
+        _ => None,
+    });
+    let again = document.apply(&zone::Change::default());
+    match (escapes, crlf) {
+        (true, _) => assert_eq!(again, Err(zone::Rewrite::Canonical), "{name}"),
+        (false, None) => assert_eq!(again.as_deref(), Ok(text.as_str()), "{name}"),
+        (false, Some(lines)) => {
+            let again = again.unwrap_or_else(|_| panic!("{name}: no text"));
+            assert_eq!(again.len(), text.len() + 3 * lines, "{name}");
+            let id = ZoneId::new("fuzzed").expect("an id this test writes");
+            let apex = Name::from_text("home.arpa").expect("an apex this test writes");
+            let read = Zone::read(id, apex, &again).expect("the text reads back");
+            let warned = read
+                .warnings()
+                .iter()
+                .any(|warning| matches!(warning, zone::ZoneWarning::EscapedCrlf { .. }));
+            assert!(!warned, "{name}: {:?}", read.warnings());
+            // The records as a set: a zone gives them in no fixed order.
+            let held = |zone: &Zone| {
+                let mut all: Vec<String> =
+                    zone.holds().map(|record| format!("{record:?}")).collect();
+                all.sort();
+                all
+            };
+            assert_eq!(held(&read), held(&zone), "{name}");
+        }
+    }
+    Some(crlf.unwrap_or(0))
+}
+
 #[test]
 fn every_rewrite_input_gives_its_text_back() {
     for (name, bytes) in inputs("zone_rewrite") {
-        let Some((text, _, document)) = as_the_rewrite_reads(&bytes) else {
-            continue;
-        };
-        let escapes = text.bytes().rev().take_while(|byte| *byte == b'\\').count() % 2 == 1;
-        let again = document.apply(&zone::Change::default());
-        match escapes {
-            true => assert_eq!(again, Err(zone::Rewrite::Canonical), "{name}"),
-            false => assert_eq!(again.as_deref(), Ok(text.as_str()), "{name}"),
-        }
+        gives_its_text_back(&name, &bytes);
     }
+}
+
+/// No regression input of `zone_rewrite` holds a backslash right before a CRLF line end, so the
+/// arm of the replay for one runs here, on the seed `escaped-crlf` of the target, which holds two
+/// (review RECA-008).
+#[test]
+fn a_rewrite_seed_with_a_backslash_before_a_crlf_line_end_gives_its_text_back() {
+    let path = regressions_root()
+        .parent()
+        .expect("the directory of the fuzz targets")
+        .join("seeds")
+        .join("zone_rewrite")
+        .join("escaped-crlf");
+    let bytes =
+        std::fs::read(&path).unwrap_or_else(|error| panic!("reading {}: {error}", path.display()));
+    assert_eq!(gives_its_text_back("escaped-crlf", &bytes), Some(2));
 }
 
 /// The NS record at the apex has a comment with no mark whose later word starts `;refreshed=`. A

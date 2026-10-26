@@ -2396,7 +2396,7 @@ as for the other `zone` commands.
       warning (ADR-174 points 1 and 2). No text is refused for it yet, and the words do not say so.
       Tests, two lines of a stub among them. `manual/zones.md` and `manual/troubleshooting.md` name
       the warning. Found by the plan of ADR-173 (its Q8).
-- [ ] `Document::apply` writes the backslash of each such escape as `\013`, in place, in the text
+- [x] `Document::apply` writes the backslash of each such escape as `\013`, in place, in the text
       that it builds, so a checkpoint, a freeze that checkpoints the zone and the serial move of a
       rollback keep the comments and the layout and the bytes of the records, and the warning goes
       (ADR-174 point 5, review ECP-001). A freeze with no update past the base of its journal
