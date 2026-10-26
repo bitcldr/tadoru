@@ -143,6 +143,11 @@ function savedDraft(draft: Draft, body: SettingsBody, revision: number, rules: R
     Object.entries(body).map(([key, value]) => [key, value === null ? (rules.get(key)?.initial ?? null) : value]),
   )
   let next: Draft = { ...newDraft({ ...draft.base, ...saved }, undefined), revision }
-  for (const [key, input] of Object.entries(draft.edits)) next = editDraft(next, key, input)
+  for (const [key, input] of Object.entries(draft.edits)) {
+    // A null that the body sent is saved. Its base is now the default, so
+    // the null would stay as a change of its own.
+    if (input === null && body[key] === null) continue
+    next = editDraft(next, key, input)
+  }
   return next
 }
