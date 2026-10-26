@@ -497,6 +497,9 @@ group. The lines of the review are keys of `settings.list`, in `05-blocking-sett
       lines and gives no conflict, and that "Take the list of revision N" gives the entries the keys
       of the new read. Move the words of the edits into "Words on the screen". Update
       `manual/blocklists.md`. About 400 lines.
+- [ ] Show the `file` and the `setting` of a refusal in the review, such as `clients.toml` and
+      `group.kids.sources`. Then a user who removes a source sees which group still names it.
+      The `detail` of the server names no group. About 50 lines.
 
 ## Testing
 

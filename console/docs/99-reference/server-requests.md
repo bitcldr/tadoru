@@ -13,7 +13,7 @@ maintainer decides where each request goes there. This file only tracks what the
 | What each revision changed: History uses it, and waits for the release     | C8      | The What column of the History page   |
 | What a rollback changes: History uses it, and waits for the release        | C8      | The question of a History rollback    |
 | Paging of the account history: the page uses it, and waits for the release | E14     | The Accounts page                     |
-| Reads and writes of `blocking.toml` and `clients.toml`                     | C1, C11 | The blocklists and devices pages      |
+| Reads and writes of `clients.toml`                                         | C1, C11 | The devices page                      |
 | A route that refreshes every blocklist source in one request (ADR-021)     | none    | Refresh all of the blocklists page    |
 | The addresses that pick each device, in `GET /api/clients`                 | none    | A link from a device to the query log |
 | Query log filters by name, type, response and group, and a cursor          | D4, D5  | The query log                         |
@@ -33,7 +33,6 @@ maintainer decides where each request goes there. This file only tracks what the
 | The current hour in `GET /api/stats/hourly` and `GET /api/stats/top`       | none    | The overview                          |
 | A comment, an expiry time and a replace flag of a record (11.01)           | none    | Phase 06                              |
 | An upload of a list file (11.02)                                           | C10     | The Blocklists page                   |
-| A dry run of `blocking.toml`: `POST /api/blocking/check` (10.05)           | none    | The review of the blocking screens    |
 | An add or a removal of one `[[block]]` or `[[allow]]` name, by its name    | none    | The Rules page and the query log      |
 | The place of an entry, such as `source[2].url`, in each of its refusals    | none    | The three blocking screens            |
 | The keys of the read schema `Blocking` marked `required`                   | none    | The blocking screens                  |
@@ -99,8 +98,8 @@ The blocklists page and the devices page are read-only. The server has no form r
 `blocking.toml` (C1) or of `clients.toml` (C11). So the console cannot add a source or a rule, and
 it cannot name a device or change a group (ADR-007). The edit controls come in the release of the
 server that writes these files. Note: the server now reads and writes `blocking.toml` with
-`GET` and `PATCH /api/blocking`, and three screens use it (ADR-040). The row of C1 and C11 keeps
-`clients.toml` after the release.
+`GET` and `PATCH /api/blocking`, and three screens use it (ADR-040). So the row of C1 and C11 now
+names `clients.toml` alone.
 
 The live check of 2026-10-25 against `PATCH /api/blocking` found these facts:
 

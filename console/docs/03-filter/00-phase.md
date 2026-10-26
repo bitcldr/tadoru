@@ -10,7 +10,7 @@ operator changes the blocklists, the rules and the settings of `blocking.toml`.
 - [x] The blocklists page shows each source and its state, refreshes one, and accepts held content.
 - [x] The user can turn blocking off for a time, and sees the time at which it turns on again.
 - [x] The devices page shows each device, its name and its group.
-- [ ] An operator changes the blocklists, the rules and the settings of `blocking.toml`, after a
+- [x] An operator changes the blocklists, the rules and the settings of `blocking.toml`, after a
       review, and sees a conflict.
 
 ## Features
