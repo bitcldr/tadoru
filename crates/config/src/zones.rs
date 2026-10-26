@@ -541,7 +541,27 @@ fn spelled_exactly(parent: &Path, name: &str) -> Result<bool, ConfigError> {
 
 /// One zone, from the text of its files.
 pub(crate) fn one(root: &Path, id: &ZoneId, parts: &Parts<'_>) -> Result<Zone, ConfigError> {
-    one_read(root, id, parts, false).map(|(zone, _)| zone)
+    one_read(root, id, parts, false, Logging::Warn).map(|(zone, _)| zone)
+}
+
+/// [`one`], with no warning in the log: for a comparison with the zone of the running generation,
+/// whose reading logged its warnings when it ran. Review RBSA-002 found an edit that logged each
+/// old warning again.
+pub(crate) fn one_quietly(
+    root: &Path,
+    id: &ZoneId,
+    parts: &Parts<'_>,
+) -> Result<Zone, ConfigError> {
+    one_read(root, id, parts, false, Logging::Quiet).map(|(zone, _)| zone)
+}
+
+/// Whether a read of a zone logs its warnings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Logging {
+    /// The read is for the server, so the operator learns what the zone does not do.
+    Warn,
+    /// The read compares, and another read logged the warnings already.
+    Quiet,
 }
 
 /// [`one`], with the [`zone::Document`] of its `records.zone` beside it, for the checkpoint of a
@@ -551,7 +571,7 @@ pub(crate) fn document_of(
     id: &ZoneId,
     parts: &Parts<'_>,
 ) -> Result<(Zone, zone::Document), ConfigError> {
-    let (zone, document) = one_read(root, id, parts, true)?;
+    let (zone, document) = one_read(root, id, parts, true, Logging::Warn)?;
     let records_path = root.join(DIR).join(id.as_str()).join(RECORDS);
     let document = document.ok_or_else(|| {
         ConfigError::invalid(&records_path, "zones", "gave no document of its text")
@@ -566,8 +586,9 @@ fn one_read(
     id: &ZoneId,
     parts: &Parts<'_>,
     document: bool,
+    logging: Logging,
 ) -> Result<(Zone, Option<zone::Document>), ConfigError> {
-    match read_entry(root, id, parts, document)? {
+    match read_entry(root, id, parts, document, logging)? {
         Entry::Zone(read) => Ok(*read),
         Entry::Stub(..) => Err(stub_refusal(&root.join(DIR).join(id.as_str()).join(META))),
     }
@@ -586,6 +607,7 @@ fn read_entry(
     id: &ZoneId,
     parts: &Parts<'_>,
     document: bool,
+    logging: Logging,
 ) -> Result<Entry, ConfigError> {
     let directory = root.join(DIR).join(id.as_str());
     let meta_path = directory.join(META);
@@ -668,7 +690,7 @@ fn read_entry(
             (StubSource::Static, Some(records)) => {
                 let read = zone::StubServers::read(checked.apex(), records)
                     .map_err(|error| stub_refused(&records_path, &error))?;
-                for warning in read.warnings() {
+                for warning in read.warnings().iter().filter(|_| logging == Logging::Warn) {
                     tracing::warn!(path = %records_path.display(), "{warning}");
                 }
                 zone::StubSource::Static(read)
@@ -718,7 +740,7 @@ fn read_entry(
         .with_enabled(checked.enabled())
         .with_overrides(overrides);
     // The zone is served, and the operator learns what it does not do.
-    for warning in zone.warnings() {
+    for warning in zone.warnings().iter().filter(|_| logging == Logging::Warn) {
         tracing::warn!(path = %records_path.display(), "{warning}");
     }
     Ok(Entry::Zone(Box::new((zone, document))))
@@ -738,7 +760,7 @@ pub fn stubs_in(
         if !is_a_stub(root, id, parts)? {
             continue;
         }
-        if let Entry::Stub(stub, rule) = read_entry(root, id, parts, false)? {
+        if let Entry::Stub(stub, rule) = read_entry(root, id, parts, false, Logging::Warn)? {
             stubs.push(stub);
             rules.push(rule);
         }
@@ -1512,7 +1534,7 @@ pub fn check_one(directory: &Path) -> Result<(), ConfigError> {
         .parent()
         .and_then(Path::parent)
         .unwrap_or(Path::new(""));
-    let Entry::Zone(read) = read_entry(root, &id, &parts, false)? else {
+    let Entry::Zone(read) = read_entry(root, &id, &parts, false, Logging::Warn)? else {
         // A stub zone, read and checked with its servers. It holds no records to check.
         return Ok(());
     };
@@ -2172,6 +2194,31 @@ pub(crate) mod tests {
         assert!(logged.contains("WARN"), "{logged}");
         assert!(logged.contains("ns.lab.home.arpa."), "{logged}");
         assert!(logged.contains(RECORDS), "{logged} names the file");
+    }
+
+    /// The quiet read of a zone gives the zone with its warnings and logs none of them, where the
+    /// read for the server logs each (review RBSA-002).
+    #[test]
+    fn a_quiet_read_logs_no_warning() {
+        let records = format!("{RECORDS_TEXT}note IN TXT a\\");
+        let mut parts = BTreeMap::new();
+        for (path, text) in [
+            (format!("{DIR}/home-arpa/{META}"), META_TEXT),
+            (format!("{DIR}/home-arpa/{RECORDS}"), records.as_str()),
+        ] {
+            collect(Path::new(&path), text, &mut parts).expect("a file of a zone");
+        }
+        let id = ZoneId::new("home-arpa").expect("an id");
+        let parts = &parts[&id];
+        let mut quiet = None;
+        let logged_quietly = logged(|| quiet = Some(one_quietly(Path::new(""), &id, parts)));
+        let warnings = quiet.expect("a read").expect("a zone").warnings().len();
+        assert_eq!(warnings, 1);
+        assert!(!logged_quietly.contains("WARN"), "{logged_quietly}");
+        let logged_aloud = logged(|| {
+            one(Path::new(""), &id, parts).expect("a zone");
+        });
+        assert!(logged_aloud.contains("ends on line 6"), "{logged_aloud}");
     }
 
     /// A stub is read once where a set is read, so a warning of its servers is logged once

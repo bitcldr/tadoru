@@ -2371,7 +2371,7 @@ as for the other `zone` commands.
       every answer of no change and in every dry run, so the same text again is refused too
       (ADR-173 points 3 and 4). Tests of each, and of a file that no `$INCLUDE` reads.
       `manual/troubleshooting.md` names the refusal.
-- [ ] The write path refuses such a backslash in a file that a written file makes the zone read for
+- [x] The write path refuses such a backslash in a file that a written file makes the zone read for
       the first time, as a new `$INCLUDE` line does. A file that the zone already reads keeps its
       warning, and blocks no edit of another file. A start, the recovery of a staged generation, a
       rollback, a restore and a first boot take such a file with the warning (ADR-173 points 3 and
