@@ -2525,6 +2525,53 @@ pub(crate) mod tests {
         );
     }
 
+    /// `tadoru config validate` of a zone directory refuses a backslash right before a CRLF line end
+    /// in any of its `.zone` files, read by the zone or not, as the text that a command brings
+    /// (ADR-174 point 4). The same file with `\013` passes.
+    #[test]
+    fn check_one_refuses_a_backslash_before_a_crlf_line_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let directory = dir.path().join(DIR).join("home");
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join(META), META_TEXT).unwrap();
+        std::fs::write(directory.join(RECORDS), RECORDS_TEXT).unwrap();
+        std::fs::write(directory.join("spare.zone"), "spare IN TXT a\\\r\n").unwrap();
+        let refused = check_one(&directory).expect_err("a file that no line reads");
+        assert_eq!(
+            (refused.file, refused.line, refused.problem.as_str()),
+            (
+                directory.join("spare.zone"),
+                Some(1),
+                "a backslash escapes the end of the line"
+            )
+        );
+        std::fs::write(directory.join("spare.zone"), "spare IN TXT a\\013\r\n").unwrap();
+        check_one(&directory).expect("a decimal escape");
+        // A backslash before an LF too, at the first line of either line end (review REC-001).
+        let both = "ok IN A 192.0.2.8\nspare IN TXT a\\\nmore IN TXT b\\\r\n";
+        std::fs::write(directory.join("spare.zone"), both).unwrap();
+        let refused = check_one(&directory).expect_err("both line ends");
+        assert_eq!(
+            (refused.file, refused.line),
+            (directory.join("spare.zone"), Some(2))
+        );
+        // A `records.zone` that the zone reads, with the CRLF case on line 6 and an LF case on line
+        // 7: the reader would refuse line 7, so the check comes first and names line 6 (review
+        // RECC-001).
+        std::fs::remove_file(directory.join("spare.zone")).unwrap();
+        let read = format!("{RECORDS_TEXT}note IN TXT a\\\r\nmore IN TXT b\\\n");
+        std::fs::write(directory.join(RECORDS), read).unwrap();
+        let refused = check_one(&directory).expect_err("both line ends in the read file");
+        assert_eq!(
+            (refused.file, refused.line, refused.problem.as_str()),
+            (
+                directory.join(RECORDS),
+                Some(6),
+                "a backslash escapes the end of the line"
+            )
+        );
+    }
+
     #[test]
     fn a_zone_with_no_name_is_refused() {
         let refused = set(&[

@@ -11501,6 +11501,30 @@ mod tests {
         assert_eq!(manager.generations().current().unwrap(), Some(2));
     }
 
+    /// `config apply` of a `.zone` file names the first line that ends in a backslash right before
+    /// its line end, an LF or a CRLF, in the order of the lines, before its own test of no change:
+    /// one fix at a time, in order (ADR-174 point 3, review REC-001).
+    #[test]
+    fn apply_names_the_first_line_of_either_line_end() {
+        let (dir, roots) = adopted_with_zone(ZONE);
+        let as_file = Some("zones/home-arpa/records.zone");
+        let both = format!("{ZONE}a IN TXT b\\\nc IN TXT d\\\r\n");
+        let file = zone_file(&dir, "records.zone", &both);
+        let refused = apply(&roots, &file, as_file).expect_err("both line ends");
+        assert_eq!(
+            refused,
+            "zones/home-arpa/records.zone, line 7: a backslash escapes the end of the line"
+        );
+        std::fs::write(&file, format!("{ZONE}a IN TXT b\nc IN TXT d\\\r\n")).unwrap();
+        let refused = apply(&roots, &file, as_file).expect_err("the CRLF line end");
+        assert_eq!(
+            refused,
+            "zones/home-arpa/records.zone, line 8: a backslash escapes the end of the line"
+        );
+        let manager = open(&roots).unwrap();
+        assert_eq!(manager.generations().current().unwrap(), Some(1));
+    }
+
     /// `zone import --replace` with the server stopped checks the text before its answer of no
     /// change, so the text that runs, which ends in such a backslash, is refused (review RBSA-003,
     /// ADR-173 point 6).

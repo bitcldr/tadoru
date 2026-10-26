@@ -2415,7 +2415,7 @@ as for the other `zone` commands.
       refusal, of a file that an edit makes the zone read, of a file kept beside an edit of
       another, and of the thaw with the bump and without it. `manual/troubleshooting.md` and
       `manual/cli.md` say each.
-- [ ] The tests of ADR-173 run on a text with a backslash right before a CRLF line end too: a
+- [x] The tests of ADR-173 run on a text with a backslash right before a CRLF line end too: a
       written file, a file that no `$INCLUDE` reads, an earlier error, a file with both line ends,
       the same text again by each shortcut, a staged generation of an older build, a rollback, a
       restore, `check_file`, the import, `config validate` and `tadoru config apply` (ADR-174 point
