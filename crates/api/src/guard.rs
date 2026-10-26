@@ -296,7 +296,7 @@ pub const ROUTES: &[Route] = &[
     read("/api/zones/{id}", Needs::Viewer, true),
     read("/api/zones/{id}/records", Needs::Viewer, true),
     read("/api/zones/{id}/export", Needs::Viewer, true),
-    read("/api/clients", Needs::Viewer, false),
+    read("/api/clients", Needs::Viewer, true),
     read("/api/queries", Needs::Viewer, false),
     read("/api/stats/hourly", Needs::Viewer, false),
     read("/api/stats/top", Needs::Viewer, false),

@@ -446,7 +446,7 @@ Role: any role. On the socket, the server's own uid or root needs no credential.
 | --- | --- | --- |
 | 200 | [`Blocking`](#schema-blocking) as `application/json` | The blocking settings and lists that are running. Every setting is present in an answer, with `null` where no one value applies: the addresses of the `address` mode, and the numbers that each source takes from the gate. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag, and empty text where the running generation has no `blocking.toml`. Carries `etag`. |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Asked for the text, and reading the generation failed |
 
@@ -540,7 +540,7 @@ Role: `operator` or `admin`. On the socket, the server's own uid or root needs n
 | --- | --- | --- |
 | 200 | [`Applied`](#schema-applied) as `application/json` | Applied, with the revision it became |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused |
@@ -582,7 +582,7 @@ Role: `operator` or `admin`. On the socket, the server's own uid or root needs n
 | --- | --- | --- |
 | 200 | [`Applied`](#schema-applied) as `application/json` | Applied, with the revision it became |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused (`already-refused`), by its key or as the same text sent again without a key, or a key that names a change of the records of a zone |
@@ -1232,21 +1232,26 @@ curl -s -X POST --unix-socket $S -H "$A" \
 
 ### GET /api/clients
 
-The clients and the groups the server is running.
+The clients and the groups the server is running, and `clients.toml`.
 
-Role: any role. This is policy rather than content: it says which machines a name is grouped
-with, and no query, no name and no address of a query.
+Two answers, and `Accept` picks one, the same as `/api/server`. Both read the file of the
+running revision from the disk, so a copy of `clients.toml` that is damaged fails both.
 
-A caller needs a credential here. The socket alone does not admit a reader.
+Role: any role. On the socket, the server's own uid or root needs no credential. Any
+role sees the addresses, the subnets and the listening addresses that pick each client, in the
+lists and in `file`. It is policy rather than content: no query and no address that asked.
 
-This takes no parameters and no body.
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| header | `accept` | string | no | `text/plain` answers with the file's own text, comments and all, which is what `PUT` takes back. Anything else answers with the policy and the file as JSON |
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | [`ClientPolicy`](#schema-clientpolicy) as `application/json` | The clients and the groups of the running revision. Carries `etag`. |
+| 200 | [`ClientPolicy`](#schema-clientpolicy) as `application/json` | The clients, their selectors and the groups of the running revision, and the file as that revision holds it. Any role sees the addresses, the subnets and the listening addresses that pick each client. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag, and empty text where the running generation has no `clients.toml`. Carries `etag`. |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading `clients.toml` of the running revision failed, for either answer |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -1257,14 +1262,57 @@ curl -s --unix-socket $S -H "$A" \
 {
   "clients": [
     {
+      "addresses": [],
+      "arrived_on": [],
       "group": "default",
-      "name": "default"
+      "name": "default",
+      "subnets": []
     },
     {
+      "addresses": [
+        "192.168.1.20"
+      ],
+      "arrived_on": [],
       "group": "kids",
-      "name": "kids-tablet"
+      "name": "kids-tablet",
+      "subnets": []
     }
   ],
+  "file": {
+    "client": [
+      {
+        "addresses": [
+          "192.168.1.20"
+        ],
+        "arrived_on": null,
+        "group": "kids",
+        "name": "kids-tablet",
+        "subnets": null
+      }
+    ],
+    "group": [
+      {
+        "allow": [
+          "school.example.org"
+        ],
+        "block": [
+          "games.example.net",
+          "video.example.net"
+        ],
+        "block_v4": null,
+        "block_v6": null,
+        "blocking": null,
+        "canary": null,
+        "cname_blocking": null,
+        "mode": "nxdomain",
+        "name": "kids",
+        "private_relay": null,
+        "sources": [
+          "hagezi-pro"
+        ]
+      }
+    ]
+  },
   "groups": [
     {
       "allows": 0,
@@ -3306,29 +3354,100 @@ One group, as the running revision holds it.
 
 ### ClientPolicy
 
-The clients and the groups of the running revision.
+The clients and the groups of the running revision, and `clients.toml` as that revision holds
+it.
 
 Two lists, and a client carries the name of its group rather than a copy of the policy. To read
-what one machine is tested against, take its `group` and find that name in `groups`.
+what one machine is tested against, take its `group` and find that name in `groups`. The lists
+answer what a query gets, and `file` answers what the file says.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `clients` | array of [`ClientRow`](#schema-clientrow) | yes | Every client this revision names, `default` first. |
+| `file` | [`Clients`](#schema-clients) | yes | `clients.toml` as the running revision holds it, in the shape that a change of the file takes back. A top-level key the file leaves out is left out here too, and a key that an entry leaves out is `null`. A file that is not there is an object with no key. It differs from the lists in three places. The lists name `default` as a client, give the group of a client that names none, and count the entries of a group that the file lists. |
 | `groups` | array of [`ClientGroup`](#schema-clientgroup) | yes | Every group this revision holds, `default` first. |
 
 <a id="schema-clientrow"></a>
 
 ### ClientRow
 
-One client, and the group whose policy applies to it.
+One client, the group whose policy applies to it, and the selectors that pick it.
 
-The selectors are not here. This answers what a query gets, which is a name for a log row and a
-group. Read `clients.toml` for the addresses that pick the name.
+The selectors are the ones the server matches with, as the running revision checked them, and
+not the text of the file: `file` of the answer holds that.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `addresses` | array of string | yes | The source addresses that are this client, sorted, such as `192.168.1.20`. Empty for `default`. |
+| `arrived_on` | array of string | yes | The listening addresses of this server that make a query this client, sorted. Empty for `default`. |
 | `group` | string | yes | The group this client joined, or `default` where it named none. |
 | `name` | string | yes | The name a log row carries. `default` is the client every unmatched query gets. |
+| `subnets` | array of string | yes | The prefixes whose addresses are this client, longest first, such as `192.168.20.0/24`. A prefix of one address reads as the address alone, such as `192.0.2.9`. Empty for `default`. |
+
+<a id="schema-clients"></a>
+
+### Clients
+
+`clients.toml`: who is asking, by name, and the policy each one is under.
+
+Entries only. Each `[[client]]` is a name and the selectors that pick it out, each
+`[[group]]` is a policy a client joins, and the file carries no settings of its own.
+
+Both in one file because a group is what a client is for.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `client` | array of [`ClientsClient`](#schema-clientsclient) | no | The clients this server knows about. 256 at most. |
+| `group` | array of [`ClientsGroup`](#schema-clientsgroup) | no | The groups a client joins. 64 at most, and `default` is one of them whether the file writes it, so a file that leaves it out holds 63 others. |
+
+<a id="schema-clientsclient"></a>
+
+### ClientsClient
+
+One `[[client]]`: a name, and the selectors that pick it out.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `addresses` | array of string | no | Source addresses that are this client, of either family. A subnet goes in `subnets`, and a link-local IPv6 address is refused. A client has one selector at least and 64 at most, across `addresses`, `subnets` and `arrived_on` together. |
+| `arrived_on` | array of string | no | Listening addresses of this server. A query sent to one of them is this client, which is how an operator names a link rather than a machine. It counts toward the 64 selectors of the client. |
+| `group` | string | no | The `[[group]]` this client is in, by name. A client with no group is in `default`, and a name no `[[group]]` in this file declares is refused. |
+| `name` | string | no | What to call this client. Lower case letters, digits and hyphens, 40 bytes at most, and unique in the file. It names the client in a query log row, so it is checked like a name. `default` is refused: that is the name every query matching no selector has. |
+| `subnets` | array of string | no | Prefixes whose addresses are this client, such as `192.168.20.0/24`. A bare address is a range of one. `/0` is refused, because that is what the `default` client means. It counts toward the 64 selectors of the client. |
+
+<a id="schema-clientsgroup"></a>
+
+### ClientsGroup
+
+One `[[group]]`: a blocking policy with a name, that a client joins.
+
+A group says which sources apply to its clients, which names it allows or blocks above
+the entries in `blocking.toml`, and what a blocked answer looks like for it.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `allow` | array of string | no | Names allowed for this group alone, above the `[[allow]]` entries of `blocking.toml`. A name covers the names under it. No note here, unlike a baseline entry. 1000 at most. |
+| `block` | array of string | no | Names blocked for this group alone, above the `[[block]]` entries of `blocking.toml`. 1000 at most. |
+| `block_v4` | string | no | The IPv4 address to answer with. Only where this group's mode is `address`, which an address needs written. |
+| `block_v6` | string | no | The IPv6 address to answer with. Only where this group's mode is `address`, which an address needs written. |
+| `blocking` | boolean | no | Whether anything is tested for this group at all. `true` by default, and `false` is how an operator says "no blocking for these machines". |
+| `canary` | boolean | no | Whether the canary domain is answered NXDOMAIN for this group. The `canary` of `blocking.toml` where this group names none. |
+| `cname_blocking` | boolean | no | Whether the names inside an answer are tested for this group as well as the name asked for. The `cname_blocking` of `blocking.toml` where this group names none. |
+| `mode` | string | no | What a blocked answer is for this group: `zero`, `nodata`, `nxdomain` or `address`. The `mode` of `blocking.toml` where this group names none. `address` needs `block_v4` or `block_v6`. |
+| `name` | string | no | What to call this group. The alphabet and the length of a client name. `default` is allowed here and means the group every client with no `group` key is in. |
+| `private_relay` | string | no | What this group does about the Private Relay names: `allow` or `block`. The `private_relay` of `blocking.toml` where this group names none. |
+| `sources` | [`ClientsSourceChoice`](#schema-clientssourcechoice) | no | Which sources of `blocking.toml` apply: the word `all`, or a list of 64 of their ids at most. It is required, because an absent key that meant `all` and an empty list that meant none were two lines differing by two characters. |
+
+<a id="schema-clientssourcechoice"></a>
+
+### ClientsSourceChoice
+
+`sources = "all"`, or `sources = ["one", "two"]`.
+
+Two shapes for one key, because "every enabled source, including one added tomorrow" is a
+thing a file says rather than a thing a missing key implies. Untagged, so TOML reads the
+word and the list without a wrapper an operator would have to write.
+
+No fields.
 
 <a id="schema-clockhealth"></a>
 

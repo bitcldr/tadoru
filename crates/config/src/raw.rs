@@ -788,8 +788,10 @@ pub struct Regex {
 /// Entries only. Each `[[client]]` is a name and the selectors that pick it out, each
 /// `[[group]]` is a policy a client joins, and the file carries no settings of its own.
 ///
-/// Both in one file because a group is what a client is for
-/// (`04-blocking-and-first-deploy/06-client-groups.md`).
+/// Both in one file because a group is what a client is for.
+//
+// The design is `04-blocking-and-first-deploy/06-client-groups.md`. A plain comment, because the
+// doc comment reaches the generated reference page, which names no design file.
 #[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Clients {
@@ -805,6 +807,8 @@ pub struct Clients {
 /// One `[[client]]`: a name, and the selectors that pick it out.
 #[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
+// Named for its file in the schema, where `Client` alone could be anything.
+#[schema(as = ClientsClient)]
 pub struct Client {
     /// What to call this client. Lower case letters, digits and hyphens, 40 bytes at most,
     /// and unique in the file. It names the client in a query log row, so it is checked like
@@ -833,6 +837,8 @@ pub struct Client {
 /// the entries in `blocking.toml`, and what a blocked answer looks like for it.
 #[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
+// Named for its file in the schema, where `Group` alone could be anything.
+#[schema(as = ClientsGroup)]
 pub struct Group {
     /// What to call this group. The alphabet and the length of a client name. `default` is
     /// allowed here and means the group every client with no `group` key is in.
@@ -878,6 +884,8 @@ pub struct Group {
 /// word and the list without a wrapper an operator would have to write.
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(untagged)]
+// Named for its file in the schema, where `SourceChoice` alone could be anything.
+#[schema(as = ClientsSourceChoice)]
 pub enum SourceChoice {
     /// The word `all`. Any other word is refused while the file is checked, so the message
     /// names the group rather than coming out of the parser.

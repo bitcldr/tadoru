@@ -1845,6 +1845,47 @@ pub(crate) async fn file_text_at(
     file: SettingsFile,
     revision: u64,
 ) -> axum::response::Response {
+    match running_bytes(state, file, revision) {
+        // The same entity tag a JSON read carries, so a caller that edits this text can
+        // send it back as `If-Match` and have the write refused when the revision moved.
+        Ok(contents) => {
+            tagged(
+                state,
+                revision,
+                (
+                    [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+                    text_of(contents),
+                ),
+            )
+            .await
+        }
+        Err(problem) => problem,
+    }
+}
+
+/// The bytes of a file of the running configuration as text.
+///
+/// Lossy, as every text read here is: a byte that is not UTF-8 reads as U+FFFD rather than
+/// failing the read. A generation holds a file that was checked as TOML, which is UTF-8, and
+/// [`running_bytes`] holds it to its record, so such a byte is damage that the record already
+/// refuses. The text then shows what is there.
+fn text_of(contents: Vec<u8>) -> String {
+    match String::from_utf8(contents) {
+        Ok(text) => text,
+        Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
+    }
+}
+
+/// `file` in the generation of `revision`, read alone and held to what was recorded for it, or the
+/// answer that says why it cannot be read.
+///
+/// An absent `blocking.toml` or `clients.toml` in a generation that is there is the empty file.
+/// Every other absent file is 404, and a file that does not read is a 500 with the way out.
+fn running_bytes(
+    state: &ApiState,
+    file: SettingsFile,
+    revision: u64,
+) -> Result<Vec<u8>, axum::response::Response> {
     let name = file.path();
     let read = match state.config.file_of(revision, std::path::Path::new(name)) {
         // An absent file is empty only in a generation that is there. Without its directory, the
@@ -1870,32 +1911,52 @@ pub(crate) async fn file_text_at(
             })
         }
     };
-    let contents = match read {
-        Ok(Some(contents)) => contents,
+    match read {
+        Ok(Some(contents)) => Ok(contents),
         Ok(None) => {
-            return Problem::not_found(format!("revision {revision} has no {name}"))
-                .into_response();
+            Err(Problem::not_found(format!("revision {revision} has no {name}")).into_response())
         }
-        Err(problem) => {
-            return Problem::storage(
-                "The configuration could not be read",
-                format!(
-                    "{name} of revision {revision}{problem} Roll back to a revision that \
-                     verifies, or restore from a backup"
-                ),
-            )
-            .into_response();
-        }
-    };
-    let text = String::from_utf8_lossy(&contents).into_owned();
-    // The same entity tag a JSON read carries, so a caller that edits this text can
-    // send it back as `If-Match` and have the write refused when the revision moved.
-    tagged(
-        state,
-        revision,
-        ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text),
+        Err(problem) => Err(unreadable(name, revision, &problem)),
+    }
+}
+
+/// The 500 of a running file that cannot be read: the file, the revision, what is wrong with it,
+/// and the way out. No path of the state root, which is not the caller's to know.
+fn unreadable(name: &str, revision: u64, problem: &str) -> axum::response::Response {
+    Problem::storage(
+        "The configuration could not be read",
+        format!(
+            "{name} of revision {revision}{problem} Roll back to a revision that verifies, or \
+             restore from a backup"
+        ),
     )
-    .await
+    .into_response()
+}
+
+/// `clients.toml` of `revision` as the file wrote it, or the 500 that says it cannot be read.
+///
+/// An absent file is the empty file, with no key. A file that does not read as `raw::Clients` is
+/// damage, as one that does not match its record is: the generation was checked as that type.
+fn clients_file_at(
+    state: &ApiState,
+    revision: u64,
+) -> Result<config::raw::Clients, axum::response::Response> {
+    let contents = running_bytes(state, SettingsFile::Clients, revision)?;
+    clients_file_of(&contents).map_err(|error| {
+        tracing::error!(%error, file = config::clients::FILE, revision, "a running file does not read");
+        unreadable(
+            config::clients::FILE,
+            revision,
+            ": does not read as the file it was checked as.",
+        )
+    })
+}
+
+/// The bytes of `clients.toml` as its raw type. Strict UTF-8, unlike [`text_of`], because a value
+/// with a replacement character in it is not what the file says.
+fn clients_file_of(contents: &[u8]) -> Result<config::raw::Clients, String> {
+    let text = std::str::from_utf8(contents).map_err(|error| error.to_string())?;
+    toml::from_str(text).map_err(|error| error.to_string())
 }
 
 /// How this server resolves.
@@ -2019,7 +2080,7 @@ async fn read_node(
             example = json!({"refresh_hours": 24, "min_refresh_minutes": 60, "mode": "zero", "block_v4": null, "block_v6": null, "answer_ttl_seconds": 2, "block_report": true, "cname_blocking": true, "canary": true, "private_relay": "allow", "bypass": [], "max_source_bytes": null, "max_invalid_percent": null, "min_rules": null, "min_share_percent": null, "max_compiled_bytes": null, "max_count_drift_percent": null, "source": [{"id": "hagezi-pro", "url": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt", "path": null, "subtree": true, "exceptions": "source", "format": "auto", "refresh_hours": null, "max_source_bytes": null, "max_invalid_percent": null, "min_rules": null, "min_share_percent": null, "max_compiled_bytes": null, "max_count_drift_percent": null}], "block": [{"name": "ads.example.com", "note": "the banner of the news site"}], "allow": [], "regex": []}),
         ),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Asked for the text, and reading the generation failed"),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
@@ -2069,7 +2130,7 @@ async fn read_blocking(
         (status = 200, body = Applied, description = "Applied, with the revision it became", example = json!({"revision": 2, "command": "api:3e5a91c07bd24f68a1c9e0d2"})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A setting or a list the server cannot use, or a key that `blocking.toml` does not take"),
@@ -2128,7 +2189,7 @@ async fn patch_blocking(
     responses(
         (status = 200, body = Applied, description = "Applied, with the revision it became", example = json!({"revision": 2, "command": "api:9d04e7b3c15a28f6e0b1c4a7"})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused (`already-refused`), by its key or as the same text sent again without a key, or a key that names a change of the records of a zone"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A file the server cannot use, or a key that `blocking.toml` does not take"),
@@ -3789,28 +3850,47 @@ async fn log_out(
         .into_response()
 }
 
-/// The clients and the groups of the running revision.
+/// The clients and the groups of the running revision, and `clients.toml` as that revision holds
+/// it.
 ///
 /// Two lists, and a client carries the name of its group rather than a copy of the policy. To read
-/// what one machine is tested against, take its `group` and find that name in `groups`.
+/// what one machine is tested against, take its `group` and find that name in `groups`. The lists
+/// answer what a query gets, and `file` answers what the file says.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ClientPolicy {
     /// Every client this revision names, `default` first.
     pub clients: Vec<ClientRow>,
     /// Every group this revision holds, `default` first.
     pub groups: Vec<ClientGroup>,
+    /// `clients.toml` as the running revision holds it, in the shape that a change of the file
+    /// takes back. A top-level key the file leaves out is left out here too, and a key that an
+    /// entry leaves out is `null`. A file that is not there is an object with no key.
+    ///
+    /// It differs from the lists in three places. The lists name `default` as a client, give the
+    /// group of a client that names none, and count the entries of a group that the file lists.
+    pub file: config::raw::Clients,
 }
 
-/// One client, and the group whose policy applies to it.
+/// One client, the group whose policy applies to it, and the selectors that pick it.
 ///
-/// The selectors are not here. This answers what a query gets, which is a name for a log row and a
-/// group. Read `clients.toml` for the addresses that pick the name.
+/// The selectors are the ones the server matches with, as the running revision checked them, and
+/// not the text of the file: `file` of the answer holds that.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ClientRow {
     /// The name a log row carries. `default` is the client every unmatched query gets.
     pub name: String,
     /// The group this client joined, or `default` where it named none.
     pub group: String,
+    /// The source addresses that are this client, sorted, such as `192.168.1.20`. Empty for
+    /// `default`.
+    pub addresses: Vec<String>,
+    /// The prefixes whose addresses are this client, longest first, such as `192.168.20.0/24`. A
+    /// prefix of one address reads as the address alone, such as `192.0.2.9`. Empty for
+    /// `default`.
+    pub subnets: Vec<String>,
+    /// The listening addresses of this server that make a query this client, sorted. Empty for
+    /// `default`.
+    pub arrived_on: Vec<String>,
 }
 
 /// One group, as the running revision holds it.
@@ -3870,47 +3950,61 @@ pub struct ClientGroup {
     pub private_relay: Option<String>,
 }
 
-/// The clients and the groups the server is running.
+/// The clients and the groups the server is running, and `clients.toml`.
 ///
-/// Role: any role. This is policy rather than content: it says which machines a name is grouped
-/// with, and no query, no name and no address of a query.
+/// Two answers, and `Accept` picks one, the same as `/api/server`. Both read the file of the
+/// running revision from the disk, so a copy of `clients.toml` that is damaged fails both.
 ///
-/// A caller needs a credential here. The socket alone does not admit a reader.
+/// Role: any role. On the socket, the server's own uid or root needs no credential (ADR-093). Any
+/// role sees the addresses, the subnets and the listening addresses that pick each client, in the
+/// lists and in `file`. It is policy rather than content: no query and no address that asked.
 #[utoipa::path(
     get,
     path = "/api/clients",
     tag = "clients",
+    params(
+        ("accept" = Option<String>, Header, description = "`text/plain` answers with the file's own text, comments and all, which is what `PUT` takes back. Anything else answers with the policy and the file as JSON"),
+    ),
     responses(
         (
             status = 200,
             body = ClientPolicy,
-            description = "The clients and the groups of the running revision",
+            description = "The clients, their selectors and the groups of the running revision, and the file as that revision holds it. Any role sees the addresses, the subnets and the listening addresses that pick each client. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag, and empty text where the running generation has no `clients.toml`",
             headers(("etag" = String, description = "The revision this answer is from, with its record. Send it back as If-Match to write against it")),
-            example = json!({"clients": [{"name": "default", "group": "default"}, {"name": "kids-tablet", "group": "kids"}], "groups": [{"name": "default", "sources": "all", "resolved_sources": ["hagezi-pro"], "blocking": true, "blocks": 0, "allows": 0}, {"name": "kids", "sources": "named", "resolved_sources": ["hagezi-pro"], "blocking": true, "blocks": 2, "allows": 1, "mode": "nxdomain"}]}),
+            example = json!({"clients": [{"name": "default", "group": "default", "addresses": [], "subnets": [], "arrived_on": []}, {"name": "kids-tablet", "group": "kids", "addresses": ["192.168.1.20"], "subnets": [], "arrived_on": []}], "groups": [{"name": "default", "sources": "all", "resolved_sources": ["hagezi-pro"], "blocking": true, "blocks": 0, "allows": 0}, {"name": "kids", "sources": "named", "resolved_sources": ["hagezi-pro"], "blocking": true, "blocks": 2, "allows": 1, "mode": "nxdomain"}], "file": {"client": [{"name": "kids-tablet", "addresses": ["192.168.1.20"], "subnets": null, "arrived_on": null, "group": "kids"}], "group": [{"name": "kids", "sources": ["hagezi-pro"], "blocking": null, "allow": ["school.example.org"], "block": ["games.example.net", "video.example.net"], "mode": "nxdomain", "block_v4": null, "block_v6": null, "cname_blocking": null, "canary": null, "private_relay": null}]}}),
         ),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading `clients.toml` of the running revision failed, for either answer"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
 )]
 async fn clients(
     State(state): State<ApiState>,
     headers: HeaderMap,
+    local: auth::FromSocket,
     client: crate::guard::Client,
 ) -> axum::response::Response {
-    // A credential, and not the kernel's word on the socket. ADR-025 admits the peer credential for
-    // the configuration routes and the revisions routes and says "for nothing else", and ADR-031
-    // extended it to the blocklist routes "and for no other route this phase adds". This route is
-    // one this phase adds. The workflow those two decisions were written for is a command reaching
-    // a running server, and no command reads this route yet: the command that wants it is where
-    // that extension belongs, with the workflow in front of it. A plain comment rather than a doc
-    // comment, because this reasoning is for whoever changes the code (`06-client-groups.md`).
-    if let Err(problem) = auth::reader(&state, &headers, client, now_seconds()) {
+    // The kernel's word on the socket proves a reader here, for `tadoru config show clients.toml`
+    // against a running server. ADR-093 admits it for the eight routes of `blocking.toml` and
+    // `clients.toml`, and for no other route.
+    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds()) {
         return problem.into_response();
     }
 
-    // From the snapshot, so this answers the policy the query path is using rather than the text
-    // on disk, the same as every other read here.
+    // From the snapshot, so this answers the policy the query path is using. The text, `file` and
+    // the tag are of its revision, read from its generation and not from the config root, which
+    // can hold an edit nobody adopted.
     let snapshot = state.live.snapshot();
+    if wants_text(&headers) {
+        return file_text_at(&state, SettingsFile::Clients, snapshot.revision).await;
+    }
+    // The file as it was written, because a checked group holds compiled entries and not the
+    // names. A file that cannot be read is a 500 rather than an answer without it, which a form
+    // would save as no clients.
+    let file = match clients_file_at(&state, snapshot.revision) {
+        Ok(file) => file,
+        Err(problem) => return problem,
+    };
     // What `sources = "all"` means in this revision. Every source `blocking.toml` defines, in the
     // order the file wrote them, which is the order the binary builds the keys in
     // (`build_groups` in `tadoru/src/main.rs`).
@@ -3962,31 +4056,52 @@ async fn clients(
             }),
         })
         .collect();
-    let clients: Vec<ClientRow> = snapshot
-        .clients
-        .clients()
-        .pairs()
-        .map(|(name, group)| ClientRow {
-            name: String::from(name.as_str()),
-            // The name of that group, or `default` for an id the group list does not hold. One
-            // file is checked as one value, so a published snapshot cannot disagree with itself.
-            // `pipeline::Groups::at` answers the same way for an id past its end, so this answers
-            // what the query path does to that client rather than a refusal about it.
-            group: String::from(
-                snapshot
-                    .clients
-                    .group(group)
-                    .map_or(tadoru_core::GroupName::default_group(), |found| {
-                        found.name.clone()
-                    })
-                    .as_str(),
-            ),
+    let table = snapshot.clients.clients();
+    let clients: Vec<ClientRow> = table
+        .rows()
+        .map(|(id, name, group)| {
+            let selectors = table.selectors(id);
+            let shown = |addresses: &[std::net::IpAddr]| -> Vec<String> {
+                addresses.iter().map(ToString::to_string).collect()
+            };
+            ClientRow {
+                name: String::from(name.as_str()),
+                // The name of that group, or `default` for an id the group list does not hold. One
+                // file is checked as one value, so a published snapshot cannot disagree with itself.
+                // `pipeline::Groups::at` answers the same way for an id past its end, so this answers
+                // what the query path does to that client rather than a refusal about it.
+                group: String::from(
+                    snapshot
+                        .clients
+                        .group(group)
+                        .map_or(tadoru_core::GroupName::default_group(), |found| {
+                            found.name.clone()
+                        })
+                        .as_str(),
+                ),
+                addresses: shown(selectors.addresses()),
+                subnets: selectors
+                    .subnets()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+                arrived_on: shown(selectors.arrived_on()),
+            }
         })
         .collect();
     let revision = snapshot.revision;
     drop(snapshot);
 
-    tagged(&state, revision, Json(ClientPolicy { clients, groups })).await
+    tagged(
+        &state,
+        revision,
+        Json(ClientPolicy {
+            clients,
+            groups,
+            file,
+        }),
+    )
+    .await
 }
 
 /// What a range query asks for.
@@ -6291,6 +6406,7 @@ pub(crate) fn now_seconds() -> i64 {
         ClientPolicy,
         ClientRow,
         ClientGroup,
+        config::raw::Clients,
         Revision,
         crate::difference::Difference,
         crate::difference::FileDifference,
@@ -6469,6 +6585,11 @@ mod put_blocking_tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "routes/check_blocking_tests.rs"]
 mod check_blocking_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "routes/read_clients_tests.rs"]
+mod read_clients_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -12196,200 +12317,6 @@ mod tests {
             .body(Body::empty())
             .unwrap();
         assert_eq!(call(&router, revoke).await.0, StatusCode::NO_CONTENT);
-    }
-
-    /// The revision this test publishes: two sources, two groups, and two clients.
-    ///
-    /// Built here rather than written to the config root, because this is a test about the
-    /// answer and `adopt` in the fixture has already taken one generation.
-    fn house() -> config::Snapshot {
-        let blocking = config::Blocking::from_text(
-            "[[source]]\nid = \"strict\"\nurl = \"https://lists.example.com/a\"\n\
-             [[source]]\nid = \"extra\"\nurl = \"https://lists.example.com/b\"\n",
-            std::path::Path::new("/etc/tadoru/blocking.toml"),
-        )
-        .expect("a checked blocking file");
-        let clients = config::clients::from_text(
-            "[[group]]\nname = \"kids\"\nsources = [\"strict\"]\nmode = \"nxdomain\"\n\
-             block = [\"games.example.net\"]\nallow = [\"school.example.org\"]\n\
-             [[group]]\nname = \"guests\"\nsources = \"all\"\nblocking = false\n\
-             [[client]]\nname = \"kids-tablet\"\naddresses = [\"192.0.2.10\"]\ngroup = \"kids\"\n\
-             [[client]]\nname = \"desk\"\naddresses = [\"192.0.2.11\"]\n",
-            std::path::Path::new("/etc/tadoru/clients.toml"),
-        )
-        .expect("a checked clients file");
-        config::Snapshot::new(
-            1,
-            config::Node::default(),
-            config::Server::default(),
-            blocking,
-            clients,
-            std::collections::BTreeMap::new(),
-            std::sync::Arc::default(),
-        )
-    }
-
-    /// The clients answer names every client with its group, and every group with the sources
-    /// it resolves to.
-    ///
-    /// The point of the route: an operator asking "which policy is this machine under" gets one
-    /// read rather than two files and the resolution in their head
-    /// (`06-client-groups.md`).
-    #[tokio::test]
-    async fn the_clients_answer_names_every_group_and_what_it_uses() {
-        let (_dir, state, manager, _token) = crate::testing::served();
-        let live = std::sync::Arc::clone(&state.live);
-        let router = crate::testing::router(state, crate::Door::Socket);
-        live.publish(house());
-
-        let (status, body) = call(&router, get("/api/clients")).await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        let answered: serde_json::Value = serde_json::from_str(&body).unwrap();
-
-        // `default` first in both lists, because that is the order the ids number them.
-        let clients = answered["clients"].as_array().expect("clients");
-        assert_eq!(clients.len(), 3, "{body}");
-        assert_eq!(clients[0]["name"], "default");
-        assert_eq!(clients[0]["group"], "default");
-        assert_eq!(clients[1]["name"], "kids-tablet");
-        assert_eq!(clients[1]["group"], "kids");
-        // A client that named no group is in `default`, and the answer says so rather than
-        // leaving the field out.
-        assert_eq!(clients[2]["name"], "desk");
-        assert_eq!(clients[2]["group"], "default");
-
-        let groups = answered["groups"].as_array().expect("groups");
-        assert_eq!(groups.len(), 3, "{body}");
-        // The default group nothing declared: every source, and no entries of its own.
-        assert_eq!(groups[0]["name"], "default");
-        assert_eq!(groups[0]["sources"], "all");
-        assert_eq!(groups[0]["resolved_sources"][0], "strict");
-        assert_eq!(groups[0]["resolved_sources"][1], "extra");
-        assert_eq!(groups[0]["blocking"], true);
-        assert_eq!(groups[0]["blocks"], 0);
-        // No mode of its own, so the `blocking.toml` answer applies and the field is absent.
-        // `get` rather than an index, because indexing a missing key also reads as null.
-        assert!(groups[0].get("mode").is_none(), "{body}");
-
-        // The named group resolves to the one source it named, and not to the other one.
-        assert_eq!(groups[1]["name"], "kids");
-        assert_eq!(groups[1]["sources"], "named");
-        assert_eq!(
-            groups[1]["resolved_sources"],
-            serde_json::json!(["strict"]),
-            "a named list is the list, and `extra` is not in it"
-        );
-        assert_eq!(groups[1]["blocks"], 1);
-        assert_eq!(groups[1]["allows"], 1);
-        assert_eq!(groups[1]["mode"], "nxdomain");
-        // `nxdomain` answers with no address, so neither address field is there.
-        assert!(groups[1].get("block_v4").is_none(), "{body}");
-        assert!(groups[1].get("block_v6").is_none(), "{body}");
-
-        // `blocking = false` reads as false while the group still names sources. The two are
-        // separate keys, and an answer that hid the list would look like `sources = []`.
-        assert_eq!(groups[2]["name"], "guests");
-        assert_eq!(groups[2]["blocking"], false);
-        assert_eq!(groups[2]["sources"], "all");
-        assert_eq!(groups[2]["resolved_sources"][1], "extra");
-
-        // The revision it answered under and its record, like every other read here.
-        let response = router
-            .clone()
-            .oneshot(get("/api/clients"))
-            .await
-            .expect("an answer");
-        assert_eq!(
-            response
-                .headers()
-                .get(header::ETAG)
-                .and_then(|value| value.to_str().ok()),
-            Some(crate::entity_tag::tag_of_for_tests(&manager, 1).as_str())
-        );
-    }
-
-    /// An address mode answers with the addresses, so a caller reads the whole policy.
-    ///
-    /// The word alone cannot say which address, and three variants of `Blocked` spell
-    /// `address`. Found by review of the first version, which answered the word and dropped the
-    /// addresses.
-    #[tokio::test]
-    async fn a_group_answering_an_address_names_it() {
-        let (_dir, state, _manager, _token) = crate::testing::served();
-        let live = std::sync::Arc::clone(&state.live);
-        let router = crate::testing::router(state, crate::Door::Socket);
-        let clients = config::clients::from_text(
-            "[[group]]\nname = \"kids\"\nsources = []\nmode = \"address\"\n\
-             block_v4 = \"192.0.2.1\"\nblock_v6 = \"2001:db8::1\"\ncname_blocking = false\n\
-             canary = false\nprivate_relay = \"block\"\n",
-            std::path::Path::new("/etc/tadoru/clients.toml"),
-        )
-        .expect("a checked clients file");
-        live.publish(config::Snapshot::new(
-            8,
-            config::Node::default(),
-            config::Server::default(),
-            config::Blocking::default(),
-            clients,
-            std::collections::BTreeMap::new(),
-            std::sync::Arc::default(),
-        ));
-
-        let (status, body) = call(&router, get("/api/clients")).await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        let answered: serde_json::Value = serde_json::from_str(&body).unwrap();
-        let kids = &answered["groups"][1];
-        assert_eq!(kids["name"], "kids");
-        assert_eq!(kids["mode"], "address");
-        assert_eq!(kids["block_v4"], "192.0.2.1");
-        assert_eq!(kids["block_v6"], "2001:db8::1");
-        // `sources = []` is a named list of nothing, which is not the same as `all`.
-        assert_eq!(kids["sources"], "named");
-        assert_eq!(kids["resolved_sources"], serde_json::json!([]));
-        // The group's own answer about the names inside an answer, and the default group's
-        // absence of one. A field the DTO dropped would leave this route describing a group the
-        // server does not run. Found by review.
-        assert_eq!(kids["cname_blocking"], false, "{body}");
-        // Absent rather than null, which is what `skip_serializing_if` promises and what tells a
-        // reader "the group wrote nothing" from "the group wrote nothing in particular". Codex
-        // review found `is_null` here, which holds for either.
-        let wrote_nothing = |key: &str| {
-            !answered["groups"][0]
-                .as_object()
-                .expect("a group is an object")
-                .contains_key(key)
-        };
-        assert!(
-            wrote_nothing("cname_blocking"),
-            "a group that wrote no answer was given one: {body}"
-        );
-        // The two built-in answers, in the words the file writes rather than the bool the code
-        // checks. `private_relay = true` would read as "Private Relay is on", which is the reverse
-        // of what the setting does.
-        assert_eq!(kids["canary"], false, "{body}");
-        assert_eq!(kids["private_relay"], "block", "{body}");
-        assert!(
-            wrote_nothing("canary") && wrote_nothing("private_relay"),
-            "a group that wrote neither was given both: {body}"
-        );
-    }
-
-    /// A viewer reads the policy. The route changes nothing, so a reader role is the whole bar.
-    ///
-    /// The test above it holds an administrator, and a route that took nobody but an
-    /// administrator would pass it. Found by review. The stranger with no credential is refused
-    /// in `a_request_without_credentials_is_refused`, which lists this route.
-    #[tokio::test]
-    async fn a_viewer_reads_the_client_policy() {
-        let (_dir, state, _manager, _token) = crate::testing::served_as(Role::Viewer);
-        let live = std::sync::Arc::clone(&state.live);
-        let router = crate::testing::router(state, crate::Door::Socket);
-        live.publish(house());
-
-        let (status, body) = call(&router, get("/api/clients")).await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        let answered: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(answered["clients"][1]["group"], "kids", "{body}");
     }
 
     /// The query log answers a range, filters by client, and pages. Every role

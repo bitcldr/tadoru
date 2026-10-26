@@ -50,6 +50,8 @@ tracing.workspace = true
 # The counts of the doors, on the recorder that the binary installs for every crate.
 metrics.workspace = true
 toml_edit.workspace = true
+# `clients.toml` of the running revision read back as its raw type, for `GET /api/clients`.
+toml.workspace = true
 
 [dev-dependencies]
 # The table of console files without `embed`, so the tests of `console` build a table by hand.
@@ -66,8 +68,6 @@ config = { workspace = true, features = ["test-support"] }
 metrics-exporter-prometheus.workspace = true
 # A broken table under a running store, for the tests of the 500s of setup.
 state = { workspace = true, features = ["test-support"] }
-# To read a file of a generation back as its raw type, in the tests of a body of settings.
-toml.workspace = true
 
 [lints]
 workspace = true
