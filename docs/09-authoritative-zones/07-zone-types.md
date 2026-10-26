@@ -2348,11 +2348,47 @@ as for the other `zone` commands.
       form gets the answer of a stale tag. A repeat gets the stored refusal, with a key and without
       one, as for a stale tag, and nothing applies. On the import route, an empty list with a
       broken text reads no text, also where the tag of the view does not read.
-- [ ] The reader of a zone file refuses a backslash at the very end of a file that has no line
-      end, as it refuses one before a line end (`EscapedLineEnd`). Today `bare` in `master.rs` drops
-      that backslash with no word. A file that loads today would be refused, so the change waits
-      for the maintainer. The reader of a line of the record route refuses it already (task 10a1).
-      Not part of task 10 (review of task 10, R10AA-003).
+- [ ] The reader of a zone file notes a backslash at the very end of a file that escapes nothing,
+      and still reads the file as before, in an included file and on a last `;off` line too. The
+      zone and a stub keep a warning that names the file and the line, `stub.zone` for a stub that
+      learns its servers, and an update keeps it. `Zone::check_new_text` refuses such a text by a
+      lexical pass of its own over its last line, so an earlier error hides nothing, and not by a
+      count of backslashes (ADR-173 points 1 and 2). Today `bare` in `master.rs` drops that
+      backslash with no word, and the reader of a line of the record route refuses it already
+      (task 10a1). Tests. `manual/zones.md` and `manual/troubleshooting.md` name the warning. From
+      the review of task 10, R10AA-003.
+- [ ] The `zone_read` target holds the reader to that mark. `Zone::check_new_text` refuses a file
+      of the input only where it ends in an odd run of backslashes, at its last line. A zone that
+      reads warns exactly where that check refuses a file that it reaches, and an oracle of the
+      target's own finds each such end of a bare word. Without a backslash at the end of a word,
+      the input reads as the same zone. The export never ends so. `zone_rewrite` checks that the
+      warning comes only for a text that ends in an escape. The rules of a stub that the targets
+      share count the unreachable servers apart from that warning, hold the warning to the check,
+      and let a learned stub read back without it (review RBSA-001). Seven seeds of `zone_read`,
+      written by hand, two of them stubs (ADR-173 point 2).
+- [ ] The write path refuses such a backslash in each `.zone` file that a command writes, read by
+      the zone or not yet: a file change, a batch, and the files of a thaw. It refuses before
+      every answer of no change and in every dry run, so the same text again is refused too
+      (ADR-173 points 3 and 4). Tests of each, and of a file that no `$INCLUDE` reads.
+      `manual/troubleshooting.md` names the refusal.
+- [ ] The write path refuses such a backslash in a file that a written file makes the zone read for
+      the first time, as a new `$INCLUDE` line does. A file that the zone already reads keeps its
+      warning, and blocks no edit of another file. A start, the recovery of a staged generation, a
+      rollback, a restore and a first boot take such a file with the warning (ADR-173 points 3 and
+      5). Tests of each, with a staged generation of an older build.
+- [ ] `tadoru config apply` checks such a `.zone` file before its own test of no change, and an
+      import refuses it as `invalid-import`, by the command line and by the route, before its
+      answer of no change. `tadoru config validate` of a zone directory refuses it in any of its
+      `.zone` files. A thaw that moves a serial names it, in place of the words about `$INCLUDE`,
+      and a rollback that writes a zone whole for its serial says why without naming `$INCLUDE`
+      alone (ADR-173 points 4 and 5). Tests, three of them of the command line: `config apply` and
+      `zone import --replace` of the text that runs, and a restore. `manual/troubleshooting.md` and
+      `manual/cli.md` say each.
+- [ ] The reader of a zone file reads a backslash right before a CRLF line end as an escaped CR, so
+      `x IN TXT a\` with a CRLF line end reads the string `a` and a CR. The same line with an LF
+      line end is refused (`EscapedLineEnd`). A file that loads today would be refused, so the
+      change takes the rule of ADR-173: a warning where the file runs, and a refusal in a new text.
+      Found by the plan of ADR-173 (its Q8).
 - [x] `ZoneView::records_version` gives no version to a zone that the snapshot stops. A zone that
       `zone.toml` turns off and the start stops for its journal is named `Off` in its state, which
       hides the stop, and gets the version of its files while the snapshot holds an empty zone in

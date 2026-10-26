@@ -46,6 +46,8 @@ truth.
   type that a later build learns does not change how a file reads.
 - `@` is the origin.
 - `\X` is the character `X`, and `\DDD` is the octet with that decimal value.
+- A backslash at the very end of a file, with no line end after it, escapes nothing. A new text
+  is refused for it, and a file that runs reads as before, with a warning (below, ADR-173).
 - `\# <length> <hex>` is the data of any type in the generic form
   ([RFC 3597](https://datatracker.ietf.org/doc/html/rfc3597) section 5).
 
@@ -78,6 +80,39 @@ units lives there, in `dns_proto::text`, and `zone` calls it for the lifetime co
   one that a file from another server can meet. Phase 04 refuses it on purpose, because one missing
   quote then turns the rest of the file into one string that still reads. BIND refuses it as well.
   A long TXT value is written as several strings inside parentheses instead.
+
+### A backslash at the end of a file
+
+A backslash escapes the character after it. At the very end of a file, with no line end after it,
+it escapes nothing. Every build before ADR-173 dropped it with no word: `abc\` read as `abc`, and a
+lone `\` read as an empty word. So a file that runs can hold one, and the rule splits a new text
+from a text that runs.
+
+- The reader reads such a file as before. The cut marks the end where `bare` meets the backslash,
+  also in an included file and on a last `;off` line. The zone warns with
+  `ZoneWarning::DanglingEscape`, which names the file and the line. A stub warns with
+  `StubWarning::DanglingEscape`, which names `records.zone` of a static stub or `stub.zone` of a
+  stub that learns its servers. An update keeps the warning, because it is about the files.
+- `Zone::check_new_text` reads the last line of one text by the rules of `bare`, in a lexical pass of
+  its own, and refuses it with `Problem::DanglingEscape` where the line ends in such a backslash. A
+  comment or a quoted string at the end does not count. An error of the text before its end hides
+  nothing, because no escape, quoted string or comment runs past a line end, and a line that opens
+  with `;off ` holds a record. Where the cut reads the whole text, the pass agrees with its mark.
+- The write path checks each `.zone` file that a command writes, read by the zone or not yet, and
+  each file that a written file makes the zone read for the first time. A file that the command does
+  not write is old where the reading of its zone in the running generation warns for it.
+- Everything else that holds such a file is old, and loads with the warning: a start, the recovery
+  of a staged generation, a rollback, a restore, a first boot, and a command that writes no `.zone`
+  file of the zone. A file that the zone already reads and that the command does not write never
+  blocks an edit of another file.
+- The check runs before every answer of no change and in every dry run: in the applier, in
+  `tadoru config apply` and in the import. `tadoru config validate` of a zone directory checks
+  every `.zone` file in it. `tadoru config edit` is the one exception: where the editor saves the
+  running bytes untouched, it answers that the file is unchanged and sends nothing, because no text
+  comes in from outside.
+- The refusal names the file and the line: "the file ends in a backslash that escapes nothing.
+  Remove it if it was not meant, or write "" for an empty word or \\ for a backslash". `""` keeps an
+  empty word, and `\\` keeps one backslash.
 
 ### The mark `;refreshed=`
 
@@ -305,8 +340,9 @@ impl Document {
    turned on at the end of its set and a record turned off at the end of the list.
 
 A change that `apply` cannot map returns `Rewrite::Canonical`: a removed record with no entry, a
-zone that `$INCLUDE` splits, and a text whose last byte is a lone backslash with no line end, which
-the reader drops. An added line takes the line end of the first line of the text, so a CRLF file
+zone that `$INCLUDE` splits, and a text whose last byte is a lone backslash with no line end. That
+is a backslash that escapes nothing, which the reader drops with a warning, and also a comment that
+ends in a backslash, which gives no warning and loses nothing. An added line takes the line end of the first line of the text, so a CRLF file
 stays CRLF. The caller then writes the zone with the export writer and logs a warning that the
 layout of the file was not kept. Duplicates are refused, so each record of a checked zone has one
 entry. An ANAME is the exception: a target written twice at one owner is one ANAME of the zone and

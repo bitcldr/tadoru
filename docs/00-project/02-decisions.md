@@ -6154,3 +6154,82 @@ maintainer reads it again, with the other decisions of that time.
     wrote those octets into `records.zone`.
   - The task of the gate in `10-dynamic-updates-later.md` is replaced by the two tasks of this
     decision.
+
+## ADR-173: A backslash at the very end of a zone file is refused in a new text, and a file that runs keeps loading with a warning (adds to ADR-005 and ADR-013, amends ADR-150 point 2)
+
+Decided 2026-10-25. The maintainer chose "refuse new, warn old" for the open task of review
+R10AA-003 in `09-authoritative-zones/07-zone-types.md`. The main agent took options B of Q1 and Q2
+of its plan pass, which follow that choice, and folded in the findings of the plan pass (BSP-001 to
+BSP-006) and of the review (RBS-001 to RBS-004, RBSA-001 to RBSA-004).
+
+- **Context:**
+  - RFC 1035 section 5.1 makes `\X` the character `X`. A backslash with no character after it
+    escapes nothing.
+  - The reader of a zone file refuses a backslash before a line end (`EscapedLineEnd`). The reader
+    of a line of the record route refuses one at the end of its line (task 10a1). The reader of a
+    file drops one at the very end of a file with no line end, with no word: `abc\` reads as `abc`,
+    and a lone `\` reads as an empty word.
+  - A refusal at every read refuses a generation that runs today. A start that refuses its
+    generation serves none of its zones, so the zones go dark after an upgrade.
+  - The command write path is the one way into a generation (ADR-005, ADR-013).
+- **Decision:**
+  1. **The reader.** It reads such a file as every build did. The cut of the reader marks the end
+     of a text that ends right after such a backslash, in an included file and on a last `;off`
+     line too. The zone then carries `ZoneWarning::DanglingEscape`, with the file and the line. A
+     stub carries `StubWarning::DanglingEscape`, which names `records.zone` of a static stub or
+     `stub.zone` of a stub that learns its servers. An update keeps the warning, because it is about
+     the files. `config` logs each warning where it reads the zones for the server.
+  2. **The check of a new text.** `Zone::check_new_text` reads the last line of one text by the
+     rules of a bare word, in a lexical pass of its own. It refuses the text with
+     `Problem::DanglingEscape` where the line ends in such a backslash. It counts no backslashes, so
+     a comment or a quoted string at the end passes. An error of the text before its end hides
+     nothing, because no escape, quoted string or comment runs past a line end (RBS-001). Where the
+     reader reads the whole text, the check agrees with its mark.
+  3. **What is a new text.** The write path refuses such a backslash, with the file and the line,
+     in:
+     - each `.zone` file that a command writes, read by the zone or not yet: a `ReplaceFile` or a
+       `CreateFile` of a `zones/<id>/*.zone` path, alone, in a batch, or in the files of a thaw. An
+       import writes `records.zone` this way.
+     - each `.zone` file that a written file makes the zone read for the first time, as a new
+       `$INCLUDE` line does. A file that the command does not write is old where the reading of the
+       zone in the running generation warns for it: its bytes are the same, so that reading read it.
+       With no record of the running generation, or no such zone in it, the file is new.
+     A file that the command does not write and that the zone already reads keeps its warning. It
+     does not block an edit of another file of the zone.
+  4. **Before every shortcut.** The check runs before every answer of no change and in every dry
+     run. A command that would write what runs counts as a change where it writes such a text, so it
+     goes on to the checks and is refused. `tadoru config apply` checks a `.zone` file before its own
+     test of no change. The import checks its text before its answer of no change, by the route and
+     by the command line. `tadoru config validate` of a zone directory checks every `.zone` file in
+     it. `tadoru config edit` is the one exception: where the editor saves the running bytes
+     untouched, it answers that the file is unchanged and sends nothing, because no text comes in
+     from outside (RBSA-004).
+  5. **An old text is accepted.** A start, the recovery of a staged generation, a rollback, a
+     restore, a first boot, and a command that writes no `.zone` file of the zone take the file with
+     the warning, while its bytes stay. The serial move of a rollback can write `records.zone`
+     whole, because `Document::apply` gives `Rewrite::Canonical` for such a text. That drops the
+     backslash and keeps the records, and the note of the rollback says why without naming
+     `$INCLUDE` alone.
+  6. **ADR-150 point 2.** Without an `Idempotency-Key`, the same text again with no other file is
+     no change, except a text that ends in such a backslash: the import refuses it, as point 4 says
+     (RBS-003).
+- **Why not a refusal at every read:** the start after an upgrade refuses its generation, and no
+  zone of it serves.
+- **Why not a warning alone:** a new file keeps a byte that the server drops, with no word to the
+  person who wrote it. The reader of a file and the reader of a line then disagree about a new text.
+- **Why not every file of a zone that a command edits:** an old backslash in an untouched file blocks
+  an edit of another file of the zone (BSP-003).
+- **Why not the files that the zone reads alone:** a file that the zone does not read yet takes a new
+  backslash, and the include that reads it later finds it old (BSP-001).
+- **Why not only a backslash that the running generation does not read:** an edit that keeps the
+  backslash passes for good, and an editor that adds a final line end gets `EscapedLineEnd` anyway.
+- **Consequences:**
+  - The first new text of a file that ends so needs the fix. The refusal names the file and the
+    line, and the last good generation keeps serving.
+  - The warning shows in the log at every read of the set, as `Unread` does.
+  - An import of the text that a zone already holds is refused where it ends so. Before, it was no
+    change.
+  - A later rule of the reader that a file of today breaks can split a new text from an old text the
+    same way.
+  - A backslash right before a CRLF line end escapes the CR. That is an open task of its own, under
+    the same rule.
