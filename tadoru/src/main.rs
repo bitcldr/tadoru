@@ -2558,6 +2558,8 @@ async fn run(
         }),
         switch: Arc::clone(switch),
         cache: Some(cache),
+        // Nothing answers the search yet, so its route answers 503.
+        search: None,
         signatures: Some(Arc::clone(signatures)),
         clock: Some(Arc::clone(clock)),
         lifted: Arc::clone(lifted),

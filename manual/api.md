@@ -2913,6 +2913,35 @@ curl -s -X POST --unix-socket $S -H "$A" \
 }
 ```
 
+### GET /api/blocking/search
+
+What the blocking test does with one name for one client: which rule decides, in which list,
+for which group, and the other rules that cover the name.
+
+A reader's credentials. The socket's word counts for nothing here. It writes
+nothing: no counter, no log row, no switch.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| query | `name` | string | yes | The name, in ASCII, and required. An internationalized name is sent as its A-label. |
+| query | `client` | string | no | An address, which picks the client as a query from it does: its exact addresses, then its subnets, and not an `arrived_on` selector. An IPv4 address written as IPv6 (`::ffff:192.0.2.1`) reads as plain IPv4, as on the query path, so it picks the client whose selector names `192.0.2.1`. `clients.toml` refuses a selector in the `::ffff:` form, so none names it that way. The compatible form `::192.0.2.1`, a zone id and a port are refused. Give this or `client_name`, not both. |
+| query | `client_name` | string | no | A client of `clients.toml`, or `default`. It has no address, so `bypass` is not tested. |
+| query | `qtype` | string | no | A type by name, as `TYPE` and its number, or by number: `A` by default. Any type from 0 to 65535 is read, a transfer type too. A pattern rule reads it. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`Search`](#schema-search) as `application/json` | What the blocking test does with the name for this client |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | A parameter that this cannot read, or both or neither of `client` and `client_name` (`bad-request`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | `client_name` names no client of the running revision (`no-client`) |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Another search is running (`search-busy`). The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Nothing answers searches, the search failed, or it did not answer in time (`search-unavailable`) |
+
+```bash
+curl -s --unix-socket $S -H "$A" \
+  "http://localhost/api/blocking/search?name=ads.example.com&client=192.0.2.10&qtype=AAAA"
+```
+
 ### GET /api/blocking/sources
 
 What every blocklist source is doing.
@@ -4509,6 +4538,78 @@ One revision, as the history shows it.
 | `state` | string | yes | Where it got to: `activated` for a change that is running, `failed` for one that was refused, and `staged` or `received` for one a crash interrupted. |
 | `summary` | string | yes | What the change was, in words. |
 | `tag` | string | no | The entity tag of this revision, as a read of it carries in `ETag`, quotes and all: the value that `If-Match` takes. Absent for a change that made no generation, such as a refused one, and where the record does not read. |
+
+<a id="schema-search"></a>
+
+### Search
+
+What the blocking test does with the name for this client.
+
+The search tests the rules alone. It does not resolve the name, so a block that a CNAME target
+causes is not here: the query log row of such a query holds `block_name` and `chain`. It does
+not apply the recursion access list, the refusal of `AXFR` and `IXFR`, or the answers the
+server gives of its own before the rules, such as under `resolver.arpa`. An address does not
+read an `arrived_on` selector, which needs the listener that a query came to.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `by` | [`SearchRule`](#schema-searchrule) | no | The rule that decided. Absent for `unlisted`. |
+| `bypass` | [`SearchBypass`](#schema-searchbypass) | yes | Whether the address is in `bypass`: `listed`, `not-listed`, or `not-tested` for a search by `client_name`. |
+| `client` | string | yes | The client, and `default` where no selector picks one. |
+| `decision` | [`SearchDecision`](#schema-searchdecision) | yes | What the rules answer, even where `policy` says that they did not run. |
+| `group` | string | yes | The group of that client. |
+| `matches` | array of [`SearchMatch`](#schema-searchmatch) | yes | The rules that cover the name, in the order of the test: for each tier and each source of the group, the allow rule and the block rule that the set finds, then the first pattern rule of each action. Exactly one `decides` where `decision` is not `unlisted`. |
+| `name` | string | yes | The name, as the server read it. |
+| `policy` | string | yes | What a query gets now, in the words of the query log: `applied`, `bypassed`, `disabled` or `group-off`. |
+| `qtype` | integer | yes | The type, as its number. |
+
+<a id="schema-searchbypass"></a>
+
+### SearchBypass
+
+Whether the address of the search is in `bypass`. `not-tested` for a search by `client_name`,
+which has no address.
+
+One of `listed`, `not-listed`, `not-tested`.
+
+<a id="schema-searchdecision"></a>
+
+### SearchDecision
+
+What the rules answer, even where `policy` says that they did not run.
+
+One of `blocked`, `allowed`, `unlisted`.
+
+<a id="schema-searchmatch"></a>
+
+### SearchMatch
+
+One rule that covers the name, and what it did in the test.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `action` | string | yes | `allow` or `block`. |
+| `effect` | string | yes | `decides`: this rule is `by`. `cancelled`: a block that an allow of its own source cancels. `cancels`: an allow that cancels the block of its own source. `unused`: it changes nothing. |
+| `list` | string | no | The source that holds the rule. Absent for an entry of your own, a pattern and a built-in. |
+| `origin` | string | yes | The words of `block_origin`, as in `SearchRule`. |
+| `rule` | string | no | The rule, as in `SearchRule`. Absent for `canary` and `private-relay`. |
+
+<a id="schema-searchrule"></a>
+
+### SearchRule
+
+One rule.
+
+`rule` is never the line a list publisher wrote. For a list or an entry it is `name` or
+`*.name` as this server compiled it, for a pattern it is the pattern as written, and a built-in
+answer has none.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `action` | string | yes | `allow` or `block`. |
+| `list` | string | no | The source that holds the rule. Absent for an entry of your own, a pattern and a built-in. |
+| `origin` | string | yes | The words of `block_origin`: `source`, `baseline`, `group`, `regex`, `canary` or `private-relay`. |
+| `rule` | string | no | The rule. Absent for `canary` and `private-relay`. |
 
 <a id="schema-server"></a>
 
