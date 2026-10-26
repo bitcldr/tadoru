@@ -64,14 +64,24 @@ export function nameInputs(entry: Entry = {}): NameInputs {
   return { name: textOf(entry.name), note: textOf(entry.note) }
 }
 
-// The entry of a name. `taken` holds the other names of its list. A name
-// differs from another only by its letters, not by their case or a trailing
-// dot. The server checks the rest.
-export function nameEntryOf(inputs: NameInputs, taken: readonly string[], before?: Entry): Built {
+// The entry of a name. `taken` holds the other names of its list, and
+// `removed` those of them that the draft struck out, whose error points to
+// their "Undo". A name differs from another only by its letters, not by
+// their case or a trailing dot. The server checks the rest.
+export function nameEntryOf(
+  inputs: NameInputs,
+  taken: readonly string[],
+  before?: Entry,
+  removed: readonly string[] = [],
+): Built {
   const entry: Record<string, unknown> = { ...before }
   const errors: Record<string, Phrase> = {}
   const name = inputs.name.trim()
+  // An edit that keeps its name, in any case, is not a second name.
+  const same = before !== undefined && bare(name) === bare(textOf(before.name))
   if (name === "") errors.name = phrase("settings.table.required")
+  else if (same) entry.name = name
+  else if (holds(removed, name)) errors.name = phrase("rules.dialog.nameRemoved")
   else if (holds(taken, name)) errors.name = phrase("rules.dialog.nameTaken")
   else entry.name = name
   put(entry, "note", typed(inputs.note), undefined, before?.note, false)

@@ -6,10 +6,11 @@ import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { RefreshAll, RowActions } from "@/components/blocklists/actions"
-import { RemoveQuestion, SourceMenu, SourcesReview } from "@/components/blocklists/edit-parts"
+import { RemoveQuestion, SourceMenu } from "@/components/blocklists/edit-parts"
 import { SourceDialog } from "@/components/blocklists/source-dialog"
 import { BlocklistTable } from "@/components/blocklists/table"
 import { Empty, Failure, Loading, ProblemLines } from "@/components/feedback/states"
+import { ListsReview } from "@/components/settings/list-parts"
 import { SaveBar } from "@/components/settings/save-bar"
 import { Button } from "@/components/ui/button"
 import { useLeaveGuard } from "@/contexts/unsaved"
@@ -223,8 +224,10 @@ export function Blocklists() {
           onDiscard={edit.discard}
           line={draft.theirs !== null ? { text: t("blocklists.pickFirst"), tone: "ochre" } : undefined}
           review={
-            <SourcesReview
-              changes={changes}
+            <ListsReview
+              groups={[{ changes }]}
+              about={t("blocklists.reviewAbout")}
+              pickFirst={t("blocklists.pickFirst")}
               ready={state.etag !== undefined}
               conflict={draft.theirs !== null}
               stale={state.stale}
