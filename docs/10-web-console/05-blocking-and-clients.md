@@ -428,6 +428,10 @@ a task of the binary, as the cache routes do (`06-advanced-cache/04-cache-api.md
   `judged`. It reads the switch with `self.switch.load().is_off(Instant::now())`, and not with
   `switch_is_off`, which writes an expired timed disable back to `On`. A read route writes nothing.
   It reads the compiled sets once, from the same pointer that a query holds.
+  It tests the rules alone. A name that the server answers from a branch of its own before the
+  rules, such as a name under `resolver.arpa`, gets the answer of the rules, not that branch. The
+  search does not apply the recursion access list or the refusal of `AXFR` and `IXFR` either, so
+  a client that the server refuses, or a transfer type, still gets the answer of the rules.
 - `api` gains `SearchControl`, a channel of depth 1 and one permit, in the shape of `CacheControl`.
   The handler takes the permit with `try_acquire_owned`, and answers 429 `search-busy` where it is
   taken. So no queue of waiting searches builds up. `ApiState::search` is `None` where nothing
@@ -504,7 +508,10 @@ the route too. Each task compiles and passes the full checks on its own.
       passes unchanged.
 - [x] `blocklist::matches` with its effects, and its property test against `decide`: each entry has
       one effect, and the hand-written table of the scoped example holds.
-- [ ] `DnsService::search`, with a test that `by` agrees with the query path for every origin.
+- [x] `DnsService::search`, with a test that `by` agrees with the query path for every origin.
+- [ ] Tests of `DnsService::search`: a timed disable that ended stays as it was, a search by name
+      does not test `bypass`, an allow pattern that decides leaves the block `unused`, and a client
+      that an `arrived_on` selector picks is not the client of a search by address.
 - [ ] `SearchControl`, the task of the binary, and `GET /api/blocking/search`.
       `manual/blocking.md`. (#343)
 - [ ] The console uses the routes: the edit controls of the blocklists page and of the devices page,
