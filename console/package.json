@@ -2,6 +2,7 @@
   "name": "tadoru-console",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "description": "The web console of Tadoru, a DNS and DHCP server. A static export that the server embeds and serves.",
   "license": "MIT",
   "engines": {
