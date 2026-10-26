@@ -37,6 +37,12 @@ use zone::{LearnError, Learned, Learning, StubError};
 #[path = "../../tests/support/stub_rules.rs"]
 mod stub_rules;
 
+/// The oracle of the escapes of a zone file, which the rules of a stub use. The fuzz targets
+/// `zone_read` and `zone_rewrite` use the rest of it.
+#[allow(dead_code)]
+#[path = "../../tests/support/escape_rules.rs"]
+mod escape_rules;
+
 /// The most questions one refresh asks: the SOA, the NS set, and A and AAAA of eight servers.
 const MOST_QUESTIONS: usize = 18;
 

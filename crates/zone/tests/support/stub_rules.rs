@@ -1,6 +1,7 @@
 //! The rules that every stub read from any text holds, shared by the fuzz targets `zone_read` and
 //! `stub_learn` and the replay of the regressions in `tests/regressions.rs`, so all three check the
-//! same thing. Each includes this file by its path, and no crate exports it.
+//! same thing. Each includes this file by its path, and no crate exports it. Each includes
+//! `escape_rules.rs` beside it too, as `escape_rules`, whose oracle these rules use.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -31,16 +32,26 @@ fn escapes_crlf(stub: &StubServers) -> bool {
         .any(|warning| matches!(warning, StubWarning::EscapedCrlf { .. }))
 }
 
-/// The first line of the warning of a backslash right before a CRLF line end of `stub`, and the
-/// file that it names.
-fn crlf_of(stub: &StubServers) -> Vec<(String, usize)> {
+/// The warning of a backslash right before a CRLF line end of `stub`: the file that it names, its
+/// first line and its count.
+fn crlf_of(stub: &StubServers) -> Vec<(String, usize, usize)> {
     stub.warnings()
         .iter()
         .filter_map(|warning| match warning {
-            StubWarning::EscapedCrlf { file, line, .. } => Some((file.clone(), *line)),
+            StubWarning::EscapedCrlf {
+                file, line, lines, ..
+            } => Some((file.clone(), *line, *lines)),
             _ => None,
         })
         .collect()
+}
+
+/// The warning that the oracle of `escape_rules` gives `text`, the file `named`: its first such
+/// line and the count of such lines, or none (review REC-004).
+fn crlf_oracle(text: &str, named: &str) -> Vec<(String, usize, usize)> {
+    let found = crate::escape_rules::escapes_of(text).crlf;
+    let first = found.first().map(|&(line, _)| line);
+    Vec::from_iter(first.map(|line| (named.to_owned(), line, found.len())))
 }
 
 /// `text` with a space before each LF. No line then ends in a backslash right before its line
@@ -162,12 +173,14 @@ pub fn learned_holds(apex: &Name<'_>, text: &str, named: &str) {
         Vec::from_iter(dangling.clone()),
         "{named}: the warning of a backslash at the end names stub.zone"
     );
-    let crlf = refused_crlf(&body, named).map(|line| (String::from("stub.zone"), line));
+    let crlf = crlf_oracle(&body, "stub.zone");
     assert_eq!(
         crlf_of(stub.servers()),
-        Vec::from_iter(crlf),
+        crlf,
         "{named}: the warning of a backslash before a CRLF line end names stub.zone"
     );
+    let first = crlf.first().map(|(_, line, _)| *line);
+    assert_eq!(refused_crlf(&body, named), first, "{named}");
     // The bounds of the design, written here rather than taken from the constants, so a change
     // of a bound fails the check.
     let secs = Duration::from_secs;
@@ -335,8 +348,11 @@ pub fn stub_holds(apex: &Name<'_>, text: &str, named: &str) {
     // refuses the same text, and none where it does not (ADR-173, review RBSA-001).
     let dangling = refused_end(text, named).map(|line| (String::from("records.zone"), line));
     assert_eq!(dangling_of(&stub), Vec::from_iter(dangling), "{named}");
-    // One warning of a backslash right before a CRLF line end, at the first line that the check of
-    // a new text refuses for it, and none where it refuses none (ADR-174).
-    let crlf = refused_crlf(text, named).map(|line| (String::from("records.zone"), line));
-    assert_eq!(crlf_of(&stub), Vec::from_iter(crlf), "{named}");
+    // One warning of a backslash right before a CRLF line end, at the first line and with the count
+    // of the oracle, and none where it finds none (ADR-174, review REC-004). The check of a new text
+    // refuses the same first line.
+    let crlf = crlf_oracle(text, "records.zone");
+    assert_eq!(crlf_of(&stub), crlf, "{named}");
+    let first = crlf.first().map(|(_, line, _)| *line);
+    assert_eq!(refused_crlf(text, named), first, "{named}");
 }
