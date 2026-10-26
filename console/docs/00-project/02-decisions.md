@@ -1051,3 +1051,26 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
 - **Consequences:**
   - The review of a list of 10,000 names costs one pass over the list.
   - The sources hold 64 entries at most, so the search that remains is small.
+
+## ADR-042: "Keep your list" matches the entries of the new read by value, then by id (extends ADR-040.3)
+
+- **Context:** A read of another list over the edits of the sources waits for a pick (ADR-040.3).
+  "Take the list of revision N" takes the new read with new keys. "Keep your list" keeps the draft
+  over the new read. Where the entries of the new read take new keys, the review shows every entry
+  as removed and added. On 2026-10-26, Zeus decided the rule in the review of the third task of
+  `02-blocklists.md`.
+- **Decision:**
+  1. Until the pick, the rows, the count and the review keep the old base. The new read waits apart,
+     with its tag.
+  2. Under "Keep your list", each entry of the new read that equals an entry of the draft by value
+     takes the key of that entry, each draft entry once and in order.
+  3. An entry of the new read that no value matched takes the key of the draft entry with the same
+     `id` that no value matched, because the id of a source never changes (ADR-040.5). The rest take
+     new keys.
+  4. A new read that equals the draft by value is no conflict: the draft becomes the read, with the
+     keys of the draft.
+- **Consequences:**
+  - "Keep your list" makes the draft win. The review then shows every difference between the newer
+    revision and the draft: the changes of the draft, and each change of the other writer that the
+    draft does not hold, such as an added source as a removal.
+  - An entry that both sides changed shows as a change of its members, not as a removal and an add.

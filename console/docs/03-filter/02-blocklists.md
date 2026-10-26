@@ -265,8 +265,13 @@ The helpers are in `lib/blocklists/view.ts`. Each one that gives text gives a `P
 - Each entry of the draft has a key of the console, set at the read or at the add, and never sent
   (ADR-040.3). The marks, the "Undo" of a removal and the review follow that key, not the place. A
   read again keeps the keys of a list that equals the old base by value. The merge compares the
-  lists without their keys. Only "Value of revision N" in a conflict of the list gives the draft the
-  keys of the new read.
+  lists without their keys. A read equal to the draft is no conflict, and takes the keys of the
+  draft. Any other read over the edits is a conflict. Until the pick, the rows, the count and the
+  review keep the old base, and a line above the table offers "Keep your list" and "Take the list of
+  revision N". The save bar says to pick a list first, and "Review and save" waits. "Take the list
+  of revision N" gives the draft the keys of the new read. "Keep your list" gives each entry of the
+  new read the key of an equal entry of the draft, then of the draft entry with the same id
+  (ADR-042).
 - "Add a list" opens the dialog of a new source, and "Done" puts it at the end of the list. The menu
   of a row holds "Edit", "Move up", "Move down" and "Remove". "Done" puts the entry in the draft,
   and nothing goes to the server before "Save changes".
@@ -312,124 +317,155 @@ The helpers are in `lib/blocklists/view.ts`. Each one that gives text gives a `P
   alone, such as `url` or `id`, and the list alone, `source`. It also covers a member of a source
   that has the name of a single setting, such as `refresh_hours` or `min_rules`. A 422 whose `file`
   is `clients.toml`, such as `group.kids.sources`, adds a link to the Devices page.
-- A 413 `body-too-large` shows the words of the server above the table.
-- A place in a refusal of the check marks the line of that entry in the review. "Cancel" marks its
-  row and moves the focus to its menu button (ADR-040.6).
+- The row of a refusal at a place shows the words of the server under it, and an error mark at its
+  left edge. An edit of the list clears the refusal.
+- A 413 `body-too-large` shows the words of the server above the table, and the review stays open.
+- A 409 of the save reads the file again and keeps the edits. The toast of the merge says so, and
+  the review stays open with the line of a stale check.
+- A place in a refusal of the check marks the line of that entry in the review. A new check wins
+  over an older refusal. "Cancel" moves a check refusal that names an entry to its row, and moves
+  the focus to the menu button of that row (ADR-040.6).
+- A read that lands while the review is open runs the check again. A read that started before a save
+  or a pick drops its answer (ADR-036.9).
+- After a removal, the focus moves to the "Undo" of the row. After "Undo", it moves to the menu
+  button of the row. A failed "Done" moves the focus to the first input with an error.
 - After `saved`, the page reads both answers again.
 
 - A viewer sees no "Add a list", no menu and no save bar (ADR-007).
 
-#### The words of the edits
-
-The task that builds the edits moves these rows into "Words on the screen", where a test holds them
-to `common.json`. The row `blocklists.empty` replaces the row of that key there.
-
-| Key                                     | Text                                                                                         |
-| --------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `blocklists.add`                        | Add a list                                                                                   |
-| `blocklists.edit`                       | Edit                                                                                         |
-| `blocklists.moveUp`                     | Move up                                                                                      |
-| `blocklists.moveDown`                   | Move down                                                                                    |
-| `blocklists.remove`                     | Remove                                                                                       |
-| `blocklists.undo`                       | Undo                                                                                         |
-| `blocklists.notReadYet`                 | Not read yet                                                                                 |
-| `blocklists.stateUnknown`               | State unknown                                                                                |
-| `blocklists.empty`                      | No blocklists yet.                                                                           |
-| `blocklists.emptyViewer`                | An operator can add a list.                                                                  |
-| `blocklists.dialog.newTitle`            | Add a list                                                                                   |
-| `blocklists.dialog.editTitle`           | Change {{id}}                                                                                |
-| `blocklists.dialog.id`                  | Name                                                                                         |
-| `blocklists.dialog.where`               | Where the list is                                                                            |
-| `blocklists.dialog.url`                 | A web address                                                                                |
-| `blocklists.dialog.path`                | A file in the configuration folder                                                           |
-| `blocklists.dialog.format`              | Read as                                                                                      |
-| `blocklists.dialog.exceptions`          | Its allow rules cancel                                                                       |
-| `blocklists.dialog.subtree`             | Block the names under each name                                                              |
-| `blocklists.dialog.refresh`             | Read every                                                                                   |
-| `blocklists.dialog.checks`              | Checks of a new copy                                                                         |
-| `blocklists.dialog.idTaken`             | Another list has this name.                                                                  |
-| `blocklists.dialog.help.min_rules_path` | The fewest block rules a copy must hold. Empty means 1 for a file.                           |
-| `blocklists.askRemove`                  | Remove {{id}}?                                                                               |
-| `blocklists.askRemoveDetail`            | After the save, the server stops blocking the names of this list.                            |
-| `blocklists.askRemoveGroups`            | The groups {{groups}} name this list. The server refuses the save until they stop naming it. |
-| `blocklists.askRemoveGroups_one`        | The group {{groups}} names this list. The server refuses the save until it stops naming it.  |
-| `blocklists.mark.new`                   | new                                                                                          |
-| `blocklists.mark.changed`               | changed                                                                                      |
-| `blocklists.mark.moved`                 | moved                                                                                        |
-| `blocklists.mark.removed`               | removed                                                                                      |
-
-`blocklists.askRemoveGroups` takes `count`, the number of groups, so `_one` is the form for one
-group. The help of each member of the dialog is a key of `blocklists.dialog.help.<member>`, written
-from the description of the server. The lines of the review are keys of `settings.list`, in
-`05-blocking-settings.md`.
-
 ### Words on the screen
 
-| Key                                  | Text                                                                           |
-| ------------------------------------ | ------------------------------------------------------------------------------ |
-| `blocklists.title`                   | Blocklists                                                                     |
-| `blocklists.totalLists`              | {{count, number}} lists                                                        |
-| `blocklists.totalRules`              | {{count, number}} rules                                                        |
-| `blocklists.readAgain`               | Read again                                                                     |
-| `blocklists.list`                    | List                                                                           |
-| `blocklists.state`                   | State                                                                          |
-| `blocklists.rules`                   | Rules                                                                          |
-| `blocklists.size`                    | Size                                                                           |
-| `blocklists.lastRead`                | Last read                                                                      |
-| `blocklists.stateOf.ok`              | Serving                                                                        |
-| `blocklists.stateOf.refused`         | Refused                                                                        |
-| `blocklists.stateOf.empty`           | No rules                                                                       |
-| `blocklists.stateOf.other`           | {{state}}                                                                      |
-| `blocklists.attempt.read`            | Read                                                                           |
-| `blocklists.attempt.unchanged`       | Unchanged                                                                      |
-| `blocklists.attempt.recompiled`      | Recompiled                                                                     |
-| `blocklists.attempt.refused`         | Refused                                                                        |
-| `blocklists.attempt.unreachable`     | Unreachable                                                                    |
-| `blocklists.attempt.failed`          | Failed                                                                         |
-| `blocklists.attempt.other`           | {{state}}                                                                      |
-| `blocklists.attempt.none`            | Not read yet                                                                   |
-| `blocklists.sameAs`                  | Same list as {{id}}                                                            |
-| `blocklists.notStored`               | The server did not save this list to disk. A restart loses it.                 |
-| `blocklists.everyHours`              | Read every {{count, number}} hours                                             |
-| `blocklists.everyMinutes`            | Read every {{count, number}} minutes                                           |
-| `blocklists.details`                 | Details                                                                        |
-| `blocklists.fetchedAt`               | The copy of {{time}}                                                           |
-| `blocklists.counts.lines`            | {{count, number}} lines                                                        |
-| `blocklists.counts.candidates`       | {{count, number}} lines meant as rules                                         |
-| `blocklists.counts.duplicates`       | {{count, number}} duplicates                                                   |
-| `blocklists.counts.ignored`          | {{count, number}} comments and blank lines                                     |
-| `blocklists.counts.unsupported`      | {{count, number}} rules in a syntax that the server cannot read                |
-| `blocklists.counts.invalid`          | {{count, number}} lines with no usable name                                    |
-| `blocklists.counts.cancelled`        | {{count, number}} rules that a badfilter line took out                         |
-| `blocklists.counts.cancelsUnmatched` | {{count, number}} badfilter lines that matched no rule                         |
-| `blocklists.unread.modifier`         | {{count, number}} rules with a modifier                                        |
-| `blocklists.unread.regex`            | {{count, number}} regular expressions                                          |
-| `blocklists.unread.wildcard`         | {{count, number}} rules with a wildcard                                        |
-| `blocklists.unread.leadingDot`       | {{count, number}} rules that start with a dot                                  |
-| `blocklists.unread.cosmetic`         | {{count, number}} rules for the elements of a page                             |
-| `blocklists.unread.url`              | {{count, number}} rules for a URL                                              |
-| `blocklists.unread.other`            | {{count, number}} rules of another shape                                       |
-| `blocklists.notRunning`              | This server keeps no blocklists.                                               |
-| `blocklists.empty`                   | No blocklists yet. Add a source to blocking.toml on the server.                |
-| `blocklists.refresh`                 | Refresh                                                                        |
-| `blocklists.refreshAll`              | Refresh all                                                                    |
-| `blocklists.refreshing`              | Refreshing {{current, number}} of {{total, number}}                            |
-| `blocklists.accept`                  | Accept this copy                                                               |
-| `blocklists.noChecksum`              | The server did not read all of this copy, so it cannot be accepted.            |
-| `blocklists.askAccept`               | Serve the refused copy of {{id}}?                                              |
-| `blocklists.askAcceptDetail`         | {{problem}} The server skips four of its checks for this one copy.             |
-| `blocklists.askAcceptDetailNone`     | The server skips four of its checks for this one copy.                         |
-| `blocklists.askAcceptButton`         | Serve this copy                                                                |
-| `blocklists.serves`                  | {{id}} serves {{count, number}} rules                                          |
-| `blocklists.servesNone`              | {{id}} serves no rules                                                         |
-| `blocklists.keepsOld`                | {{id}} still serves its last good copy                                         |
-| `blocklists.running`                 | The read of {{id}} goes on. Read again in a minute.                            |
-| `blocklists.refreshed`               | {{count, number}} lists refreshed                                              |
-| `blocklists.refreshStopped`          | {{done, number}} of {{count, number}} lists refreshed. {{id}} stopped the run. |
+| Key                                              | Text                                                                                                      |
+| ------------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
+| `blocklists.title`                               | Blocklists                                                                                                |
+| `blocklists.totalLists`                          | {{count, number}} lists                                                                                   |
+| `blocklists.totalRules`                          | {{count, number}} rules                                                                                   |
+| `blocklists.readAgain`                           | Read again                                                                                                |
+| `blocklists.list`                                | List                                                                                                      |
+| `blocklists.state`                               | State                                                                                                     |
+| `blocklists.rules`                               | Rules                                                                                                     |
+| `blocklists.size`                                | Size                                                                                                      |
+| `blocklists.lastRead`                            | Last read                                                                                                 |
+| `blocklists.stateOf.ok`                          | Serving                                                                                                   |
+| `blocklists.stateOf.refused`                     | Refused                                                                                                   |
+| `blocklists.stateOf.empty`                       | No rules                                                                                                  |
+| `blocklists.stateOf.other`                       | {{state}}                                                                                                 |
+| `blocklists.attempt.read`                        | Read                                                                                                      |
+| `blocklists.attempt.unchanged`                   | Unchanged                                                                                                 |
+| `blocklists.attempt.recompiled`                  | Recompiled                                                                                                |
+| `blocklists.attempt.refused`                     | Refused                                                                                                   |
+| `blocklists.attempt.unreachable`                 | Unreachable                                                                                               |
+| `blocklists.attempt.failed`                      | Failed                                                                                                    |
+| `blocklists.attempt.other`                       | {{state}}                                                                                                 |
+| `blocklists.attempt.none`                        | Not read yet                                                                                              |
+| `blocklists.sameAs`                              | Same list as {{id}}                                                                                       |
+| `blocklists.notStored`                           | The server did not save this list to disk. A restart loses it.                                            |
+| `blocklists.everyHours`                          | Read every {{count, number}} hours                                                                        |
+| `blocklists.everyMinutes`                        | Read every {{count, number}} minutes                                                                      |
+| `blocklists.details`                             | Details                                                                                                   |
+| `blocklists.fetchedAt`                           | The copy of {{time}}                                                                                      |
+| `blocklists.counts.lines`                        | {{count, number}} lines                                                                                   |
+| `blocklists.counts.candidates`                   | {{count, number}} lines meant as rules                                                                    |
+| `blocklists.counts.duplicates`                   | {{count, number}} duplicates                                                                              |
+| `blocklists.counts.ignored`                      | {{count, number}} comments and blank lines                                                                |
+| `blocklists.counts.unsupported`                  | {{count, number}} rules in a syntax that the server cannot read                                           |
+| `blocklists.counts.invalid`                      | {{count, number}} lines with no usable name                                                               |
+| `blocklists.counts.cancelled`                    | {{count, number}} rules that a badfilter line took out                                                    |
+| `blocklists.counts.cancelsUnmatched`             | {{count, number}} badfilter lines that matched no rule                                                    |
+| `blocklists.unread.modifier`                     | {{count, number}} rules with a modifier                                                                   |
+| `blocklists.unread.regex`                        | {{count, number}} regular expressions                                                                     |
+| `blocklists.unread.wildcard`                     | {{count, number}} rules with a wildcard                                                                   |
+| `blocklists.unread.leadingDot`                   | {{count, number}} rules that start with a dot                                                             |
+| `blocklists.unread.cosmetic`                     | {{count, number}} rules for the elements of a page                                                        |
+| `blocklists.unread.url`                          | {{count, number}} rules for a URL                                                                         |
+| `blocklists.unread.other`                        | {{count, number}} rules of another shape                                                                  |
+| `blocklists.notRunning`                          | This server keeps no blocklists.                                                                          |
+| `blocklists.refresh`                             | Refresh                                                                                                   |
+| `blocklists.refreshAll`                          | Refresh all                                                                                               |
+| `blocklists.refreshing`                          | Refreshing {{current, number}} of {{total, number}}                                                       |
+| `blocklists.accept`                              | Accept this copy                                                                                          |
+| `blocklists.noChecksum`                          | The server did not read all of this copy, so it cannot be accepted.                                       |
+| `blocklists.askAccept`                           | Serve the refused copy of {{id}}?                                                                         |
+| `blocklists.askAcceptDetail`                     | {{problem}} The server skips four of its checks for this one copy.                                        |
+| `blocklists.askAcceptDetailNone`                 | The server skips four of its checks for this one copy.                                                    |
+| `blocklists.askAcceptButton`                     | Serve this copy                                                                                           |
+| `blocklists.serves`                              | {{id}} serves {{count, number}} rules                                                                     |
+| `blocklists.servesNone`                          | {{id}} serves no rules                                                                                    |
+| `blocklists.keepsOld`                            | {{id}} still serves its last good copy                                                                    |
+| `blocklists.running`                             | The read of {{id}} goes on. Read again in a minute.                                                       |
+| `blocklists.refreshed`                           | {{count, number}} lists refreshed                                                                         |
+| `blocklists.refreshStopped`                      | {{done, number}} of {{count, number}} lists refreshed. {{id}} stopped the run.                            |
+| `blocklists.empty`                               | No blocklists yet.                                                                                        |
+| `blocklists.emptyViewer`                         | An operator can add a list.                                                                               |
+| `blocklists.add`                                 | Add a list                                                                                                |
+| `blocklists.edit`                                | Edit                                                                                                      |
+| `blocklists.moveUp`                              | Move up                                                                                                   |
+| `blocklists.moveDown`                            | Move down                                                                                                 |
+| `blocklists.remove`                              | Remove                                                                                                    |
+| `blocklists.undo`                                | Undo                                                                                                      |
+| `blocklists.rowActions`                          | Actions of {{id}}                                                                                         |
+| `blocklists.notReadYet`                          | Not read yet                                                                                              |
+| `blocklists.stateUnknown`                        | State unknown                                                                                             |
+| `blocklists.conflict`                            | Another change of blocking.toml came first, in revision {{revision}}.                                     |
+| `blocklists.keepMine`                            | Keep your list                                                                                            |
+| `blocklists.takeTheirs`                          | Take the list of revision {{revision}}                                                                    |
+| `blocklists.pickFirst`                           | Pick a list first: keep your list, or take the list of the newer revision.                                |
+| `blocklists.toDevices`                           | Open the Devices page                                                                                     |
+| `blocklists.reviewAbout`                         | "Save changes" sends the new list of blocklists to the server.                                            |
+| `blocklists.askRemove`                           | Remove {{id}}?                                                                                            |
+| `blocklists.askRemoveDetail`                     | After the save, the server stops blocking the names of this list.                                         |
+| `blocklists.askRemoveGroups_one`                 | The group {{groups}} names this list. The server refuses the save until it stops naming it.               |
+| `blocklists.askRemoveGroups`                     | The groups {{groups}} name this list. The server refuses the save until they stop naming it.              |
+| `blocklists.mark.new`                            | new                                                                                                       |
+| `blocklists.mark.changed`                        | changed                                                                                                   |
+| `blocklists.mark.moved`                          | moved                                                                                                     |
+| `blocklists.mark.removed`                        | removed                                                                                                   |
+| `blocklists.dialog.newTitle`                     | Add a list                                                                                                |
+| `blocklists.dialog.editTitle`                    | Change {{id}}                                                                                             |
+| `blocklists.dialog.about`                        | A list that the server reads and blocks from. Nothing goes to the server before "Save changes".           |
+| `blocklists.dialog.id`                           | Name                                                                                                      |
+| `blocklists.dialog.where`                        | Where the list is                                                                                         |
+| `blocklists.dialog.url`                          | A web address                                                                                             |
+| `blocklists.dialog.path`                         | A file in the configuration folder                                                                        |
+| `blocklists.dialog.urlLabel`                     | Web address                                                                                               |
+| `blocklists.dialog.pathLabel`                    | File                                                                                                      |
+| `blocklists.dialog.format`                       | Read as                                                                                                   |
+| `blocklists.dialog.formatOf.auto`                | Find the format of each line                                                                              |
+| `blocklists.dialog.formatOf.abp`                 | Adblock Plus                                                                                              |
+| `blocklists.dialog.exceptions`                   | Its allow rules cancel                                                                                    |
+| `blocklists.dialog.exceptionsOf.source`          | Blocks of this list only                                                                                  |
+| `blocklists.dialog.exceptionsOf.global`          | Blocks of every list                                                                                      |
+| `blocklists.dialog.subtree`                      | Block the names under each name                                                                           |
+| `blocklists.dialog.refresh`                      | Read every                                                                                                |
+| `blocklists.dialog.checks`                       | Checks of a new copy                                                                                      |
+| `blocklists.dialog.idTaken`                      | Another list has this name.                                                                               |
+| `blocklists.dialog.gate.max_source_bytes`        | Largest copy, in bytes                                                                                    |
+| `blocklists.dialog.gate.max_invalid_percent`     | Most unreadable lines, in percent                                                                         |
+| `blocklists.dialog.gate.min_rules`               | Fewest rules                                                                                              |
+| `blocklists.dialog.gate.min_share_percent`       | Least share of the old copy, in percent                                                                   |
+| `blocklists.dialog.gate.max_compiled_bytes`      | Largest compiled set, in bytes                                                                            |
+| `blocklists.dialog.gate.max_count_drift_percent` | Most rules short of the declared count, in percent                                                        |
+| `blocklists.dialog.help.id`                      | Lower case letters, digits and hyphens, 40 at most. The query log names each block by it.                 |
+| `blocklists.dialog.help.url`                     | The address of the list. It must start with https://.                                                     |
+| `blocklists.dialog.help.path`                    | A file in the configuration folder of the server, such as lists/mine.txt. The file must be there already. |
+| `blocklists.dialog.help.format`                  | Most lists work with the first choice.                                                                    |
+| `blocklists.dialog.help.exceptions`              | The allow rules of this list cancel these blocks.                                                         |
+| `blocklists.dialog.help.subtree`                 | A rule for example.com also blocks ads.example.com.                                                       |
+| `blocklists.dialog.help.refresh_hours`           | Hours between two reads of this list. Empty takes the number of the file, 24 hours by default.            |
+| `blocklists.dialog.help.max_source_bytes`        | Empty takes the number of the file, 64 MiB by default.                                                    |
+| `blocklists.dialog.help.max_invalid_percent`     | Empty takes the number of the file, 20 percent by default.                                                |
+| `blocklists.dialog.help.min_rules`               | Empty takes the number of the file, 100 rules by default.                                                 |
+| `blocklists.dialog.help.min_share_percent`       | Empty takes the number of the file, 50 percent by default.                                                |
+| `blocklists.dialog.help.max_compiled_bytes`      | Empty takes the number of the file, 256 MiB by default.                                                   |
+| `blocklists.dialog.help.max_count_drift_percent` | Empty takes the number of the file, 5 percent by default.                                                 |
+| `blocklists.dialog.help.min_rules_path`          | The fewest block rules a copy must hold. Empty means 1 for a file.                                        |
 
 A text with a count also has a form for one, in the key that ends in `_one`, such as
 `blocklists.totalLists_one`: "{{count, number}} list". The size uses `formatBytes`, and the times
 use `formatDayClock`. A count of 0 never shows in "Details", so no text needs a form for zero.
+
+`blocklists.askRemoveGroups` takes `count`, the number of groups, so `_one` is the form for one
+group. The lines of the review are keys of `settings.list`, in `05-blocking-settings.md`.
 
 ## Tasks
 
@@ -455,11 +491,11 @@ use `formatDayClock`. A count of 0 never shows in "Details", so no text needs a 
 - [x] Write the members of a source with their schema test, the inputs and the entry of the dialog,
       the keys of the entries, `listChanges` for the review, `entryOfProblem`, `fieldOfProblem` with
       a scope and `groupsNaming`, with their tests. About 400 lines.
-- [ ] Give the page its edits: the join of the two reads, "Add a list", the dialog, "Edit", "Remove"
+- [x] Give the page its edits: the join of the two reads, "Add a list", the dialog, "Edit", "Remove"
       with its question, the moves, the marks, the save bar, the review by entry and the new empty
       state. Test that the merge after a 409 with a base list that did not change keeps the review
-      lines and gives no conflict, and that "Value of revision N" gives the entries the keys of the
-      new read. Move the words of the edits into "Words on the screen". Update
+      lines and gives no conflict, and that "Take the list of revision N" gives the entries the keys
+      of the new read. Move the words of the edits into "Words on the screen". Update
       `manual/blocklists.md`. About 400 lines.
 
 ## Testing
