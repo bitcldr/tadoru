@@ -2420,7 +2420,7 @@ as for the other `zone` commands.
       the same text again by each shortcut, a staged generation of an older build, a rollback, a
       restore, `check_file`, the import, `config validate` and `tadoru config apply` (ADR-174 point
       4).
-- [ ] The target `zone_read` holds the reader to the mark of a backslash before a CRLF line end: an
+- [x] The target `zone_read` holds the reader to the mark of a backslash before a CRLF line end: an
       independent lexical oracle of quotes, comments and escapes names the same places as the
       lexical pass, and the same refusal as the check of a new text (review REC-002); the first
       line and the count of each warning are those of the pass (review ECP-004); `\013` in place of

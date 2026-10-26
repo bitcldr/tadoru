@@ -19,6 +19,12 @@ use zone::{Files, Found, MAX_TEXT_BYTES, SerialScheme, Served, Zone, ZoneError, 
 #[path = "support/stub_rules.rs"]
 mod stub_rules;
 
+/// The oracle of the escapes of a zone file, which the rules of a stub use. The fuzz targets use the
+/// rest of it.
+#[allow(dead_code)]
+#[path = "support/escape_rules.rs"]
+mod escape_rules;
+
 /// The rule of a second mark, as the fuzz target `zone_read` holds it.
 #[path = "support/mark_rules.rs"]
 mod mark_rules;

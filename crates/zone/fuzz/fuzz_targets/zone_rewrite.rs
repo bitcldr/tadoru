@@ -30,7 +30,11 @@
 //! - A change of nothing gives the text back byte for byte, but for each backslash right before a
 //!   CRLF line end, which escapes the CR: `apply` writes it as `\013` in place, and nothing else
 //!   changes (ADR-174, reviews ECP-001 and ECP-002). The places come from the scan of the zone
-//!   crate (`crlf_escapes_for_fuzzing`). No such backslash gives `Canonical`.
+//!   crate (`crlf_escapes_for_fuzzing`). The oracle of `tests/support/escape_rules.rs` holds each
+//!   place: the last of an odd run of backslashes, a CR and an LF right after it, on the line that
+//!   it names, and each line that ends so with no `;` and no `"` named. So a lone CR, a CR before
+//!   a CR or a byte, and the last line are never touched. The zone of the text warns of the first
+//!   of them and their count. No such backslash gives `Canonical`.
 //! - The text reads back into a zone, with no refusal of any kind, and the zone holds the records
 //!   and the records turned off of the replayed zone, each by its owner as written, its type, its
 //!   data and its lifetime. Its ANAMEs stay as they were, because a change carries no ANAME. It
@@ -74,6 +78,10 @@ use zone::{
     Change, Files, Refreshed, Rewrite, Zone, ZoneId, ZoneWarning, crlf_escapes_for_fuzzing,
     marks_for_fuzzing,
 };
+
+/// The oracle of a backslash right before a CRLF line end, shared with `zone_read`.
+#[path = "../../tests/support/escape_rules.rs"]
+mod escape_rules;
 
 /// The steps of one change at most, so an input of any length costs a bounded change.
 const MAX_STEPS: usize = 16;
@@ -124,19 +132,6 @@ fn identities<'r>(records: impl Iterator<Item = &'r Record<'static>>) -> Vec<Ide
 /// Whether `text` ends in a backslash that no backslash before it escapes.
 fn ends_in_escape(text: &str) -> bool {
     text.bytes().rev().take_while(|byte| *byte == b'\\').count() % 2 == 1
-}
-
-/// `text` with the backslash at each place of `escapes` written as `\013`, as `apply` writes it.
-fn with_decimal_escapes(text: &str, escapes: &[(usize, usize)]) -> String {
-    let mut out = String::with_capacity(text.len() + 3 * escapes.len());
-    let mut from = 0;
-    for &(_, at) in escapes {
-        out.push_str(&text[from..at]);
-        out.push_str("\\013");
-        from = at + 1;
-    }
-    out.push_str(&text[from..]);
-    out
 }
 
 /// The records and the records turned off after one step, or `None` for a step that changes
@@ -625,9 +620,24 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
     let escapes = crlf_escapes_for_fuzzing(text);
+    escape_rules::places_hold(text, &escapes);
+    let warned: Vec<(usize, usize)> = zone
+        .warnings()
+        .iter()
+        .filter_map(|warning| match warning {
+            ZoneWarning::EscapedCrlf { line, lines, .. } => Some((*line, *lines)),
+            _ => None,
+        })
+        .collect();
+    let scanned = escapes.first().map(|&(line, _)| (line, escapes.len()));
+    assert_eq!(
+        warned,
+        Vec::from_iter(scanned),
+        "the warning and the scan disagree: {text:?}"
+    );
     assert_eq!(
         document.apply(&Change::default()),
-        Ok(with_decimal_escapes(text, &escapes)),
+        Ok(escape_rules::with_decimal_escapes(text, &escapes)),
         "a change of nothing changed more than the backslashes before a CRLF line end"
     );
     let Some((change, after)) = replayed else {

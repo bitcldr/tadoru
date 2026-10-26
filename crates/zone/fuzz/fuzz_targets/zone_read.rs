@@ -55,6 +55,19 @@
 //!   where that check refuses it, at the same line. Where the byte before that backslash is part of
 //!   its word, the input without the backslash reads as the same zone, with no such warning for the
 //!   file. The export of a zone never ends so.
+//! - A backslash right before a CRLF line end, which escapes the CR (ADR-174). The scan of the
+//!   zone crate (`crlf_escapes_for_fuzzing`) names each, and the independent oracle of
+//!   `tests/support/escape_rules.rs`, which reads quotes, comments and escapes of its own, names the
+//!   same places (review REC-002). `Zone::check_new_text` of each file refuses what the oracle
+//!   gives: the first line that ends in a backslash right before its line end, a CRLF or an LF,
+//!   with `EscapedLineEnd`, and else the end, with `DanglingEscape` (review REC-001). In a
+//!   zone that read, each file that an `$INCLUDE` reached warns with `ZoneWarning::EscapedCrlf` at
+//!   the first line and with the count of the scan, exactly (review ECP-004), and a file that no
+//!   line reads warns of none. The input with `\013` in place of each such backslash reads as the
+//!   same zone, with no such warning for the file. Where the reader refuses with `EscapedLineEnd`,
+//!   the line that it names ends in an odd run of backslashes right before its LF, so it never
+//!   refuses the case, nor an escaped backslash (review REC-003).
+//!   The export never holds it.
 //!
 //! `docs/04-blocking-and-first-deploy/10-local-zone-lite.md` has the format and the limits.
 
@@ -67,8 +80,12 @@ use dns_proto::{Name, RData, Record, RecordType, Rewrite};
 use libfuzzer_sys::fuzz_target;
 use zone::{
     Files, Found, MAX_RECORDS, MAX_TEXT_BYTES, Problem, Served, Zone, ZoneError, ZoneId,
-    ZoneWarning, Zones, marks_for_fuzzing,
+    ZoneWarning, Zones, crlf_escapes_for_fuzzing, marks_for_fuzzing,
 };
+
+/// The oracle of a backslash right before a CRLF line end, shared with `zone_rewrite`.
+#[path = "../../tests/support/escape_rules.rs"]
+mod escape_rules;
 
 /// The rules of a static stub, shared with the replay of the regressions.
 #[path = "../../tests/support/stub_rules.rs"]
@@ -450,6 +467,99 @@ fn dangling_holds(text: &str, apex: &Name<'static>, names: &[&'static str], zone
     }
 }
 
+/// The places of a backslash right before a CRLF line end that the scan names in the file `name` of
+/// the input, `part` (ADR-174), held to the independent oracle of `escape_rules`: the same places,
+/// and the refusal of the check of a new text that the oracle gives. That is the first line that
+/// ends in a backslash right before its line end, a CRLF or an LF, with `EscapedLineEnd`, and else
+/// the backslash at the very end, with `DanglingEscape`, and else none (reviews REC-001 and
+/// REC-002).
+fn crlf_places(name: &str, part: &str) -> Vec<(usize, usize)> {
+    let escapes = crlf_escapes_for_fuzzing(part);
+    escape_rules::places_hold(part, &escapes);
+    let found = escape_rules::escapes_of(part);
+    let expected = found
+        .line_end
+        .map(|line| (line, Problem::EscapedLineEnd))
+        .or(found.end.map(|line| (line, Problem::DanglingEscape)));
+    let id = ZoneId::new("fuzzed").expect("an id this target writes");
+    let checked = match Zone::check_new_text(&id, name, part) {
+        Ok(()) => None,
+        Err(ZoneError::Line {
+            file,
+            line,
+            problem,
+            ..
+        }) => {
+            assert_eq!(file, name, "the check named another file");
+            Some((line, problem))
+        }
+        Err(other) => panic!("the check of a new text refused for another reason: {other}"),
+    };
+    assert_eq!(
+        checked, expected,
+        "the check and the oracle disagree in {name}: {part:?}"
+    );
+    escapes
+}
+
+/// The rules of a backslash right before a CRLF line end (ADR-174), for the files `names` of the
+/// input `text`, read as `zone` at `apex`.
+fn crlf_holds(text: &str, apex: &Name<'static>, names: &[&'static str], zone: &Zone) {
+    let unread: HashSet<&str> = zone
+        .warnings()
+        .iter()
+        .filter_map(|warning| match warning {
+            ZoneWarning::Unread { file, .. } => Some(file.as_str()),
+            _ => None,
+        })
+        .collect();
+    let warned: HashMap<&str, (usize, usize)> = zone
+        .warnings()
+        .iter()
+        .filter_map(|warning| match warning {
+            ZoneWarning::EscapedCrlf {
+                file, line, lines, ..
+            } => Some((file.as_str(), (*line, *lines))),
+            _ => None,
+        })
+        .collect();
+    for name in names {
+        let part = part_of(text, name).unwrap_or_default();
+        let escapes = crlf_places(name, part);
+        if unread.contains(name) {
+            assert!(
+                !warned.contains_key(name),
+                "a warning of {name}, which no line read"
+            );
+            continue;
+        }
+        assert_eq!(
+            warned.get(name).copied(),
+            escapes.first().map(|&(line, _)| (line, escapes.len())),
+            "the warning and the scan disagree about {name}: {part:?}"
+        );
+        if escapes.is_empty() || text.len() + 3 * escapes.len() > MAX_TEXT_BYTES {
+            continue;
+        }
+        let mended = escape_rules::with_decimal_escapes(part, &escapes);
+        let whole = with_part(text, name, &mended);
+        let (files, _) = files_of(&whole);
+        let again = Zone::read_files(
+            ZoneId::new("fuzzed").expect("an id this target writes"),
+            apex.clone(),
+            &files,
+        )
+        .unwrap_or_else(|error| panic!("the text with \\013 is refused: {error}"));
+        assert_eq!(content(&again), content(zone), "\\013 changed the zone");
+        assert!(
+            !again.warnings().iter().any(
+                |warning| matches!(warning, ZoneWarning::EscapedCrlf { file, .. } if file == name)
+            ),
+            "a warning of {name} with \\013 in place of each backslash"
+        );
+    }
+}
+
 /// What a zone charges toward [`MAX_RECORDS`]: its records, each ANAME target, and each record
 /// turned off.
 fn charged(zone: &Zone) -> usize {
@@ -511,6 +621,31 @@ fuzz_target!(|data: &[u8]| {
             );
             for name in &names {
                 refused_end(name, part_of(&text, name).unwrap_or_default());
+                crlf_places(name, part_of(&text, name).unwrap_or_default());
+            }
+            // The reader refuses a backslash before an LF line end, never one before a CRLF line
+            // end, which it reads with the CR in the word (ADR-174).
+            if let ZoneError::Line {
+                line,
+                file,
+                problem: Problem::EscapedLineEnd,
+                ..
+            } = &error
+            {
+                let mut lines = part_of(&text, file).unwrap_or_default().split('\n');
+                let written = lines.nth(*line - 1).unwrap_or_default();
+                // An odd run of backslashes ends the line before its LF: an even run is escaped
+                // backslashes, which a word holds (review REC-003).
+                let run = written
+                    .bytes()
+                    .rev()
+                    .take_while(|byte| *byte == b'\\')
+                    .count();
+                assert!(
+                    run % 2 == 1 && lines.next().is_some(),
+                    "a refusal of an escaped line end at a line that ends in no backslash before \
+                     its LF, or in {run} of them: {written:?}"
+                );
             }
             // A refusal about one line says which line, and the file of that line. The rest are
             // about the zone as a whole or about the set of zones, and there is no line to name.
@@ -545,6 +680,7 @@ fuzz_target!(|data: &[u8]| {
 
     marks_hold(&text, &apex, &zone);
     dangling_holds(&text, &apex, &names, &zone);
+    crlf_holds(&text, &apex, &names, &zone);
 
     assert!(
         charged(&zone) <= MAX_RECORDS,
@@ -605,13 +741,14 @@ fuzz_target!(|data: &[u8]| {
             content(&zone),
             "the export changed the zone:\n{exported}"
         );
-        // The export never ends in a backslash that escapes nothing (ADR-173).
+        // The export never ends in a backslash that escapes nothing (ADR-173), and never holds
+        // one right before a CRLF line end (ADR-174).
         assert!(
-            !again
-                .warnings()
-                .iter()
-                .any(|warning| matches!(warning, ZoneWarning::DanglingEscape { .. })),
-            "the export ends in a backslash that escapes nothing:\n{exported}"
+            !again.warnings().iter().any(|warning| matches!(
+                warning,
+                ZoneWarning::DanglingEscape { .. } | ZoneWarning::EscapedCrlf { .. }
+            )),
+            "the export holds a backslash that escapes nothing or the CR of a line end:\n{exported}"
         );
     }
 

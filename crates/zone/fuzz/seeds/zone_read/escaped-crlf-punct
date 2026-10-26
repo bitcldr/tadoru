@@ -1,0 +1,7 @@
+0$TTL 300
+@ IN SOA ns admin 1 3600 600 604800 300
+@ IN NS ns
+ns IN A 192.0.2.1
+note IN TXT a\;b c\
+q IN TXT a\"b c\
+r IN TXT "a;b" c\
