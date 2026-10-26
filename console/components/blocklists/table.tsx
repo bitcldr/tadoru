@@ -5,6 +5,8 @@ import { type ReactNode, useId, useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
 import type { SourceReport } from "@/lib/api/blocklists"
+import type { JoinedRow, Mark, SourceRefusal } from "@/lib/blocklists/edits"
+import { problemText } from "@/lib/feedback/problem-message"
 import {
   attemptOf,
   countParts,
@@ -38,20 +40,36 @@ const COLUMN_CLASS: Readonly<Record<ColumnId, { head: string; cell: string }>> =
 }
 
 const features = tableFeatures({})
-const helper = createColumnHelper<typeof features, SourceReport>()
+const helper = createColumnHelper<typeof features, JoinedRow>()
 
-// The sources of the server, in the order of blocking.toml. Each source is
-// one row with the lines that apply under it, and "Details" with the counts
-// of its body. On a phone, the header goes and each row stacks its parts.
-// `actions` gives the buttons of a row, for an operator and an admin only.
-// The row of `busy` waits for its pass.
+// The class of the mark at the left edge of a changed row (ADR-040).
+const MARK_CLASS: Readonly<Record<Mark, string>> = {
+  new: "border-l-primary",
+  changed: "border-l-primary",
+  moved: "border-l-primary",
+  removed: "border-l-muted-foreground",
+}
+
+// The sources of blocking.toml, in the order of the draft, each with the
+// report of its id. Each source is one row with the lines that apply under
+// it, and "Details" with the counts of its body. A row with no report says
+// "Not read yet", or "State unknown" where the read of the state failed
+// (`stateKnown`). A changed row has a mark at its left edge with its word. On
+// a phone, the header goes and each row stacks its parts. `actions` gives the
+// buttons of a row, for an operator and an admin only. The row of `busy`
+// waits for its pass. The row that `refusal` names shows the words of the
+// server under it, and takes the error mark (ADR-040.6).
 export function BlocklistTable({
-  sources,
+  rows,
+  stateKnown,
+  refusal = null,
   actions,
   busy = null,
 }: {
-  sources: SourceReport[]
-  actions?: (source: SourceReport) => ReactNode
+  rows: JoinedRow[]
+  stateKnown: boolean
+  refusal?: SourceRefusal | null
+  actions?: (row: JoinedRow) => ReactNode
   busy?: string | null
 }) {
   const { t, i18n } = useTranslation()
@@ -61,23 +79,40 @@ export function BlocklistTable({
   const columns = useMemo(
     () =>
       helper.columns([
-        helper.accessor("id", {
+        helper.display({
           id: "list" satisfies ColumnId,
           header: t("blocklists.list"),
-          cell: ({ row }) => (
-            <div className="flex min-w-0 flex-col font-mono">
-              <span id={`${nameId}-${row.index}`} className="font-medium break-all">
-                {row.original.id}
-              </span>
-              <span className="text-muted-foreground text-sm break-all">{row.original.origin}</span>
-            </div>
-          ),
+          cell: ({ row }) => {
+            const { mark } = row.original
+            const struck = mark === "removed" ? "line-through text-muted-foreground" : ""
+            return (
+              <div className="flex min-w-0 flex-col font-mono">
+                <span className="flex flex-wrap items-baseline gap-x-2">
+                  <span id={`${nameId}-${row.index}`} className={`font-medium break-all ${struck}`}>
+                    {String(row.original.entry.id ?? "")}
+                  </span>
+                  {mark ? (
+                    <span className="text-muted-foreground font-sans text-xs">{t(`blocklists.mark.${mark}`)}</span>
+                  ) : null}
+                </span>
+                <span className={`text-muted-foreground text-sm break-all ${struck}`}>{row.original.origin}</span>
+              </div>
+            )
+          },
         }),
         helper.display({
           id: "state" satisfies ColumnId,
           header: t("blocklists.state"),
           cell: ({ row }) => {
-            const word = stateOf(row.original)
+            const { report } = row.original
+            if (report === null) {
+              return (
+                <span className="text-muted-foreground font-medium">
+                  {t(stateKnown ? "blocklists.notReadYet" : "blocklists.stateUnknown")}
+                </span>
+              )
+            }
+            const word = stateOf(report)
             return <span className={`font-medium ${STATE_CLASS[word.color]}`}>{t(word.key, word.values)}</span>
           },
         }),
@@ -85,7 +120,8 @@ export function BlocklistTable({
           id: "rules" satisfies ColumnId,
           header: t("blocklists.rules"),
           cell: ({ row }) => {
-            const rules = row.original.serving?.rules ?? 0
+            if (row.original.report === null) return null
+            const rules = row.original.report.serving?.rules ?? 0
             return (
               <>
                 <span className="max-md:hidden">{formatCount(rules, lang)}</span>
@@ -97,13 +133,15 @@ export function BlocklistTable({
         helper.display({
           id: "size" satisfies ColumnId,
           header: t("blocklists.size"),
-          cell: ({ row }) => formatBytes(row.original.serving?.bytes ?? 0, lang),
+          cell: ({ row }) =>
+            row.original.report === null ? null : formatBytes(row.original.report.serving?.bytes ?? 0, lang),
         }),
         helper.display({
           id: "lastRead" satisfies ColumnId,
           header: t("blocklists.lastRead"),
           cell: ({ row }) => {
-            const last = row.original.last_attempt
+            if (row.original.report === null) return null
+            const last = row.original.report.last_attempt
             const attempt = attemptOf(last)
             const time = lastReadTime(last)
             return (
@@ -115,10 +153,10 @@ export function BlocklistTable({
           },
         }),
       ]),
-    [t, lang, nameId],
+    [t, lang, nameId, stateKnown],
   )
-  // The server names each source once, so the id names the row.
-  const table = useTable({ features, columns, data: sources, getRowId: (source) => source.id })
+  // The key of the console names each row, also a new one (ADR-040.3).
+  const table = useTable({ features, columns, data: rows, getRowId: (row) => row.key })
   const span = columns.length
   return (
     <div className="rounded-lg border">
@@ -139,15 +177,21 @@ export function BlocklistTable({
           ))}
         </thead>
         {table.getRowModel().rows.map((row) => {
-          const source = row.original
-          const lines = rowLines(source)
-          const under = lines.length > 0 || source.serving !== undefined || actions !== undefined
-          const waits = busy === source.id
+          const source = row.original.report
+          const lines = source ? rowLines(source) : []
+          const refused = refusal !== null && refusal.key === row.original.key ? refusal.problem : null
+          const under = lines.length > 0 || source?.serving !== undefined || actions !== undefined || refused !== null
+          const waits = busy === row.original.entry.id
+          const mark = refused
+            ? "border-l-crimson"
+            : row.original.mark
+              ? MARK_CLASS[row.original.mark]
+              : "border-l-transparent"
           return (
             <tbody
               key={row.id}
               aria-busy={waits}
-              className={`border-b last:border-b-0 max-md:block ${waits ? "opacity-60" : ""}`}
+              className={`border-b border-l-2 last:border-b-0 max-md:block ${mark} ${waits ? "opacity-60" : ""}`}
             >
               <tr
                 className={`align-top max-md:flex max-md:flex-wrap max-md:gap-x-4 max-md:gap-y-1 max-md:px-3 max-md:pt-2.5 ${under ? "" : "max-md:pb-2.5"}`}
@@ -165,8 +209,13 @@ export function BlocklistTable({
                 <tr className="max-md:block">
                   <td colSpan={span} className="px-3 pt-1 pb-2.5 max-md:block">
                     <div className="flex flex-col gap-2 md:flex-row md:items-start md:justify-between md:gap-4">
-                      <Under source={source} lines={lines} describedBy={`${nameId}-${row.index}`} />
-                      {actions ? actions(source) : null}
+                      <div className="flex flex-col gap-1">
+                        {refused ? (
+                          <p className="text-crimson text-sm font-medium break-words">{problemText(refused, t)}</p>
+                        ) : null}
+                        {source ? <Under source={source} lines={lines} describedBy={`${nameId}-${row.index}`} /> : null}
+                      </div>
+                      {actions ? actions(row.original) : null}
                     </div>
                   </td>
                 </tr>

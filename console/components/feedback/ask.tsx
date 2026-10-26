@@ -25,11 +25,13 @@ type AskProps = {
   onConfirm: () => void
   // A choice that goes with the action, such as a checkbox, between the question and the buttons.
   children?: React.ReactNode
+  // Where the focus goes when the question closes. The button that opened it by default.
+  finalFocus?: () => HTMLElement | boolean | null
 }
 
 // The question before a destructive action. It opens with the focus on Cancel, so a
 // key press by mistake does not run the action.
-export function Ask({ open, onOpenChange, question, description, action, onConfirm, children }: AskProps) {
+export function Ask({ open, onOpenChange, question, description, action, onConfirm, children, finalFocus }: AskProps) {
   const { t } = useTranslation()
   const cancelRef = useRef<HTMLButtonElement>(null)
 
@@ -40,7 +42,7 @@ export function Ask({ open, onOpenChange, question, description, action, onConfi
 
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent initialFocus={cancelRef}>
+      <AlertDialogContent initialFocus={cancelRef} finalFocus={finalFocus}>
         <AlertDialogHeader>
           <AlertDialogTitle>{question}</AlertDialogTitle>
           {description ? <AlertDialogDescription>{description}</AlertDialogDescription> : null}
