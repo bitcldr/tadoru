@@ -388,6 +388,9 @@ pub struct Refresher {
     reported: Arc<ArcSwap<record::Records>>,
     /// One pass at a time.
     passing: Arc<Passing>,
+    /// The source whose pass panics, which is how a test reaches the answer a panic gives.
+    #[cfg(test)]
+    panic_at: std::sync::OnceLock<blocklist::SourceId>,
 }
 
 /// What a refresh somebody asked for did.
@@ -423,6 +426,44 @@ pub enum Refreshed {
     },
     /// The configuration moved while the pass ran, so nothing was kept for it.
     Superseded,
+}
+
+/// What a refresh of every source did.
+#[derive(Debug)]
+pub enum RefreshedAll {
+    /// The run went over every source the revision named when it started, in the order of
+    /// `blocking.toml`.
+    Ran(Vec<SourceRefresh>),
+    /// A pass is already running, so this run was not started: the sweep of the timer, a refresh of
+    /// one source, or another refresh of every source.
+    Busy,
+    /// The run ended without an answer, which is a panic inside it. The log carries it.
+    ///
+    /// The sources before the one that panicked keep what their passes did: their sets serve and
+    /// their records are written, so the list of sources shows them.
+    Failed,
+}
+
+/// What a refresh of every source did with one of them.
+#[derive(Debug)]
+pub struct SourceRefresh {
+    /// The source, as the revision named it when the run started.
+    pub id: blocklist::SourceId,
+    /// What its pass did.
+    pub outcome: SourceRefreshed,
+}
+
+/// What the pass of one source did, inside a refresh of every source.
+#[derive(Debug)]
+pub enum SourceRefreshed {
+    /// The pass ran, and this is the record of it. A body the gates refused and a host that did not
+    /// answer are here too, and the record says which.
+    Ran(Box<record::Attempt>),
+    /// The revision still names the source, and its address, its compile settings or its numbers
+    /// changed while its pass ran. So nothing was kept for it.
+    Superseded,
+    /// The running revision no longer names the source.
+    Removed,
 }
 
 /// What one pass over a source that the revision names did.
@@ -475,6 +516,8 @@ impl Refresher {
             held,
             reported,
             passing,
+            #[cfg(test)]
+            panic_at: std::sync::OnceLock::new(),
         }
     }
 
@@ -501,6 +544,64 @@ impl Refresher {
         owning(pass, async move { refresher.pass_once(&id, accept).await })
             .await
             .unwrap_or(Refreshed::Failed)
+    }
+
+    /// One pass over every source, now, because somebody asked for it.
+    ///
+    /// The pass is held once, for the whole run, so the timer cannot start a sweep in the middle of
+    /// it and a refresh of one source during it is refused. The sources are the ones the revision
+    /// names as the run starts, in the order of `blocking.toml`, one after the other. Each pass
+    /// takes its own snapshot and publishes under `while_current`, the same as `one`: a source whose
+    /// settings change before its turn runs under its new settings, and one that changes during its
+    /// pass keeps nothing. A source that fails does not stop the run.
+    ///
+    /// It moves no due time, the same as `one`. It runs in a task of its own that owns the pass, so a
+    /// caller that goes away does not stop it.
+    pub async fn all(self: &Arc<Self>) -> RefreshedAll {
+        let Some(pass) = self.passing.try_hold() else {
+            return RefreshedAll::Busy;
+        };
+        let refresher = Arc::clone(self);
+        match owning(pass, async move { refresher.pass_every().await }).await {
+            Some(sources) => RefreshedAll::Ran(sources),
+            None => RefreshedAll::Failed,
+        }
+    }
+
+    /// The run of `all`, with the permit already held by the caller's task.
+    async fn pass_every(&self) -> Vec<SourceRefresh> {
+        // The ids from one snapshot. A source a revision adds during the run is the timer's to read.
+        let ids: Vec<blocklist::SourceId> = self
+            .live
+            .snapshot()
+            .blocking
+            .sources()
+            .iter()
+            .map(|source| source.id().clone())
+            .collect();
+        // Every body of this run is fresh, which is when the comparison of the sweep holds.
+        let mut bodies = Bodies::new();
+        let mut ran = Vec::with_capacity(ids.len());
+        for id in ids {
+            let outcome = match self.named(&id) {
+                None => SourceRefreshed::Removed,
+                Some((source, limits)) => {
+                    let records = self.records().await;
+                    match self
+                        .pass_named(&source, limits, records, None, Some(&mut bodies))
+                        .await
+                    {
+                        Passed::Ran(attempt) => SourceRefreshed::Ran(attempt),
+                        // A source that left during its own pass is gone rather than changed, so the
+                        // answer does not offer a row for it.
+                        Passed::Superseded if self.named(&id).is_none() => SourceRefreshed::Removed,
+                        Passed::Superseded => SourceRefreshed::Superseded,
+                    }
+                }
+            };
+            ran.push(SourceRefresh { id, outcome });
+        }
+        ran
     }
 
     /// The source as the running revision names it, and the numbers it is held to, from one
@@ -598,6 +699,10 @@ impl Refresher {
         accepting: Option<blocklist::Checksum>,
         bodies: Option<&mut Bodies>,
     ) -> Passed {
+        #[cfg(test)]
+        if self.panic_at.get() == Some(source.id()) {
+            panic!("a test asked the pass over this source to panic");
+        }
         let id = source.id();
         let key = blocklist::SourceKey::new(source.id().clone(), source.inputs());
         let serving = self.held.load().get(&key).map(|set| set.rules.clone());
@@ -723,6 +828,8 @@ pub async fn keep_current(
         held,
         reported,
         passing,
+        #[cfg(test)]
+            panic_at: _,
     } = refresher.as_ref();
     // What is on disk was loaded before the listeners were bound, by the caller. Doing it here
     // would be a window: this task starts after the listeners, so the first queries of every
@@ -2872,6 +2979,255 @@ mod tests {
         }
     }
 
+    /// The outcome of each source of a run, by id, as a short word a test can compare.
+    fn outcomes(ran: &RefreshedAll) -> Vec<(String, &'static str)> {
+        let RefreshedAll::Ran(sources) = ran else {
+            panic!("the run did not run: {ran:?}");
+        };
+        sources
+            .iter()
+            .map(|each| {
+                let word = match &each.outcome {
+                    SourceRefreshed::Ran(_) => "ran",
+                    SourceRefreshed::Superseded => "superseded",
+                    SourceRefreshed::Removed => "removed",
+                };
+                (String::from(each.id.as_str()), word)
+            })
+            .collect()
+    }
+
+    fn attempt_of_run<'a>(ran: &'a RefreshedAll, id: &str) -> &'a record::Attempt {
+        let RefreshedAll::Ran(sources) = ran else {
+            panic!("the run did not run: {ran:?}");
+        };
+        match sources.iter().find(|each| each.id.as_str() == id) {
+            Some(SourceRefresh {
+                outcome: SourceRefreshed::Ran(attempt),
+                ..
+            }) => attempt,
+            other => panic!("{id} did not run: {other:?}"),
+        }
+    }
+
+    /// A run of every source holds the pass from its first source to its last.
+    ///
+    /// A refresh of one source and a second run are refused while it runs, and a timer that waits
+    /// for it does not get in between two sources: its own fetch is held shut, so a run that let it
+    /// in would never answer. Two sources with the same body are named as such, as a sweep names them.
+    #[tokio::test]
+    async fn a_refresh_of_every_source_holds_the_pass_for_the_whole_run() {
+        let first = Arc::new(tokio::sync::Semaphore::new(0));
+        let timer = Arc::new(tokio::sync::Semaphore::new(0));
+        let origin = crate::fetch::tests::Origin::start(vec![
+            crate::fetch::tests::Canned::ok(&names("a", 200)).after(&first),
+            crate::fetch::tests::Canned::ok(&names("a", 200)).after(&timer),
+        ])
+        .await;
+        let text = format!(
+            "{}{}{}",
+            url_source("a", &origin, "/a"),
+            path_source("b"),
+            path_source("c")
+        );
+        let bench = Bench::new(&text, Some(origin.fetcher()));
+        bench.list("b", &names("b", 200));
+        bench.list("c", &names("b", 200));
+
+        let refresher = Arc::clone(&bench.refresher);
+        let run = tokio::spawn(async move { refresher.all().await });
+        origin.arrivals(1).await;
+        assert!(matches!(
+            bench.refresher.one(&Bench::id("b"), None).await,
+            Refreshed::Busy
+        ));
+        assert!(matches!(bench.refresher.all().await, RefreshedAll::Busy));
+        assert!(bench.passing.try_hold().is_none());
+
+        let sweeping = tokio::spawn(keep_current(
+            Arc::clone(&bench.refresher),
+            std::collections::BTreeMap::new(),
+        ));
+        bench.queued(1).await;
+        first.add_permits(1);
+        let ran = tokio::time::timeout(Duration::from_secs(30), run)
+            .await
+            .expect("the run answered while the timer's fetch was held")
+            .unwrap();
+        assert_eq!(
+            outcomes(&ran),
+            [
+                (String::from("a"), "ran"),
+                (String::from("b"), "ran"),
+                (String::from("c"), "ran"),
+            ]
+        );
+        assert_eq!(attempt_of_run(&ran, "a").state, record::State::Read);
+        assert_eq!(attempt_of_run(&ran, "b").duplicate_of, None);
+        assert_eq!(attempt_of_run(&ran, "c").duplicate_of, Some(Bench::id("b")));
+        assert_eq!(origin.requests().len(), 1, "the timer swept during the run");
+
+        // And the timer has the pass next.
+        origin.arrivals(2).await;
+        timer.add_permits(1);
+        drop(bench.passing.hold().await);
+        sweeping.abort();
+    }
+
+    /// Each source of a run answers for itself: superseded, run under its new settings, removed.
+    ///
+    /// The first run is held at its first source while a revision moves `a` to a new address,
+    /// moves `b` to a new address, drops `c` and adds `e`. The second run is held at `a` while a
+    /// revision drops it, which is removed rather than superseded.
+    #[tokio::test]
+    async fn each_source_of_a_run_gets_its_own_outcome() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let origin = crate::fetch::tests::Origin::start(vec![
+            crate::fetch::tests::Canned::ok(&names("a", 200)).after(&gate),
+            crate::fetch::tests::Canned::ok(&names("b", 200)),
+            crate::fetch::tests::Canned::ok(&names("a", 200)).after(&gate),
+            crate::fetch::tests::Canned::ok(&names("b", 200)),
+        ])
+        .await;
+        let first = format!(
+            "{}{}{}{}",
+            url_source("a", &origin, "/a"),
+            url_source("b", &origin, "/b-old"),
+            path_source("c"),
+            path_source("p"),
+        );
+        let bench = Bench::new(&first, Some(origin.fetcher()));
+        bench.list("c", &names("c", 200));
+        bench.list("e", &names("e", 200));
+        // `p` has no file, so its pass fails, and the run goes on after it.
+
+        let refresher = Arc::clone(&bench.refresher);
+        let run = tokio::spawn(async move { refresher.all().await });
+        origin.arrivals(1).await;
+        let second = format!(
+            "{}{}{}{}",
+            url_source("a", &origin, "/a2"),
+            url_source("b", &origin, "/b-new"),
+            path_source("p"),
+            path_source("e"),
+        );
+        bench.publish(2, &second);
+        gate.add_permits(1);
+        let ran = run.await.unwrap();
+        assert_eq!(
+            outcomes(&ran),
+            [
+                (String::from("a"), "superseded"),
+                (String::from("b"), "ran"),
+                (String::from("c"), "removed"),
+                (String::from("p"), "ran"),
+            ]
+        );
+        assert_eq!(attempt_of_run(&ran, "b").state, record::State::Read);
+        assert_eq!(attempt_of_run(&ran, "p").state, record::State::Unreachable);
+        let targets: Vec<String> = origin
+            .requests()
+            .into_iter()
+            .map(|seen| seen.target)
+            .collect();
+        assert_eq!(targets, ["/a", "/b-new"]);
+        assert_eq!(bench.held.load().len(), 1, "only b serves");
+        assert!(bench.reported.load().get(&Bench::id("a")).is_none());
+
+        // A source that leaves during its own pass is removed, which is the control of `a` above.
+        let refresher = Arc::clone(&bench.refresher);
+        let run = tokio::spawn(async move { refresher.all().await });
+        origin.arrivals(3).await;
+        let third = format!(
+            "{}{}{}",
+            url_source("b", &origin, "/b-new"),
+            path_source("p"),
+            path_source("e"),
+        );
+        bench.publish(3, &third);
+        gate.add_permits(1);
+        let ran = run.await.unwrap();
+        assert_eq!(
+            outcomes(&ran),
+            [
+                (String::from("a"), "removed"),
+                (String::from("b"), "ran"),
+                (String::from("p"), "ran"),
+                (String::from("e"), "ran"),
+            ]
+        );
+    }
+
+    /// A caller that goes away does not end the run, and the pass stays held until the run ends.
+    #[tokio::test]
+    async fn a_run_goes_on_when_its_caller_goes_away() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let origin = crate::fetch::tests::Origin::start(vec![
+            crate::fetch::tests::Canned::ok(&names("a", 200)).after(&gate),
+        ])
+        .await;
+        let text = format!("{}{}", url_source("a", &origin, "/a"), path_source("b"));
+        let bench = Bench::new(&text, Some(origin.fetcher()));
+        bench.list("b", &names("b", 200));
+
+        let refresher = Arc::clone(&bench.refresher);
+        let caller = tokio::spawn(async move { refresher.all().await });
+        origin.arrivals(1).await;
+        caller.abort();
+        assert!(caller.await.unwrap_err().is_cancelled());
+        assert!(matches!(
+            bench.refresher.one(&Bench::id("b"), None).await,
+            Refreshed::Busy
+        ));
+
+        gate.add_permits(1);
+        drop(bench.passing.hold().await);
+        let records = bench.reported.load();
+        assert!(records.get(&Bench::id("a")).is_some(), "the run read a");
+        assert!(records.get(&Bench::id("b")).is_some(), "and went on to b");
+        drop(records);
+        assert!(matches!(
+            bench.refresher.one(&Bench::id("b"), None).await,
+            Refreshed::Ran(_)
+        ));
+    }
+
+    /// A pass that panics ends the run with `Failed`, and a timer that waits for the pass gets it.
+    ///
+    /// The timer is in the queue before the panic, and its fetch is how the test sees it sweep.
+    #[tokio::test]
+    async fn a_run_whose_pass_panics_answers_failed_and_frees_the_pass() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let origin = crate::fetch::tests::Origin::start(vec![
+            crate::fetch::tests::Canned::ok(&names("a", 200)),
+            crate::fetch::tests::Canned::ok(&names("a", 200)).after(&gate),
+            crate::fetch::tests::Canned::ok(&names("a", 200)),
+        ])
+        .await;
+        let text = format!("{}{}", url_source("a", &origin, "/a"), path_source("b"));
+        let bench = Bench::new(&text, Some(origin.fetcher()));
+        bench.list("b", &names("b", 200));
+
+        // The control: the same run with no panic.
+        assert_eq!(outcomes(&bench.refresher.all().await).len(), 2);
+
+        bench.refresher.panic_at.set(Bench::id("b")).unwrap();
+        let refresher = Arc::clone(&bench.refresher);
+        let run = tokio::spawn(async move { refresher.all().await });
+        origin.arrivals(2).await;
+        let sweeping = tokio::spawn(keep_current(
+            Arc::clone(&bench.refresher),
+            std::collections::BTreeMap::new(),
+        ));
+        bench.queued(1).await;
+        gate.add_permits(1);
+        assert!(matches!(run.await.unwrap(), RefreshedAll::Failed));
+        tokio::time::timeout(Duration::from_secs(30), origin.arrivals(3))
+            .await
+            .expect("the timer never had the pass after the panic");
+        sweeping.abort();
+    }
+
     /// A timer that waits for a refresh gets the pass when it ends, and sweeps the revision after it.
     ///
     /// The timer is in the queue before the refresh ends, so a refresh asked for right after is
@@ -2912,6 +3268,7 @@ mod tests {
             bench.refresher.one(&Bench::id("a"), None).await,
             Refreshed::Busy
         ));
+        assert!(matches!(bench.refresher.all().await, RefreshedAll::Busy));
 
         origin.arrivals(2).await;
         timer.add_permits(1);
