@@ -18,9 +18,17 @@ fn dangling_of(stub: &StubServers) -> Vec<(String, usize)> {
         .iter()
         .filter_map(|warning| match warning {
             StubWarning::DanglingEscape { file, line, .. } => Some((file.clone(), *line)),
-            StubWarning::Unreachable { .. } => None,
+            StubWarning::Unreachable { .. } | StubWarning::EscapedCrlf { .. } => None,
         })
         .collect()
+}
+
+/// Whether `stub` warns of a backslash right before a CRLF line end (ADR-174). Its text writes
+/// byte 13 as `\013`, so such a stub reads back without that warning.
+fn escapes_crlf(stub: &StubServers) -> bool {
+    stub.warnings()
+        .iter()
+        .any(|warning| matches!(warning, StubWarning::EscapedCrlf { .. }))
 }
 
 /// The line where the check of a new text refuses `text` as `records.zone`, or `None`. Any other
@@ -63,6 +71,8 @@ fn mended_and_ended(text: &str, named: &str) -> Option<(String, String, usize)> 
 /// equal, and its state follows its age. A body that ends in a backslash that escapes nothing
 /// warns of `stub.zone` at its last line, and its text, which holds no such backslash, reads back
 /// with the same servers, timers and primaries and without that warning (ADR-173, review RBSA-001).
+/// So does a body with a backslash right before a CRLF line end, whose text writes the CR as `\013`
+/// (ADR-174).
 pub fn learned_holds(apex: &Name<'_>, text: &str, named: &str) {
     // Where the text without a backslash at its end reads, the text with it reads too, with the
     // same servers, timers and primaries, and the warning of stub.zone at its last line. A reader
@@ -127,9 +137,9 @@ pub fn learned_holds(apex: &Name<'_>, text: &str, named: &str) {
         "{named}: {timers:?}"
     );
     let again = LearnedStub::read(apex, &stub.to_text()).expect("the text of a learned stub");
-    match dangling {
-        None => assert_eq!(again, stub, "{named}: the text does not read back"),
-        Some(_) => {
+    match (dangling, escapes_crlf(stub.servers())) {
+        (None, false) => assert_eq!(again, stub, "{named}: the text does not read back"),
+        _ => {
             assert_eq!(
                 again.servers().servers(),
                 stub.servers().servers(),
@@ -144,6 +154,10 @@ pub fn learned_holds(apex: &Name<'_>, text: &str, named: &str) {
                 dangling_of(again.servers()),
                 [],
                 "{named}: its text ends so"
+            );
+            assert!(
+                !escapes_crlf(again.servers()),
+                "{named}: its text holds a backslash before a CRLF line end"
             );
         }
     }
