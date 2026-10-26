@@ -109,13 +109,20 @@ export function restartPhrase(changes: readonly Change[]): Phrase | null {
 // the file of the form counts: a check across both files can refuse a save
 // of node.toml with a setting of server.toml, and that refusal shows above
 // the form. A problem that names another file gives null too. A name that no
-// editable field of the file holds gives null.
-export function fieldOfProblem(file: SettingsFile, problem: Pick<Problem, "setting" | "file">): Field | null {
+// editable field of the file holds gives null. A scope keeps only the fields
+// of its keys: a member of an entry with the name of a single setting, such
+// as mode of a pattern, is no field of the Rules page (ADR-040.6).
+export function fieldOfProblem(
+  file: SettingsFile,
+  problem: Pick<Problem, "setting" | "file">,
+  scope?: readonly string[],
+): Field | null {
   const { setting } = problem
   if (setting === undefined) return null
   if (problem.file !== undefined && problem.file.split("/").pop() !== `${file}.toml`) return null
   const field = EDITABLE.get(setting.replace(/\[\d+\].*$/, ""))
-  return field !== undefined && field.file === file ? field : null
+  if (field === undefined || field.file !== file) return null
+  return scope === undefined || scope.includes(field.key) ? field : null
 }
 
 // The revision that an ETag names, for the header and the merge alone:

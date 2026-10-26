@@ -303,8 +303,10 @@ The helpers are in `lib/blocklists/view.ts`. Each one that gives text gives a `P
   to 1", "Remove far-away". It matches the entries by their keys. A move is a change of order among
   the entries that stay, so a removal moves no other entry. Where the order allows more than one
   answer, the review names the entries that the user moved, and keeps the order of the others.
-  "From" is the place in the read, and "to" is the place in the sent list, both counted from 1
-  (ADR-040.3). Under the list is the line about comments of ADR-040.3.
+  "From" is the place among the entries of the read that stay, and "to" is the place among the sent
+  entries that stay, both counted from 1 (ADR-041). So a, b, c with a removed and b moved below c
+  gives "Move b from 1 to 2". A line whose "from" equals its "to" does not show. Under the list is
+  the line about comments of ADR-040.3.
 - A refusal at a place, such as `source[2].url`, marks that row with the words of the server. Every
   other refusal shows above the table with the words of the server (ADR-040.6). That covers a member
   alone, such as `url` or `id`, and the list alone, `source`. It also covers a member of a source
@@ -322,38 +324,39 @@ The helpers are in `lib/blocklists/view.ts`. Each one that gives text gives a `P
 The task that builds the edits moves these rows into "Words on the screen", where a test holds them
 to `common.json`. The row `blocklists.empty` replaces the row of that key there.
 
-| Key                              | Text                                                                                         |
-| -------------------------------- | -------------------------------------------------------------------------------------------- |
-| `blocklists.add`                 | Add a list                                                                                   |
-| `blocklists.edit`                | Edit                                                                                         |
-| `blocklists.moveUp`              | Move up                                                                                      |
-| `blocklists.moveDown`            | Move down                                                                                    |
-| `blocklists.remove`              | Remove                                                                                       |
-| `blocklists.undo`                | Undo                                                                                         |
-| `blocklists.notReadYet`          | Not read yet                                                                                 |
-| `blocklists.stateUnknown`        | State unknown                                                                                |
-| `blocklists.empty`               | No blocklists yet.                                                                           |
-| `blocklists.emptyViewer`         | An operator can add a list.                                                                  |
-| `blocklists.dialog.newTitle`     | Add a list                                                                                   |
-| `blocklists.dialog.editTitle`    | Change {{id}}                                                                                |
-| `blocklists.dialog.id`           | Name                                                                                         |
-| `blocklists.dialog.where`        | Where the list is                                                                            |
-| `blocklists.dialog.url`          | A web address                                                                                |
-| `blocklists.dialog.path`         | A file in the configuration folder                                                           |
-| `blocklists.dialog.format`       | Read as                                                                                      |
-| `blocklists.dialog.exceptions`   | Its allow rules cancel                                                                       |
-| `blocklists.dialog.subtree`      | Block the names under each name                                                              |
-| `blocklists.dialog.refresh`      | Read every                                                                                   |
-| `blocklists.dialog.checks`       | Checks of a new copy                                                                         |
-| `blocklists.dialog.idTaken`      | Another list has this name.                                                                  |
-| `blocklists.askRemove`           | Remove {{id}}?                                                                               |
-| `blocklists.askRemoveDetail`     | After the save, the server stops blocking the names of this list.                            |
-| `blocklists.askRemoveGroups`     | The groups {{groups}} name this list. The server refuses the save until they stop naming it. |
-| `blocklists.askRemoveGroups_one` | The group {{groups}} names this list. The server refuses the save until it stops naming it.  |
-| `blocklists.mark.new`            | new                                                                                          |
-| `blocklists.mark.changed`        | changed                                                                                      |
-| `blocklists.mark.moved`          | moved                                                                                        |
-| `blocklists.mark.removed`        | removed                                                                                      |
+| Key                                     | Text                                                                                         |
+| --------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `blocklists.add`                        | Add a list                                                                                   |
+| `blocklists.edit`                       | Edit                                                                                         |
+| `blocklists.moveUp`                     | Move up                                                                                      |
+| `blocklists.moveDown`                   | Move down                                                                                    |
+| `blocklists.remove`                     | Remove                                                                                       |
+| `blocklists.undo`                       | Undo                                                                                         |
+| `blocklists.notReadYet`                 | Not read yet                                                                                 |
+| `blocklists.stateUnknown`               | State unknown                                                                                |
+| `blocklists.empty`                      | No blocklists yet.                                                                           |
+| `blocklists.emptyViewer`                | An operator can add a list.                                                                  |
+| `blocklists.dialog.newTitle`            | Add a list                                                                                   |
+| `blocklists.dialog.editTitle`           | Change {{id}}                                                                                |
+| `blocklists.dialog.id`                  | Name                                                                                         |
+| `blocklists.dialog.where`               | Where the list is                                                                            |
+| `blocklists.dialog.url`                 | A web address                                                                                |
+| `blocklists.dialog.path`                | A file in the configuration folder                                                           |
+| `blocklists.dialog.format`              | Read as                                                                                      |
+| `blocklists.dialog.exceptions`          | Its allow rules cancel                                                                       |
+| `blocklists.dialog.subtree`             | Block the names under each name                                                              |
+| `blocklists.dialog.refresh`             | Read every                                                                                   |
+| `blocklists.dialog.checks`              | Checks of a new copy                                                                         |
+| `blocklists.dialog.idTaken`             | Another list has this name.                                                                  |
+| `blocklists.dialog.help.min_rules_path` | The fewest block rules a copy must hold. Empty means 1 for a file.                           |
+| `blocklists.askRemove`                  | Remove {{id}}?                                                                               |
+| `blocklists.askRemoveDetail`            | After the save, the server stops blocking the names of this list.                            |
+| `blocklists.askRemoveGroups`            | The groups {{groups}} name this list. The server refuses the save until they stop naming it. |
+| `blocklists.askRemoveGroups_one`        | The group {{groups}} names this list. The server refuses the save until it stops naming it.  |
+| `blocklists.mark.new`                   | new                                                                                          |
+| `blocklists.mark.changed`               | changed                                                                                      |
+| `blocklists.mark.moved`                 | moved                                                                                        |
+| `blocklists.mark.removed`               | removed                                                                                      |
 
 `blocklists.askRemoveGroups` takes `count`, the number of groups, so `_one` is the form for one
 group. The help of each member of the dialog is a key of `blocklists.dialog.help.<member>`, written
@@ -449,13 +452,15 @@ use `formatDayClock`. A count of 0 never shows in "Details", so no text needs a 
       stay empty until `05-blocking-settings.md`. Add an optional scope of keys to
       `useSettingsForm`. The DNS page and the This node page use the hook with no scope, and their
       tests stay as they are. About 400 lines that a person writes.
-- [ ] Write the members of a source with their schema test, the inputs and the entry of the dialog,
+- [x] Write the members of a source with their schema test, the inputs and the entry of the dialog,
       the keys of the entries, `listChanges` for the review, `entryOfProblem`, `fieldOfProblem` with
       a scope and `groupsNaming`, with their tests. About 400 lines.
 - [ ] Give the page its edits: the join of the two reads, "Add a list", the dialog, "Edit", "Remove"
       with its question, the moves, the marks, the save bar, the review by entry and the new empty
-      state. Move the words of the edits into "Words on the screen". Update `manual/blocklists.md`.
-      About 400 lines.
+      state. Test that the merge after a 409 with a base list that did not change keeps the review
+      lines and gives no conflict, and that "Value of revision N" gives the entries the keys of the
+      new read. Move the words of the edits into "Words on the screen". Update
+      `manual/blocklists.md`. About 400 lines.
 
 ## Testing
 
@@ -476,22 +481,23 @@ use `formatDayClock`. A count of 0 never shows in "Details", so no text needs a 
   inputs and the entry of a source with a `url` and with a `path`. A member that the console does
   not know, an empty gate left out, and an id that the draft holds. The help of "Fewest rules" for a
   `path`. A new entry with `subtree`, `exceptions` and `format` at their defaults leaves them out.
-  An entry of the read that the user did not change equals the read. `groupsNaming` with a group of
-  `named` sources and one of `all`.
+  An entry of the read that the user did not change equals the read. A source added in the draft
+  drops `subtree`, `exceptions` and `format` at their defaults on each edit, and a source of the
+  read keeps them. `groupsNaming` with a group of `named` sources and one of `all`.
 - `tests/lib/settings/list-changes.test.ts`: an add, a change, a move, a removal, a move and a
   change of one entry at once, and two equal lists. The removal of the first of three entries gives
   one removal and no move. One "Move up" gives one move line, which names the entry that moved. A
-  move after a removal gives the places of the read and of the sent list. Two entries with the same
-  text stay apart by their keys. A 409 after a save of another scope, with a base list that did not
-  change, gives the same review lines and no conflict. "Value of revision N" gives the entries the
-  keys of the new read.
+  move after a removal counts both places among the entries that stay, and a, b, c with a removed
+  and b moved below c gives "Move b from 1 to 2". A source moved from first to last in a list of 300
+  gives one move line. A list of 10,000 with `moves: false` gives its removal, its change and its
+  add alone. Two entries with the same text stay apart by their keys.
 - `tests/lib/settings/problems.test.ts`: `entryOfProblem` of `source[2].url`, of `regex[0].pattern`,
   of `url` and of `source`. `fieldOfProblem` with the scope `source` gives null for `refresh_hours`.
   `entryOfProblem` and `fieldOfProblem` give null for `group.kids.sources` of `clients.toml`.
   `entryOfProblem` gives for `source[1].url` the key of the second sent entry, also when the draft
   holds a removed row before it.
-- `tests/lib/settings/draft.test.ts`: a read again with a list that equals the base by value keeps
-  the keys, and a list that differs takes new keys.
+- `tests/lib/settings/list-changes.test.ts` also holds the keys: a read again with a list that
+  equals the base by value keeps the keys, and a list that differs takes new keys.
 - By hand: the page at 360 px and wide, in both themes, and with the keyboard only. Check the
   loading, empty and error states, a 503, and the actions as `viewer` and as `operator`. Against a
   scratch server, check an add, an edit, a move, and a removal with a group that names the source.

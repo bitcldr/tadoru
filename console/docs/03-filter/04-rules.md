@@ -84,7 +84,7 @@ the server by hand.
   the review, the review does not show every entry as removed and added again.
 - Each tab has one add button: "Add a blocked name", "Add an allowed name" or "Add a pattern".
 - The lists keep the order of the file. A new entry goes at the end, and an entry has no move
-  (ADR-040.4).
+  (ADR-040.4). The review searches no move in these lists (ADR-041).
 
 ### A name
 

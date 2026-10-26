@@ -100,7 +100,9 @@ The label and the help of each setting are keys of `settingsFields.blocking.<key
       limit of `min_refresh_minutes`. Add the words, and this file to the list of files of
       `tests/lib/settings/words.test.ts`, with the count of `blocking` in its `COUNTS`. Fill the
       `SCHEMAS` and `SECTION_KEYS` of `blocking` in `tests/lib/settings/fields.test.ts`. Write a
-      section "The Blocking page" in `manual/settings.md`. About 400 lines.
+      section "The Blocking page" in `manual/settings.md`. Turn the two tests of `fieldOfProblem` in
+      `tests/lib/settings/problems.test.ts` that wait for this file into real checks, with fields of
+      `blocking` outside the scope. About 400 lines.
 - [ ] Check the three screens of `blocking.toml` in headless Chrome against a scratch server with
       `pnpm serve:csp`, and take the screenshots before and after. In the release that uses the
       routes, change the row of C1 and C11 in `server-requests.md` to `clients.toml` alone. Remove

@@ -962,7 +962,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
     question can get 503 `busy-comparing`, and "Try again".
   - A server that keeps an older contract still rolls back, with no preview.
 
-## ADR-040: Three screens change `blocking.toml`, each through one scope of one settings form (extends ADR-033)
+## ADR-040: Three screens change `blocking.toml`, each through one scope of one settings form (extends ADR-033, point 3 superseded in part by ADR-041)
 
 - **Context:** The server now reads `blocking.toml` with `GET /api/blocking` and changes it with
   `PATCH /api/blocking` (C1). The file holds four lists of tables, `[[source]]`, `[[block]]`,
@@ -1032,3 +1032,22 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
     for a change of one name.
   - The page map adds Rules and Blocking. "Block this name" and "Allow this name" of the query log
     can use the same route in a later task.
+
+## ADR-041: The review counts a move among the entries that stay, and searches no move in a list the console does not reorder (supersedes ADR-040.3 in part)
+
+- **Context:** ADR-040.3 gave a move line "from", the place in the read, and "to", the place in the
+  sent list. A removal above an entry then shifts both numbers, so a move line can name places that
+  the user did not change. ADR-040.3 also searched for moves in every list, with a longest common
+  subsequence that costs time and memory in the product of the two lengths. The lists `block` and
+  `allow` hold up to 10,000 entries each, and the console never reorders them, nor `regex`. On
+  2026-10-25, Zeus decided both rules, in the review of the second task of `02-blocklists.md`.
+- **Decision:** This decision supersedes the move rules of ADR-040.3. The rest of ADR-040.3 stays.
+  1. A move line gives "from", the place among the entries of the read that stay, and "to", the
+     place among the sent entries that stay. Both count from 1. So a, b, c with a removed and b
+     moved below c gives "Move b from 1 to 2". A line whose "from" equals its "to" does not show.
+  2. The search for moves runs only between the keys that both orders share at their start and at
+     their end. A list that the console never reorders, `block`, `allow` or `regex`, runs no search
+     and gives no move line: an entry outside the order of the read is an add or a removal.
+- **Consequences:**
+  - The review of a list of 10,000 names costs one pass over the list.
+  - The sources hold 64 entries at most, so the search that remains is small.
