@@ -51,9 +51,10 @@ function group(parts: Partial<Group>): Group {
 test("each key that the helpers give has a text", () => {
   const policy: DevicePolicy = {
     clients: [
-      { name: "default", group: "default" },
-      { name: "laptop", group: "default" },
+      { name: "default", group: "default", addresses: [], subnets: [], arrived_on: [] },
+      { name: "laptop", group: "default", addresses: ["192.168.1.40"], subnets: [], arrived_on: [] },
     ],
+    file: { client: [{ name: "laptop", group: null, addresses: ["192.168.1.40"], subnets: null, arrived_on: null }] },
     groups: [
       group({}),
       group({ name: "a", sources: "named", blocking: false, blocks: 2, allows: 1, mode: "zero" }),

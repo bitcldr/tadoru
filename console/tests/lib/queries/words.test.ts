@@ -115,7 +115,13 @@ test("each key of the path of one answer has a text", () => {
       }),
     ),
   ]
-  const devices = { clients: [{ name: "laptop", group: "family" }], groups: [] }
+  const devices = {
+    clients: [{ name: "laptop", group: "family", addresses: ["192.168.1.40"], subnets: [], arrived_on: [] }],
+    file: {
+      client: [{ name: "laptop", group: "family", addresses: ["192.168.1.40"], subnets: null, arrived_on: null }],
+    },
+    groups: [],
+  }
   for (const row of rows) {
     const path = pathOf(row, devices, "en")
     for (const stop of [path.device, path.group, path.decision, path.answer]) {
