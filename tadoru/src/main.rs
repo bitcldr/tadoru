@@ -21,6 +21,7 @@ mod logging;
 mod negative;
 mod record_prune;
 mod renewal;
+mod search_route;
 mod snapshots;
 mod socket;
 mod tlsa;
@@ -1162,6 +1163,10 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         snapshots.deleter(),
         cache_asks,
     ));
+    // The blocking search, answered by the functions of the query path
+    // (`10-web-console/05-blocking-and-clients.md`).
+    let (search_control, search_asks) = api::search::SearchControl::channel();
+    runtime.spawn(search_route::answer(service.clone(), search_asks));
 
     let outcome = runtime.block_on(run(
         Parts {
@@ -1174,6 +1179,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
             switch: &switch,
             loaded,
             cache: cache_control,
+            search: search_control,
             signatures: &signatures,
             clock: &clock,
             lifted: &lifted,
@@ -2393,6 +2399,8 @@ struct Parts<'a> {
     loaded: std::collections::BTreeMap<blocklist::SourceId, i64>,
     /// The API's end of the channel the cache routes travel over.
     cache: api::cache::CacheControl,
+    /// The API's end of the channel the blocking search travels over.
+    search: api::search::SearchControl,
     /// What the probe of the last reload found about the signatures of each route.
     signatures: &'a Arc<tadoru_core::Signatures>,
     /// The clock gate, for the `clock` object of the health report.
@@ -2460,6 +2468,7 @@ async fn run(
         switch,
         loaded,
         cache,
+        search,
         signatures,
         clock,
         lifted,
@@ -2558,8 +2567,7 @@ async fn run(
         }),
         switch: Arc::clone(switch),
         cache: Some(cache),
-        // Nothing answers the search yet, so its route answers 503.
-        search: None,
+        search: Some(search),
         signatures: Some(Arc::clone(signatures)),
         clock: Some(Arc::clone(clock)),
         lifted: Arc::clone(lifted),

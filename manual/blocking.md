@@ -697,6 +697,59 @@ Relay answer carries `blocked by tadoru: private-relay`. With the setting off, t
 with no text, and says that a block happened and nothing more. A query with no OPT record gets no
 code, because the code has nowhere to go.
 
+### Ask before anyone queries
+
+The API answers for a name that nobody asked yet, and for any client. It tests the name with the
+rules that a query from that client meets, and it says which rule decides:
+
+```bash
+curl -s --unix-socket ./data/run/api.sock -H "authorization: Bearer $TOK" \
+  'http://localhost/api/blocking/search?name=ads.example.com&client=192.168.1.20'
+```
+
+```json
+{
+  "name": "ads.example.com.", "qtype": 1, "client": "kids", "group": "strict",
+  "bypass": "not-listed", "policy": "applied", "decision": "blocked",
+  "by": {"action": "block", "origin": "source", "list": "b", "rule": "*.example.com"},
+  "matches": [
+    {"action": "allow", "origin": "source", "list": "a", "rule": "ads.example.com", "effect": "cancels"},
+    {"action": "block", "origin": "source", "list": "a", "rule": "*.example.com", "effect": "cancelled"},
+    {"action": "block", "origin": "source", "list": "b", "rule": "*.example.com", "effect": "decides"}
+  ]
+}
+```
+
+`client` is an address, and picks the client as a query from it does. `client_name=kids` names a
+client of the running configuration instead, or `default`. The search reads what the server runs,
+so a change to `clients.toml` counts once it is applied. `qtype` is the type of the question, `A` by
+default, and only a `[[regex]]` rule with `qtype` reads it.
+
+- `decision` is what the rules answer: `blocked`, `allowed` or `unlisted`. `by` is the rule that
+  decided, and it is absent for `unlisted`.
+- `policy` is what a query gets now, in the words of the query log. `decision` is still the answer
+  of the rules where `policy` says that they do not run. So you can see what blocks a name before
+  you turn blocking on again.
+- `bypass` is `listed` or `not-listed` for an address, and `not-tested` for a name, which has no
+  address.
+- `matches` lists the rules that cover the name, in the order of the test. `effect` says what each
+  one did: `decides` is `by`, `cancelled` is a block that an allow of its own list cancels,
+  `cancels` is that allow, and `unused` changed nothing. Above, list `a` allows and blocks the
+  name, so its two rules cancel out and list `b` decides.
+- `rule` is the rule as this server compiled it, `name` or `*.name`, for a list and for an entry of
+  your own. It is never the line as the list wrote it. For a `[[regex]]` rule it is the pattern.
+  The canary and Private Relay answers have no rule and no list.
+
+The search tests the name you sent. It does not resolve it, so the answer leaves out a block that
+the target of an alias causes. The query log row of such a query names that block in `block_name`.
+It skips what the server does before the rules, such as a name under `resolver.arpa`, the recursion
+access list and the refusal of zone transfers. It reads no `arrived_on` selector, because that needs
+the address a query came to. A list that the group of the client does not use is not in `matches`.
+
+A viewer can search. The server does not take the operating system's word on the socket here, so
+the call sends a token. One search runs at a time, and a second one answers 429 with
+`Retry-After: 1`. [Troubleshooting](troubleshooting.md) lists the refusals.
+
 ## A client that is never blocked
 
 ```toml
