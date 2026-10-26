@@ -2007,17 +2007,20 @@ Until the step ends, `control.sqlite` stays at version 14.
 A change of records has answers of its own, which
 [A change of records that the API refuses](#a-change-of-records-that-the-api-refuses) lists.
 
-The blocking routes have seven of their own. The `type` in the document says which:
+The blocking routes have ten of their own. The `type` in the document says which:
 
-| `type`                 | Means                                                            | Do                                                  |
-| ---------------------- | ---------------------------------------------------------------- | --------------------------------------------------- |
-| `pass-running`         | A pass over the lists is running, and one runs at a time         | With 409, nothing started. Ask again when done      |
-| `pass-failed`          | A pass panicked. The lists before it kept what they read         | Read the log. Restart on `blocking-not-running`     |
-| `nothing-refused`      | That list is serving what it read, so there is nothing to accept | Read it again if you expected a refusal             |
-| `another-body`         | The list refused a different body while you were reading         | The answer names the one it holds. Accept that      |
-| `revision-moved`       | The configuration changed while the pass ran                     | Nothing was kept. The pass on the timer reads it    |
-| `blocking-not-running` | Nothing is fetching the lists in this server                     | Read the log for why that task ended                |
-| `unusable-switch`      | The body read fine, and it is not a switch this server can set   | Read the `detail`. It names the field and the bound |
+| `type`                 | Means                                                            | Do                                                                            |
+| ---------------------- | ---------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `pass-running`         | A pass over the lists is running, and one runs at a time         | With 409, nothing started. Ask again when done                                |
+| `pass-failed`          | A pass panicked. The lists before it kept what they read         | Read the log. Restart on `blocking-not-running`                               |
+| `nothing-refused`      | That list is serving what it read, so there is nothing to accept | Read it again if you expected a refusal                                       |
+| `another-body`         | The list refused a different body while you were reading         | The answer names the one it holds. Accept that                                |
+| `revision-moved`       | The configuration changed while the pass ran                     | Nothing was kept. The pass on the timer reads it                              |
+| `blocking-not-running` | Nothing is fetching the lists in this server                     | Read the log for why that task ended                                          |
+| `unusable-switch`      | The body read fine, and it is not a switch this server can set   | Read the `detail`. It names the field and the bound                           |
+| `no-client`            | The running configuration holds no client of that name           | Apply the change, or read `GET /api/clients` for the names                    |
+| `search-busy`          | A search is running, and one runs at a time                      | Ask again after a second                                                      |
+| `search-unavailable`   | The search got no answer. The `detail` says why                  | Read the log. Where the task stopped, a restart of the server starts it again |
 
 `202` from a refresh, a refresh of every list or an accept means the pass is taking longer than
 the request waits. Your request started it, and it carries on. `GET /api/blocking/sources` says

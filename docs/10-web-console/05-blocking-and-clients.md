@@ -518,7 +518,7 @@ the route too. Each task compiles and passes the full checks on its own.
 - [x] `GET /api/blocking/search`: its parameters, its row of the guard and `ApiState::search`,
       tested on a task of the tests. The binary holds `None`, so the route answers 503
       `search-unavailable` until the next task. `manual/api.md`.
-- [ ] The task of the binary that answers `SearchControl` from `DnsService::search`: the
+- [x] The task of the binary that answers `SearchControl` from `DnsService::search`: the
       conversion, a search that panics, the end of the task, and the wiring.
       `manual/blocking.md` and `manual/troubleshooting.md`. (#343)
 - [ ] The console uses the routes: the edit controls of the blocklists page and of the devices page,
