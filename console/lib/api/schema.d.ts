@@ -149,6 +149,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/blocking/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Read every source now, one after the other, whatever their intervals say.
+         * @description One pass at a time, so a refresh asked for while any other pass runs is refused rather than
+         *     queued (ADR-031). It takes no credential from the socket's own uid, because no command of the
+         *     command line asks for it (ADR-093).
+         */
+        post: operations["refresh_all"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/blocking/sources": {
         parameters: {
             query?: never;
@@ -3871,6 +3893,15 @@ export interface components {
              */
             still_carried: number;
         };
+        /** @description What a refresh of every source did, source by source, in the order of `blocking.toml`. */
+        RefreshAll: {
+            /**
+             * @description One entry for each source that the running configuration named when the run started. A
+             *     source that the configuration gained during the run is not here: the pass on the timer reads
+             *     it after the run.
+             */
+            sources: components["schemas"]["SourceRun"][];
+        };
         /** @description One revision, as the history shows it. */
         Revision: {
             /** @description Who or what inside that origin. Absent for an origin with nobody behind it. */
@@ -4845,6 +4876,20 @@ export interface components {
              */
             state: string;
         };
+        /** @description What the run did with one source. */
+        SourceRun: {
+            attempt?: null | components["schemas"]["LastAttempt"];
+            /** @description The id, as the configuration named it when the run started. */
+            id: string;
+            /** @description What its pass did. */
+            outcome: components["schemas"]["SourceRunOutcome"];
+            report?: null | components["schemas"]["SourceReport"];
+        };
+        /**
+         * @description What the pass of one source did, inside a refresh of every source.
+         * @enum {string}
+         */
+        SourceRunOutcome: "ran" | "superseded" | "removed";
         /**
          * @description How much the store of checked denials holds: the ranges of names that a signed NSEC or NSEC3
          *     record proves absent.
@@ -6511,6 +6556,153 @@ export interface operations {
                 };
             };
             /** @description The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    refresh_all: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token */
+                "x-csrf-token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The run went over every source, and this is what each pass did */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "sources": [
+                     *         {
+                     *           "attempt": {
+                     *             "at": 1789137416,
+                     *             "declared_expiry": 480,
+                     *             "state": "read",
+                     *             "stored": true,
+                     *             "succeeded_at": 1789137416
+                     *           },
+                     *           "id": "hagezi-pro",
+                     *           "outcome": "ran",
+                     *           "report": {
+                     *             "id": "hagezi-pro",
+                     *             "interval_minutes": 480,
+                     *             "last_attempt": {
+                     *               "at": 1789137416,
+                     *               "declared_expiry": 480,
+                     *               "state": "read",
+                     *               "stored": true,
+                     *               "succeeded_at": 1789137416
+                     *             },
+                     *             "origin": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt",
+                     *             "state": "ok"
+                     *           }
+                     *         },
+                     *         {
+                     *           "id": "old-list",
+                     *           "outcome": "removed"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["RefreshAll"];
+                };
+            };
+            /** @description The run is taking longer than this request waits (`pass-running`). This request started it, and it carries on */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body was not whole 10 seconds after the head (`body-too-slow`). */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A pass is already running, so this request started nothing (`pass-running`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body passes the limit of this route, 16 KiB (`body-too-large`). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A pass inside the run panicked (`pass-failed`). The sources before it keep what their passes did */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Nothing keeps the lists current, so there is nothing to refresh (`blocking-not-running`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). */
             503: {
                 headers: {
                     [name: string]: unknown;

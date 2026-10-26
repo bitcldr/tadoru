@@ -26,6 +26,7 @@ user must call the API by hand.
 | `GET /api/blocking/sources`               | Any role              | Shows each source and its state         |
 | `POST /api/blocking/sources/{id}/refresh` | `operator` or `admin` | The row takes the report, with a toast  |
 | `POST /api/blocking/sources/{id}/accept`  | `operator` or `admin` | The row takes the report, with a toast  |
+| `POST /api/blocking/refresh`              | `operator` or `admin` | One toast, then the page reads the list |
 | `GET /api/blocking`                       | Any role              | Gives the sources of the file, in order |
 | `PATCH /api/blocking`                     | `operator` or `admin` | Saves the changed list of sources       |
 | `POST /api/blocking/check`                | `operator` or `admin` | Checks the change in the review         |
@@ -65,9 +66,17 @@ declared_expiry?, stored }`. Its `state` is `read`, `unchanged`, `recompiled`, `
   - 409 of type `/problems/pass-running` (one pass runs at a time), `/problems/nothing-refused`,
     `/problems/another-body` or `/problems/revision-moved`.
   - 500 of type `/problems/pass-failed`. 503 of type `/problems/blocking-not-running`.
-- The server has no route that refreshes every source in one request. So "Refresh all" is a
-  sequence in the console: it sends one refresh after the other. The request for such a route is
-  in `docs/99-reference/server-requests.md`.
+- `POST /api/blocking/refresh` takes `x-csrf-token` and no body. The server reads every source, one
+  after the other, in the order of `blocking.toml`. It answers:
+  - 200 with `RefreshAll`, `{ sources: SourceRun[] }`. Each `SourceRun` has `id`, `outcome`,
+    `attempt?` and `report?`. `outcome` is `ran`, `superseded` (the source changed while the
+    server read it, so nothing was kept) or `removed` (the configuration does not name it now). A
+    source that the server could not reach is `ran` too.
+  - 202 of type `/problems/pass-running`: the run takes longer than 20 seconds, and goes on.
+  - 409 of type `/problems/pass-running`: a pass runs already, so the request started nothing.
+  - 500 of type `/problems/pass-failed`: a pass panicked. The sources before it keep what they read,
+    and the rest were not read in this run.
+  - 503 of type `/problems/blocking-not-running` or `/problems/busy`. 403 for a `viewer`.
 - `GET /api/blocking` answers `Blocking` with an `ETag`. Its `source` is the list of
   `BlockingSource`, in the order of the file. A member that the source leaves out reads as `null`,
   or as its default for `subtree`, `exceptions` and `format`. A server with no `blocking.toml`

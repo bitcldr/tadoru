@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { afterEach, test } from "node:test"
 
-import { acceptBlocklist, readBlocklists, refreshBlocklist } from "../../../lib/api/blocklists.ts"
+import { acceptBlocklist, readBlocklists, refreshAllBlocklists, refreshBlocklist } from "../../../lib/api/blocklists.ts"
 import { BAD_BODY_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
 import * as session from "../../../lib/session/store.ts"
 import { heldFetch, json, stubFetch } from "../../helpers.ts"
@@ -118,4 +118,58 @@ for (const [name, call] of [
       assert.equal(result.problem.title, title)
     })
   }
+}
+
+const RUN = {
+  sources: [
+    { id: "ours", outcome: "ran", attempt: { state: "read", at: 1 }, report: REPORT },
+    { id: "old-list", outcome: "removed" },
+  ],
+}
+
+test("refreshAllBlocklists sends POST /api/blocking/refresh with the forgery token and no body", async () => {
+  session.set({ identity: OPERATOR, csrf: "token-1" })
+  const { calls, send } = stubFetch(() => json(RUN))
+  const result = await refreshAllBlocklists(send)
+  assert.equal(calls[0]?.url, "/api/blocking/refresh")
+  assert.equal(calls[0]?.init.method, "POST")
+  const headers = new Headers(calls[0]?.init.headers)
+  assert.equal(headers.get("x-csrf-token"), "token-1")
+  assert.equal(headers.has("idempotency-key"), false)
+  assert.equal(calls[0]?.init.body, undefined)
+  assert.deepEqual(result, { ok: true, data: { kind: "done", sources: RUN.sources }, etag: undefined })
+})
+
+test("refreshAllBlocklists gives running for a 202 problem document", async () => {
+  const { send } = stubFetch(() => problem(202, "/problems/pass-running", "The run goes on"))
+  assert.deepEqual(await refreshAllBlocklists(send), { ok: true, data: { kind: "running" }, etag: undefined })
+})
+
+for (const [what, answer] of [
+  ["an empty 202", () => new Response(null, { status: 202 })],
+  ["an empty 200", () => new Response("", { status: 200 })],
+  ["a 200 with no sources", () => json({ runs: [] })],
+  ["a 200 with a row that has no outcome", () => json({ sources: [{ id: "ours" }] })],
+] as const) {
+  test(`refreshAllBlocklists gives a problem of the console for ${what}`, async () => {
+    const { send } = stubFetch(answer)
+    const result = await refreshAllBlocklists(send)
+    assert.ok(!result.ok)
+    assert.equal(result.problem.type, BAD_BODY_PROBLEM_TYPE)
+  })
+}
+
+for (const [status, type] of [
+  [403, "/problems/forbidden"],
+  [409, "/problems/pass-running"],
+  [500, "/problems/pass-failed"],
+  [503, "/problems/blocking-not-running"],
+] as const) {
+  test(`refreshAllBlocklists gives the problem of a ${status} ${type}`, async () => {
+    const { send } = stubFetch(() => problem(status, type, "x"))
+    const result = await refreshAllBlocklists(send)
+    assert.ok(!result.ok)
+    assert.equal(result.problem.status, status)
+    assert.equal(result.problem.type, type)
+  })
 }
