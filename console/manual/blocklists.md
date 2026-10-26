@@ -8,11 +8,11 @@ For each list, it shows the state of the list, its rules, its size and its last 
 overview say "1 of 3 blocklists serve no rules"? Then use this page to find the list and the
 cause. To open the page, click "Blocklists" in the sidebar.
 
-The page reads the lists at two times: when you open the page, and when you click "Read again". It
-does not read again by itself.
+The page reads the lists when you open the page, when you click "Read again", and after you save a
+change. It does not read again by itself.
 
-The page cannot add, change or remove a list. The server cannot write `blocking.toml` from the
-console yet. To change a list, edit `blocking.toml` on the server.
+An `operator` and an `admin` can add, change, move and remove a list. "Change the lists" below says
+how.
 
 ## The header line
 
@@ -21,7 +21,8 @@ and "5.2 MB". A rule that is in two lists counts twice. A list that serves nothi
 and no size.
 
 On the right is "Read again". Click it to read the lists again, for example after you changed
-`blocking.toml`.
+`blocking.toml` on the server. Next to it, an `operator` and an `admin` see "Refresh all" and "Add a
+list".
 
 ## The table
 
@@ -36,6 +37,10 @@ The table has one row for each list:
   - "No rules" in red: the list blocks nothing for another reason. For example, the server did
     not get the list yet.
   - Another word in yellow-brown: a newer server sent a state that this console does not know.
+  - "Not read yet" in gray: the server did not read the list yet, for example just after you added
+    it.
+  - "State unknown" in gray: the page could not read the state of the lists. The line above the
+    table gives the words of the server.
 - "Rules": how many rules the list serves.
 - "Size": how much memory the rules of the list use.
 - "Last read": the date and time of the last read of the list, as month-day and hour, and under it
@@ -120,6 +125,50 @@ If the server did not read all of the copy, you cannot accept it. Then the row s
 did not read all of this copy, so it cannot be accepted." in place of the button. Fix the list or
 its address, then click "Refresh".
 
+## Change the lists
+
+Only an `operator` and an `admin` can change the lists. A change stays on the page until you save
+it, so you can make several changes and save them together.
+
+- "Add a list": opens a dialog for a new list. Give it a name, and say where the list is: a web
+  address that starts with `https://`, or a file in the configuration folder of the server. The file
+  must be there already. Click "Done", and the list goes to the end of the table.
+- The menu of a row, the button with three dots, holds "Edit", "Move up", "Move down" and "Remove".
+  - "Edit" opens the same dialog. The name of a list that the server already has does not change. To
+    rename a list, add a new list, change the groups that name the old one on the server, and then
+    remove the old list.
+  - "Move up" and "Move down" move the list one place. The server tries the lists in this order.
+  - "Remove" asks first. If a group of devices names the list, the question names the group. The
+    server then refuses the save until the group stops naming the list. A removed list stays in the
+    table, struck out, with "Undo", until you save.
+- "Checks of a new copy" in the dialog holds the six checks of the server for this one list. An
+  empty field takes the number of `blocking.toml`. For a list in a file, an empty "Fewest rules"
+  means 1.
+- A changed row has a line at its left edge, and a word next to its name: "new", "changed", "moved"
+  or "removed".
+
+### Save the changes
+
+At the bottom of the page, a bar counts your changes, with "Discard" and "Review and save".
+
+1. Click "Review and save". The dialog lists each change, such as "Add mine" or "Move tiny from 2 to
+   1".
+2. Read the line about comments. The comment lines of `blocking.toml` stay at their place in the
+   file. After a removal or a move, a comment can sit above another list. The comment lines inside a
+   list are lost.
+3. Click "Save changes". A message says "Changes saved as revision 42", with "Show in History".
+
+The server reads a new list at once, so the table soon shows its state. If the server refuses the
+change, the dialog stays open and shows the words of the server. When the words name one list, they
+also show under its row after you close the dialog, with a red line at its left edge. Your next
+change of the lists clears them. If another change of the configuration came first, the page reads
+`blocking.toml` again and keeps your changes. If the other change also changed the lists, a line
+above the table asks you to pick: "Keep your list" or "Take the list of revision 43". Until you
+pick, the table shows the lists as you last read them, and "Review and save" waits.
+
+If the server gives no answer, the dialog says so. Click "Save changes" again: the same changes
+cannot apply twice.
+
 ## On a phone
 
 On a narrow screen, the page shows no column titles. Each row shows the name and the address of
@@ -128,10 +177,11 @@ the list first. Under them are the state, the rules, the size and the last read.
 
 ## When there is nothing to show
 
-- "This server keeps no blocklists.": blocking does not run on this server. The line under it
-  gives the words of the server.
-- "No blocklists yet. Add a source to blocking.toml on the server.": blocking runs, but
-  `blocking.toml` names no list. Add a list to that file on the server.
+- "This server keeps no blocklists.", above the table: blocking does not run on this server, so the
+  page cannot show the state of the lists. The words of the server follow. You can still change the
+  lists.
+- "No blocklists yet.": `blocking.toml` names no list. An `operator` and an `admin` click "Add a
+  list". A `viewer` sees "An operator can add a list."
 
 ## Errors
 
