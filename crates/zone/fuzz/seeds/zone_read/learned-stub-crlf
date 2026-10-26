@@ -1,0 +1,9 @@
+0;refreshed=2026-10-16T12:00:00Z refresh=3600 retry=600 expire=604800 primaries=192.0.2.53:53
+$TTL 0
+home.arpa. IN NS dc1.home.arpa.
+home.arpa. IN NS ns.elsewhere.example.
+dc1.home.arpa. IN A 10.0.0.53
+home.arpa. IN NS ns2\
+home.arpa. IN NS ns3\
+ns2\013.home.arpa. IN A 10.0.0.54
+ns3\013.home.arpa. IN A 10.0.0.55

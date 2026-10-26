@@ -1,0 +1,6 @@
+0$TTL 300
+@ IN NS ns.elsewhere.example.
+@ IN NS dc1\
+@ IN NS dc2\
+dc1\013 IN A 10.0.0.53
+dc2\013 IN A 10.0.0.54
