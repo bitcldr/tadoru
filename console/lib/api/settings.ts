@@ -27,6 +27,10 @@ export type SettingValue = boolean | number | string | readonly (number | string
 // name, such as zones.retry.
 export type SettingsBody = Record<string, SettingValue>
 
+// The body of a change of blocking.toml: a setting, or a list of tables such
+// as the sources, which goes whole as a list of objects (ADR-033, ADR-040).
+export type BlockingBody = Record<string, SettingValue | readonly Readonly<Record<string, unknown>>[]>
+
 // Every change of a settings file sends the tag of the read and the key of
 // its command, so a resend never applies twice.
 export type Guard = { ifMatch: string; idempotencyKey: string; signal?: AbortSignal }
@@ -60,11 +64,11 @@ export function readBlocking(signal?: AbortSignal, send?: typeof fetch): Promise
   return readSettings<BlockingSettings>("/api/blocking", signal, send)
 }
 
-export function changeBlocking(body: SettingsBody, guard: Guard, send?: typeof fetch): Promise<Result<Applied>> {
+export function changeBlocking(body: BlockingBody, guard: Guard, send?: typeof fetch): Promise<Result<Applied>> {
   return changeSettings("/api/blocking", body, guard, send)
 }
 
-export function checkBlocking(body: SettingsBody, guard: Guard, send?: typeof fetch): Promise<Result<CheckedChange>> {
+export function checkBlocking(body: BlockingBody, guard: Guard, send?: typeof fetch): Promise<Result<CheckedChange>> {
   return checkSettings("/api/blocking/check", body, guard, send)
 }
 
@@ -100,7 +104,7 @@ async function readSettings<T>(
 // request sends the forgery token.
 function changeSettings(
   path: string,
-  body: SettingsBody,
+  body: SettingsBody | BlockingBody,
   guard: Guard,
   send: typeof fetch | undefined,
 ): Promise<Result<Applied>> {
@@ -110,7 +114,7 @@ function changeSettings(
 
 function checkSettings(
   path: string,
-  body: SettingsBody,
+  body: SettingsBody | BlockingBody,
   guard: Guard,
   send: typeof fetch | undefined,
 ): Promise<Result<CheckedChange>> {
