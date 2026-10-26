@@ -183,20 +183,38 @@ revision has a group naming an id that is gone, which the server refuses.
 
 ## Reading the policy back
 
-`GET /api/clients` answers the clients and the groups of the revision the server is running.
+`GET /api/clients` answers the clients and the groups of the revision the server is running, and
+`clients.toml` as that revision holds it.
 
 ```bash
-S=./data/run/api.sock
-A="authorization: Bearer $TOK"
-
-curl -s --unix-socket $S -H "$A" http://localhost/api/clients | jq
+curl -s --unix-socket ./data/run/api.sock http://localhost/api/clients | jq
+curl -s --unix-socket ./data/run/api.sock -H 'accept: text/plain' http://localhost/api/clients
 ```
 
-Each client answers its name and its group. Each group answers `sources` as you wrote it, which
-is `all` or `named`, beside `resolved_sources`, which is the ids it uses right now. Those two
-differ for a group on `all`, because that group follows the next source you add. Any role reads
-this route, because it answers policy and no query. [API Reference](api.md) has the answer field by
-field.
+Each client answers its name, its group, and the selectors that pick it: `addresses`, sorted,
+`subnets`, longest prefix first, and `arrived_on`, sorted. A subnet of one address reads as the
+address alone. The `default` client has none, because it is every query that no selector picks.
+Each group answers `sources` as you wrote it, which is `all` or `named`, beside
+`resolved_sources`, which is the ids it uses right now. Those two differ for a group on `all`,
+because that group follows the next source you add.
+
+`file` is the file as the server runs it, in the shape that a change of the file takes back. A
+top-level key that the file leaves out, such as `group`, is left out there too. A key that an entry
+leaves out, such as the `subnets` of a client, is `null`. It differs from the lists in three places. The
+lists name `default` as a client, give the group of a client that names none, and count the
+entries of a group where the file lists them.
+
+The second command answers the file's own text, with its comments, and empty text on a server that
+has no `clients.toml`. Both answers carry an `ETag`, the revision they come from. Both read the file
+of that revision from the disk, so where the copy on disk is damaged, both answer 500 and say to
+roll back or restore. An edit in the configuration directory that no revision took yet does not
+show here.
+
+On the machine this needs no token: the server takes the operating system's word for who connected
+on its own socket, the same as `tadoru config apply`. From anywhere else it needs a credential of
+any role. Any role sees the addresses, the subnets and the listening addresses that pick each
+client, in the lists and in `file`. It holds no query and no address that asked.
+[API Reference](api.md) has the answer field by field.
 
 ## Reading the name back
 

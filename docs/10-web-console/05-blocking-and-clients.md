@@ -455,7 +455,7 @@ the route too. Each task compiles and passes the full checks on its own.
 - [x] `POST /api/blocking/check` (needs the dry run of `03-settings-forms.md`).
       `manual/blocking.md`.
 - [x] `tadoru_core::Clients::selectors`, with the property test of the selectors below.
-- [ ] `GET /api/clients` gains `addresses`, `subnets`, `arrived_on` and `file`, the text answer, the
+- [x] `GET /api/clients` gains `addresses`, `subnets`, `arrived_on` and `file`, the text answer, the
       500 for a damaged file, and the socket. The comment above `clients` in
       `crates/api/src/routes.rs` changes with it. `manual/clients.md`. (#339)
 - [ ] `PATCH /api/clients`. `manual/clients.md` and `manual/troubleshooting.md`.

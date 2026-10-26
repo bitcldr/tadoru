@@ -94,7 +94,8 @@ A bare `*` beside an empty element is a 400. A running revision whose record is 
 failure of the store, a 500, and not a stale tag.
 
 Only a read whose body is the configuration answers with that tag in an `ETag` header:
-`/api/server` and `/api/node`, as JSON and as text, `/api/clients` and `/api/zones/{id}`. A read
+`/api/server`, `/api/node`, `/api/blocking` and `/api/clients`, as JSON and as text, and
+`/api/zones/{id}`. A read
 of state that moves with no new revision, such as `/api/health`, carries none, on every door,
 because a strong tag says that the bytes stay the same. A row of `/api/revisions` that is staged
 or activated carries the tag of its revision in `tag`. The client sends a tag back as it read it,
@@ -187,8 +188,8 @@ The tenth is `PUT /api/zones/{id}/import`, the import of a master file (ADR-150)
 the checkpoint of a zone, `POST /api/zones/{id}/checkpoint` (ADR-098). The twelfth is the change of
 records, `POST /api/zones/{id}/records` (ADR-095 Decision 8). ADR-093 adds the routes of
 `blocking.toml` and `clients.toml`, as each one lands. `GET /api/blocking` is the first,
-`PATCH /api/blocking` the second, `PUT /api/blocking` the third, and `POST /api/blocking/check`
-the fourth. `HEAD` of a read follows its `GET`. The kernel's word counts on the socket alone: the extractor of the handler
+`PATCH /api/blocking` the second, `PUT /api/blocking` the third, `POST /api/blocking/check` the
+fourth, and `GET /api/clients` the fifth. `HEAD` of a read follows its `GET`. The kernel's word counts on the socket alone: the extractor of the handler
 reads it only on that door, so a TCP door never carries it, behind the guard or not.
 
 A credential wins over the kernel's word. A credential counts in any `Authorization` header and

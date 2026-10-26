@@ -11,12 +11,6 @@ pub(crate) enum SettingsFile {
     Server,
     Node,
     Blocking,
-    // The routes of the file come in the next tasks of `05-blocking-and-clients.md`. Until then
-    // only the tests make it.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the routes of the file come next")
-    )]
     Clients,
 }
 
