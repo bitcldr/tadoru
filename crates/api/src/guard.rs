@@ -356,6 +356,13 @@ pub const ROUTES: &[Route] = &[
         LISTS_BODY,
     ),
     change(
+        Method::PUT,
+        "/api/clients",
+        Needs::Operator,
+        true,
+        LISTS_BODY,
+    ),
+    change(
         Method::POST,
         "/api/server/check",
         Needs::Operator,
