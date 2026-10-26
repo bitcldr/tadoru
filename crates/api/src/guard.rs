@@ -231,8 +231,8 @@ pub struct Route {
 /// The most body of a change of the configuration: a file of text, or an object of settings.
 const SETTINGS_BODY: usize = 1024 * 1024;
 
-/// The most body of a change of `blocking.toml`: the bound of one file of the configuration, which
-/// a valid `blocking.toml` can fill with its entries. `server.toml` and `node.toml` keep
+/// The most body of a change of `blocking.toml` and of its check: the bound of one file of the
+/// configuration, which a valid `blocking.toml` can fill with its entries. `server.toml` and `node.toml` keep
 /// [`SETTINGS_BODY`]. The cast is exact: the bound is 4 MiB, and a `usize` holds it on every target
 /// that the server builds for.
 #[allow(clippy::cast_possible_truncation)]
@@ -361,6 +361,13 @@ pub const ROUTES: &[Route] = &[
         Needs::Operator,
         true,
         SETTINGS_BODY,
+    ),
+    change(
+        Method::POST,
+        "/api/blocking/check",
+        Needs::Operator,
+        true,
+        BLOCKING_BODY,
     ),
     change(
         Method::POST,

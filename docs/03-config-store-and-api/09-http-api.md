@@ -187,7 +187,8 @@ The tenth is `PUT /api/zones/{id}/import`, the import of a master file (ADR-150)
 the checkpoint of a zone, `POST /api/zones/{id}/checkpoint` (ADR-098). The twelfth is the change of
 records, `POST /api/zones/{id}/records` (ADR-095 Decision 8). ADR-093 adds the routes of
 `blocking.toml` and `clients.toml`, as each one lands. `GET /api/blocking` is the first,
-`PATCH /api/blocking` the second, and `PUT /api/blocking` the third. `HEAD` of a read follows its `GET`. The kernel's word counts on the socket alone: the extractor of the handler
+`PATCH /api/blocking` the second, `PUT /api/blocking` the third, and `POST /api/blocking/check`
+the fourth. `HEAD` of a read follows its `GET`. The kernel's word counts on the socket alone: the extractor of the handler
 reads it only on that door, so a TCP door never carries it, behind the guard or not.
 
 A credential wins over the kernel's word. A credential counts in any `Authorization` header and

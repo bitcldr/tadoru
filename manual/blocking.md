@@ -472,8 +472,35 @@ first, and does not apply it twice. A request with a new key or with none is a n
 key, the same text sent again against the same revision is the same change, so a refused text sent
 again answers 409 `already-refused` until something changes.
 
-A viewer can read the file, and only an operator or an admin can change it. On the machine, the
-server's own user and root change it with no token.
+To find out whether the server takes a change, without making it, send it to the check:
+
+```bash
+curl -s --unix-socket ./data/run/api.sock -X POST -H 'content-type: text/plain' \
+  -H "if-match: $TAG" --data-binary @blocking.toml http://localhost/api/blocking/check
+```
+
+The check reads the body by its content type. A JSON object is checked as `PATCH` applies it. Text
+sent as `text/plain` is checked as `PUT` applies the same text. Any other content type is refused
+with 415, so name the type: `PUT` takes text in any type, and the check does not. The body can be up
+to 4 MiB.
+
+The answer is the answer of the save, and nothing is written. A 200 says that the change passes
+every check of its save, with `"unchanged": true` where the save makes no new revision. A
+refusal is the refusal of the save, with the same `setting` and `line`. A rule of `regex` is named by
+its place in the list, such as `regex[1].pattern`. An entry of `source`, `block` or `allow` is named
+by its list alone, and the detail says which entry. For a JSON change, `line` is a line of the file
+that the change makes, not a line of your body. A key that the file does not take is named only by
+that line. `If-Match` and `Idempotency-Key` are read as the save reads them, and the check keeps no
+record, so the key stays free for the save. The check does not fetch a source, so a URL that does
+not answer passes here. A change that lands between the check and the save is not covered: send the
+save with the same `$TAG`, and it answers 409 then.
+
+A check waits for the same lock as a save. At most four checks wait at once. Past that, a check
+answers 503 `too-many-changes` at once, so a save keeps at least four places. Send the check again
+in a moment.
+
+A viewer can read the file, and only an operator or an admin can change or check it. On the machine,
+the server's own user and root do both with no token.
 
 ## Reading a list now, and taking one this server refused
 
