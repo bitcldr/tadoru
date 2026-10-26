@@ -524,6 +524,14 @@ the design of each stays in `05-dynamic-updates.md`.
       large TXT records, so a sweep passes both bounds, a second sweep of the zone after, and one
       outcome for two reads of an input and for the other order of the lines. No input has failed
       the target, so it has no regressions.
+- [x] Aging, the oracle of the second mark in `zone_read`: the target applied the rule of a second
+      mark at every `;refreshed=` of a comment. That includes one inside a later word that holds
+      it twice, such as a URL. ADR-156 and the reader count a second mark only inside the word of
+      the time or at the start of a later word. So the target failed on a correct read. The oracle
+      follows that rule now, in `tests/support/mark_rules.rs`, and the reader is as it was. The
+      refusal check at a line is exact where nothing hides the first `;`. The input is in
+      `fuzz/regressions/zone_read/`, with the tests `a_mark_inside_a_later_word_is_comment` and
+      `the_oracle_of_a_second_mark_follows_the_reader`.
 - [x] Aging, A5: `[update.aging]` with `no_refresh_interval` and `refresh_interval`, 7 days each,
       from 1 hour to 365 days, the typed `Aging` of the policy, the refusal of any mark in a stub,
       and `manual/configuration.md` with the way back to an older build. `aging_since` moved to

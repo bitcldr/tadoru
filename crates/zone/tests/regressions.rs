@@ -19,6 +19,10 @@ use zone::{Files, Found, MAX_TEXT_BYTES, SerialScheme, Served, Zone, ZoneError, 
 #[path = "support/stub_rules.rs"]
 mod stub_rules;
 
+/// The rule of a second mark, as the fuzz target `zone_read` holds it.
+#[path = "support/mark_rules.rs"]
+mod mark_rules;
+
 /// The targets that have a replay below. A regression directory of another target would sit there
 /// untested, so `every_regression_directory_is_replayed` fails on one.
 const REPLAYED: &[&str] = &["zone_read", "zone_update", "replay_fold", "zone_rewrite"];
@@ -713,4 +717,63 @@ fn a_mark_never_goes_before_a_later_word_of_a_mark() {
         .find(|record| record.name == late)
         .expect("late");
     assert_eq!(again.time_of(record), Some(time));
+}
+
+/// A comment with a mark and then a later word that holds `;refreshed=` twice, as a URL can,
+/// reads with its mark. ADR-156 counts a second mark only inside the word of the time or at the
+/// start of a later word. The oracle of the target applied the rule at every `;refreshed=`, so it
+/// took the text inside the word for a second mark and failed on a correct read. The zone reads,
+/// and `nas` and `www` hold their time, and `ns` holds none.
+#[test]
+fn a_mark_inside_a_later_word_is_comment() {
+    let bytes = fixture("a-mark-before-a-url-with-a-mark");
+    let (apex, read) = as_the_target_reads(&bytes);
+    let zone = read.unwrap_or_else(|refused| panic!("the input is refused: {refused}"));
+    assert_eq!(apex.to_string(), "home.arpa.");
+    assert_eq!(zone.apex(), &apex);
+    let time = zone::Refreshed::new(1_792_584_000).expect("a time");
+    let time_at = |owner: &str| {
+        let name = Name::from_text(&format!("{owner}.home.arpa")).expect("a name");
+        let record = zone
+            .holds()
+            .find(|record| record.name == name && record.record_type() == RecordType::A)
+            .unwrap_or_else(|| panic!("no A record at {owner}"));
+        zone.time_of(record)
+    };
+    assert_eq!(time_at("nas"), Some(time), "nas");
+    assert_eq!(time_at("www"), Some(time), "www");
+    assert_eq!(time_at("ns"), None, "ns");
+}
+
+/// The rule of a second mark that the target holds: a mark inside a later word is comment, and a
+/// refusal is right only where the comment of the line holds a second mark. The sixth line of the
+/// regression input is the first case.
+#[test]
+fn the_oracle_of_a_second_mark_follows_the_reader() {
+    let bytes = fixture("a-mark-before-a-url-with-a-mark");
+    let text = String::from_utf8_lossy(&bytes[1..]).into_owned();
+    let line = text.split('\n').nth(5).expect("a sixth line");
+    assert!(line.starts_with("www IN A"), "{line}");
+    let comment = &line[line.find(';').expect("a comment")..];
+    assert!(!mark_rules::second_mark(comment));
+    assert!(!mark_rules::twice_holds(line));
+    let later = ";refreshed=T see a;refreshed=b;refreshed=c";
+    assert!(!mark_rules::second_mark(later));
+    assert!(!mark_rules::twice_holds(&format!(
+        "a IN A 192.0.2.1 {later}"
+    )));
+    for twice in [
+        ";refreshed=T;refreshed=x",
+        ";refreshed=T ;refreshed=x",
+        ";refreshed=T see a ;refreshed=b",
+    ] {
+        assert!(mark_rules::second_mark(twice), "{twice}");
+        assert!(mark_rules::twice_holds(&format!(
+            "a IN A 192.0.2.1 {twice}"
+        )));
+    }
+    // A line that hides its first `;` in a quote or after a backslash falls back to any mark.
+    assert!(mark_rules::twice_holds(
+        "a TXT \"x;y\" ;refreshed=T ;refreshed=x"
+    ));
 }
