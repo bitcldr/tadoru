@@ -440,7 +440,7 @@ the route too. Each task compiles and passes the full checks on its own.
       text read of an absent file of the two answers empty text. Unit tests of each body.
 - [x] `GET /api/blocking`, with the socket of ADR-093.
       `manual/blocking.md`.
-- [ ] `PATCH /api/blocking` (needs the arrays of tables of `03-settings-forms.md`).
+- [x] `PATCH /api/blocking` (needs the arrays of tables of `03-settings-forms.md`).
       `manual/blocking.md` and `manual/troubleshooting.md`.
 - [ ] `PUT /api/blocking`. `manual/blocking.md`.
 - [ ] `POST /api/blocking/check` (needs the dry run of `03-settings-forms.md`).

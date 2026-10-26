@@ -2,8 +2,10 @@
 //! to. The target and `tests/regressions.rs` share this file, so a replay under `cargo test`
 //! checks what the fuzzer checks.
 //!
-//! An input is one byte, then the body as UTF-8. The two low bits of the byte choose a file of
-//! [`FILES`], and the next two a content type of [`TYPES`]. The seeds come from
+//! An input is one byte, then the body as UTF-8. With [`OWN_LISTS`] clear, the two low bits of the
+//! byte choose `server.toml`, `node.toml` or the zone of [`FILES`]. With it set, the lowest bit
+//! chooses `blocking.toml` or `clients.toml`. The next two bits choose a content type of
+//! [`TYPES`]. So an input written before the two files arrived reads as it did. The seeds come from
 //! `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p api seeds`.
 //!
 //! What a payload must hold:
@@ -29,9 +31,19 @@ use axum::http::{HeaderMap, HeaderValue, header};
 use config::Payload;
 use serde_json::{Map, Value};
 
-/// The files of the `PATCH` routes, by the two low bits of the first byte. The last slot reads
-/// as the zone, so a route added in it takes it over alone.
-pub const FILES: [&str; 3] = ["server.toml", "node.toml", "zones/home/zone.toml"];
+/// The files of the `PATCH` routes. The first three go by the two low bits of the first byte,
+/// where slot 3 reads as the zone too. The last two go by the lowest bit, with [`OWN_LISTS`] set.
+pub const FILES: [&str; 5] = [
+    "server.toml",
+    "node.toml",
+    "zones/home/zone.toml",
+    "blocking.toml",
+    "clients.toml",
+];
+
+/// The bit of the first byte that chooses `blocking.toml` or `clients.toml`. No seed and no
+/// regression set it before it arrived.
+pub const OWN_LISTS: u8 = 0b1_0000;
 
 /// The content types, by the next two bits, and whether each says JSON.
 pub const TYPES: [(Option<&str>, bool); 4] = [
@@ -56,7 +68,11 @@ pub struct Input {
 /// The input that `data` holds, or `None` where it is empty or the body is not text.
 pub fn decode(data: &[u8]) -> Option<Input> {
     let (choice, rest) = data.split_first()?;
-    let file = FILES[usize::from(choice & 0b11).min(FILES.len() - 1)];
+    let file = if choice & OWN_LISTS == 0 {
+        FILES[usize::from(choice & 0b11).min(2)]
+    } else {
+        FILES[3 + usize::from(choice & 1)]
+    };
     let (kind, json) = TYPES[usize::from((choice >> 2) & 0b11)];
     let mut headers = HeaderMap::new();
     if let Some(kind) = kind {

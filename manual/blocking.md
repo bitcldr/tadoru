@@ -420,6 +420,33 @@ On the machine this needs no token: the server takes the operating system's word
 its own socket, the same as `tadoru config apply`. From anywhere else it needs a reader's
 credentials, because the answer holds the addresses of your lists and the reasons a fetch failed.
 
+To change the file on a running server, send the settings that change as JSON:
+
+```bash
+curl -s --unix-socket ./data/run/api.sock -X PATCH \
+  -H 'content-type: application/json' -H "if-match: $TAG" \
+  -d '{"mode": "nxdomain", "block": [{"name": "ads.example.com", "note": "the banner"}]}' \
+  http://localhost/api/blocking
+```
+
+`$TAG` is the `ETag` of your read. If the configuration changed since that read, in this file or
+in any other, the answer is 409, and nothing is written. A setting you leave out stays as it is, and a setting sent as `null` goes back
+to its default. A list, `source`, `block`, `allow` or `regex`, goes whole: it replaces every block
+of that list in the file, in place. The comment lines above each block stay at their place in the
+list, and do not follow their entry: the comment above the first block stays above the first block,
+whatever entry is first now. So a comment moves to another entry when you take an entry out or
+change the order. The comment lines inside a block are lost. An empty list or `null` takes every block out. So to add one name, read the list,
+add the name, and send the whole list back. A list that is the same as the one that runs changes
+nothing. A server that has no `blocking.toml` gets one with the first change. Each change is one
+revision, with every check of a change of the file, and `GET /api/revisions` shows who made it.
+
+Send only the settings that change. If you send a whole read back, each setting in it is written
+into the file, so a later change of a default does not reach that setting any more. The lists are
+the exception: a list that did not change keeps its text.
+
+A viewer can read the file, and only an operator or an admin can change it. On the machine, the
+server's own user and root change it with no token.
+
 ## Reading a list now, and taking one this server refused
 
 Two things you can ask for. Read a list at once, whatever its interval says:

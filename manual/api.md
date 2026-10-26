@@ -502,6 +502,69 @@ curl -s --unix-socket $S -H "$A" \
 }
 ```
 
+### PATCH /api/blocking
+
+Change the settings and the lists of `blocking.toml` that this names, and leave the rest of the
+file alone.
+
+Role: `operator` or `admin`. On the socket, the server's own uid or root needs none.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| header | `if-match` | string | no | The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409 |
+| header | `idempotency-key` | string | no | Names this change, so sending it again answers with the first outcome rather than applying it twice |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
+| body | `allow` | array of [`BlockingEntry`](#schema-blockingentry) | no | Names this operator allows whatever the lists say. |
+| body | `answer_ttl_seconds` | integer | no | How long a blocked answer lives, in seconds. Two by default: an operator who allows a name waits that long rather than five minutes. |
+| body | `block` | array of [`BlockingEntry`](#schema-blockingentry) | no | Names this operator blocks whatever the lists say. |
+| body | `block_report` | boolean | no | Whether a TXT question about a blocked name answers with the list and the rule. On by default. |
+| body | `block_v4` | string | no | The IPv4 address to answer with. Only where the mode is `address`: any other mode refuses an address. |
+| body | `block_v6` | string | no | The IPv6 address to answer with. Only where the mode is `address`: any other mode refuses an address. |
+| body | `bypass` | array of string | no | A client address or subnet a rule never blocks. Empty by default. |
+| body | `canary` | boolean | no | Whether `use-application-dns.net` is answered NXDOMAIN, which tells Firefox that this network filters DNS. On by default. Turn it off on a server that filters nothing. |
+| body | `cname_blocking` | boolean | no | Whether the names inside an answer are tested as well as the name asked for. On by default. It catches a tracker reached through an alias of the site that asked for it. |
+| body | `max_compiled_bytes` | integer | no | The most bytes one source's compiled set may take. 256 mebibytes by default. |
+| body | `max_count_drift_percent` | integer | no | How far below the count its own header declares a body may read, as a percentage. 5 by default: a download a proxy cut short passes every other check. |
+| body | `max_invalid_percent` | integer | no | How much of a body's rule lines may be unreadable, as a percentage. 20 by default: an error page from a proxy reads as thousands of unreadable lines. |
+| body | `max_source_bytes` | integer | no | The most decoded bytes one source's body may hold. 64 mebibytes by default. |
+| body | `min_refresh_minutes` | integer | no | The shortest interval this server will use, in minutes, whatever a publisher declares. An hour by default, at least 1, and at most the hours of `refresh_hours`. The publisher decides their cadence and this machine decides what it can afford. |
+| body | `min_rules` | integer | no | The fewest block rules a published list may compile to. 100 by default. A source with a `path` keeps its own floor of 1, because a file in the config root is what you typed. |
+| body | `min_share_percent` | integer | no | How much of what a source held before a new body must still hold, as a percentage. 50 by default: a list that lost half its names is a broken publisher rather than an edit. |
+| body | `mode` | string | no | What to answer for a name a rule blocks: `zero` for the null address, `nodata` for an empty answer, `nxdomain`, or `address` for one of your own. `zero` by default, which is what keeps a client talking to this server. `address` needs `block_v4` or `block_v6`. |
+| body | `private_relay` | string | no | What to do about the names Apple Private Relay starts up through: `allow`, which is the default, or `block`, which turns Private Relay off for this network. |
+| body | `refresh_hours` | integer | no | How many hours between reads of a source, where the source names no number of its own. A day by default, which is what both publishers' lists change in. |
+| body | `regex` | array of [`BlockingRegex`](#schema-blockingregex) | no | Rules that match a name by its shape rather than by the name. |
+| body | `source` | array of [`BlockingSource`](#schema-blockingsource) | no | The lists to block from, in the order they are tried. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`Applied`](#schema-applied) as `application/json` | Applied, with the revision it became |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 1 MiB (`body-too-large`). |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | A setting or a list the server cannot use, or a key that `blocking.toml` does not take |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, or reading the credential failed |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+
+```bash
+curl -s -X PATCH --unix-socket $S -H "$A" \
+  -H 'content-type: application/json' \
+  -d '{"block":[{"name":"ads.example.com","note":"the banner of the news site"}],"mode":"nxdomain"}' \
+  http://localhost/api/blocking
+```
+
+```json
+{
+  "command": "api:3e5a91c07bd24f68a1c9e0d2",
+  "revision": 2
+}
+```
+
 ### GET /api/node
 
 What this machine does.
@@ -2876,6 +2939,36 @@ a source serving no rules makes this not ok.
 | `ok` | boolean | yes | Whether every configured source is serving rules. |
 | `serving` | integer | yes | How many of them are serving rules right now. |
 | `sources` | integer | yes | How many sources the running configuration names. |
+
+<a id="schema-blockingpatch"></a>
+
+### BlockingPatch
+
+The body of `PATCH /api/blocking`: the settings of `blocking.toml` to change. A key that the body leaves out stays as it is, and a key sent as `null` goes back to its default. `source`, `block`, `allow` and `regex` take the whole list and replace every block of it: the comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, and an empty list or `null` takes every block out.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `allow` | array of [`BlockingEntry`](#schema-blockingentry) | no | Names this operator allows whatever the lists say. |
+| `answer_ttl_seconds` | integer | no | How long a blocked answer lives, in seconds. Two by default: an operator who allows a name waits that long rather than five minutes. |
+| `block` | array of [`BlockingEntry`](#schema-blockingentry) | no | Names this operator blocks whatever the lists say. |
+| `block_report` | boolean | no | Whether a TXT question about a blocked name answers with the list and the rule. On by default. |
+| `block_v4` | string | no | The IPv4 address to answer with. Only where the mode is `address`: any other mode refuses an address. |
+| `block_v6` | string | no | The IPv6 address to answer with. Only where the mode is `address`: any other mode refuses an address. |
+| `bypass` | array of string | no | A client address or subnet a rule never blocks. Empty by default. |
+| `canary` | boolean | no | Whether `use-application-dns.net` is answered NXDOMAIN, which tells Firefox that this network filters DNS. On by default. Turn it off on a server that filters nothing. |
+| `cname_blocking` | boolean | no | Whether the names inside an answer are tested as well as the name asked for. On by default. It catches a tracker reached through an alias of the site that asked for it. |
+| `max_compiled_bytes` | integer | no | The most bytes one source's compiled set may take. 256 mebibytes by default. |
+| `max_count_drift_percent` | integer | no | How far below the count its own header declares a body may read, as a percentage. 5 by default: a download a proxy cut short passes every other check. |
+| `max_invalid_percent` | integer | no | How much of a body's rule lines may be unreadable, as a percentage. 20 by default: an error page from a proxy reads as thousands of unreadable lines. |
+| `max_source_bytes` | integer | no | The most decoded bytes one source's body may hold. 64 mebibytes by default. |
+| `min_refresh_minutes` | integer | no | The shortest interval this server will use, in minutes, whatever a publisher declares. An hour by default, at least 1, and at most the hours of `refresh_hours`. The publisher decides their cadence and this machine decides what it can afford. |
+| `min_rules` | integer | no | The fewest block rules a published list may compile to. 100 by default. A source with a `path` keeps its own floor of 1, because a file in the config root is what you typed. |
+| `min_share_percent` | integer | no | How much of what a source held before a new body must still hold, as a percentage. 50 by default: a list that lost half its names is a broken publisher rather than an edit. |
+| `mode` | string | no | What to answer for a name a rule blocks: `zero` for the null address, `nodata` for an empty answer, `nxdomain`, or `address` for one of your own. `zero` by default, which is what keeps a client talking to this server. `address` needs `block_v4` or `block_v6`. |
+| `private_relay` | string | no | What to do about the names Apple Private Relay starts up through: `allow`, which is the default, or `block`, which turns Private Relay off for this network. |
+| `refresh_hours` | integer | no | How many hours between reads of a source, where the source names no number of its own. A day by default, which is what both publishers' lists change in. |
+| `regex` | array of [`BlockingRegex`](#schema-blockingregex) | no | Rules that match a name by its shape rather than by the name. |
+| `source` | array of [`BlockingSource`](#schema-blockingsource) | no | The lists to block from, in the order they are tried. |
 
 <a id="schema-blockingregex"></a>
 

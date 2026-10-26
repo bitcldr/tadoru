@@ -1,5 +1,6 @@
 //! Fuzz the read of the JSON body of a `PATCH` of settings: `api::routes::settings_payload`,
-//! which the routes of `server.toml`, `node.toml` and a `zone.toml` run. It never panics, and its
+//! which the routes of `server.toml`, `node.toml`, `blocking.toml`, `clients.toml` and a
+//! `zone.toml` run. It never panics, and its
 //! answer holds the rules of `tests/support/settings_body.rs`, which also says how an input reads.
 
 #![no_main]
