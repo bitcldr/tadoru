@@ -219,6 +219,11 @@ pub enum Problem {
     /// A backslash before the end of a line. A word does not carry the line end, so escaping it
     /// would let one word run into the next line and leave the line count behind.
     EscapedLineEnd,
+    /// A backslash at the very end of a file, with no line end after it, which escapes nothing.
+    /// The reader of a zone never refuses with it: it reads such a file as every build did, with
+    /// [`crate::ZoneWarning::DanglingEscape`]. [`crate::Zone::check_new_text`] refuses a new text
+    /// with it (ADR-173).
+    DanglingEscape,
     /// An `;off` line that holds no record.
     OffEmpty,
     /// An `;off` line whose record starts with a blank and so names no owner. A record turned off
@@ -399,6 +404,11 @@ impl core::fmt::Display for Problem {
             }
             Self::JoinedWords => write!(out, "two words have no space between them"),
             Self::EscapedLineEnd => write!(out, "a backslash escapes the end of the line"),
+            Self::DanglingEscape => write!(
+                out,
+                "the file ends in a backslash that escapes nothing. Remove it if it was not \
+                 meant, or write \"\" for an empty word or \\\\ for a backslash"
+            ),
             Self::OffEmpty => write!(out, "the ;off line holds no record"),
             Self::OffWithoutOwner => write!(
                 out,
@@ -540,6 +550,10 @@ pub struct File {
     pub unread: Vec<String>,
     /// Whether an `$INCLUDE` line read another file, so the records come from more than one file.
     pub split: bool,
+    /// Each file that ends in a backslash that escapes nothing, by its name, with the line of that
+    /// backslash, once for each file, in the order that the reader met them (ADR-173). The reader
+    /// drops the backslash, as every build did.
+    pub dangling: Vec<(String, usize)>,
 }
 
 /// The master files of one zone, by file name. The reader starts from [`Files::START`], and an
@@ -627,6 +641,72 @@ pub(crate) fn read_document(
     let mut document = Document::new(start_of(files));
     let file = read_into(files, apex, Some(&mut document))?;
     Ok((file, document))
+}
+
+/// The line of a backslash at the very end of `text` that escapes nothing, or `None` where the text
+/// does not end so (ADR-173). A lexical pass of its own, by the rules of [`bare`], so an error of
+/// the text before its end hides nothing: the check of a new text refuses the backslash though
+/// the records do not read, and the read refuses the rest where it reads the file.
+///
+/// No escape, quoted string or comment runs past a line end, so each line starts outside all
+/// three, and the last line decides. Only the parentheses that the lines above it leave open come
+/// in: a line that opens with the mark `;off ` after blanks holds a record after the mark
+/// (`Cut::off_entry`) where no parenthesis is open, and is a comment inside one (review RBSC-001).
+/// In a line, a `;` opens a comment to its end, a `"` a quoted string to the next `"`, and a
+/// backslash escapes the byte after it, inside a quoted string too. A backslash with no byte
+/// after it outside a quoted string or a comment escapes nothing. Where the cut reads the whole
+/// text, it marks that same backslash.
+pub(crate) fn dangling_line(text: &str) -> Option<usize> {
+    let mut lines = text.split('\n');
+    let last = lines.next_back().unwrap_or_default().as_bytes();
+    let mut open = 0;
+    let mut line = 1;
+    for above in lines {
+        line += 1;
+        // A record turned off outside parentheses is one line, whose parentheses close on it or
+        // are refused there, so it leaves none open.
+        if open == 0 && off_record(above.as_bytes()).is_some() {
+            continue;
+        }
+        lex_line(above.as_bytes(), &mut open);
+    }
+    let record = match open {
+        0 => off_record(last).unwrap_or(last),
+        _ => last,
+    };
+    lex_line(record, &mut open).then_some(line)
+}
+
+/// The bytes after the mark `;off ` that opens `line` after the blanks of the cut, a space, a tab
+/// or a CR, or `None` where no mark opens it.
+fn off_record(line: &[u8]) -> Option<&[u8]> {
+    let blanks = line.iter().take_while(|byte| comment_blank(byte)).count();
+    line.get(blanks..)
+        .unwrap_or_default()
+        .strip_prefix(b";off ")
+}
+
+/// Read one line by the rules of [`bare`]: count into `open` each parenthesis outside a quoted
+/// string, a comment and an escape, and say whether the line ends in a backslash that escapes
+/// nothing, outside a quoted string and a comment.
+fn lex_line(line: &[u8], open: &mut usize) -> bool {
+    let mut bytes = line.iter();
+    let mut quoted = false;
+    while let Some(&byte) = bytes.next() {
+        match (quoted, byte) {
+            (_, b'\\') => {
+                if bytes.next().is_none() {
+                    return !quoted;
+                }
+            }
+            (false, b';') => return false,
+            (_, b'"') => quoted = !quoted,
+            (false, b'(') => *open += 1,
+            (false, b')') => *open = open.saturating_sub(1),
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The text of [`Files::START`]. [`Files::one`] puts the start in every map, and nothing takes a
@@ -753,6 +833,12 @@ impl<'a> Reader<'_, 'a, '_> {
             chain.push(file);
             self.read_file(file, text, include.origin, owner.clone(), after_off, chain)?;
             chain.pop();
+        }
+        // A file that two `$INCLUDE` lines read has one mark: the cut of its bytes gives it.
+        if let Some(line) = cut.dangling
+            && !self.file.dangling.iter().any(|(file, _)| file == name)
+        {
+            self.file.dangling.push((name.to_owned(), line));
         }
         if let Some(document) = self.document.as_mut().filter(|_| in_start) {
             document.end(origin);
@@ -1246,6 +1332,10 @@ struct Cut<'a> {
     /// The byte after the last word, `(` or `)` that the cut read, where the blanks before a
     /// comment on its line start.
     after_words: usize,
+    /// The line of a backslash at the very end of the text that escapes nothing, which [`bare`]
+    /// drops. The mark of the end of a text that the reader takes with a warning, and that a new
+    /// text is refused for (ADR-173).
+    dangling: Option<usize>,
 }
 
 impl<'a> Cut<'a> {
@@ -1262,6 +1352,7 @@ impl<'a> Cut<'a> {
             blank_before_paren: false,
             nested: false,
             after_words: 0,
+            dangling: None,
         }
     }
 
@@ -1280,15 +1371,17 @@ impl<'a> Cut<'a> {
             blank_before_paren: false,
             nested: true,
             after_words: 0,
+            dangling: None,
         }
     }
 
     /// The record of the `;off` line at `self.pos`, where the mark stands at the start of the
     /// comment of a line that holds nothing else before it (ADR-069). `None` where no mark is
     /// there, and the comment is a comment.
-    fn off_entry(&self) -> Result<Option<(Entry, usize)>, Refused> {
+    fn off_entry(&mut self) -> Result<Option<(Entry, usize)>, Refused> {
         const MARK: &[u8] = b";off ";
-        let rest = self.raw.get(self.pos..).unwrap_or_default();
+        let raw = self.raw;
+        let rest = raw.get(self.pos..).unwrap_or_default();
         let alone =
             !self.nested && self.current.is_none() && self.open == 0 && self.opened_at.is_none();
         if !alone || !rest.starts_with(MARK) {
@@ -1297,26 +1390,26 @@ impl<'a> Cut<'a> {
         let end = rest
             .iter()
             .position(|&byte| byte == b'\n')
-            .map_or(self.raw.len(), |at| self.pos + at);
+            .map_or(raw.len(), |at| self.pos + at);
         // The line end goes into the cut as on a served line, so a backslash before it is refused
         // there too. The outer cut reads the line end itself after the entry.
         let from = self.pos + MARK.len();
-        let body = self
-            .raw
-            .get(from..(end + 1).min(self.raw.len()))
-            .unwrap_or_default();
-        let mut cut = Cut::nested(body, self.line);
+        let body = raw.get(from..(end + 1).min(raw.len())).unwrap_or_default();
+        let line = self.line;
+        let mut cut = Cut::nested(body, line);
         // Every refusal of the cut is on this one line, the line end that it reads included.
-        let on_this_line = |refused: Refused| Refused {
-            line: self.line,
-            ..refused
-        };
+        let on_this_line = |refused: Refused| Refused { line, ..refused };
         let Some(mut entry) = cut.next_entry().map_err(on_this_line)? else {
             return Err(Refused {
-                line: self.line,
+                line,
                 problem: Problem::OffEmpty,
             });
         };
+        // The body ends where the file ends only on a last line with no line end, so a backslash
+        // that ends the body there ends the file.
+        if cut.dangling.is_some() {
+            self.dangling = Some(line);
+        }
         entry.off = true;
         entry.span = self.line_start..end;
         for place in &mut entry.places {
@@ -1481,7 +1574,14 @@ impl<'a> Cut<'a> {
                     separated(self.raw, self.pos, self.line)?;
                 }
                 _ => {
-                    let (mut bytes, mut next) = bare(self.raw, self.pos, self.line)?;
+                    let BareWord {
+                        mut bytes,
+                        mut next,
+                        dangling,
+                    } = bare(self.raw, self.pos, self.line)?;
+                    if dangling {
+                        self.dangling = Some(self.line);
+                    }
                     // A bare `key=` and a quoted value right after it are one word, the way RFC
                     // 9460 Appendix A writes a parameter of SVCB and HTTPS: `alpn="h3,h2"`.
                     // Anywhere else the quote is a second word with no space before it, which
@@ -1718,15 +1818,32 @@ fn separated(raw: &[u8], pos: usize, line: usize) -> Result<(), Refused> {
     }
 }
 
+/// One unquoted word, as [`bare`] cuts it.
+struct BareWord {
+    /// The bytes of the word, with its escapes left as they are written.
+    bytes: Vec<u8>,
+    /// The byte after the word.
+    next: usize,
+    /// Whether the text ends right after a backslash of the word that escapes nothing, which the
+    /// word leaves out, as every build did (ADR-173).
+    dangling: bool,
+}
+
 /// One unquoted word, with its escapes left as they are written.
-fn bare(raw: &[u8], mut pos: usize, line: usize) -> Result<(Vec<u8>, usize), Refused> {
+fn bare(raw: &[u8], mut pos: usize, line: usize) -> Result<BareWord, Refused> {
     let mut out = Vec::new();
     while let Some(&byte) = raw.get(pos) {
         match byte {
             b' ' | b'\t' | b'\r' | b'\n' | b';' | b'(' | b')' | b'"' => break,
             b'\\' => {
                 pos += 1;
-                let Some(&escaped) = raw.get(pos) else { break };
+                let Some(&escaped) = raw.get(pos) else {
+                    return Ok(BareWord {
+                        bytes: out,
+                        next: pos,
+                        dangling: true,
+                    });
+                };
                 // A word does not carry the line end, escaped or not. Review found this arm
                 // taking the next byte whatever it was, the same as the quoted arm did, so an
                 // unquoted word ran into the next line and the line count stayed behind.
@@ -1746,7 +1863,11 @@ fn bare(raw: &[u8], mut pos: usize, line: usize) -> Result<(Vec<u8>, usize), Ref
             }
         }
     }
-    Ok((out, pos))
+    Ok(BareWord {
+        bytes: out,
+        next: pos,
+        dangling: false,
+    })
 }
 
 /// One quoted word, without its quotes and with its escapes left as they are written.
@@ -3606,6 +3727,169 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    /// The TXT strings of the one record at `owner` of `file`, as bytes.
+    fn strings_at(file: &File, owner: &str) -> Vec<Vec<u8>> {
+        let record = file
+            .records
+            .iter()
+            .chain(&file.off)
+            .find(|record| record.name == name(owner))
+            .unwrap_or_else(|| panic!("a record at {owner}: {file:?}"));
+        let RData::Txt(text) = &record.rdata else {
+            panic!("a TXT record: {record:?}");
+        };
+        text.strings().map(<[u8]>::to_vec).collect()
+    }
+
+    /// A backslash at the very end of a file, with no line end after it, escapes nothing. The
+    /// reader drops it, as every build did, and notes the file and the line of it (ADR-173). Two
+    /// backslashes are one escaped backslash, and a backslash in a comment or in a quoted string is
+    /// none, so none of them gives a mark. A backslash before a line end is refused as before.
+    #[test]
+    fn a_backslash_at_the_end_of_a_file_reads_with_a_mark() {
+        let apex = name("home.arpa");
+        let start = || String::from(Files::START);
+        let file = read("$TTL 300\nnote IN TXT a\\", &apex).expect("a file that loads today");
+        assert_eq!(file.dangling, [(start(), 2)]);
+        assert_eq!(strings_at(&file, "note.home.arpa"), [b"a".to_vec()]);
+        // The same in a file with CRLF line ends, and on the last line of an entry that
+        // parentheses join over two lines.
+        let file = read("$TTL 300\r\nnote IN TXT a\\", &apex).expect("a CRLF file");
+        assert_eq!(file.dangling, [(start(), 2)]);
+        let file = read("$TTL 300\nnote IN TXT ( a\n b ) c\\", &apex).expect("an entry");
+        assert_eq!(file.dangling, [(start(), 3)]);
+        assert_eq!(
+            strings_at(&file, "note.home.arpa"),
+            [b"a".to_vec(), b"b".to_vec(), b"c".to_vec()]
+        );
+        // A lone backslash after a word is an empty word, which a TXT record reads as an empty
+        // string. That is why the words of the warning name `""`.
+        let file = read("$TTL 300\nnote IN TXT ( a )\\", &apex).expect("an empty word");
+        assert_eq!(file.dangling, [(start(), 2)]);
+        assert_eq!(
+            strings_at(&file, "note.home.arpa"),
+            [b"a".to_vec(), Vec::new()]
+        );
+
+        // The controls, each with no mark.
+        let file = read("$TTL 300\nnote IN TXT a\\\\", &apex).expect("an escaped backslash");
+        assert!(file.dangling.is_empty(), "{:?}", file.dangling);
+        assert_eq!(strings_at(&file, "note.home.arpa"), [b"a\\".to_vec()]);
+        let file = read("$TTL 300\nnote IN TXT a ; a comment \\", &apex).expect("a comment");
+        assert!(file.dangling.is_empty(), "{:?}", file.dangling);
+        let file = read("$TTL 300\nnote IN TXT a\n", &apex).expect("a line end");
+        assert!(file.dangling.is_empty(), "{:?}", file.dangling);
+        let quoted = read("$TTL 300\nnote IN TXT \"a\\", &apex).expect_err("an open quote");
+        assert_eq!(quoted.problem, Problem::UnterminatedString);
+        let escaped = read("$TTL 300\nnote IN TXT a\\\n", &apex).expect_err("an escaped end");
+        assert_eq!(escaped.problem, Problem::EscapedLineEnd);
+    }
+
+    /// The record of an `;off` line on the last line of a file is cut apart, and its mark is the
+    /// mark of the file. An included file has its own mark, with its own line, and a file that two
+    /// `$INCLUDE` lines read has one.
+    #[test]
+    fn a_backslash_at_the_end_of_an_off_line_or_an_include_is_marked() {
+        let apex = name("home.arpa");
+        let file = read("$TTL 300\nnas IN A 192.0.2.1\n;off note IN TXT a\\", &apex)
+            .expect("a record turned off");
+        assert_eq!(file.dangling, [(String::from(Files::START), 3)]);
+        assert_eq!(strings_at(&file, "note.home.arpa"), [b"a".to_vec()]);
+        assert_eq!(file.off.len(), 1, "{:?}", file.off);
+
+        let start = "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\n\
+                     $INCLUDE a.zone one\n$INCLUDE a.zone two\n";
+        let mut files = Files::one(start);
+        files.insert("a.zone", "ns IN A 192.0.2.1\nnote IN TXT a\\");
+        let file = read_files(&files, &apex).expect("a template read twice");
+        assert_eq!(file.dangling, [(String::from("a.zone"), 2)]);
+        let notes = file
+            .records
+            .iter()
+            .filter(|record| record.record_type() == RecordType::TXT)
+            .count();
+        assert_eq!(notes, 2, "both includes read the record");
+    }
+
+    /// The check of a new text reads the last line by the rules of `bare`: a comment, a quoted
+    /// string and an escaped backslash at the end are no such backslash, and a last `;off` line
+    /// holds a record. Where the cut reads a text to its end, the check agrees with its mark. An
+    /// error before the end hides nothing: the cut refuses each text of the second list, on the
+    /// last line or on a line above it, and the check finds the backslash all the same (review
+    /// RBS-001).
+    #[test]
+    fn the_check_of_a_new_text_finds_the_end_whatever_comes_before_it() {
+        for (text, line) in [
+            ("note IN TXT a\\", Some(1)),
+            ("$TTL 300\n\nnote IN TXT a b\\", Some(3)),
+            (";off note IN TXT a\\", Some(1)),
+            (" \t;off note IN TXT a\\", Some(1)),
+            ("note IN TXT ( a )\\", Some(1)),
+            ("note IN TXT \"a;b\" c\\", Some(1)),
+            ("note IN TXT a", None),
+            ("note IN TXT a\\\\", None),
+            ("note IN TXT a ; \\", None),
+            ("note IN TXT \"a\\\\\"", None),
+            ("note IN TXT a ;off b\\", None),
+            // A form feed is a word to the cut, so the `;` after it opens a comment.
+            ("\x0c;off note IN TXT a\\", None),
+            // Parentheses that close above the last line, or that a quoted string, a comment or an
+            // escape holds, leave none open for the mark (review RBSC-001).
+            ("bad IN TXT ( a )\n;off note IN TXT a\\", Some(2)),
+            ("note IN TXT ( a\n b ) c\\", Some(2)),
+            ("bad IN TXT \"(\"\n;off note IN TXT a\\", Some(2)),
+            ("bad IN TXT a ; (\n;off note IN TXT a\\", Some(2)),
+            ("bad IN TXT a\\(\n;off note IN TXT a\\", Some(2)),
+            (
+                "off IN TXT a\n;off x IN TXT ( a )\n;off note IN TXT a\\",
+                Some(3),
+            ),
+            ("", None),
+            ("\\\\", None),
+        ] {
+            assert_eq!(dangling_line(text), line, "{text:?}");
+            let mut cut = Cut::new(text);
+            let read = loop {
+                match cut.next_entry() {
+                    Ok(Some(_)) => {}
+                    Ok(None) => break true,
+                    Err(_) => break false,
+                }
+            };
+            assert!(read, "the cut reads {text:?}");
+            assert_eq!(cut.dangling, line, "the mark of the cut in {text:?}");
+        }
+        for (text, line) in [
+            ("note IN TXT ( a\\", 1),
+            ("note IN TXT \"a\"b c\\", 1),
+            ("bad IN TXT \"open\nspare IN A 192.0.2.8\\", 2),
+            ("bad IN TXT ( a\nspare IN A 192.0.2.8\\", 2),
+            ("first\\\nsecond IN A 192.0.2.8\\", 2),
+        ] {
+            let mut cut = Cut::new(text);
+            let refused = loop {
+                match cut.next_entry() {
+                    Ok(Some(_)) => {}
+                    Ok(None) => break false,
+                    Err(_) => break true,
+                }
+            };
+            assert!(refused, "the cut refuses {text:?}");
+            assert_eq!(dangling_line(text), Some(line), "{text:?}");
+        }
+        // A backslash inside a quoted string that does not end escapes no end of a word.
+        assert_eq!(dangling_line("note IN TXT \"a\\"), None);
+        // A last line that opens with the mark inside parentheses is a comment to the cut, which
+        // refuses the parenthesis, and no backslash ends a word there (review RBSC-001).
+        for text in [
+            "bad IN TXT (\n;off note IN TXT a\\",
+            "bad IN TXT ( a\n\n  ;off note IN TXT a\\",
+        ] {
+            assert!(Cut::new(text).next_entry().is_err(), "{text:?}");
+            assert_eq!(dangling_line(text), None, "{text:?}");
+        }
     }
 
     #[test]

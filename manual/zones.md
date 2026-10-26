@@ -205,6 +205,10 @@ value. Quotes hold a string with a space, a `;`, a `(` or a `)` in it, and an em
 them too. A backslash in front of one of those characters does the same work as quotes. Inside
 quotes, write `\"` for a quotation mark. A word with none of those characters needs nothing.
 
+A backslash at the very end of a file, with no line end after it, escapes nothing. The server
+drops it and logs a warning that names the file and the line.
+[When something is refused](troubleshooting.md) says what to change.
+
 Each of these types can also be written in the generic form of RFC 3597: `\#`, the length of the
 data in bytes, and the data in hex, in one word or several. `nas IN A \# 4 C0A8010A` is the address
 192.168.1.10. The bytes are the record as it travels between servers, every name in full, and the

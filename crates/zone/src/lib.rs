@@ -718,6 +718,19 @@ pub enum ZoneWarning {
     /// and a file that looks like part of the zone and is not misleads whoever reads the directory.
     #[error("zone {id} holds the file {file}, and no $INCLUDE line reads it")]
     Unread { id: ZoneId, file: String },
+    /// A master file of the zone that ends in a backslash that escapes nothing, on line `line`
+    /// (ADR-173). The reader drops it, as every build did, so the file keeps loading.
+    /// [`Zone::check_new_text`] refuses a new text that ends so.
+    #[error(
+        "zone {id}: the file {file} ends on line {line} in a backslash that escapes nothing, so \
+         the server drops it. Remove it if it was not meant, or write \"\" for an empty word or \
+         \\\\ for a backslash"
+    )]
+    DanglingEscape {
+        id: ZoneId,
+        file: String,
+        line: usize,
+    },
 }
 
 /// What the lookup found.
@@ -1530,7 +1543,39 @@ impl Zone {
             file,
         });
         zone.warnings.extend(unread);
+        let dangling = file
+            .dangling
+            .into_iter()
+            .map(|(file, line)| ZoneWarning::DanglingEscape {
+                id: zone.id.clone(),
+                file,
+                line,
+            });
+        zone.warnings.extend(dangling);
         Ok(zone)
+    }
+
+    /// Refuse `text`, a new text of the master file `file` of zone `id`, where it ends in a
+    /// backslash that escapes nothing (ADR-173). The reader of a zone takes such a file with
+    /// [`ZoneWarning::DanglingEscape`], so a file that runs keeps loading. A caller that takes a
+    /// new text of the file holds it to this check instead.
+    ///
+    /// It reads the last line of the text by the rules of a bare word, in a lexical pass of its own.
+    /// A comment or a quoted string at the end passes. An error of the text before its end hides
+    /// nothing, so a file that the zone does not read yet, and a file with an earlier mistake, are
+    /// held to it too (review RBS-001). Where the reader reads the whole text, the check agrees with
+    /// its warning. The refusal is [`ZoneError::Line`] with [`Problem::DanglingEscape`], at the line
+    /// of the backslash.
+    pub fn check_new_text(id: &ZoneId, file: &str, text: &str) -> Result<(), ZoneError> {
+        match master::dangling_line(text) {
+            None => Ok(()),
+            Some(line) => Err(ZoneError::Line {
+                id: id.clone(),
+                file: file.to_owned(),
+                line,
+                problem: master::Problem::DanglingEscape,
+            }),
+        }
     }
 
     /// Build the zone from records that already parsed. An NS set below the apex makes a [`Cut`].
@@ -8836,6 +8881,68 @@ ns.iot     IN A  192.168.6.2
                 id: id("home-arpa"),
                 file: String::from("old.zone")
             }]
+        );
+    }
+
+    /// A backslash at the very end of a file reads as every build read it, and the zone warns
+    /// with the file and the line, in an included file too (ADR-173). The check of a new text
+    /// refuses the same text at the same line, and passes a text that does not end so.
+    #[test]
+    fn a_backslash_at_the_end_of_a_file_warns_and_a_new_text_is_refused() {
+        let text = format!("{HOME}note IN TXT a\\");
+        let zone = Zone::read(id("home-arpa"), name("home.arpa"), &text).expect("it loads");
+        assert_eq!(
+            zone.warnings(),
+            [ZoneWarning::DanglingEscape {
+                id: id("home-arpa"),
+                file: String::from("records.zone"),
+                line: 9,
+            }]
+        );
+        assert_eq!(
+            zone.warnings()[0].to_string(),
+            "zone home-arpa: the file records.zone ends on line 9 in a backslash that escapes \
+             nothing, so the server drops it. Remove it if it was not meant, or write \"\" for an \
+             empty word or \\\\ for a backslash"
+        );
+        let refused = Zone::check_new_text(&id("home-arpa"), "records.zone", &text)
+            .expect_err("a new text that ends so");
+        assert_eq!(
+            refused,
+            ZoneError::Line {
+                id: id("home-arpa"),
+                file: String::from("records.zone"),
+                line: 9,
+                problem: Problem::DanglingEscape,
+            }
+        );
+        assert_eq!(
+            refused.to_string(),
+            "zone home-arpa records.zone line 9: the file ends in a backslash that escapes \
+             nothing. Remove it if it was not meant, or write \"\" for an empty word or \\\\ \
+             for a backslash"
+        );
+
+        let start = format!("{HOME}$INCLUDE iot.zone iot\n");
+        let mut files = Files::one(&start);
+        files.insert("iot.zone", "plug IN A 192.168.2.1\nnote IN TXT a\\");
+        let zone = Zone::read_files(id("home-arpa"), name("home.arpa"), &files).expect("it loads");
+        assert_eq!(
+            zone.warnings(),
+            [ZoneWarning::DanglingEscape {
+                id: id("home-arpa"),
+                file: String::from("iot.zone"),
+                line: 2,
+            }]
+        );
+
+        // The controls: no warning and no refusal without it.
+        let clean = format!("{HOME}note IN TXT a\n");
+        let zone = Zone::read(id("home-arpa"), name("home.arpa"), &clean).expect("it loads");
+        assert!(zone.warnings().is_empty(), "{:?}", zone.warnings());
+        assert_eq!(
+            Zone::check_new_text(&id("home-arpa"), "records.zone", &clean),
+            Ok(())
         );
     }
 

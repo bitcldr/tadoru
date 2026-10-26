@@ -65,6 +65,34 @@ pub enum StubWarning {
         apex: Name<'static>,
         server: Name<'static>,
     },
+    /// The file of the stub ends in a backslash that escapes nothing, on line `line` (ADR-173):
+    /// `records.zone` of a static stub, or `stub.zone` of a stub that learns its servers. The
+    /// reader drops it, as every build did, so the stub keeps loading.
+    /// [`crate::Zone::check_new_text`] refuses a new text of `records.zone` that ends so, and a
+    /// refresh writes `stub.zone` again without it.
+    #[error(
+        "the stub {apex} ends its {file} on line {line} in a backslash that escapes nothing, so \
+         the server drops it. {}",
+        fix_of(.file)
+    )]
+    DanglingEscape {
+        apex: Name<'static>,
+        file: String,
+        line: usize,
+    },
+}
+
+/// What a [`StubWarning::DanglingEscape`] asks of its file. The `records.zone` of a static stub is
+/// the operator's to mend. The `stub.zone` of a stub that learns its servers is the server's, and
+/// a refresh writes it again.
+fn fix_of(file: &str) -> &'static str {
+    match file {
+        Files::START => {
+            "Remove it if it was not meant, or write \"\" for an empty word or \\\\ for a \
+             backslash"
+        }
+        _ => "A refresh of the stub writes the file again without it",
+    }
 }
 
 /// Why a text is no static stub.
@@ -257,6 +285,12 @@ impl StubServers {
     /// [`StubWarning`]. The lifetimes are read and not kept, because a static stub never
     /// refreshes.
     pub fn read(apex: &Name<'_>, text: &str) -> Result<Self, StubError> {
+        Self::read_file(apex, text, Files::START)
+    }
+
+    /// [`StubServers::read`] of the text of the file `named`, which a warning names: the
+    /// `stub.zone` of a stub that learns its servers holds the same lines.
+    pub(crate) fn read_file(apex: &Name<'_>, text: &str, named: &str) -> Result<Self, StubError> {
         let apex = apex.clone().into_owned();
         let (file, document) =
             master::read_document(&Files::one(text), &apex).map_err(|in_file| {
@@ -395,6 +429,14 @@ impl StubServers {
         if servers.iter().all(unreachable) {
             return Err(StubError::Unreachable { apex });
         }
+        let dangling = file
+            .dangling
+            .iter()
+            .map(|&(_, line)| StubWarning::DanglingEscape {
+                apex: apex.clone(),
+                file: named.to_owned(),
+                line,
+            });
         let warnings = servers
             .iter()
             .filter(|server| unreachable(server))
@@ -402,6 +444,7 @@ impl StubServers {
                 apex: apex.clone(),
                 server: server.name.clone(),
             })
+            .chain(dangling)
             .collect();
         Ok(Self {
             apex,
@@ -494,6 +537,32 @@ mod tests {
             "{refused}"
         );
         assert_eq!(refused.line(), None, "about the file as a whole");
+    }
+
+    /// The `records.zone` of a static stub that ends in a backslash that escapes nothing reads as
+    /// before, with a warning that names the line (ADR-173). The same text with a line end at the
+    /// end gives no warning.
+    #[test]
+    fn a_backslash_at_the_end_of_a_static_stub_is_a_warning() {
+        let text = "$TTL 300\n@ IN NS ns.elsewhere.example.\\";
+        let read = StubServers::read(&name("corp.example"), text).expect("it loads");
+        assert_eq!(
+            read.warnings(),
+            [StubWarning::DanglingEscape {
+                apex: name("corp.example"),
+                file: String::from("records.zone"),
+                line: 2,
+            }]
+        );
+        assert_eq!(
+            read.warnings()[0].to_string(),
+            "the stub corp.example. ends its records.zone on line 2 in a backslash that escapes \
+             nothing, so the server drops it. Remove it if it was not meant, or write \"\" for an \
+             empty word or \\\\ for a backslash"
+        );
+        assert_eq!(read.servers()[0].name(), &name("ns.elsewhere.example"));
+        let read = stub("@ IN NS ns.elsewhere.example.").expect("it loads");
+        assert!(read.warnings().is_empty(), "{:?}", read.warnings());
     }
 
     /// An address that the walk never asks is refused at its line, by the rule of the walk: this

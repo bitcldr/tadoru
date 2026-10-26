@@ -1003,11 +1003,17 @@ impl Zone {
         let mut zone =
             Self::compile(self.id.clone(), self.apex.clone(), records, anames)?.with_off(off)?;
         // A warning about the files of the zone stays: the change is of records, not files.
-        // `compile` makes the warnings about records again. Review found the others dropped.
+        // `compile` makes the warnings about records again. Review found the others dropped. A
+        // backslash at the end of a file is about the file too (ADR-173).
         let about_files = self
             .warnings
             .iter()
-            .filter(|warning| matches!(warning, ZoneWarning::Unread { .. }))
+            .filter(|warning| {
+                matches!(
+                    warning,
+                    ZoneWarning::Unread { .. } | ZoneWarning::DanglingEscape { .. }
+                )
+            })
             .cloned();
         zone.warnings.extend(about_files);
         zone.check_targets()?;
@@ -3122,11 +3128,12 @@ a.b.deep A     192.0.2.60
         assert_eq!(refused.rcode(), Rcode::REFUSED);
     }
 
-    /// A warning about a file that no include reads stays after an update, which changes records
-    /// and not files.
+    /// A warning about a file that no include reads, and one about a backslash at the end of a
+    /// file (ADR-173), stay after an update, which changes records and not files.
     #[test]
     fn a_warning_about_the_files_outlives_an_update() {
-        let mut files = Files::one(ZONE);
+        let ended = format!("{ZONE}note IN TXT a\\");
+        let mut files = Files::one(&ended);
         files.insert("old.zone", "spare A 192.0.2.77\n");
         let held =
             Zone::read_files(ZoneId::new("home-arpa").unwrap(), name("home.arpa"), &files).unwrap();
@@ -3144,6 +3151,15 @@ a.b.deep A     192.0.2.60
                 .warnings()
                 .iter()
                 .any(|warning| matches!(warning, ZoneWarning::Unread { .. }))
+        );
+        assert!(
+            applied
+                .zone
+                .warnings()
+                .iter()
+                .any(|warning| matches!(warning, ZoneWarning::DanglingEscape { .. })),
+            "{:?}",
+            applied.zone.warnings()
         );
     }
 

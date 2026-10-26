@@ -2348,7 +2348,7 @@ as for the other `zone` commands.
       form gets the answer of a stale tag. A repeat gets the stored refusal, with a key and without
       one, as for a stale tag, and nothing applies. On the import route, an empty list with a
       broken text reads no text, also where the tag of the view does not read.
-- [ ] The reader of a zone file notes a backslash at the very end of a file that escapes nothing,
+- [x] The reader of a zone file notes a backslash at the very end of a file that escapes nothing,
       and still reads the file as before, in an included file and on a last `;off` line too. The
       zone and a stub keep a warning that names the file and the line, `stub.zone` for a stub that
       learns its servers, and an update keeps it. `Zone::check_new_text` refuses such a text by a
