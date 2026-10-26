@@ -866,6 +866,30 @@ tadoru zone import: home.zone, line 7: an $INCLUDE names a file on the machine t
 Write the records of that file in place of the line. For a zone from BIND,
 `named-compilezone -o - <zone> <file>` writes the zone as one file.
 
+## A backslash at the end of a zone file
+
+A backslash escapes the character after it. At the very end of a `.zone` file, with no line end
+after it, it escapes nothing. The server drops it, as earlier builds did, so the zone keeps
+loading. It logs a warning that names the file and the line, at each start and at each check of a
+change:
+
+```
+zone home: the file records.zone ends on line 12 in a backslash that escapes nothing, so the server drops it. Remove it if it was not meant, or write "" for an empty word or \\ for a backslash
+```
+
+Delete the backslash where it is a typing mistake. A backslash that stands alone after a space or a
+`)` is an empty word, and a TXT record keeps it as an empty string: write `""` to keep that string.
+Write `\\` to keep one backslash. A static stub gives the same warning about its `records.zone`.
+
+A backslash right before an LF line end is refused in every file:
+
+```
+tadoru config: ./data/config/zones/home/records.zone, line 12: a backslash escapes the end of the line
+```
+
+Before a CRLF line end, the backslash escapes the CR instead, so the word holds a CR. Delete such a
+backslash, or write the file with LF line ends.
+
 ## A record type that a zone file refuses
 
 A zone file holds the types that [Local Zones](zones.md) lists in their text form, and other types in

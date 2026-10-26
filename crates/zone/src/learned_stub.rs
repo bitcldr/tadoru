@@ -17,6 +17,9 @@ use dns_proto::Soa;
 use crate::civil::{moment_of, moment_text};
 use crate::stub::{StubError, StubServers};
 
+/// The name of the file of a stub that learns its servers, which a warning about its lines names.
+const FILE: &str = "stub.zone";
+
 /// The shortest refresh, five minutes. A primary that asks for less would make every stub ask it
 /// all the time.
 pub const MIN_STUB_REFRESH: Duration = Duration::from_secs(300);
@@ -295,8 +298,8 @@ impl LearnedStub {
                 return Err(LearnedStubError::Bounds { field });
             }
         }
-        let servers =
-            StubServers::read(apex, &format!("\n{body}")).map_err(LearnedStubError::Servers)?;
+        let servers = StubServers::read_file(apex, &format!("\n{body}"), FILE)
+            .map_err(LearnedStubError::Servers)?;
         Ok(Self {
             servers,
             primaries,
@@ -307,7 +310,10 @@ impl LearnedStub {
 
     /// The text of the `stub.zone` of the stub: the line of the refresh, and then the NS records of
     /// the apex and the addresses of each server, every name whole, which [`Self::read`] reads back
-    /// equal. The lifetimes are 0, because a stub keeps none.
+    /// equal. The lifetimes are 0, because a stub keeps none. A stub read from a text that ends in a
+    /// backslash that escapes nothing is the one exception (ADR-173): this text holds no such
+    /// backslash, so it reads back with the same servers, timers and primaries, and without the
+    /// warning of the backslash.
     pub fn to_text(&self) -> String {
         let since = self
             .refreshed
@@ -468,6 +474,35 @@ mod tests {
             (600, 600, 1_000),
             "retry at most the refresh"
         );
+    }
+
+    /// A `stub.zone` whose body ends in a backslash that escapes nothing reads as before, and the
+    /// warning names `stub.zone`, which the server writes, and not `records.zone` (review
+    /// RBSA-001). Its own text holds no backslash, so it reads back with the same servers and no
+    /// warning.
+    #[test]
+    fn a_learned_stub_that_ends_in_a_lone_backslash_warns_of_its_file() {
+        let text = format!("{}\\", learned().to_text().trim_end_matches('\n'));
+        let stub = LearnedStub::read(&name("corp.example"), &text).expect("it loads");
+        let line = text.lines().count();
+        let warned: Vec<String> = stub
+            .servers()
+            .warnings()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(
+            warned,
+            [format!(
+                "the stub corp.example. ends its stub.zone on line {line} in a backslash that \
+                 escapes nothing, so the server drops it. A refresh of the stub writes the file \
+                 again without it"
+            )]
+        );
+        assert_eq!(stub.servers().servers(), learned().servers().servers());
+        let again = LearnedStub::read(&name("corp.example"), &stub.to_text()).expect("its text");
+        assert!(again.servers().warnings().is_empty());
+        assert_eq!(again, learned());
     }
 
     /// The text reads back into the same stub: the servers in order with their addresses, the time
