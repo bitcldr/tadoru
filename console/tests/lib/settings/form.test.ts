@@ -178,3 +178,8 @@ test("a read again of the same revision number with another record gives the toa
   assert.equal(restored.notices.length, 1)
   assert.deepEqual(restored.conflicts, ["max_retries"])
 })
+
+test("otherSettings of blocking.toml leaves out the four lists, which other pages change", () => {
+  const flat = { mode: "zero", source: [], block: [], allow: [], regex: [], later: 1 }
+  assert.deepEqual(otherSettings(flat, "blocking"), [{ key: "later", value: 1 }])
+})

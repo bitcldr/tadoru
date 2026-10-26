@@ -38,7 +38,8 @@ import {
   pickValue,
   waiting,
 } from "@/lib/settings/conflicts"
-import { changesOf, type Changes, type Draft, editDraft } from "@/lib/settings/draft"
+import { editInDraft, hiddenKeys, settleDraft, settleRead } from "@/lib/settings/blocking"
+import { changesOf, type Changes, type Draft } from "@/lib/settings/draft"
 import { type Field, fieldsOf, type SettingsFile } from "@/lib/settings/fields"
 import {
   afterCheck,
@@ -157,7 +158,7 @@ export function useSettingsForm(file: SettingsFile, scope?: readonly string[]): 
   // The read and the save read the draft, the conflicts and the words when
   // their answer comes. Each write of the draft or the conflicts goes
   // through put or putConflicts, which set this at once.
-  const latest = useRef({ draft, conflicts, unknown, run, t })
+  const latest = useRef({ draft, conflicts, unknown, run, t, fields: [] as readonly Field[] })
   useEffect(() => {
     latest.current = { ...latest.current, t }
   }, [t])
@@ -218,7 +219,10 @@ export function useSettingsForm(file: SettingsFile, scope?: readonly string[]): 
       })
       const result = await READS[file](signal)
       if (result.ok && !signal.aborted) {
-        const next = afterRead(latest.current.draft, result.data.settings, result.data.etag)
+        // A newer read can change the mode of blocking.toml under the edits,
+        // and the rule can then take out a conflict and its notice.
+        const read = afterRead(latest.current.draft, result.data.settings, result.data.etag)
+        const next = settleRead(file, read, latest.current.fields)
         const kept = conflictsAfterRead(latest.current.conflicts, next.conflicts, next.draft)
         put(next.draft)
         putConflicts(kept)
@@ -245,6 +249,9 @@ export function useSettingsForm(file: SettingsFile, scope?: readonly string[]): 
     const keys = scoped === undefined ? undefined : (JSON.parse(scoped) as string[])
     return fieldsOf(file, keys).map((field) => withRules(field, rules))
   }, [file, scoped, rules])
+  useEffect(() => {
+    latest.current = { ...latest.current, fields }
+  }, [fields])
   const changes = useMemo(() => (draft ? changesOf(draft, rules) : NO_CHANGES), [draft, rules])
   const count = draft ? changeCount(draft) : 0
   const revision = draft?.revision ?? null
@@ -259,13 +266,22 @@ export function useSettingsForm(file: SettingsFile, scope?: readonly string[]): 
     (key: string, input: Input) => {
       const now = latest.current.draft
       if (now === null) return
-      put(editDraft(now, key, input))
-      setRefusal((old) => (old?.field === key ? null : old))
+      const next = editInDraft(file, now, key, input, fields)
+      put(next)
+      // The refusal goes with an edit of its field: by the user, by a rule,
+      // or a field that a rule now hides.
+      const hidden = hiddenKeys(file, fields, next)
+      setRefusal((old) => {
+        const field = old?.field
+        if (field === null || field === undefined) return old
+        const ruled = next.edits[field] !== now.edits[field]
+        return field === key || ruled || hidden.includes(field) ? null : old
+      })
       putConflicts(editConflict(latest.current.conflicts, key, input))
       // The check answered for the body before the edit.
       putRun(dropCheck(latest.current.run, latest.current.run.open))
     },
-    [put, putConflicts, putRun],
+    [put, putConflicts, putRun, file, fields],
   )
 
   // The pick of a value for a setting in conflict.
@@ -274,10 +290,10 @@ export function useSettingsForm(file: SettingsFile, scope?: readonly string[]): 
       const now = latest.current.draft
       if (now === null) return
       const next = pickValue(now, latest.current.conflicts, key, choice)
-      put(next.draft)
+      put(settleDraft(file, next.draft, fields, key))
       putConflicts(next.conflicts)
     },
-    [put, putConflicts],
+    [put, putConflicts, file, fields],
   )
 
   // The form goes back to the values of the server. The pending save goes

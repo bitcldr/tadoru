@@ -11,6 +11,7 @@ import {
   RiListCheck2,
   RiNodeTree,
   RiServerLine,
+  RiShieldLine,
   RiTeamLine,
   type RemixiconComponentType,
 } from "@remixicon/react"
@@ -53,6 +54,7 @@ const ICONS: Record<PagePath, RemixiconComponentType> = {
   "/zones/": RiNodeTree,
   "/settings/dns/": RiGlobalLine,
   "/settings/node/": RiServerLine,
+  "/settings/blocking/": RiShieldLine,
   "/settings/accounts/": RiTeamLine,
   "/settings/history/": RiHistoryLine,
 }

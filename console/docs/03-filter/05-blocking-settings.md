@@ -61,9 +61,13 @@ The page is `SettingsForm` with the file `blocking`, scoped to the single settin
 - The two addresses show only while the draft holds the mode `address`. A change of the mode away
   from `address` puts `null` in the draft for each address that holds a value. "Use the default" on
   the mode does the same (ADR-040.7). The review lists a row for each address that it clears, as
-  "The default".
+  "The default". A change of the mode back to `address` takes those rows out, so the read comes
+  back. The rule runs wherever the draft changes: an edit, a read and its merge, and a pick. An
+  address in conflict or refused shows whatever the mode, and a refusal of an address goes when
+  the rule clears or hides it.
 - The line of limits of `min_refresh_minutes` gives the upper limit of the draft, `refresh_hours`
-  times 60. The server checks it too.
+  times 60, where `refresh_hours` of the draft is within its limits. Else it takes the read, or the
+  default. The server checks it too.
 - A gate shows "Use the default" where the file holds a value (ADR-032).
 - An absent file shows each default. The first save makes the file.
 - The review lists each change, and each list change of the other two screens uses the words of
@@ -93,7 +97,7 @@ The label and the help of each setting are keys of `settingsFields.blocking.<key
 
 ## Tasks
 
-- [ ] Add the field table and the tabs of the file `blocking`, with the test that holds them to the
+- [x] Add the field table and the tabs of the file `blocking`, with the test that holds them to the
       schema. Build the page: the route, the row of Blocking in the sidebar table of
       `05-page-map.md`, `nav.blocking` in `common.json`, and the counts of
       `tests/lib/navigation.test.ts`. Add the rule of the addresses and the mode, and the upper

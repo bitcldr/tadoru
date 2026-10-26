@@ -59,11 +59,16 @@ export function changeCount(draft: Draft): number {
   return Object.keys(draft.edits).length
 }
 
+const OTHER_PAGES: Partial<Record<SettingsFile, readonly string[]>> = {
+  blocking: ["source", "block", "allow", "regex"],
+}
+
 // The settings of the flat answer that no field of the file holds, in the
 // order of the answer. A newer server can add a setting. The form shows each
-// one read-only, in "Other settings".
+// one read-only, in "Other settings". The four lists of blocking.toml are
+// known too: the Blocklists page and the Rules page change them (ADR-040).
 export function otherSettings(flat: Readonly<Record<string, unknown>>, file: SettingsFile): OtherSetting[] {
-  const known = new Set(fieldsOf(file).map((field) => field.key))
+  const known = new Set([...fieldsOf(file).map((field) => field.key), ...(OTHER_PAGES[file] ?? [])])
   return Object.entries(flat)
     .filter(([key]) => !known.has(key))
     .map(([key, value]) => ({ key, value }))

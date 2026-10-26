@@ -14,6 +14,7 @@ import { english, wordsTable } from "../../helpers.ts"
 const FORMS = "docs/04-server/01-forms.md"
 const DNS = "docs/04-server/02-dns.md"
 const NODE = "docs/04-server/03-this-node.md"
+const BLOCKING = "docs/03-filter/05-blocking-settings.md"
 
 test("each key of the frame has the text of the table", () => {
   const rows = wordsTable(FORMS)
@@ -39,16 +40,26 @@ test("each key of the This node page has the text of the table", () => {
   }
 })
 
+test("each key of the Blocking page has the text of the table", () => {
+  const rows = wordsTable(BLOCKING)
+  assert.ok(rows.length >= 14, `the table gave only ${rows.length} rows`)
+  for (const [key, text] of rows) {
+    assert.equal(english(key), text, key)
+  }
+})
+
 test("no key of the tables is both a text and the parent of other keys", () => {
-  const keys = [...wordsTable(FORMS), ...wordsTable(DNS), ...wordsTable(NODE)].map(([key]) => key)
+  const keys = [...wordsTable(FORMS), ...wordsTable(DNS), ...wordsTable(NODE), ...wordsTable(BLOCKING)].map(
+    ([key]) => key,
+  )
   for (const key of keys) {
     assert.ok(!keys.some((other) => other.startsWith(`${key}.`)), key)
   }
 })
 
-const COUNTS: Record<SettingsFile, number> = { server: 54, node: 44, blocking: 0 }
+const COUNTS: Record<SettingsFile, number> = { server: 54, node: 44, blocking: 17 }
 
-for (const file of ["server", "node"] as const) {
+for (const file of ["server", "node", "blocking"] as const) {
   test(`each section of ${file}.toml has a name`, () => {
     for (const section of SECTIONS[file]) {
       const name = english(`settingsSections.${file}.${section}`)

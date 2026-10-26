@@ -18,6 +18,7 @@ from the query string (ADR-001).
 | Serve    | Zones      | `/zones/`             | Zones, their state and their records                         |
 | Settings | DNS        | `/settings/dns/`      | `server.toml`, shared by every node: resolver, cache, DNSSEC |
 | Settings | This node  | `/settings/node/`     | `node.toml` of this node: listeners, TLS, logging, privacy   |
+| Settings | Blocking   | `/settings/blocking/` | The single settings of `blocking.toml`: answers, lists       |
 | Settings | Accounts   | `/settings/accounts/` | Accounts, roles, tokens and their history (administrator)    |
 | Settings | History    | `/settings/history/`  | Every revision of the settings, and the rollback             |
 

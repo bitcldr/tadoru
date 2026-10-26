@@ -54,6 +54,7 @@ export const navigation = [
     items: [
       { label: "nav.dns", path: "/settings/dns/" },
       { label: "nav.node", path: "/settings/node/" },
+      { label: "nav.blocking", path: "/settings/blocking/" },
       { label: "nav.accounts", path: ACCOUNTS_PATH, roles: ["admin"] },
       { label: "nav.history", path: "/settings/history/" },
     ],

@@ -201,6 +201,8 @@ time, and `withRules` puts them on the field (ADR-031):
   | `acme_challenge`     | `http-01`, `tls-alpn-01`, `dns-01`        |
   | `log_level`          | `error`, `warn`, `info`, `debug`, `trace` |
   | `log_format`         | `text`, `json`                            |
+  | `mode`               | `zero`, `nodata`, `nxdomain`, `address`   |
+  | `private_relay`      | `allow`, `block`                          |
 
 - `ecs_send` and `acme_directory` take open text, so they are `text` fields. Their help names the
   usual words, such as `off` or `24/56`.
@@ -636,6 +638,7 @@ These are the words of the frame of the form. The words of each page, section an
 | `settings.unit.seconds`           | seconds                                                                                                            |
 | `settings.unit.milliseconds`      | milliseconds                                                                                                       |
 | `settings.unit.minutes`           | minutes                                                                                                            |
+| `settings.unit.hours`             | hours                                                                                                              |
 | `settings.unit.days`              | days                                                                                                               |
 | `settings.unit.percent`           | percent                                                                                                            |
 | `settings.changes_one`            | {{count, number}} change                                                                                           |

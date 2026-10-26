@@ -3,7 +3,8 @@
 The pages under "Settings" in the sidebar show the settings files of the server. A settings file
 is a TOML file on the server that tells it how to work. The DNS page shows `server.toml`, which
 every node shares. A node is one Tadoru server. The This node page shows `node.toml`, which holds
-the settings of one node. The [History](history.md) page shows each change of the two files.
+the settings of one node. The Blocking page shows the single settings of `blocking.toml`, which
+every node shares. The [History](history.md) page shows each change of the files.
 
 ## How a settings form works
 
@@ -398,3 +399,39 @@ value at once, but it uses the value only after the next restart.
 
 A save on this page makes a new revision of all the settings files. So after a save here, the DNS
 page shows the new revision number too.
+
+## The Blocking page
+
+To open the Blocking page, click "Blocking" under "Settings" in the sidebar. The header says
+"Blocking" and "blocking.toml, shared by every node". The page holds the settings of the file that
+are not lists. The [Blocklists](blocklists.md) page changes the lists that the server reads, and
+the [Rules](rules.md) page changes your own names and patterns.
+
+The page has two tabs. Each tab holds these sections:
+
+- "Answers": "The answer", "What else blocks" and "Never blocked".
+- "Lists": "Reading lists" and "Checks of a copy".
+
+The sections hold these settings:
+
+- "The answer": what a blocked name gets, and how long a device keeps that answer. The choices are
+  `zero`, `nodata`, `nxdomain` and `address`. The choice `address` shows two more settings, "IPv4
+  address of the answer" and "IPv6 address of the answer".
+- "What else blocks": whether the server tests the names inside an answer, tells Firefox that the
+  network filters, lets Apple Private Relay start, and says why a name is blocked.
+- "Never blocked": the addresses and subnets of clients that no rule blocks, one on each line.
+- "Reading lists": the time between two reads of a list, and the shortest time between two reads.
+- "Checks of a copy": six checks of each new copy of a list. A copy that fails one check is not
+  used, and the list keeps the copy that it had. Each list can also set its own checks on the
+  Blocklists page.
+
+The two addresses show only while the answer is `address`. If you pick another answer, or "Use
+the default", the form sets each address that holds a value back to its default. The review lists
+each one as "The default". If you pick `address` again, the addresses of the file come back. The
+server refuses an address with another answer.
+
+"Shortest time between reads" can be at most the time of "Read the lists every", in minutes. The
+line under its help gives that limit for the value that you typed. The server checks it too.
+
+If the server has no `blocking.toml` yet, the page shows each default. The first save makes the
+file.

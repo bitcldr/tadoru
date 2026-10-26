@@ -60,9 +60,11 @@ test("entryOfProblem gives null for group.kids.sources and for a place of client
   assert.equal(entryOfProblem({ setting: "source[0].id", file: "/srv/tadoru/config/clients.toml" }, SENT), null)
 })
 
-test("fieldOfProblem gives null for group.kids.sources of clients.toml (waits for 05-blocking-settings.md, which gives blocking.toml its fields)", () => {
+test("fieldOfProblem gives null for a setting of clients.toml, also one with the name of a field of blocking.toml", () => {
   const problem = { setting: "group.kids.sources", file: "/srv/tadoru/config/clients.toml" }
   assert.equal(fieldOfProblem("blocking", problem, ["source"]), null)
+  assert.equal(fieldOfProblem("blocking", { setting: "mode", file: "/srv/tadoru/config/clients.toml" }), null)
+  assert.equal(fieldOfProblem("blocking", { setting: "mode", file: FILE })?.key, "mode")
 })
 
 test("fieldOfProblem with a scope gives only a field of the scope", () => {
@@ -71,7 +73,9 @@ test("fieldOfProblem with a scope gives only a field of the scope", () => {
   assert.equal(fieldOfProblem("server", { setting: "forward[0].to" }, ["forward"])?.key, "forward")
 })
 
-test("fieldOfProblem with the scope source gives null for refresh_hours, and with regex for mode (waits for 05-blocking-settings.md, which gives blocking.toml its fields)", () => {
+test("fieldOfProblem with the scope source gives null for refresh_hours, and with regex for mode, which are fields of blocking.toml outside the scope", () => {
+  assert.equal(fieldOfProblem("blocking", { setting: "refresh_hours", file: FILE })?.key, "refresh_hours")
   assert.equal(fieldOfProblem("blocking", { setting: "refresh_hours", file: FILE }, ["source"]), null)
   assert.equal(fieldOfProblem("blocking", { setting: "mode", file: FILE }, ["regex"]), null)
+  assert.equal(fieldOfProblem("blocking", { setting: "mode", file: FILE }, ["mode", "block_v4"])?.key, "mode")
 })
