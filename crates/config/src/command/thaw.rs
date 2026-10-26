@@ -374,7 +374,8 @@ impl ConfigManager {
     /// line changes, through [`zone::Document::apply`], so the layout and the comments of the file
     /// stay. `None` where nothing needs to move, or the files make no zone, which the check of the
     /// thaw then refuses. A `records.zone` that `$INCLUDE` splits is refused: the text alone holds
-    /// no whole zone to rewrite.
+    /// no whole zone to rewrite. So is one that ends in a backslash that escapes nothing, with the
+    /// refusal of a new text that ends so, its file and its line (ADR-173).
     fn bumped_records(
         &self,
         zone: &zone::ZoneId,
@@ -412,8 +413,9 @@ impl ConfigManager {
         self.serial_moved(zone, &read, &document, next)
     }
 
-    /// [`serial_moved`] for a thaw: a text that `$INCLUDE` splits is refused with the way out of a
-    /// thaw.
+    /// [`serial_moved`] for a thaw: a text that ends in a backslash that escapes nothing is refused
+    /// as a new text that ends so, with its file and its line (ADR-173), and a text that `$INCLUDE`
+    /// splits with the way out of a thaw.
     fn serial_moved(
         &self,
         zone: &zone::ZoneId,
@@ -422,6 +424,33 @@ impl ConfigManager {
         serial: u32,
     ) -> Result<Option<String>, CommandError> {
         serial_moved(read, document, serial).map_err(|zone::Rewrite::Canonical| {
+            // A `records.zone` that ends in a backslash that escapes nothing takes no serial in
+            // place, and a thaw takes no new text that ends so, so the thaw names that first
+            // (ADR-173).
+            let dangling = read.warnings().iter().find_map(|warning| match warning {
+                zone::ZoneWarning::DanglingEscape { file, line, .. }
+                    if file == crate::zones::RECORDS =>
+                {
+                    Some(*line)
+                }
+                _ => None,
+            });
+            if let Some(line) = dangling {
+                let path = self
+                    .roots
+                    .config
+                    .path
+                    .join(crate::zones::DIR)
+                    .join(zone.as_str())
+                    .join(crate::zones::RECORDS);
+                let error = zone::ZoneError::Line {
+                    id: zone.clone(),
+                    file: crate::zones::RECORDS.to_owned(),
+                    line,
+                    problem: zone::Problem::DanglingEscape,
+                };
+                return CommandError::Invalid(crate::zones::refused(&path, &error));
+            }
             refused(
                 self,
                 zone,

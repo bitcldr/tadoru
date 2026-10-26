@@ -2376,7 +2376,7 @@ as for the other `zone` commands.
       warning, and blocks no edit of another file. A start, the recovery of a staged generation, a
       rollback, a restore and a first boot take such a file with the warning (ADR-173 points 3 and
       5). Tests of each, with a staged generation of an older build.
-- [ ] `tadoru config apply` checks such a `.zone` file before its own test of no change, and an
+- [x] `tadoru config apply` checks such a `.zone` file before its own test of no change, and an
       import refuses it as `invalid-import`, by the command line and by the route, before its
       answer of no change. `tadoru config validate` of a zone directory refuses it in any of its
       `.zone` files. A thaw that moves a serial names it, in place of the words about `$INCLUDE`,

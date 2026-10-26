@@ -252,7 +252,23 @@ pub fn checked_files() -> [&'static str; 5] {
 /// One file is all it sees, so the `cross_file` checks are not in it. A group naming a
 /// source that `blocking.toml` does not define passes here and is refused by the write
 /// path, which has both files.
+///
+/// A `.zone` file of a zone, by its path under `zones/`, meets the one check of its text that the
+/// write path makes alone: a backslash at the very end that escapes nothing (ADR-173). The rest of
+/// a zone needs its pair and its other files. `tadoru config apply` runs this before its own test
+/// of no change, so the same text again is refused too.
 pub fn check_file(path: &Path, text: &str) -> Result<(), ConfigError> {
+    if let Ok(zones::Placement::Part(id, part)) = zones::placement_of(path) {
+        let file = match part {
+            zones::Part::Records => Some(zones::RECORDS.to_owned()),
+            zones::Part::Included(name) => Some(name),
+            zones::Part::Meta => None,
+        };
+        if let Some(file) = file {
+            return zone::Zone::check_new_text(&id, &file, text)
+                .map_err(|error| zones::refused(path, &error));
+        }
+    }
     let name = path
         .file_name()
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned());

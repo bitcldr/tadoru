@@ -416,6 +416,21 @@ fn a_rollback_to_such_a_file_is_taken() {
     assert_eq!(files[&path].0, ended.as_bytes());
 }
 
+/// `check_file`, which `tadoru config apply` runs before its test of no change, refuses such a
+/// text of a `.zone` file of a zone, by its path, and leaves every other file to its own rules.
+#[test]
+fn check_file_refuses_such_a_text_of_a_zone_file() {
+    for name in ["records.zone", "a.zone"] {
+        let path = PathBuf::from(zone_file(name));
+        let error = crate::check_file(&path, "note IN TXT a\\").expect_err("such a text");
+        assert_eq!((&error.file, error.line), (&path, Some(1)));
+        assert_eq!(error.problem, REFUSAL);
+        crate::check_file(&path, "note IN TXT a\\\\").expect("an escaped backslash");
+    }
+    crate::check_file(Path::new(&zone_file("zone.toml")), META).expect("a zone.toml");
+    crate::check_file(Path::new("notes/a.zone"), "note IN TXT a\\").expect("no file of a zone");
+}
+
 /// A thaw takes the files of a frozen zone from the config root, and a new text of its
 /// `records.zone` that ends in such a backslash is refused, with the file and the line (BSP-001).
 /// The same thaw of a text with a line end at its end passes.
@@ -460,4 +475,50 @@ fn a_thaw_that_writes_such_a_file_is_refused() {
     assert_eq!((error.line, error.problem.as_str()), (Some(5), REFUSAL));
     std::fs::write(&path, at("note IN TXT a\n")).unwrap();
     thaw("thaw-2").expect("the thaw of a text with a line end");
+}
+
+/// A thaw that moves the serial writes it into the text of `records.zone`, which a text that ends
+/// in such a backslash cannot take. The thaw names the backslash, with the file and the line, and
+/// not an `$INCLUDE` line. The same thaw of a text with a line end at its end moves the serial.
+#[test]
+fn a_thaw_that_moves_a_serial_names_such_a_backslash() {
+    let (dir, manager, _live) = crate::command::updates::tests::serving();
+    let zone = zone::ZoneId::new("example-test").unwrap();
+    let origin = || tadoru_core::ChangeOrigin::Api {
+        user: "operator".into(),
+    };
+    let frozen = match manager
+        .freeze(&zone, super::super::tests::id("freeze"), origin(), 300)
+        .unwrap()
+    {
+        super::super::Freeze::Made(frozen) => frozen,
+        other => panic!("a freeze is made: {other:?}"),
+    };
+    let at = |extra: &str| {
+        let serial = frozen.serial;
+        format!(
+            "$TTL 300\n\
+             @  IN SOA ns.example.test. admin.example.test. ( {serial} 3600 600 604800 300 )\n\
+             @  IN NS  ns.example.test.\n\
+             ns IN A   192.0.2.1\n{extra}"
+        )
+    };
+    let path = dir.path().join("config/zones/example-test/records.zone");
+    let thaw = |name: &str| {
+        manager.thaw(
+            &zone,
+            super::super::tests::id(name),
+            origin(),
+            400,
+            crate::ThawSerial::Bump,
+        )
+    };
+    std::fs::write(&path, at("note IN TXT a\\")).unwrap();
+    let Err(CommandError::Invalid(error)) = thaw("thaw-1") else {
+        panic!("a refusal of the thaw");
+    };
+    assert_eq!(error.file, path);
+    assert_eq!((error.line, error.problem.as_str()), (Some(5), REFUSAL));
+    std::fs::write(&path, at("note IN TXT a\n")).unwrap();
+    thaw("thaw-2").expect("the thaw moves the serial of a text with a line end");
 }

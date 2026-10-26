@@ -655,6 +655,12 @@ mod tests {
                 "an $INCLUDE names a file",
             ),
             (text("static.test", 8, "printer IN A 300.1.1.1\n"), "line 5"),
+            // A backslash at the very end that escapes nothing, which a zone that runs loads with
+            // a warning, and which a new text never holds (ADR-173).
+            (
+                text("static.test", 8, "note IN TXT a\\"),
+                "line 5: the file ends in a backslash that escapes nothing",
+            ),
         ];
         for (records, words) in cases {
             let (status, _, body) = call(&router, put("static-zone", "", &[], records)).await;
