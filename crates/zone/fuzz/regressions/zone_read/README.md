@@ -11,3 +11,6 @@ bug cannot come back quietly between fuzz runs (`AGENTS.md`).
   a set of one refuses the target. The target took that refusal for a crash.
 - `aname-owner-above-a-cut`: a wildcard name that holds an ANAME alone, above a cut. The zone left
   the owner out of its names, so the owner answered NXDOMAIN while a cut stood below it.
+- `a-mark-before-a-url-with-a-mark`: a record whose comment has a mark and then a later word that
+  holds `;refreshed=` twice. The reader treats that text as comment. The oracle `second_mark` of the
+  target took it for a second mark, so the target failed on a correct read.

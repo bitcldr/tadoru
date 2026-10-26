@@ -171,7 +171,11 @@ fn no_source_takes_a_file_of_another_crate() {
         }
     }
     // The control: the scan sees the includes that are there.
-    for held in ["tests/support/peak.rs", "tests/support/stub_rules.rs"] {
+    for held in [
+        "tests/support/peak.rs",
+        "tests/support/stub_rules.rs",
+        "tests/support/mark_rules.rs",
+    ] {
         assert!(taken.contains(&root.join(held)), "{held}: {taken:?}");
     }
 }
