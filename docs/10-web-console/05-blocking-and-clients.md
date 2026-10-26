@@ -124,12 +124,19 @@ a restart, so it is false here.
   `From<&Blocking> for raw::Blocking` that exists. Every setting, every `[[source]]`, `[[block]]`,
   `[[allow]]` and `[[regex]]`, and the notes. Header `ETag`.
 - **200, `text/plain; charset=utf-8`:** the text of the file in the running generation, through
-  `file_text`, with its comments. Header `ETag`. A generation that does not hold the file answers
-  empty text with the `ETag`, because an absent file is the empty file. So `tadoru config edit`
-  starts from the empty text with the revision to send in `If-Match`. `file_text` keeps its 404 for
-  every other file.
-- **401, 429:** as above. **500:** the file of the running revision cannot be read, with the way
-  out that `file_text` gives.
+  `file_text_at` at the revision of the one snapshot that the handler reads, with its comments.
+  Header `ETag`. A generation that does not hold the file answers empty text with the `ETag`,
+  because an absent file is the empty file. So `tadoru config edit` starts from the empty text with
+  the revision to send in `If-Match`. `file_text` keeps its 404 for every other file.
+- **401, 429:** as above. **500:** the text alone, where the file of the running revision cannot
+  be read, with the way out that `file_text_at` gives. The JSON comes from the running value and
+  not from the disk, so it answers 200 where the copy on disk is damaged, as `GET /api/server`
+  does.
+- **The schema:** the component `Blocking`, and `BlockingSource`, `BlockingEntry` and
+  `BlockingRegex` for the entries, named for the file so that a generic name such as `Entry` stays
+  free. `id` of a source, `name` of an entry and `pattern` of a regex are `required`, through
+  `Rule::required` of `config::rules`. The one of `url` and `path` that a source needs is in the
+  description of both, because a keyword of the schema here cannot say it.
 
 ### `PATCH /api/blocking` and `PATCH /api/clients`
 
@@ -431,7 +438,7 @@ the route too. Each task compiles and passes the full checks on its own.
 - [x] The shared part, with no route: `patch_file`, `replace_file` and the dry run take the file
       that they serve, and read a body as `raw::Blocking` or `raw::Clients` for those two files. The
       text read of an absent file of the two answers empty text. Unit tests of each body.
-- [ ] `GET /api/blocking`, with the socket of ADR-093.
+- [x] `GET /api/blocking`, with the socket of ADR-093.
       `manual/blocking.md`.
 - [ ] `PATCH /api/blocking` (needs the arrays of tables of `03-settings-forms.md`).
       `manual/blocking.md` and `manual/troubleshooting.md`.

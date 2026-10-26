@@ -398,6 +398,21 @@ refused it with, and the checksum of the refused body. `interval_minutes` is how
 read. `state` is `ok` while it is serving, `refused` where a gate refused the body it read, and
 `empty` for every other way of serving nothing. [API Reference](api.md) has every field.
 
+The file itself, as the server runs it:
+
+```bash
+curl -s --unix-socket ./data/run/api.sock http://localhost/api/blocking | jq '{mode, source}'
+curl -s --unix-socket ./data/run/api.sock -H 'accept: text/plain' http://localhost/api/blocking
+```
+
+The first answer is every setting of `blocking.toml` and every `[[source]]`, `[[block]]`,
+`[[allow]]` and `[[regex]]`, with the notes. A setting that the file leaves out reads as the value
+that runs. It is `null` where no one value applies, such as a limit that each source takes from its
+own kind. The second answer is the file's own text, with its comments, and it is empty on a server
+that has no `blocking.toml`. Both carry an `ETag`, the revision they come from. The JSON is what the
+server runs, so it answers even where the copy of the file on disk is damaged; the text then
+answers 500 and says to roll back or restore.
+
 The body's age and the last answer from the source are two numbers on purpose. A publisher who says
 "your copy is current" for a month is answering every hour, and their file is a month old.
 
