@@ -461,7 +461,7 @@ the route too. Each task compiles and passes the full checks on its own.
       500 for a damaged file, and the socket. The comment above `clients` in
       `crates/api/src/routes.rs` changes with it. `manual/clients.md`. (#339)
 - [x] `PATCH /api/clients`. `manual/clients.md` and `manual/troubleshooting.md`.
-- [ ] `PUT /api/clients`. `manual/clients.md`.
+- [x] `PUT /api/clients`. `manual/clients.md`.
 - [ ] `POST /api/clients/check`. `manual/clients.md`. (#337)
 - [ ] `tadoru config apply`, `config edit` and `config show` for the two files on a running
       server, after the six routes of the two files, with `manual/cli.md`.
