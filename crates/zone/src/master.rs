@@ -2236,6 +2236,7 @@ mod tests {
             format!("{mark} note;refreshed=x"),
             format!("{mark} \\;refreshed=x"),
             format!("{mark} see https://example.net/a;refreshed=b"),
+            format!("{mark} see a;refreshed=b;refreshed=c"),
         ] {
             let (_, refreshed) = marks(&format!("www IN A 192.0.2.1 {comment}"));
             assert_eq!(refreshed, vec![(0, at(MARKED_AT))], "{comment:?}");

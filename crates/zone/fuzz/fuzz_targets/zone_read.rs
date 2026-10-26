@@ -74,6 +74,10 @@ use zone::{
 #[path = "../../tests/support/stub_rules.rs"]
 mod stub_rules;
 
+/// The rule of a second mark, shared with the replay of the regressions.
+#[path = "../../tests/support/mark_rules.rs"]
+mod mark_rules;
+
 /// How many names above an owner get looked up, across the whole file.
 ///
 /// Every owner is checked record by record, because that cost is the size of the file. The walk up
@@ -255,18 +259,6 @@ fn moment(word: &str) -> Option<u64> {
     Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
 }
 
-/// Whether `line` holds a second mark after some `;refreshed=` in it, by the rule of ADR-156:
-/// `;refreshed=` inside the word after it, or at the start of a later word that blanks delimit.
-fn second_mark(line: &str) -> bool {
-    const MARK: &str = ";refreshed=";
-    let blank = |letter: char| matches!(letter, ' ' | '\t' | '\r');
-    line.match_indices(MARK).any(|(at, _)| {
-        let after = &line[at + MARK.len()..];
-        let (word, rest) = after.split_at(after.find(blank).unwrap_or(after.len()));
-        word.contains(MARK) || rest.split(blank).any(|later| later.starts_with(MARK))
-    })
-}
-
 /// The rules of the marks of `text`, which read as `zone` (ADR-156).
 fn marks_hold(text: &str, apex: &Name<'static>, zone: &Zone) {
     let Some(seen) = marks_for_fuzzing(&files_of(text).0, apex) else {
@@ -292,7 +284,7 @@ fn marks_hold(text: &str, apex: &Name<'static>, zone: &Zone) {
         assert_eq!(moment(word), Some(*time), "the time of the mark {word}");
         let comment = comment.as_ref().and_then(|span| start.get(span.clone()));
         assert!(
-            !comment.is_some_and(second_mark),
+            !comment.is_some_and(mark_rules::second_mark),
             "a comment with a second mark read: {comment:?}"
         );
         assert_ne!(*time, 0, "a mark of 0");
@@ -537,7 +529,7 @@ fuzz_target!(|data: &[u8]| {
                     {
                         let twice = part_of(&text, file)
                             .and_then(|part| part.split('\n').nth(*line - 1))
-                            .is_some_and(second_mark);
+                            .is_some_and(mark_rules::twice_holds);
                         assert!(twice, "a second mark refused on a line with none: {error}");
                     }
                 }
