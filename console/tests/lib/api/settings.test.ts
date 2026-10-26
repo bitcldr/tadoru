@@ -3,10 +3,13 @@ import { afterEach, test } from "node:test"
 
 import { NETWORK_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
 import {
+  changeBlocking,
   changeNodeSettings,
   changeServerSettings,
+  checkBlocking,
   checkNodeSettings,
   checkServerSettings,
+  readBlocking,
   readNodeSettings,
   readServerSettings,
 } from "../../../lib/api/settings.ts"
@@ -23,6 +26,12 @@ afterEach(() => {
 const READS = [
   ["readServerSettings", readServerSettings, "/api/server", { cache_bytes: 1048576, zones: { retry: 900 } }],
   ["readNodeSettings", readNodeSettings, "/api/node", { log_level: "info", exclude_ports: [53, "8000-8100"] }],
+  [
+    "readBlocking",
+    readBlocking,
+    "/api/blocking",
+    { mode: "zero", source: [{ id: "ours", url: "https://a.example/l" }] },
+  ],
 ] as const
 
 for (const [name, read, path, settings] of READS) {
@@ -66,6 +75,7 @@ const APPLIED = { revision: 42, command: "c-1" }
 const CHANGES = [
   ["changeServerSettings", changeServerSettings, "/api/server", { max_retries: 4, "zones.retry": 900 }],
   ["changeNodeSettings", changeNodeSettings, "/api/node", { log_level: "debug", exclude_ports: [53, "8000-8100"] }],
+  ["changeBlocking", changeBlocking, "/api/blocking", { mode: "nxdomain", block_v4: null }],
 ] as const
 
 for (const [name, change, path, body] of CHANGES) {
@@ -141,6 +151,7 @@ for (const [name, change, path, body] of CHANGES) {
   for (const [status, type] of [
     [400, "/problems/bad-request"],
     [403, "/problems/forbidden"],
+    [415, "/problems/wrong-content-type"],
   ] as const) {
     test(`${name} gives the problem of a ${status}`, async () => {
       const { send } = stubFetch(() => problem(status, { type, title: "Refused" }))
@@ -166,6 +177,7 @@ const CHECKED = { revision: 41, unchanged: false, waits_for_restart: ["udp_worke
 const CHECKS = [
   ["checkServerSettings", checkServerSettings, "/api/server/check", { max_retries: 4, "zones.retry": 900 }],
   ["checkNodeSettings", checkNodeSettings, "/api/node/check", { udp_workers: 4 }],
+  ["checkBlocking", checkBlocking, "/api/blocking/check", { refresh_hours: 12 }],
 ] as const
 
 for (const [name, check, path, body] of CHECKS) {

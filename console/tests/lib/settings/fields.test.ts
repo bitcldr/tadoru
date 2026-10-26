@@ -29,9 +29,12 @@ const fixture = JSON.parse(readFileSync(new URL("../../fixtures/openapi.json", i
   }
 }
 
+// The fields of blocking.toml come with the Blocking page
+// (docs/03-filter/05-blocking-settings.md), so its schema is empty here until then.
 const SCHEMAS: Record<SettingsFile, Record<string, Property>> = {
   server: fixture.components.schemas.ServerPatch.properties,
   node: fixture.components.schemas.NodePatch.properties,
+  blocking: {},
 }
 
 // The property of a field in the schema. A field with no property fails the
@@ -40,7 +43,7 @@ function propertyOf(field: Field): Property {
   return SCHEMAS[field.file][field.key] ?? {}
 }
 
-const FILES: readonly SettingsFile[] = ["server", "node"]
+const FILES: readonly SettingsFile[] = ["server", "node", "blocking"]
 
 function keysOf(file: SettingsFile): string[] {
   return fieldsOf(file).map((field) => field.key)
@@ -146,6 +149,7 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
     clock: ["clock_grace_minutes", "clock_grace_names", "clock_synchronized_file"],
     diskAndApi: ["cache_snapshot_minutes", "console_listen", "api_listen", "api_trust", "api_client_header"],
   },
+  blocking: {},
 }
 
 for (const file of FILES) {
@@ -190,6 +194,31 @@ test("fieldsOf gives only the entries of its file", () => {
   assert.ok(fieldsOf("server").every((field) => field.file === "server"))
   assert.ok(fieldsOf("node").every((field) => field.file === "node"))
   assert.equal(fieldsOf("server").length + fieldsOf("node").length, FIELDS.length)
+})
+
+test("fieldsOf with a scope gives only the fields of its keys, in the order of the page", () => {
+  const keys = fieldsOf("server", ["negative_trust_anchor", "forward"]).map((field) => field.key)
+  assert.deepEqual(keys, ["forward", "negative_trust_anchor"])
+})
+
+test("fieldsOf with no scope gives every field of the file", () => {
+  assert.deepEqual(
+    fieldsOf("node", undefined),
+    FIELDS.filter((field) => field.file === "node"),
+  )
+})
+
+test("fieldsOf with a scope leaves out a key of another file", () => {
+  assert.deepEqual(
+    fieldsOf("node", ["forward", "log_level"]).map((field) => field.key),
+    ["log_level"],
+  )
+  assert.deepEqual(fieldsOf("blocking", ["forward"]), [])
+})
+
+test("blocking.toml has no field before its page", () => {
+  assert.deepEqual(fieldsOf("blocking"), [])
+  assert.deepEqual(SECTIONS.blocking, [])
 })
 
 test("readOnly is true only for api_listen and console_listen", () => {

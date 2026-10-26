@@ -26,6 +26,14 @@ test("rulesOf takes the limits from the body schema and the default from the rea
   })
 })
 
+test("rulesOf reads BlockingPatch for the limits and Blocking for the defaults of blocking.toml", () => {
+  const blocking = rulesOf(SPEC, "blocking")
+  assert.deepEqual(blocking.get("refresh_hours"), { restart: false, least: 1, most: 8760, fallback: 24, initial: 24 })
+  assert.deepEqual(blocking.get("mode")?.choices, ["zero", "nodata", "nxdomain", "address"])
+  assert.equal(blocking.get("mode")?.fallback, "zero")
+  assert.deepEqual(blocking.get("min_rules"), { restart: false, least: 1, most: 10000000 })
+})
+
 test("rulesOf gives the closed words without null, in the order of the server", () => {
   assert.deepEqual(SERVER.get("dnssec_sha1")?.choices, ["validate", "insecure"])
   assert.deepEqual(NODE.get("log_format")?.choices, ["text", "json"])

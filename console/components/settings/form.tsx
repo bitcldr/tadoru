@@ -28,8 +28,9 @@ import type { Refusal } from "@/lib/settings/outcome"
 import { OTHER_TAB, parseTab, type TabMark, tabMarks, tabOf, tabsOf } from "@/lib/settings/tabs"
 import { type Input, inputOf } from "@/lib/settings/values"
 
-// The words of the header of each file: settings.dns and settings.node.
-const PAGE: Record<SettingsFile, string> = { server: "dns", node: "node" }
+// The words of the header of each file: settings.dns, settings.node and
+// settings.blocking.
+const PAGE: Record<SettingsFile, string> = { server: "dns", node: "node", blocking: "blocking" }
 
 // The line above the tabs for a refusal with no field of this form, such as
 // the replay of a refused save (already-refused), or a setting of the other

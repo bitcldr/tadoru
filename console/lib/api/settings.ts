@@ -1,6 +1,8 @@
-// GET and PATCH /api/server and /api/node: read the settings that run, and
-// change some of them. POST /api/server/check and /api/node/check run the
-// checks of the save on the same body, and change nothing (the dry run). Each read gives the tag of its revision in its ETag,
+// GET and PATCH /api/server, /api/node and /api/blocking: read the settings
+// that run, and change some of them. POST /api/server/check, /api/node/check
+// and /api/blocking/check run the checks of the save on the same body, and
+// change nothing (the dry run). The server builds /api/blocking/check later,
+// and until then it answers 404 (ADR-036.6, ADR-040). Each read gives the tag of its revision in its ETag,
 // and each change sends that tag back in If-Match as it came (ADR-029).
 // Tests give their own fetch as the last parameter.
 import { type Result, request } from "./client.ts"
@@ -8,6 +10,7 @@ import type { components } from "./schema.d.ts"
 
 export type ServerSettings = components["schemas"]["Server"]
 export type NodeSettings = components["schemas"]["Node"]
+export type BlockingSettings = components["schemas"]["Blocking"]
 export type Applied = components["schemas"]["Applied"]
 export type CheckedChange = components["schemas"]["CheckedChange"]
 
@@ -49,6 +52,20 @@ export function readNodeSettings(signal?: AbortSignal, send?: typeof fetch): Pro
 
 export function changeNodeSettings(body: SettingsBody, guard: Guard, send?: typeof fetch): Promise<Result<Applied>> {
   return changeSettings("/api/node", body, guard, send)
+}
+
+// blocking.toml: the sources, the rules and the single settings of blocking
+// (ADR-040). A list of tables goes whole in the body (ADR-033).
+export function readBlocking(signal?: AbortSignal, send?: typeof fetch): Promise<Result<Settings<BlockingSettings>>> {
+  return readSettings<BlockingSettings>("/api/blocking", signal, send)
+}
+
+export function changeBlocking(body: SettingsBody, guard: Guard, send?: typeof fetch): Promise<Result<Applied>> {
+  return changeSettings("/api/blocking", body, guard, send)
+}
+
+export function checkBlocking(body: SettingsBody, guard: Guard, send?: typeof fetch): Promise<Result<CheckedChange>> {
+  return checkSettings("/api/blocking/check", body, guard, send)
 }
 
 // The dry run of a change: the body of the PATCH, with the If-Match and the
