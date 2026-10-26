@@ -50,6 +50,12 @@ tracing.workspace = true
 # (`02-atomic-list-compilation.md`).
 arc-swap.workspace = true
 
+[features]
+# The hooks that make a pass that somebody asked for panic or wait, for the tests of the route
+# that refreshes every source. Off in every build that does not build the tests of `api`, the
+# release binary among them.
+test-support = []
+
 [dev-dependencies]
 # A certificate the tests of the fetch can trust, so the TLS path is tested against a real
 # handshake rather than mocked away.

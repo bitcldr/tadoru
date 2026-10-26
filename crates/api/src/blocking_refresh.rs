@@ -211,31 +211,37 @@ mod tests {
     const FILE: &str = "[[source]]\nid = \"a\"\npath = \"blocklists/a.txt\"\n\n\
                         [[source]]\nid = \"b\"\npath = \"blocklists/b.txt\"\n";
 
+    /// A revision whose `blocking.toml` is `text`, with the list of `a` written after it, because
+    /// the change writes the config root out again.
+    fn lists(manager: &config::ConfigManager, id: &str, text: &str) {
+        let payload = config::Payload::ReplaceFile {
+            path: std::path::PathBuf::from("blocking.toml"),
+            content: String::from(text),
+        };
+        let id = config::CommandId::new(id).unwrap();
+        let origin = tadoru_core::ChangeOrigin::Filesystem;
+        let command = config::Command {
+            id,
+            origin,
+            revision: None,
+            payload,
+        };
+        manager.submit(command, 200).unwrap();
+        let lists = manager.roots().config.path.join("blocklists");
+        std::fs::create_dir_all(&lists).unwrap();
+        let names: String = (0..200).map(|at| format!("a{at}.example.com\n")).collect();
+        for file in ["a.txt", "a2.txt"] {
+            std::fs::write(lists.join(file), &names).unwrap();
+        }
+    }
+
     /// The state of a running server whose blocklists a real `Refresher` keeps, with the guard of
     /// its passes.
     fn refreshing(
         state: &mut ApiState,
         manager: &config::ConfigManager,
     ) -> Arc<blocklist_sources::Passing> {
-        manager
-            .submit(
-                config::Command {
-                    id: config::CommandId::new("lists").unwrap(),
-                    origin: tadoru_core::ChangeOrigin::Filesystem,
-                    revision: None,
-                    payload: config::Payload::ReplaceFile {
-                        path: std::path::PathBuf::from("blocking.toml"),
-                        content: String::from(FILE),
-                    },
-                },
-                200,
-            )
-            .unwrap();
-        // After the change, which writes the config root out again.
-        let lists = manager.roots().config.path.join("blocklists");
-        std::fs::create_dir_all(&lists).unwrap();
-        let names: String = (0..200).map(|at| format!("a{at}.example.com\n")).collect();
-        std::fs::write(lists.join("a.txt"), names).unwrap();
+        lists(manager, "lists", FILE);
         let passing = Arc::new(blocklist_sources::Passing::new());
         let held = Arc::new(arc_swap::ArcSwap::from_pointee(blocklist::Sources::empty()));
         let records = Arc::new(arc_swap::ArcSwap::from_pointee(
@@ -432,5 +438,135 @@ mod tests {
         headers.insert("cookie", cookie.parse().unwrap());
         let answer = refresh_all(State(state), headers, crate::guard::Client(None)).await;
         assert_eq!(answer.status(), StatusCode::FORBIDDEN);
+    }
+
+    /// `wait`, or a failure after 30 seconds, so a regression fails rather than hangs.
+    async fn within<T>(wait: impl std::future::Future<Output = T>) -> T {
+        let bound = std::time::Duration::from_secs(30);
+        tokio::time::timeout(bound, wait)
+            .await
+            .expect("waited 30 seconds")
+    }
+
+    /// The id of a source of [`FILE`].
+    fn id(name: &str) -> blocklist::SourceId {
+        blocklist::SourceId::new(name).unwrap()
+    }
+
+    /// A panic in the pass over `b` answers 500. `a` keeps what its pass did, the pass is free,
+    /// and the timer still sweeps, `b` included.
+    #[tokio::test]
+    async fn a_run_that_panics_answers_500_and_keeps_the_sources_before_it() {
+        let (_dir, mut state, manager, _token) = crate::testing::served();
+        let passing = refreshing(&mut state, &manager);
+        let blocking = state.blocking.clone().unwrap();
+        let refresher = blocking.refresher.clone().unwrap();
+        refresher.panic_at(id("b"));
+        let router = crate::testing::router(state, crate::Door::Api);
+
+        let (status, _, body) = ask(&router, "POST", "/api/blocking/refresh").await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert_eq!(body["type"], "/problems/pass-failed");
+        let (_, _, list) = ask(&router, "GET", "/api/blocking/sources").await;
+        assert_eq!(list[0]["state"], "ok", "{list}");
+        assert!(list[1].get("last_attempt").is_none(), "{list}");
+        assert!(passing.try_hold().is_some(), "the pass is free");
+
+        let timer = tokio::spawn(blocklist_sources::keep_current(
+            refresher,
+            std::collections::BTreeMap::new(),
+        ));
+        for _ in 0..500 {
+            if blocking.records.load().contains_key(&id("b")) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(blocking.records.load().contains_key(&id("b")), "no sweep");
+        assert!(!timer.is_finished(), "the timer runs");
+        timer.abort();
+    }
+
+    /// A run past the wait answers 202 and keeps the pass: a second request is 409 until the run
+    /// ends, and 200 after it. The clock is paused, so the wait costs no time.
+    #[tokio::test(start_paused = true)]
+    async fn a_run_past_the_wait_answers_202_and_holds_the_pass_until_it_ends() {
+        let (_dir, mut state, manager, _token) = crate::testing::served();
+        let passing = refreshing(&mut state, &manager);
+        let refresher = state.blocking.clone().unwrap().refresher.unwrap();
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let entered = Arc::new(tokio::sync::Semaphore::new(0));
+        refresher.wait_at(id("a"), Arc::clone(&entered), Arc::clone(&gate));
+        let router = crate::testing::router(state, crate::Door::Api);
+
+        let started = tokio::time::Instant::now();
+        let (status, _, body) = ask(&router, "POST", "/api/blocking/refresh").await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(body["type"], "/problems/pass-running");
+        let waited = started.elapsed();
+        assert!(waited >= WRITE_TIMEOUT, "{waited:?}");
+        assert!(waited < std::time::Duration::from_secs(30), "{waited:?}");
+        let (status, _, body) = ask(&router, "POST", "/api/blocking/refresh").await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+        gate.add_permits(1);
+        drop(within(passing.hold()).await);
+        let (status, _, body) = ask(&router, "POST", "/api/blocking/refresh").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    /// A revision that lands while `a` is read moves `a` and drops `b`: `a` is `superseded` with
+    /// its row and no record, and `b` is `removed` with neither.
+    #[tokio::test]
+    async fn a_revision_during_the_run_answers_superseded_and_removed() {
+        let (_dir, mut state, manager, _token) = crate::testing::served();
+        refreshing(&mut state, &manager);
+        let refresher = state.blocking.clone().unwrap().refresher.unwrap();
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let entered = Arc::new(tokio::sync::Semaphore::new(0));
+        refresher.wait_at(id("a"), Arc::clone(&entered), Arc::clone(&gate));
+        let router = crate::testing::router(state, crate::Door::Api);
+
+        let asked = router.clone();
+        let run = tokio::spawn(async move { ask(&asked, "POST", "/api/blocking/refresh").await });
+        within(entered.acquire()).await.unwrap().forget();
+        let moved = "[[source]]\nid = \"a\"\npath = \"blocklists/a2.txt\"\n";
+        lists(&manager, "moved", moved);
+        gate.add_permits(1);
+        let (status, _, body) = within(run).await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let runs = &body["sources"];
+        assert_eq!(runs[0]["outcome"], "superseded", "{body}");
+        assert!(runs[0].get("attempt").is_none(), "{body}");
+        assert_eq!(runs[0]["report"]["origin"], "blocklists/a2.txt", "{body}");
+        assert_eq!(runs[1]["outcome"], "removed", "{body}");
+        assert!(runs[1].get("report").is_none(), "{body}");
+    }
+
+    /// A source that a revision drops during its own pass is `removed`, with no row and no record,
+    /// and the run goes on with the next source.
+    #[tokio::test]
+    async fn a_source_dropped_during_its_own_pass_is_removed() {
+        let (_dir, mut state, manager, _token) = crate::testing::served();
+        refreshing(&mut state, &manager);
+        let refresher = state.blocking.clone().unwrap().refresher.unwrap();
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let entered = Arc::new(tokio::sync::Semaphore::new(0));
+        refresher.wait_at(id("a"), Arc::clone(&entered), Arc::clone(&gate));
+        let router = crate::testing::router(state, crate::Door::Api);
+
+        let asked = router.clone();
+        let run = tokio::spawn(async move { ask(&asked, "POST", "/api/blocking/refresh").await });
+        within(entered.acquire()).await.unwrap().forget();
+        let kept = "[[source]]\nid = \"b\"\npath = \"blocklists/b.txt\"\n";
+        lists(&manager, "dropped", kept);
+        gate.add_permits(1);
+        let (status, _, body) = within(run).await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let runs = &body["sources"];
+        assert_eq!(runs[0]["outcome"], "removed", "{body}");
+        assert!(runs[0].get("report").is_none(), "{body}");
+        assert!(runs[0].get("attempt").is_none(), "{body}");
+        assert_eq!(runs[1]["outcome"], "ran", "{body}");
     }
 }
