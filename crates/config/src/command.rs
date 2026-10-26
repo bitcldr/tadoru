@@ -2017,9 +2017,10 @@ impl ConfigManager {
         };
         // A hand edit of a dynamic zone is refused (`09-authoritative-zones/06-freeze-thaw.md`).
         self.check_hand_edit(&command.payload, parent.as_ref(), files)?;
-        // A backslash at the very end of a new text of a `.zone` file (ADR-173). A file that runs
-        // keeps loading.
+        // A backslash at the very end of a new text of a `.zone` file, and of a file that the
+        // command makes its zone read for the first time (ADR-173). A file that runs keeps loading.
         dangling::refuse_dangling_text(&command.payload, &self.roots.config.path)?;
+        self.check_newly_read(&command.payload, &checked, parent.as_ref())?;
         let zones_dir = self.roots.state.path.join(crate::zones::DIR);
         // A rollback and a restore put back the files of another generation, so neither lets a
         // journal with history be marked, the parent's lists still hold, and a zone whose journal
