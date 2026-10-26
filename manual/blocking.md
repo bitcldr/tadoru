@@ -444,6 +444,34 @@ Send only the settings that change. If you send a whole read back, each setting 
 into the file, so a later change of a default does not reach that setting any more. The lists are
 the exception: a list that did not change keeps its text.
 
+To replace the whole file, send its text with `PUT`:
+
+```bash
+curl -s --unix-socket ./data/run/api.sock -H 'accept: text/plain' -D headers.txt \
+  http://localhost/api/blocking > blocking.toml
+TAG=$(grep -i '^etag:' headers.txt | cut -d' ' -f2 | tr -d '\r')
+KEY=$(uuidgen)
+# Edit blocking.toml, then send it back with the ETag of that read.
+curl -s --unix-socket ./data/run/api.sock -X PUT -H "if-match: $TAG" \
+  -H "idempotency-key: $KEY" --data-binary @blocking.toml http://localhost/api/blocking
+```
+
+The server keeps the text as you sent it, byte for byte, with its comments and its line ends. Any
+content type is taken, so `--data-binary` alone does. The body can be up to 4 MiB, the bound of one
+configuration file, on `PUT` and on `PATCH`, and a larger one is refused with 413 before it is read. A server that has no `blocking.toml` gets
+one. An empty body writes an empty file: every setting goes back to its default, and every list is
+empty. The text is checked as a whole before anything changes. A file that does not read as TOML, a
+key that the file does not take, or a value that the server cannot use is refused with 422, which
+names the line or the setting, and the file stays as it was.
+
+`$TAG` is the `ETag` of the read. If any file of the configuration changed since that read, the
+answer is 409 and nothing is written: read the file again, make your edit on it, and send it with
+the new tag. Where the answer did not arrive, or was a 503 `still-writing`, the change may have
+landed. Send the same request with the same `$KEY`: it answers with the outcome of the
+first, and does not apply it twice. A request with a new key or with none is a new change. Without a
+key, the same text sent again against the same revision is the same change, so a refused text sent
+again answers 409 `already-refused` until something changes.
+
 A viewer can read the file, and only an operator or an admin can change it. On the machine, the
 server's own user and root change it with no token.
 

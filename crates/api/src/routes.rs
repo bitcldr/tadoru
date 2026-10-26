@@ -41,7 +41,12 @@ pub fn router() -> Router<ApiState> {
             get(read_server).patch(patch_server).put(replace_server),
         )
         .route("/node", get(read_node).patch(patch_node).put(replace_node))
-        .route("/blocking", get(read_blocking).patch(patch_blocking))
+        .route(
+            "/blocking",
+            get(read_blocking)
+                .patch(patch_blocking)
+                .put(replace_blocking),
+        )
         .route("/server/check", post(crate::dry_run::check_server))
         .route("/node/check", post(crate::dry_run::check_node))
         .route("/revisions", get(revisions))
@@ -2098,6 +2103,52 @@ async fn patch_blocking(
         Vec::new(),
     )
     .await
+}
+
+/// Replace `blocking.toml` with the text in the body.
+///
+/// Role: `operator` or `admin`. On the socket, the server's own uid or root needs none (ADR-093).
+#[utoipa::path(
+    put,
+    path = "/api/blocking",
+    tag = "configuration",
+    params(
+        ("if-match" = Option<String>, Header, description = "The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409"),
+        ("idempotency-key" = Option<String>, Header, description = "Names this change, so sending it again answers with the first outcome rather than applying it twice"),
+        ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
+    ),
+    request_body(
+        content = String,
+        content_type = "text/plain",
+        description = "The whole file, as its own text. Not JSON: this replaces the file, comments and all, byte for byte. Any content type is taken. A server that has no `blocking.toml` gets one, and an empty body writes an empty file, so every setting is at its default and every list is empty",
+        example = "# what this house blocks\nmode = \"nxdomain\"\n\n[[block]]\nname = \"ads.example.com\"\nnote = \"the banner\"\n",
+    ),
+    responses(
+        (status = 200, body = Applied, description = "Applied, with the revision it became", example = json!({"revision": 2, "command": "api:9d04e7b3c15a28f6e0b1c4a7"})),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused (`already-refused`), by its key or as the same text sent again without a key, or a key that names a change of the records of a zone"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "A file the server cannot use, or a key that `blocking.toml` does not take"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+    ),
+)]
+async fn replace_blocking(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    local: auth::FromSocket,
+    client: crate::guard::Client,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    // The credential first, then the body, as for `/api/server`. Whether the generation holds the
+    // file is the applier's to decide, under its lock.
+    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds()) {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
+    replace_file(&state, &headers, SettingsFile::Blocking, &body, &caller).await
 }
 
 /// Who has an account, and what each of them is allowed to do.
@@ -6173,6 +6224,7 @@ pub(crate) fn now_seconds() -> i64 {
         replace_node,
         read_blocking,
         patch_blocking,
+        replace_blocking,
         crate::dry_run::check_server,
         crate::dry_run::check_node,
         read_accounts,
@@ -6404,6 +6456,11 @@ mod read_blocking_tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "routes/patch_blocking_tests.rs"]
 mod patch_blocking_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "routes/put_blocking_tests.rs"]
+mod put_blocking_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
