@@ -232,7 +232,9 @@ Two names of the sketch above changed, and one rule got an answer the sketch lef
 `chain_of(question, records)` takes the records rather than the whole answer, because the walk
 reads the answer section and nothing else. `cloaked` became a method on the pipeline and answers
 the `Answer` to send rather than a `Matched`. It has to build the blocked answer anyway. The
-name-by-name decision came out of the first test as `hit_of`, so both tests read one order.
+name-by-name decision came out of the first test as `hit_of`, so both tests read one order. Since 10.05 it is named
+`judged`, and it keeps the allow rule too
+([Blocking and clients](../10-web-console/05-blocking-and-clients.md)).
 
 A chain of 17 hops answers SERVFAIL. The walk stops at `MAX_CHAIN`, and `Chain::stop` says whether
 a 17th hop was there. A cut chain with nothing blocked in the walked part is refused rather than
